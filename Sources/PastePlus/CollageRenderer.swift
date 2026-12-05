@@ -13,6 +13,26 @@ enum CollageRenderer {
         backgroundImage: NSImage? = nil,
         scale: CollageExportScale
     ) -> Data? {
+        render(
+            template: template,
+            images: images,
+            placements: placements,
+            style: style,
+            backgroundImage: backgroundImage,
+            scale: scale,
+            format: .png
+        )
+    }
+
+    static func render(
+        template: CollageTemplate,
+        images: [Int: NSImage],
+        placements: [Int: CollageImagePlacement] = [:],
+        style: CollageStyle = .default,
+        backgroundImage: NSImage? = nil,
+        scale: CollageExportScale,
+        format: ImageExportFormat
+    ) -> Data? {
         let size = CollageExportSize.pixelSize(aspect: template.aspect, scale: scale)
         let width = size.width
         let height = size.height
@@ -106,7 +126,7 @@ enum CollageRenderer {
 
         context.restoreGraphicsState()
         NSGraphicsContext.restoreGraphicsState()
-        return pngData(from: rep)
+        return encode(rep: rep, format: format)
     }
 
     /// - Parameter flipsY: when true (AppKit bottom-left), positive UI `offsetY` moves the image downward.
@@ -208,26 +228,13 @@ enum CollageRenderer {
         )
     }
 
-    private static func pngData(from rep: NSBitmapImageRep) -> Data? {
-        if let data = rep.representation(using: .png, properties: [:]) {
+    private static func encode(rep: NSBitmapImageRep, format: ImageExportFormat) -> Data? {
+        if format == .png, let data = rep.representation(using: .png, properties: [:]) {
             return data
         }
         guard let cgImage = rep.cgImage else {
             return nil
         }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            data,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
-            return nil
-        }
-        CGImageDestinationAddImage(destination, cgImage, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            return nil
-        }
-        return data as Data
+        return ImageExportEncoder.encode(cgImage, format: format)
     }
 }

@@ -1044,7 +1044,7 @@ struct CollagePanelView: View {
     }
 
     private func copyCollage() {
-        renderCollage { data in
+        renderCollage(format: .png) { data in
             // 与截图复制一致：合成结果记入 PastePlus 历史。
             if ClipboardCoordinator.shared.writePNG(
                 data,
@@ -1058,20 +1058,24 @@ struct CollagePanelView: View {
     }
 
     private func exportCollage() {
+        let exportFormat = appState.settings.imageExportFormat
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
+        panel.allowedContentTypes = [exportFormat.contentType]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = defaultExportFileName()
+        panel.nameFieldStringValue = defaultExportFileName(pathExtension: exportFormat.pathExtension)
         panel.title = L("导出拼图", "Export Collage")
-        panel.message = L("将拼图保存为 PNG（\(exportPixelLabel)）", "Save collage as PNG (\(exportPixelLabel))")
+        panel.message = L(
+            "将拼图保存为 \(exportFormat.displayName)（\(exportPixelLabel)）",
+            "Save collage as \(exportFormat.displayName) (\(exportPixelLabel))"
+        )
         panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
             configuredPath: appState.settings.exportDirectoryPath
         )
         guard panel.runModal() == .OK, let url = panel.url else {
             return
         }
-        renderCollage { data in
+        renderCollage(format: exportFormat) { data in
             do {
                 try data.write(to: url, options: .atomic)
                 showStatus(L("已导出 \(url.lastPathComponent)", "Exported \(url.lastPathComponent)"))
@@ -1081,7 +1085,10 @@ struct CollagePanelView: View {
         }
     }
 
-    private func renderCollage(onSuccess: @escaping (Data) -> Void) {
+    private func renderCollage(
+        format: ImageExportFormat,
+        onSuccess: @escaping (Data) -> Void
+    ) {
         guard !isRendering else {
             return
         }
@@ -1171,13 +1178,14 @@ struct CollagePanelView: View {
                             maxPixelSize: min(canvasEdge, budgetEdge)
                         )
                     }
-                    return CollageRenderer.renderPNG(
+                    return CollageRenderer.render(
                         template: snapshot.template,
                         images: images,
                         placements: snapshot.placements,
                         style: snapshot.style,
                         backgroundImage: backgroundImage,
-                        scale: snapshot.scale
+                        scale: snapshot.scale,
+                        format: format
                     )
                 }
                 let data = try await withTaskCancellationHandler {
@@ -1208,10 +1216,10 @@ struct CollagePanelView: View {
         }
     }
 
-    private func defaultExportFileName() -> String {
+    private func defaultExportFileName(pathExtension: String) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "\(L("拼图", "Collage"))-\(formatter.string(from: Date())).png"
+        return "\(L("拼图", "Collage"))-\(formatter.string(from: Date())).\(pathExtension)"
     }
 
     private func showStatus(_ message: String) {

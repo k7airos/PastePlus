@@ -456,6 +456,23 @@ struct SettingsPanelView: View {
                 SettingsDivider()
 
                 SettingsRow(
+                    title: L("图片保存格式", "Image Save Format"),
+                    detail: L(
+                        "仅应用于截图保存、贴图下载、历史下载与拼图导出，不影响复制粘贴。",
+                        "Applies only to saving/downloading images (screenshots, pins, collages, history downloads); copy and paste are unaffected."
+                    )
+                ) {
+                    SettingsSegmentedPicker(
+                        selection: imageExportFormatBinding,
+                        options: ImageExportFormat.allCases.map {
+                            .init(value: $0, title: $0.displayName)
+                        }
+                    )
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
                     title: L("Markdown 导出位置", "Markdown Export Location"),
                     detail: markdownExportDirectoryDetail,
                     help: L("用于收藏夹导出为 Markdown 目录（含文本与图片资源）", "Used when exporting collections as Markdown folders with images")
@@ -1419,13 +1436,30 @@ struct SettingsPanelView: View {
             SettingsGroup(title: L("录制参数", "Recording Parameters")) {
                 SettingsRow(
                     title: L("默认时长", "Default Duration"),
+                    detail: recordDurationDetail,
                     help: L("录制前会按选区估算文件大小。", "Estimated file size is shown before recording.")
                 ) {
-                    SettingsNumericControl(
-                        value: recordDurationBinding,
-                        range: ScreenRecordSettings.durationSecondsRange,
-                        unit: "s"
-                    )
+                    HStack(spacing: 8) {
+                        if appState.settings.screenRecordSettings.exportFormat == .mp4 {
+                            Button(L("不限", "Unlimited")) {
+                                appState.updateSettings {
+                                    if $0.screenRecordSettings.isUnlimited {
+                                        $0.screenRecordSettings.durationSeconds = ScreenRecordSettings.defaultDurationSeconds
+                                    } else {
+                                        $0.screenRecordSettings.durationSeconds = ScreenRecordSettings.unlimitedDurationSeconds
+                                    }
+                                }
+                            }
+                            .buttonStyle(CapsuleActionButtonStyle(isProminent: appState.settings.screenRecordSettings.isUnlimited))
+                        }
+                        if !appState.settings.screenRecordSettings.isUnlimited {
+                            SettingsNumericControl(
+                                value: recordDurationBinding,
+                                range: ScreenRecordSettings.durationSecondsRange,
+                                unit: "s"
+                            )
+                        }
+                    }
                 }
 
                 SettingsDivider()
@@ -1583,6 +1617,16 @@ struct SettingsPanelView: View {
             return L("无麦克风权限，请在「系统设置 › 隐私与安全性 › 麦克风」中允许", "Microphone denied. Allow PastePlus in System Settings › Privacy & Security › Microphone")
         }
         return nil
+    }
+
+    private var imageExportFormatBinding: Binding<ImageExportFormat> {
+        Binding {
+            appState.settings.imageExportFormat
+        } set: { value in
+            appState.updateSettings {
+                $0.imageExportFormat = value
+            }
+        }
     }
 
     private var exportDirectoryDetail: String {
@@ -2616,12 +2660,26 @@ struct SettingsPanelView: View {
         }
     }
 
+    private var recordDurationDetail: String? {
+        let recordSettings = appState.settings.screenRecordSettings
+        guard recordSettings.isUnlimited else { return nil }
+        return ScreenRecordStorageEstimate.estimate(
+            settings: recordSettings,
+            pointWidth: 1920,
+            pointHeight: 1080,
+            backingScale: 1
+        ).caption
+    }
+
     private var recordDurationBinding: Binding<Int> {
         Binding {
             Int(appState.settings.screenRecordSettings.durationSeconds.rounded())
         } set: { value in
             appState.updateSettings {
-                $0.screenRecordSettings.durationSeconds = ScreenRecordSettings.clampDuration(Double(value))
+                $0.screenRecordSettings.durationSeconds = ScreenRecordSettings.clampDuration(
+                    Double(value),
+                    format: $0.screenRecordSettings.exportFormat
+                )
             }
         }
     }
@@ -2672,6 +2730,9 @@ struct SettingsPanelView: View {
         } set: { value in
             appState.updateSettings {
                 $0.screenRecordSettings.exportFormat = value
+                if value == .gif && $0.screenRecordSettings.durationSeconds == 0 {
+                    $0.screenRecordSettings.durationSeconds = ScreenRecordSettings.defaultDurationSeconds
+                }
             }
         }
     }

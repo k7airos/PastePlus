@@ -289,7 +289,7 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published var recordDraft = ScreenRecordSettings.default
     @Published var recordElapsed: TimeInterval = 0
     @Published var recordRemaining: TimeInterval = 0
-    @Published var recordTotalDuration: TimeInterval = 5
+    @Published var recordTotalDuration: TimeInterval = ScreenRecordSettings.defaultDurationSeconds
     /// 3 / 2 / 1 during pre-roll; nil when not counting down.
     @Published var recordCountdownValue: Int?
     @Published var keyHUDUnavailableHint = false
@@ -966,19 +966,23 @@ final class ScreenshotCaptureController: ObservableObject {
             statusMessage = L("导出图片失败。", "Failed to export image.")
             return
         }
+        let exportFormat = appState?.settings.imageExportFormat ?? .png
         let sessionID = captureSessionID
         let previousLevel = panel?.level
         panel?.level = .normal
         let savePanel = NSSavePanel()
         activeSavePanel = savePanel
-        savePanel.allowedContentTypes = [.png]
+        savePanel.allowedContentTypes = [exportFormat.contentType]
         savePanel.canCreateDirectories = true
         savePanel.isExtensionHidden = false
         savePanel.nameFieldStringValue = ScreenRecordExporter.exportFileName(
             timestamp: formattedTimestamp(),
-            pathExtension: "png"
+            pathExtension: exportFormat.pathExtension
         )
-        savePanel.message = L("将截图保存为 PNG", "Save screenshot as PNG")
+        savePanel.message = L(
+            "将截图保存为 \(exportFormat.displayName)",
+            "Save screenshot as \(exportFormat.displayName)"
+        )
         savePanel.directoryURL = ClipboardRecordExport.resolvedDirectory(
             configuredPath: appState?.settings.exportDirectoryPath ?? ""
         )
@@ -999,12 +1003,13 @@ final class ScreenshotCaptureController: ObservableObject {
                     let work = Task.detached(priority: .userInitiated) {
                         try Task.checkCancellation()
                         guard let data = autoreleasepool(invoking: {
-                            ScreenshotRenderer.renderPNG(
+                            ScreenshotRenderer.render(
                                 source: snapshot.source,
                                 screenFrame: snapshot.screenFrame,
                                 selection: snapshot.selection,
                                 annotations: snapshot.annotations,
-                                style: snapshot.style
+                                style: snapshot.style,
+                                format: exportFormat
                             )
                         }) else {
                             throw CocoaError(.fileWriteUnknown)
@@ -2173,7 +2178,9 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         guard commitTextDraft() else { return }
         closeOCR()
-        recordDraft = appState?.settings.screenRecordSettings ?? .default
+        var draft = appState?.settings.screenRecordSettings ?? .default
+        draft.durationSeconds = ScreenRecordSettings.clampDuration(draft.durationSeconds, format: draft.exportFormat)
+        recordDraft = draft
         showRecordPopover = true
         statusMessage = nil
         presentRecordSettingsPanel()
@@ -2790,7 +2797,10 @@ final class ScreenshotCaptureController: ObservableObject {
     func beginRecordingFromPopover() {
         guard phase == .annotating, let selection else { return }
         dismissRecordPopover()
-        recordDraft.durationSeconds = ScreenRecordSettings.clampDuration(recordDraft.durationSeconds)
+        recordDraft.durationSeconds = ScreenRecordSettings.clampDuration(
+            recordDraft.durationSeconds,
+            format: recordDraft.exportFormat
+        )
         // Persist full draft (including format) as the new defaults.
         let settings = recordDraft
         appState?.updateSettings { $0.screenRecordSettings = settings }
@@ -2803,8 +2813,8 @@ final class ScreenshotCaptureController: ObservableObject {
             ?? CGMainDisplayID()
 
         recordElapsed = 0
-        recordTotalDuration = settings.durationSeconds
-        recordRemaining = settings.durationSeconds
+        recordTotalDuration = settings.isUnlimited ? 0 : settings.durationSeconds
+        recordRemaining = settings.isUnlimited ? 0 : settings.durationSeconds
         recordCountdownValue = nil
         keyHUDUnavailableHint = false
         statusMessage = nil
@@ -2855,7 +2865,7 @@ final class ScreenshotCaptureController: ObservableObject {
 
                 self.phase = .recording
                 self.recordElapsed = 0
-                self.recordRemaining = settings.durationSeconds
+                self.recordRemaining = settings.isUnlimited ? 0 : settings.durationSeconds
                 self.refreshRecordChrome()
 
                 let session = ScreenRecordSession()
@@ -2896,9 +2906,26 @@ final class ScreenshotCaptureController: ObservableObject {
                         )
                     }
                 }
-                self.recordElapsed = self.recordTotalDuration
+                if !settings.isUnlimited {
+                    self.recordElapsed = min(max(self.recordElapsed, 0), self.recordTotalDuration)
+                }
                 self.recordRemaining = 0
                 self.phase = .exporting
+                if result.stoppedDueToLowDiskSpace {
+                    let title = L("磁盘空间不足，已自动停止录屏", "Low Disk Space — Recording Stopped")
+                    let body = L(
+                        "可用磁盘空间低于 500 MB，已保存已录制内容。",
+                        "Available disk space dropped below 500 MB. Exporting what was recorded."
+                    )
+                    self.statusMessage = title
+                    self.appState?.permissionMessage = "\(title)：\(body)"
+                    AppNotificationCenter.shared.post(
+                        id: "local.pasteplus.record.lowDiskSpace",
+                        title: title,
+                        body: body,
+                        category: .screenshot
+                    )
+                }
                 self.refreshRecordChrome()
                 self.finishRecordingExport(settings: settings, sessionID: sessionID)
             } catch is CancellationError {
@@ -5399,14 +5426,17 @@ struct RecordSessionHUDView: View {
 
     var body: some View {
         let _ = themeController.revision
+        let isUnlimited = controller.recordTotalDuration <= 0
         let total = max(controller.recordTotalDuration, 0.1)
-        let elapsed = min(max(controller.recordElapsed, 0), total)
+        let elapsed: TimeInterval = isUnlimited
+            ? max(controller.recordElapsed, 0)
+            : min(max(controller.recordElapsed, 0), total)
         let progress: CGFloat = {
             switch controller.phase {
             case .exporting:
                 return 1
             case .recording:
-                return CGFloat(min(max(elapsed / total, 0), 1))
+                return isUnlimited ? 0 : CGFloat(min(max(elapsed / total, 0), 1))
             default:
                 return 0
             }
@@ -5425,6 +5455,9 @@ struct RecordSessionHUDView: View {
                 }
                 return L("导出中…", "Exporting…")
             case .recording:
+                if isUnlimited {
+                    return ScreenRecordSettings.formatElapsedClock(elapsed)
+                }
                 let current = ScreenRecordSettings.formatClock(elapsed)
                 let limit = ScreenRecordSettings.formatClock(total)
                 return "\(current) / \(limit)"
@@ -5434,7 +5467,13 @@ struct RecordSessionHUDView: View {
         }()
 
         HStack(spacing: 10) {
-            if controller.phase == .recording || controller.phase == .exporting {
+            if controller.phase == .recording && isUnlimited {
+                Circle()
+                    .fill(PanelDesign.danger)
+                    .frame(width: 10, height: 10)
+                    .frame(width: 16, height: 16)
+                    .accessibilityLabel(L("录制中", "Recording"))
+            } else if controller.phase == .recording || controller.phase == .exporting {
                 RecordProgressRing(progress: progress, tint: PanelDesign.danger)
             } else {
                 Circle()

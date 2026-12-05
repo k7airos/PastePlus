@@ -459,9 +459,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.historyPanel?.hide(reason: "quickAction")
                 case .download:
                     let configuredPath = self.appState.settings.exportDirectoryPath
+                    let exportFormat = self.appState.settings.imageExportFormat
                     do {
                         let destination = try await Task.detached(priority: .userInitiated) {
-                            try ClipboardRecordExport.save(record, configuredPath: configuredPath)
+                            try ClipboardRecordExport.save(
+                                record,
+                                configuredPath: configuredPath,
+                                imageFormat: exportFormat
+                            )
                         }.value
                         let folderName = destination.deletingLastPathComponent().lastPathComponent
                         self.appState.permissionMessage = L(

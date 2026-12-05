@@ -2201,6 +2201,8 @@ struct RecordSettingsPanelView: View {
 
     var body: some View {
         let _ = themeController.revision
+        let isMP4 = controller.recordDraft.exportFormat == .mp4
+        let isUnlimited = controller.recordDraft.isUnlimited
         let durationSeconds = Int(controller.recordDraft.durationSeconds.rounded())
         let estimate = storageEstimate
         VStack(alignment: .leading, spacing: 7) {
@@ -2222,13 +2224,26 @@ struct RecordSettingsPanelView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                     .frame(width: 48, alignment: .leading)
-                RecordDurationSecondsField(durationSeconds: durationBinding)
+                RecordDurationSecondsField(
+                    durationSeconds: durationBinding,
+                    isUnlimited: isUnlimited,
+                    format: controller.recordDraft.exportFormat
+                )
+                if isMP4 {
+                    Button(L("不限", "Unlimited")) {
+                        controller.recordDraft.durationSeconds = isUnlimited
+                            ? ScreenRecordSettings.defaultDurationSeconds
+                            : ScreenRecordSettings.unlimitedDurationSeconds
+                    }
+                    .buttonStyle(ScreenshotChoiceButtonStyle(isSelected: isUnlimited, horizontalPadding: 8))
+                    .id("record-duration-unlimited-\(isUnlimited)")
+                }
                 Spacer(minLength: 0)
             }
 
             HStack(spacing: 6) {
                 ForEach(ScreenRecordSettings.durationPresets, id: \.self) { seconds in
-                    let isSelected = durationSeconds == seconds
+                    let isSelected = !isUnlimited && durationSeconds == seconds
                     Button("\(seconds)s") {
                         controller.recordDraft.durationSeconds = Double(seconds)
                     }
@@ -2269,6 +2284,9 @@ struct RecordSettingsPanelView: View {
                     let selected = controller.recordDraft.exportFormat == format
                     Button(format.displayName) {
                         controller.recordDraft.exportFormat = format
+                        if format == .gif && controller.recordDraft.durationSeconds == 0 {
+                            controller.recordDraft.durationSeconds = ScreenRecordSettings.defaultDurationSeconds
+                        }
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .buttonStyle(ScreenshotChoiceButtonStyle(isSelected: selected, horizontalPadding: 8))
@@ -2436,7 +2454,12 @@ struct RecordSettingsPanelView: View {
     private var durationBinding: Binding<Double> {
         Binding(
             get: { controller.recordDraft.durationSeconds },
-            set: { controller.recordDraft.durationSeconds = ScreenRecordSettings.clampDuration($0) }
+            set: {
+                controller.recordDraft.durationSeconds = ScreenRecordSettings.clampDuration(
+                    $0,
+                    format: controller.recordDraft.exportFormat
+                )
+            }
         )
     }
 
@@ -2497,6 +2520,8 @@ private struct RecordAutoZoomTipView: View {
 
 private struct RecordDurationSecondsField: View {
     @Binding var durationSeconds: Double
+    var isUnlimited: Bool
+    var format: ScreenRecordFileFormat
     @ObservedObject private var themeController = PanelThemeController.shared
     @State private var draft = ""
     @FocusState private var isFocused: Bool
@@ -2513,7 +2538,9 @@ private struct RecordDurationSecondsField: View {
                 .focused($isFocused)
                 .onSubmit { commit() }
                 .onChange(of: isFocused) { _, focused in
-                    if !focused {
+                    if focused && isUnlimited {
+                        draft = ""
+                    } else if !focused {
                         commit()
                     }
                 }
@@ -2521,14 +2548,16 @@ private struct RecordDurationSecondsField: View {
                     applyDraftIfValid()
                 }
                 .onChange(of: durationSeconds) { _, value in
-                    let label = Self.label(for: value)
+                    let label = Self.label(for: value, format: format)
                     if !isFocused || Int(draft) != Int(value.rounded()) {
                         draft = label
                     }
                 }
-            Text("s")
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+            if !isUnlimited {
+                Text("s")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -2545,14 +2574,14 @@ private struct RecordDurationSecondsField: View {
             )
         )
         .onAppear {
-            draft = Self.label(for: durationSeconds)
+            draft = Self.label(for: durationSeconds, format: format)
         }
     }
 
     private func applyDraftIfValid() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let value = Int(trimmed) else { return }
-        let next = ScreenRecordSettings.clampDuration(Double(value))
+        let next = ScreenRecordSettings.clampDuration(Double(value), format: format)
         if durationSeconds != next {
             durationSeconds = next
         }
@@ -2561,13 +2590,17 @@ private struct RecordDurationSecondsField: View {
     private func commit() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if let value = Double(trimmed), value.isFinite {
-            durationSeconds = ScreenRecordSettings.clampDuration(value.rounded())
+            durationSeconds = ScreenRecordSettings.clampDuration(value.rounded(), format: format)
         }
-        draft = Self.label(for: durationSeconds)
+        draft = Self.label(for: durationSeconds, format: format)
     }
 
-    private static func label(for value: Double) -> String {
-        "\(Int(ScreenRecordSettings.clampDuration(value).rounded()))"
+    private static func label(for value: Double, format: ScreenRecordFileFormat) -> String {
+        let clamped = ScreenRecordSettings.clampDuration(value, format: format)
+        if format == .mp4 && clamped == ScreenRecordSettings.unlimitedDurationSeconds {
+            return "∞"
+        }
+        return "\(Int(clamped.rounded()))"
     }
 }
 

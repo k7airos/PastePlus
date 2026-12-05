@@ -854,6 +854,7 @@ final class PinnedScreenshotWindow: NSPanel {
 
     private func performDirectDownload(liveRecord: ClipboardRecord?) {
         let configuredPath = appState?.settings.exportDirectoryPath ?? ""
+        let exportFormat = appState?.settings.imageExportFormat ?? .png
         let fallbackData = fallbackPNGData ?? pngRepresentationOfDisplayImage()
         let isImagePin = isImageContent
         let timestamp = Self.exportTimestamp()
@@ -865,33 +866,60 @@ final class PinnedScreenshotWindow: NSPanel {
                         if record.kind == .image,
                            let path = record.imagePath,
                            FileManager.default.fileExists(atPath: path) {
-                            return try ClipboardRecordExport.save(record, configuredPath: configuredPath)
+                            return try ClipboardRecordExport.save(
+                                record,
+                                configuredPath: configuredPath,
+                                imageFormat: exportFormat
+                            )
                         }
                         if record.kind == .file,
                            isImagePin,
                            let firstPath = record.filePaths.first,
                            FileManager.default.fileExists(atPath: firstPath) {
                             let fileURL = URL(fileURLWithPath: firstPath)
-                            let data = try Data(contentsOf: fileURL)
-                            let ext = fileURL.pathExtension.isEmpty ? "png" : fileURL.pathExtension
-                            return try ClipboardRecordExport.saveImageData(
-                                data,
-                                pathExtension: ext,
-                                baseName: "PastePlus-\(record.id.uuidString)",
-                                configuredPath: configuredPath
-                            )
+                            if exportFormat.matches(fileExtension: fileURL.pathExtension) {
+                                let data = try Data(contentsOf: fileURL)
+                                let ext = fileURL.pathExtension.isEmpty ? exportFormat.pathExtension : fileURL.pathExtension
+                                return try ClipboardRecordExport.saveImageData(
+                                    data,
+                                    pathExtension: ext,
+                                    baseName: "PastePlus-\(record.id.uuidString)",
+                                    configuredPath: configuredPath
+                                )
+                            } else {
+                                let encoded = try ImageExportEncoder.transcode(from: fileURL, format: exportFormat)
+                                return try ClipboardRecordExport.saveImageData(
+                                    encoded,
+                                    pathExtension: exportFormat.pathExtension,
+                                    baseName: "PastePlus-\(record.id.uuidString)",
+                                    configuredPath: configuredPath
+                                )
+                            }
                         }
                         if record.kind != .image {
-                            return try ClipboardRecordExport.save(record, configuredPath: configuredPath)
+                            return try ClipboardRecordExport.save(
+                                record,
+                                configuredPath: configuredPath,
+                                imageFormat: exportFormat
+                            )
                         }
                     }
                     guard let data = fallbackData else {
                         throw CocoaError(.fileNoSuchFile)
                     }
+                    let outputData: Data
+                    if exportFormat == .png {
+                        outputData = data
+                    } else {
+                        guard let encoded = ImageExportEncoder.encode(imageData: data, format: exportFormat) else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                        outputData = encoded
+                    }
                     let baseName = liveRecord.map { "PastePlus-\($0.id.uuidString)" } ?? "pasteplus-\(timestamp)"
                     return try ClipboardRecordExport.saveImageData(
-                        data,
-                        pathExtension: "png",
+                        outputData,
+                        pathExtension: exportFormat.pathExtension,
                         baseName: baseName,
                         configuredPath: configuredPath
                     )
@@ -908,7 +936,8 @@ final class PinnedScreenshotWindow: NSPanel {
     private func performSaveAs(liveRecord: ClipboardRecord?) {
         guard activeSavePanel == nil else { return }
 
-        let spec = saveAsSpec(for: liveRecord)
+        let exportFormat = appState?.settings.imageExportFormat ?? .png
+        let spec = saveAsSpec(for: liveRecord, imageFormat: exportFormat)
         let savePanel = NSSavePanel()
         activeSavePanel = savePanel
         savePanel.allowedContentTypes = [spec.contentType]
@@ -945,8 +974,22 @@ final class PinnedScreenshotWindow: NSPanel {
                         case let .fileCopy(sourceURL):
                             let data = try Data(contentsOf: sourceURL)
                             try data.write(to: destination, options: [.atomic])
+                        case let .transcodedFile(sourceURL, format):
+                            let data = try ImageExportEncoder.transcode(from: sourceURL, format: format)
+                            try data.write(to: destination, options: [.atomic])
                         case let .data(data):
                             try data.write(to: destination, options: [.atomic])
+                        case let .imageData(data, format):
+                            let output: Data
+                            if format == .png {
+                                output = data
+                            } else {
+                                guard let encoded = ImageExportEncoder.encode(imageData: data, format: format) else {
+                                    throw CocoaError(.fileWriteUnknown)
+                                }
+                                output = encoded
+                            }
+                            try output.write(to: destination, options: [.atomic])
                         }
                     }.value
                     self?.showHUD(L("已保存", "Saved"))
@@ -1061,7 +1104,9 @@ final class PinnedScreenshotWindow: NSPanel {
 
     private enum SaveAsPayload: Sendable {
         case fileCopy(URL)
+        case transcodedFile(URL, ImageExportFormat)
         case data(Data)
+        case imageData(Data, ImageExportFormat)
     }
 
     private struct SaveAsSpec {
@@ -1071,22 +1116,33 @@ final class PinnedScreenshotWindow: NSPanel {
         let payload: SaveAsPayload
     }
 
-    private func saveAsSpec(for liveRecord: ClipboardRecord?) -> SaveAsSpec {
+    private func saveAsSpec(
+        for liveRecord: ClipboardRecord?,
+        imageFormat: ImageExportFormat
+    ) -> SaveAsSpec {
         if let path = fullResolutionImagePath(for: liveRecord),
            FileManager.default.fileExists(atPath: path) {
             let sourceURL = URL(fileURLWithPath: path)
             let ext = sourceURL.pathExtension.lowercased()
-            let (type, normalizedExt): (UTType, String) = if !ext.isEmpty,
-                let resolved = UTType(filenameExtension: ext) {
-                (resolved, ext)
-            } else {
-                (.png, "png")
+            if imageFormat.matches(fileExtension: ext) {
+                let (type, normalizedExt): (UTType, String) = if !ext.isEmpty,
+                    let resolved = UTType(filenameExtension: ext) {
+                    (resolved, ext)
+                } else {
+                    (imageFormat.contentType, imageFormat.pathExtension)
+                }
+                return SaveAsSpec(
+                    contentType: type,
+                    pathExtension: normalizedExt,
+                    panelMessage: L("另存图片为 \(normalizedExt.uppercased())", "Save image as \(normalizedExt.uppercased())"),
+                    payload: .fileCopy(sourceURL)
+                )
             }
             return SaveAsSpec(
-                contentType: type,
-                pathExtension: normalizedExt,
-                panelMessage: L("另存图片为 \(normalizedExt.uppercased())", "Save image as \(normalizedExt.uppercased())"),
-                payload: .fileCopy(sourceURL)
+                contentType: imageFormat.contentType,
+                pathExtension: imageFormat.pathExtension,
+                panelMessage: L("另存图片为 \(imageFormat.displayName)", "Save image as \(imageFormat.displayName)"),
+                payload: .transcodedFile(sourceURL, imageFormat)
             )
         }
         if let record = liveRecord,
@@ -1101,10 +1157,10 @@ final class PinnedScreenshotWindow: NSPanel {
         }
         let pngData = fallbackPNGData ?? pngRepresentationOfDisplayImage() ?? Data()
         return SaveAsSpec(
-            contentType: .png,
-            pathExtension: "png",
-            panelMessage: L("将贴图保存为 PNG", "Save pinned image as PNG"),
-            payload: .data(pngData)
+            contentType: imageFormat.contentType,
+            pathExtension: imageFormat.pathExtension,
+            panelMessage: L("将贴图保存为 \(imageFormat.displayName)", "Save pinned image as \(imageFormat.displayName)"),
+            payload: .imageData(pngData, imageFormat)
         )
     }
 

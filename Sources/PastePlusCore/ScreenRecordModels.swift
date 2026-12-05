@@ -64,13 +64,26 @@ public enum ScreenRecordQuality: String, Codable, Sendable, CaseIterable, Equata
 
 /// User-configurable region recording defaults.
 public struct ScreenRecordSettings: Equatable, Sendable, Codable {
-    public var durationSeconds: Double
+    public var durationSeconds: Double {
+        didSet {
+            let clamped = Self.clampDuration(durationSeconds, format: exportFormat)
+            if clamped != durationSeconds {
+                durationSeconds = clamped
+            }
+        }
+    }
     public var framesPerSecond: Int
     public var showsCursor: Bool
     public var showClickEffects: Bool
     public var showKeyHUD: Bool
     /// Default export format (also used by the pre-record popover).
-    public var exportFormat: ScreenRecordFileFormat
+    public var exportFormat: ScreenRecordFileFormat {
+        didSet {
+            if exportFormat == .gif && durationSeconds == 0 {
+                durationSeconds = Self.defaultDurationSeconds
+            }
+        }
+    }
     /// Directory for auto-save when `askOutputPathEveryTime` is false.
     public var outputDirectoryPath: String
     /// When true, always present a save panel after recording.
@@ -92,6 +105,8 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
 
     public static let `default` = ScreenRecordSettings()
 
+    public static let defaultDurationSeconds: Double = 30
+    public static let unlimitedDurationSeconds: Double = 0
     public static let durationRange: ClosedRange<Double> = 1...1_800
     public static let durationSecondsRange: ClosedRange<Int> = 1...1_800
     public static let durationPresets: [Int] = [5, 10, 15, 30, 60, 120]
@@ -104,8 +119,12 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
     /// Fixed pre-roll countdown length when enabled.
     public static let countdownSeconds: Int = 3
 
+    public var isUnlimited: Bool {
+        exportFormat == .mp4 && durationSeconds == Self.unlimitedDurationSeconds
+    }
+
     public init(
-        durationSeconds: Double = 5,
+        durationSeconds: Double = ScreenRecordSettings.defaultDurationSeconds,
         framesPerSecond: Int = 15,
         showsCursor: Bool = true,
         showClickEffects: Bool = true,
@@ -122,12 +141,12 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
         recordSystemAudio: Bool = false,
         recordMicrophone: Bool = false
     ) {
-        self.durationSeconds = Self.clampDuration(durationSeconds)
+        self.exportFormat = exportFormat
+        self.durationSeconds = Self.clampDuration(durationSeconds, format: exportFormat)
         self.framesPerSecond = Self.clampFPS(framesPerSecond)
         self.showsCursor = showsCursor
         self.showClickEffects = showClickEffects
         self.showKeyHUD = showKeyHUD
-        self.exportFormat = exportFormat
         self.outputDirectoryPath = outputDirectoryPath
         self.askOutputPathEveryTime = askOutputPathEveryTime
         self.countdownEnabled = countdownEnabled
@@ -142,13 +161,16 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedFormat = (try? container.decodeIfPresent(ScreenRecordFileFormat.self, forKey: .exportFormat)) ?? .mp4
+        let decodedDuration = (try? container.decodeIfPresent(Double.self, forKey: .durationSeconds))
+            ?? Self.defaultDurationSeconds
         self.init(
-            durationSeconds: try container.decodeIfPresent(Double.self, forKey: .durationSeconds) ?? 5,
+            durationSeconds: decodedDuration,
             framesPerSecond: try container.decodeIfPresent(Int.self, forKey: .framesPerSecond) ?? 15,
             showsCursor: try container.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? true,
             showClickEffects: try container.decodeIfPresent(Bool.self, forKey: .showClickEffects) ?? true,
             showKeyHUD: try container.decodeIfPresent(Bool.self, forKey: .showKeyHUD) ?? true,
-            exportFormat: try container.decodeIfPresent(ScreenRecordFileFormat.self, forKey: .exportFormat) ?? .mp4,
+            exportFormat: decodedFormat,
             outputDirectoryPath: try container.decodeIfPresent(String.self, forKey: .outputDirectoryPath) ?? "",
             askOutputPathEveryTime: try container.decodeIfPresent(Bool.self, forKey: .askOutputPathEveryTime) ?? true,
             countdownEnabled: try container.decodeIfPresent(Bool.self, forKey: .countdownEnabled) ?? true,
@@ -168,8 +190,18 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
         )
     }
 
-    public static func clampDuration(_ value: Double) -> Double {
-        min(max(value, durationRange.lowerBound), durationRange.upperBound)
+    /// `0` is allowed only for MP4 (unlimited manual stop); GIF, negative, or non-finite values fall back to 30s.
+    public static func clampDuration(
+        _ value: Double,
+        format: ScreenRecordFileFormat = .mp4
+    ) -> Double {
+        guard value.isFinite, value >= 0 else {
+            return defaultDurationSeconds
+        }
+        if value == unlimitedDurationSeconds {
+            return format == .mp4 ? unlimitedDurationSeconds : defaultDurationSeconds
+        }
+        return min(max(value, durationRange.lowerBound), durationRange.upperBound)
     }
 
     /// `3s` below one minute, `1:05` at 65s and above.
@@ -181,6 +213,15 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
         return "\(total)s"
     }
 
+    /// `00:12` / `01:05` / `1:00:05` elapsed clock for unlimited recording HUD.
+    public static func formatElapsedClock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        if total >= 3_600 {
+            return String(format: "%d:%02d:%02d", total / 3_600, (total % 3_600) / 60, total % 60)
+        }
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
     public static func clampFPS(_ value: Int) -> Int {
         if allowedFrameRates.contains(value) {
             return value
@@ -189,14 +230,23 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
         return allowedFrameRates.min(by: { abs($0 - value) < abs($1 - value) }) ?? 15
     }
 
-    public static func estimatedFrameCount(durationSeconds: Double, framesPerSecond: Int) -> Int {
-        let duration = clampDuration(durationSeconds)
+    public static func estimatedFrameCount(
+        durationSeconds: Double,
+        framesPerSecond: Int,
+        format: ScreenRecordFileFormat = .mp4
+    ) -> Int {
+        let duration = clampDuration(durationSeconds, format: format)
+        guard duration > 0 else { return 0 }
         let fps = clampFPS(framesPerSecond)
         return max(1, Int((duration * Double(fps)).rounded(.up)))
     }
 
     public var estimatedFrameCount: Int {
-        Self.estimatedFrameCount(durationSeconds: durationSeconds, framesPerSecond: framesPerSecond)
+        Self.estimatedFrameCount(
+            durationSeconds: durationSeconds,
+            framesPerSecond: framesPerSecond,
+            format: exportFormat
+        )
     }
 
     public var gifExportFPS: Int {
@@ -236,12 +286,14 @@ public struct ScreenRecordSettings: Equatable, Sendable, Codable {
 public struct ScreenRecordStorageEstimate: Equatable, Sendable {
     public var bytes: Int64
     public var isGIFTemp: Bool
+    public var isUnlimitedRate: Bool
 
     public static let largeThresholdBytes: Int64 = 1_000_000_000
 
-    public init(bytes: Int64, isGIFTemp: Bool) {
+    public init(bytes: Int64, isGIFTemp: Bool, isUnlimitedRate: Bool = false) {
         self.bytes = max(0, bytes)
         self.isGIFTemp = isGIFTemp
+        self.isUnlimitedRate = isUnlimitedRate
     }
 
     public var isLarge: Bool { bytes >= Self.largeThresholdBytes }
@@ -249,7 +301,10 @@ public struct ScreenRecordStorageEstimate: Equatable, Sendable {
     public var byteLabel: String { Self.formatBytes(bytes) }
 
     public var caption: String {
-        L("约占用 \(byteLabel)", "Est. \(byteLabel)")
+        if isUnlimitedRate {
+            return L("约 \(byteLabel) / 分钟（手动停止）", "Est. \(byteLabel) / min (manual stop)")
+        }
+        return L("约占用 \(byteLabel)", "Est. \(byteLabel)")
     }
 
     public static func estimate(
@@ -278,7 +333,9 @@ public struct ScreenRecordStorageEstimate: Equatable, Sendable {
         pointHeight: Double,
         backingScale: Double
     ) -> ScreenRecordStorageEstimate {
-        let duration = ScreenRecordSettings.clampDuration(durationSeconds)
+        let clampedDuration = ScreenRecordSettings.clampDuration(durationSeconds, format: format)
+        let isUnlimitedRate = format == .mp4 && clampedDuration == ScreenRecordSettings.unlimitedDurationSeconds
+        let duration = isUnlimitedRate ? 60.0 : clampedDuration
         let native = ScreenCaptureGeometry.nativePixelSize(
             pointWidth: pointWidth,
             pointHeight: pointHeight,
@@ -297,7 +354,7 @@ public struct ScreenRecordStorageEstimate: Equatable, Sendable {
                 maxEdge: ScreenRecordSettings.gifMaxEdge
             )
             let pixels = Int64(max(fit.width, 1)) * Int64(max(fit.height, 1))
-            return ScreenRecordStorageEstimate(bytes: Int64(frames) * pixels * 4, isGIFTemp: true)
+            return ScreenRecordStorageEstimate(bytes: Int64(frames) * pixels * 4, isGIFTemp: true, isUnlimitedRate: false)
         case .mp4:
             let fit = ScreenRecordExportScale.fit(
                 width: Double(native.width),
@@ -310,7 +367,7 @@ public struct ScreenRecordStorageEstimate: Equatable, Sendable {
                 framesPerSecond: ScreenRecordSettings.clampFPS(framesPerSecond)
             )
             let bytes = Int64((Double(bitrate) / 8.0 * duration).rounded())
-            return ScreenRecordStorageEstimate(bytes: bytes, isGIFTemp: false)
+            return ScreenRecordStorageEstimate(bytes: bytes, isGIFTemp: false, isUnlimitedRate: isUnlimitedRate)
         }
     }
 
@@ -551,5 +608,38 @@ public enum ScreenRecordExportScale {
         let outH = max(1, Int((h * scale).rounded()))
         // H.264 prefers even dimensions.
         return (outW - outW % 2, outH - outH % 2, scale)
+    }
+}
+
+/// 录制期间输出磁盘空间保护策略。
+public enum ScreenRecordDiskSpacePolicy {
+    public static let minimumAvailableBytes: Int64 = 500 * 1024 * 1024
+
+    public static func availableBytes(
+        for directoryURL: URL,
+        fileManager: FileManager = .default
+    ) -> Int64? {
+        var probe = directoryURL.standardizedFileURL
+        while !fileManager.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            probe = parent
+        }
+        let values = try? probe.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let capacity = values?.volumeAvailableCapacity {
+            return Int64(capacity)
+        }
+        return values?.volumeAvailableCapacityForImportantUsage
+    }
+
+    public static func isLowDiskSpace(availableBytes: Int64?) -> Bool {
+        guard let availableBytes else { return false }
+        return availableBytes < minimumAvailableBytes
     }
 }

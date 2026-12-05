@@ -159,6 +159,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var screenshotStyle: ScreenshotStyle
     /// Default directory for exported images and downloads; empty falls back to system Downloads.
     public var exportDirectoryPath: String
+    /// Preferred file format when saving or downloading images; missing or unknown falls back to `.png`.
+    public var imageExportFormat: ImageExportFormat
     /// Default directory for exported Markdown collection folders; empty falls back to system Downloads.
     public var markdownExportDirectoryPath: String
     public var screenRecordSettings: ScreenRecordSettings
@@ -219,6 +221,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         case lastCollageTemplateID
         case screenshotStyle
         case exportDirectoryPath
+        case imageExportFormat
         case markdownExportDirectoryPath
         case screenRecordSettings
         case theme
@@ -273,6 +276,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         lastCollageTemplateID = settings.lastCollageTemplateID
         screenshotStyle = settings.screenshotStyle
         exportDirectoryPath = settings.exportDirectoryPath
+        imageExportFormat = settings.imageExportFormat
         markdownExportDirectoryPath = settings.markdownExportDirectoryPath
         screenRecordSettings = settings.screenRecordSettings
         theme = settings.theme
@@ -361,6 +365,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             ?? CollageTemplateCatalog.default.id
         screenshotStyle = try container.decodeIfPresent(ScreenshotStyle.self, forKey: .screenshotStyle) ?? .default
         exportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .exportDirectoryPath) ?? ""
+        imageExportFormat = (try? container.decodeIfPresent(ImageExportFormat.self, forKey: .imageExportFormat)) ?? .png
         markdownExportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .markdownExportDirectoryPath) ?? ""
         screenRecordSettings = try container.decodeIfPresent(ScreenRecordSettings.self, forKey: .screenRecordSettings) ?? .default
         let legacyAppearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .dark
@@ -417,6 +422,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             lastCollageTemplateID: lastCollageTemplateID,
             screenshotStyle: screenshotStyle,
             exportDirectoryPath: exportDirectoryPath,
+            imageExportFormat: imageExportFormat,
             markdownExportDirectoryPath: markdownExportDirectoryPath,
             screenRecordSettings: screenRecordSettings,
             theme: theme,
@@ -485,5 +491,48 @@ public struct PersistentDatabase: Codable, Equatable, Sendable {
         todos = try container.decodeIfPresent([PersistentTodoItem].self, forKey: .todos) ?? []
         qrCodes = try container.decodeIfPresent([PersistentQRCodeRecord].self, forKey: .qrCodes) ?? []
         settings = try container.decodeIfPresent(PersistentSettings.self, forKey: .settings) ?? PersistentSettings()
+    }
+}
+
+/// 图片保存/下载导出格式（仅影响保存到文件，不改变剪贴板写入或历史内部存储）。
+public enum ImageExportFormat: String, Codable, Sendable, CaseIterable, Equatable, Identifiable {
+    case png
+    case jpeg
+    case heic
+
+    public var id: String { rawValue }
+
+    public var pathExtension: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .png: return "PNG"
+        case .jpeg: return "JPEG"
+        case .heic: return "HEIC"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch raw {
+        case "png": self = .png
+        case "jpeg", "jpg": self = .jpeg
+        case "heic": self = .heic
+        default: self = .png
+        }
+    }
+
+    public func matches(fileExtension: String) -> Bool {
+        let normalized = fileExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch self {
+        case .png: return normalized == "png"
+        case .jpeg: return normalized == "jpeg" || normalized == "jpg"
+        case .heic: return normalized == "heic"
+        }
     }
 }

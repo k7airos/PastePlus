@@ -31,6 +31,7 @@ public enum ClipboardRecordExport {
     public static func save(
         _ record: ClipboardRecord,
         to directory: URL,
+        imageFormat: ImageExportFormat = .png,
         fileManager: FileManager = .default
     ) throws -> URL {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -42,8 +43,14 @@ public enum ClipboardRecordExport {
         case .image:
             guard let path = record.imagePath else { throw CocoaError(.fileNoSuchFile) }
             let source = URL(fileURLWithPath: path)
-            pathExtension = source.pathExtension
-            try fileManager.copyItem(at: source, to: temporary)
+            if imageFormat.matches(fileExtension: source.pathExtension) {
+                pathExtension = source.pathExtension
+                try fileManager.copyItem(at: source, to: temporary)
+            } else {
+                let transcoded = try ImageExportEncoder.transcode(from: source, format: imageFormat)
+                pathExtension = imageFormat.pathExtension
+                try transcoded.write(to: temporary, options: .atomic)
+            }
         case .text, .link, .file:
             guard let text = record.text ?? record.urlString else { throw CocoaError(.fileReadCorruptFile) }
             pathExtension = "txt"
@@ -63,6 +70,7 @@ public enum ClipboardRecordExport {
     public static func save(
         _ record: ClipboardRecord,
         configuredPath: String,
+        imageFormat: ImageExportFormat = .png,
         fallbackDirectory: URL? = nil,
         fileManager: FileManager = .default
     ) throws -> URL {
@@ -73,12 +81,12 @@ public enum ClipboardRecordExport {
             fileManager: fileManager
         )
         do {
-            return try save(record, to: target, fileManager: fileManager)
+            return try save(record, to: target, imageFormat: imageFormat, fileManager: fileManager)
         } catch {
             guard target.standardizedFileURL != fallback.standardizedFileURL else {
                 throw error
             }
-            return try save(record, to: fallback, fileManager: fileManager)
+            return try save(record, to: fallback, imageFormat: imageFormat, fileManager: fileManager)
         }
     }
 

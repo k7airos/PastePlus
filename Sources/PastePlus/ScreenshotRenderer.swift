@@ -14,6 +14,24 @@ enum ScreenshotRenderer {
         annotations: [ScreenshotAnnotation],
         style: ScreenshotStyle
     ) -> Data? {
+        render(
+            source: source,
+            screenFrame: screenFrame,
+            selection: selection,
+            annotations: annotations,
+            style: style,
+            format: .png
+        )
+    }
+
+    static func render(
+        source: CGImage,
+        screenFrame: CGRect,
+        selection: ScreenshotRect,
+        annotations: [ScreenshotAnnotation],
+        style: ScreenshotStyle,
+        format: ImageExportFormat
+    ) -> Data? {
         let sel = selection.standardized
         guard let cropped = crop(
             source: source,
@@ -41,7 +59,8 @@ enum ScreenshotRenderer {
             selectionWidthPoints: sel.width,
             annotations: annotations,
             style: style,
-            mosaicSample: mosaicSample
+            mosaicSample: mosaicSample,
+            format: format
         )
     }
 
@@ -94,7 +113,8 @@ enum ScreenshotRenderer {
         selectionWidthPoints: Double,
         annotations: [ScreenshotAnnotation],
         style: ScreenshotStyle,
-        mosaicSample: CGImage? = nil
+        mosaicSample: CGImage? = nil,
+        format: ImageExportFormat = .png
     ) -> Data? {
         let contentWidth = cropped.width
         let contentHeight = cropped.height
@@ -136,7 +156,7 @@ enum ScreenshotRenderer {
         let blur = ScreenshotExportLayout.scaledShadowBlur(style: style, pointsToPixels: scale)
         let drawsShadow = style.shadowEnabled && blur > 0.5
         if pixelLayout.padding == 0 && !drawsShadow {
-            return pngData(from: contentRep)
+            return encode(rep: contentRep, format: format)
         }
 
         guard pixelLayout.width > 0, pixelLayout.height > 0,
@@ -179,7 +199,7 @@ enum ScreenshotRenderer {
         }
 
         NSGraphicsContext.restoreGraphicsState()
-        return pngData(from: rep)
+        return encode(rep: rep, format: format)
     }
 
     /// Image + annotations clipped to a continuous rounded rect. Corners are transparent alpha.
@@ -552,24 +572,11 @@ enum ScreenshotRenderer {
         return CGPath(rect: rect, transform: nil)
     }
 
-    private static func pngData(from rep: NSBitmapImageRep) -> Data? {
-        if let data = rep.representation(using: .png, properties: [:]) {
+    private static func encode(rep: NSBitmapImageRep, format: ImageExportFormat) -> Data? {
+        if format == .png, let data = rep.representation(using: .png, properties: [:]) {
             return data
         }
         guard let cgImage = rep.cgImage else { return nil }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            data as CFMutableData,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
-            return nil
-        }
-        CGImageDestinationAddImage(destination, cgImage, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            return nil
-        }
-        return data as Data
+        return ImageExportEncoder.encode(cgImage, format: format)
     }
 }

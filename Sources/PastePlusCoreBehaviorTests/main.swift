@@ -200,6 +200,8 @@ struct PastePlusCoreBehaviorTests {
         try historyTabSettingsNormalizeReorderAndNavigate()
         try historyTabSettingsPersistenceAndTodoShortcutRouting()
         try combinedSoundFeedbackAndHistoryTabsPersistence()
+        try imageExportFormatDecodingAndPersistence()
+        try nativeImageExportEncoderAndRecordExport()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -1958,13 +1960,28 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(ScreenRecordQuality.low.mp4MaxEdge, 1920)
         expectTrue(ScreenRecordQuality.high.averageBitrate(width: 1920, height: 1080) > ScreenRecordQuality.low.averageBitrate(width: 1920, height: 1080))
         expectEqual(ScreenRecordSettings.durationRange.upperBound, 1_800)
+        expectEqual(ScreenRecordSettings.defaultDurationSeconds, 30)
+        expectEqual(AppSettings().screenRecordSettings.durationSeconds, 30)
         expectEqual(ScreenRecordSettings.durationPresets, [5, 10, 15, 30, 60, 120])
-        expectEqual(ScreenRecordSettings.clampDuration(0), 1)
+        expectEqual(ScreenRecordSettings.clampDuration(0), 0)
+        expectEqual(ScreenRecordSettings.clampDuration(0, format: .mp4), 0)
+        expectEqual(ScreenRecordSettings.clampDuration(0, format: .gif), 30)
+        expectEqual(ScreenRecordSettings.clampDuration(-10), 30)
+        expectEqual(ScreenRecordSettings.clampDuration(.nan), 30)
         expectEqual(ScreenRecordSettings.clampDuration(99), 99)
         expectEqual(ScreenRecordSettings.clampDuration(121), 121)
         expectEqual(ScreenRecordSettings.clampDuration(1_801), 1_800)
+        expectTrue(ScreenRecordSettings(durationSeconds: 0, exportFormat: .mp4).isUnlimited)
+        expectEqual(ScreenRecordSettings(durationSeconds: 0, exportFormat: .gif).durationSeconds, 30)
+        var switchedToGif = ScreenRecordSettings(durationSeconds: 0, exportFormat: .mp4)
+        switchedToGif.exportFormat = .gif
+        expectEqual(switchedToGif.durationSeconds, 30)
+        expectFalse(switchedToGif.isUnlimited)
         expectEqual(ScreenRecordSettings.formatClock(3.8), "3s")
         expectEqual(ScreenRecordSettings.formatClock(65), "1:05")
+        expectEqual(ScreenRecordSettings.formatElapsedClock(12), "00:12")
+        expectEqual(ScreenRecordSettings.formatElapsedClock(65), "01:05")
+        expectEqual(ScreenRecordSettings.formatElapsedClock(3_665), "1:01:05")
         expectEqual(ScreenRecordSettings.clampFPS(12), 10)
         expectEqual(ScreenRecordSettings.clampFPS(15), 15)
         expectEqual(ScreenRecordSettings.clampFPS(28), 30)
@@ -2083,6 +2100,29 @@ struct PastePlusCoreBehaviorTests {
         )
         expectTrue(customLong.bytes > twoMinutes.bytes, "custom duration above 120s is estimated")
         expectEqual(customLong.caption, "约占用 \(customLong.byteLabel)")
+        let unlimitedMP4Estimate = ScreenRecordStorageEstimate.estimate(
+            durationSeconds: 0,
+            framesPerSecond: 30,
+            format: .mp4,
+            quality: .high,
+            pointWidth: 1920,
+            pointHeight: 1080,
+            backingScale: 1
+        )
+        expectTrue(unlimitedMP4Estimate.isUnlimitedRate)
+        expectTrue(unlimitedMP4Estimate.bytes > 0)
+        expectEqual(unlimitedMP4Estimate.caption, "约 \(unlimitedMP4Estimate.byteLabel) / 分钟（手动停止）")
+        let gifZeroEstimate = ScreenRecordStorageEstimate.estimate(
+            durationSeconds: 0,
+            framesPerSecond: 15,
+            format: .gif,
+            quality: .high,
+            pointWidth: 800,
+            pointHeight: 450,
+            backingScale: 1
+        )
+        expectFalse(gifZeroEstimate.isUnlimitedRate)
+        expectEqual(gifZeroEstimate.bytes, gifSameRegion.bytes)
         expectEqual(ScreenRecordSettings(framesPerSecond: 30).gifExportFPS, 15)
         expectFalse(ScreenRecordSettings(askOutputPathEveryTime: false).askOutputPathEveryTime)
         expectTrue(ScreenRecordSettings(askOutputPathEveryTime: false).canAutoSaveWithoutPrompt)
@@ -2093,7 +2133,28 @@ struct PastePlusCoreBehaviorTests {
         do {
             let database = try decoder.decode(PersistentDatabase.self, from: data)
             expectEqual(database.settings.screenRecordSettings, .default)
-            expectEqual(database.settings.domainSettings.screenRecordSettings.durationSeconds, 5)
+            expectEqual(database.settings.domainSettings.screenRecordSettings.durationSeconds, 30)
+            let mp4Unlimited = try decoder.decode(
+                ScreenRecordSettings.self,
+                from: #"{"durationSeconds":0,"exportFormat":"mp4"}"#.data(using: .utf8)!
+            )
+            expectEqual(mp4Unlimited.durationSeconds, 0)
+            expectTrue(mp4Unlimited.isUnlimited)
+            let gifZero = try decoder.decode(
+                ScreenRecordSettings.self,
+                from: #"{"durationSeconds":0,"exportFormat":"gif"}"#.data(using: .utf8)!
+            )
+            expectEqual(gifZero.durationSeconds, 30)
+            let negativeDuration = try decoder.decode(
+                ScreenRecordSettings.self,
+                from: #"{"durationSeconds":-12}"#.data(using: .utf8)!
+            )
+            expectEqual(negativeDuration.durationSeconds, 30)
+            let clampedHighDuration = try decoder.decode(
+                ScreenRecordSettings.self,
+                from: #"{"durationSeconds":3600}"#.data(using: .utf8)!
+            )
+            expectEqual(clampedHighDuration.durationSeconds, 1_800)
         } catch {
             expectTrue(false, "PersistentSettings should decode without screenRecordSettings")
         }
@@ -8415,5 +8476,156 @@ extension PastePlusCoreBehaviorTests {
         let tabsChange = AppSettingsChange(previous: original, next: tabsOnly)
         expectFalse(tabsChange.soundFeedbackChanged)
         expectTrue(tabsChange.historyTabsChanged)
+    }
+
+    private static func imageExportFormatDecodingAndPersistence() throws {
+        expectEqual(AppSettings().imageExportFormat, .png)
+
+        let cases: [(String, ImageExportFormat)] = [
+            (#"{"imageExportFormat":"png"}"#, .png),
+            (#"{"imageExportFormat":"jpeg"}"#, .jpeg),
+            (#"{"imageExportFormat":"jpg"}"#, .jpeg),
+            (#"{"imageExportFormat":"JPG"}"#, .jpeg),
+            (#"{"imageExportFormat":"heic"}"#, .heic),
+            (#"{"imageExportFormat":"webp"}"#, .png),
+            (#"{}"#, .png)
+        ]
+        for (json, expected) in cases {
+            let decoded = try JSONDecoder().decode(PersistentSettings.self, from: Data(json.utf8))
+            expectEqual(decoded.domainSettings.imageExportFormat, expected)
+        }
+
+        let fileManager = FileManager.default
+        let tempDir = fileManager.temporaryDirectory.appendingPathComponent("PastePlus-image-format-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: tempDir) }
+
+        let store = SQLiteDatabaseStore(databaseURL: tempDir.appendingPathComponent("db.sqlite3"))
+        try store.open()
+        defer { store.close() }
+
+        var configured = AppSettings()
+        configured.imageExportFormat = .heic
+        try store.saveSettings(configured)
+        let loaded = try store.loadSettings()
+        expectEqual(loaded.imageExportFormat, .heic)
+    }
+
+    private static func nativeImageExportEncoderAndRecordExport() throws {
+        let width = 32
+        let height = 32
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            expectTrue(false, "Failed to create RGBA CGContext")
+            return
+        }
+        // Transparent background (alpha=0, rgb=0), opaque blue center square.
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 8, y: 8, width: 16, height: 16))
+        guard let alphaImage = context.makeImage() else {
+            expectTrue(false, "Failed to create CGImage")
+            return
+        }
+
+        // PNG preserves alpha and has valid PNG signature.
+        guard let pngData = ImageExportEncoder.encode(alphaImage, format: .png) else {
+            expectTrue(false, "PNG encode should succeed")
+            return
+        }
+        expectEqual(Array(pngData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        if let decodedPNG = CGImageSourceCreateWithData(pngData as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
+            let cornerAlpha = sampleRGBA(decodedPNG, x: 1, y: 1)?.a ?? 255
+            expectEqual(cornerAlpha, 0, "PNG export should keep transparent corners")
+        } else {
+            expectTrue(false, "Decoded PNG should be valid")
+        }
+
+        // JPEG composites alpha onto white background and has valid JPEG header.
+        guard let jpegData = ImageExportEncoder.encode(alphaImage, format: .jpeg) else {
+            expectTrue(false, "JPEG encode should succeed")
+            return
+        }
+        expectEqual(Array(jpegData.prefix(3)), [0xFF, 0xD8, 0xFF])
+        if let decodedJPEG = CGImageSourceCreateWithData(jpegData as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
+            let corner = sampleRGBA(decodedJPEG, x: 1, y: 1)
+            expectTrue((corner?.r ?? 0) >= 248 && (corner?.g ?? 0) >= 248 && (corner?.b ?? 0) >= 248, "JPEG transparent corners must composite onto white")
+            expectEqual(corner?.a ?? 0, 255)
+            let center = sampleRGBA(decodedJPEG, x: 16, y: 16)
+            expectTrue((center?.b ?? 0) >= 220 && (center?.r ?? 255) <= 30, "JPEG center pixel should stay blue")
+        } else {
+            expectTrue(false, "Decoded JPEG should be valid")
+        }
+
+        // HEIC produces valid HEIC container.
+        guard let heicData = ImageExportEncoder.encode(alphaImage, format: .heic) else {
+            expectTrue(false, "HEIC encode should succeed")
+            return
+        }
+        if let heicSource = CGImageSourceCreateWithData(heicData as CFData, nil),
+           let decodedHEIC = CGImageSourceCreateImageAtIndex(heicSource, 0, nil) {
+            expectEqual(CGImageSourceGetType(heicSource) as String?, UTType.heic.identifier)
+            expectEqual(decodedHEIC.width, width)
+            expectEqual(decodedHEIC.height, height)
+        } else {
+            expectTrue(false, "Decoded HEIC should be valid")
+        }
+
+        // ClipboardRecordExport: copy directly when format matches (.jpg -> .jpeg), transcode when format differs (.png -> .jpeg/.heic).
+        let fileManager = FileManager.default
+        let tempDir = fileManager.temporaryDirectory.appendingPathComponent("PastePlus-export-transcode-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: tempDir) }
+
+        let downloads = tempDir.appendingPathComponent("Downloads", isDirectory: true)
+        let jpgSource = tempDir.appendingPathComponent("photo.jpg")
+        let sentinelJPG = jpegData + Data([0xAA, 0xBB, 0xCC])
+        try sentinelJPG.write(to: jpgSource)
+        let jpgRecord = ClipboardRecord.fixture(kind: .image, preview: "jpg", imagePath: jpgSource.path, createdAt: .constant)
+        let directJPGExport = try ClipboardRecordExport.save(jpgRecord, to: downloads, imageFormat: .jpeg)
+        expectEqual(directJPGExport.pathExtension, "jpg")
+        expectEqual(try Data(contentsOf: directJPGExport), sentinelJPG, "Matching .jpg export to .jpeg should copy directly without re-encoding")
+
+        let pngSource = tempDir.appendingPathComponent("transparent.png")
+        try pngData.write(to: pngSource)
+        let pngRecord = ClipboardRecord.fixture(kind: .image, preview: "png", imagePath: pngSource.path, createdAt: .constant)
+
+        let transcodedJPG = try ClipboardRecordExport.save(pngRecord, to: downloads, imageFormat: .jpeg)
+        expectEqual(transcodedJPG.pathExtension, "jpeg")
+        expectEqual(Array((try Data(contentsOf: transcodedJPG)).prefix(3)), [0xFF, 0xD8, 0xFF])
+
+        let transcodedHEIC = try ClipboardRecordExport.save(pngRecord, to: downloads, imageFormat: .heic)
+        expectEqual(transcodedHEIC.pathExtension, "heic")
+        if let heicSource = CGImageSourceCreateWithURL(transcodedHEIC as CFURL, nil) {
+            expectEqual(CGImageSourceGetType(heicSource) as String?, UTType.heic.identifier)
+        } else {
+            expectTrue(false, "Exported HEIC file should be readable by ImageIO")
+        }
+    }
+
+    private static func sampleRGBA(_ image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8)? {
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return (pixel[0], pixel[1], pixel[2], pixel[3])
     }
 }

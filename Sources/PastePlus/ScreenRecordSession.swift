@@ -32,6 +32,8 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
         var telemetry: ScreenRecordTelemetry?
         /// Present when auto zoom should post-process this MP4 (overlays were not burned in).
         var autoZoom: ScreenRecordAutoZoomSource?
+        /// True when recording stopped automatically because available disk space dropped below 500 MB.
+        var stoppedDueToLowDiskSpace: Bool = false
     }
 
     enum SessionError: LocalizedError {
@@ -100,9 +102,11 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var onProgress: ((TimeInterval, TimeInterval) -> Void)?
     private var durationTask: Task<Void, Never>?
     private var progressTask: Task<Void, Never>?
+    private var diskGuardTask: Task<Void, Never>?
     private var finished = false
     private var isStopping = false
     private var pendingStopExport: Bool?
+    private var stoppedDueToLowDiskSpace = false
     private var sessionID = UUID()
     private var tempMP4URL: URL?
     private var gifSpool: ScreenRecordFrameSpool?
@@ -131,17 +135,25 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
             throw SessionError.streamStartFailed(L("上一段录屏仍未结束，请稍后重试。", "Previous recording has not finished yet. Try again shortly."))
         }
 
+        var sanitizedSettings = settings
+        sanitizedSettings.durationSeconds = ScreenRecordSettings.clampDuration(
+            settings.durationSeconds,
+            format: settings.exportFormat
+        )
+        let isUnlimited = sanitizedSettings.isUnlimited
+
         self.selection = selection.standardized
-        self.settings = settings
+        self.settings = sanitizedSettings
         self.overlay = overlay
         self.onProgress = onProgress
-        self.exportFormat = settings.exportFormat
-        minFrameInterval = 1.0 / Double(max(settings.framesPerSecond, 1))
-        remaining = settings.durationSeconds
+        self.exportFormat = sanitizedSettings.exportFormat
+        minFrameInterval = 1.0 / Double(max(sanitizedSettings.framesPerSecond, 1))
+        remaining = isUnlimited ? 0 : sanitizedSettings.durationSeconds
         elapsed = 0
         finished = false
         isStopping = false
         pendingStopExport = nil
+        stoppedDueToLowDiskSpace = false
         sessionID = UUID()
         isRunning = true
         state = .preparing
@@ -380,7 +392,14 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
             recordsHistory: autoZoomActive
         )
 
-        startDurationAndProgress(duration: settings.durationSeconds, sessionID: sessionID)
+        startDurationAndProgress(
+            duration: self.settings.durationSeconds,
+            isUnlimited: self.settings.isUnlimited,
+            sessionID: sessionID
+        )
+        let outputDir = ScreenRecordExporter.resolvedOutputDirectory(settings: self.settings)
+        let guardDirectories = [outputDir, FileManager.default.temporaryDirectory]
+        startDiskSpaceGuard(directories: guardDirectories, sessionID: sessionID)
 
         let result = try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
@@ -581,9 +600,30 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
         return elapsed
     }
 
-    private func startDurationAndProgress(duration: TimeInterval, sessionID: UUID) {
+    private func startDurationAndProgress(
+        duration: TimeInterval,
+        isUnlimited: Bool,
+        sessionID: UUID
+    ) {
         durationTask?.cancel()
         progressTask?.cancel()
+        durationTask = nil
+        progressTask = nil
+
+        if isUnlimited {
+            sessionDeadline = nil
+            progressTask = Task { @MainActor [weak self] in
+                while let self, self.isRunning, !Task.isCancelled {
+                    guard self.sessionID == sessionID else { return }
+                    let elapsed = max(0, ProcessInfo.processInfo.systemUptime - self.startedAt)
+                    self.elapsed = elapsed
+                    self.remaining = 0
+                    self.onProgress?(elapsed, 0)
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            return
+        }
 
         let clampedDuration = max(duration, 0.1)
         let deadline = ContinuousClock.now + .seconds(clampedDuration)
@@ -612,6 +652,32 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self, !Task.isCancelled, self.isRunning, self.sessionID == sessionID else { return }
             self.publishDurationComplete(clampedDuration)
             await self.stopInternal(export: true, expectedSessionID: sessionID)
+        }
+    }
+
+    private func startDiskSpaceGuard(directories: [URL], sessionID: UUID) {
+        diskGuardTask?.cancel()
+        diskGuardTask = Task { @MainActor [weak self] in
+            while let self, self.isRunning, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, self.isRunning, self.sessionID == sessionID else { return }
+                let lowDirectory = await Task.detached(priority: .utility) {
+                    directories.first { url in
+                        let available = ScreenRecordDiskSpacePolicy.availableBytes(for: url)
+                        return ScreenRecordDiskSpacePolicy.isLowDiskSpace(availableBytes: available)
+                    }
+                }.value
+                guard !Task.isCancelled, self.isRunning, self.sessionID == sessionID else { return }
+                if let lowDirectory {
+                    DiagnosticLogger.warn(
+                        .screenshot,
+                        "record disk space guard triggered dir=\(lowDirectory.path)"
+                    )
+                    self.stoppedDueToLowDiskSpace = true
+                    await self.stopInternal(export: true, expectedSessionID: sessionID)
+                    return
+                }
+            }
         }
     }
 
@@ -645,15 +711,17 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
         microphone.stop()
         durationTask?.cancel()
         progressTask?.cancel()
+        diskGuardTask?.cancel()
         durationTask = nil
         progressTask = nil
+        diskGuardTask = nil
         overlay?.stop()
-        let telemetry = telemetryRecorder.finish(
-            duration: min(
-                settings.durationSeconds,
-                max(0, ProcessInfo.processInfo.systemUptime - startedAt)
-            )
-        )
+        let actualElapsed = max(0, ProcessInfo.processInfo.systemUptime - startedAt)
+        let isUnlimitedSession = exportFormat == .mp4 && settings.durationSeconds == 0
+        let recordedDuration = isUnlimitedSession
+            ? actualElapsed
+            : min(settings.durationSeconds, actualElapsed)
+        let telemetry = telemetryRecorder.finish(duration: recordedDuration)
 
         let streamToStop = stream
         stream = nil
@@ -677,10 +745,7 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
             try? await streamToStop.stopCapture()
         }
 
-        let expectedDuration = min(
-            settings.durationSeconds,
-            max(0, ProcessInfo.processInfo.systemUptime - startedAt)
-        )
+        let expectedDuration = recordedDuration
         let minimumSuccessfulDuration = max(0.5, expectedDuration * 0.8)
 
         state = .exporting
@@ -706,7 +771,12 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         )
                     )
                 } else {
-                    finish(result: Result(mp4TempURL: nil, gifSpool: result, telemetry: telemetry))
+                    finish(result: Result(
+                        mp4TempURL: nil,
+                        gifSpool: result,
+                        telemetry: telemetry,
+                        stoppedDueToLowDiskSpace: stoppedDueToLowDiskSpace
+                    ))
                 }
             } catch {
                 gifSpool?.cancel()
@@ -742,7 +812,8 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         autoZoom: makeAutoZoomSource(
                             telemetry: videoTelemetry,
                             videoZeroUptime: startedAt + output.startOffset
-                        )
+                        ),
+                        stoppedDueToLowDiskSpace: stoppedDueToLowDiskSpace
                     ))
                 }
             } catch {
@@ -797,8 +868,10 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private func cancelInFlightStop() {
         durationTask?.cancel()
         progressTask?.cancel()
+        diskGuardTask?.cancel()
         durationTask = nil
         progressTask = nil
+        diskGuardTask = nil
         isRunning = false
         disarmBuffer()
         overlay?.stop()
