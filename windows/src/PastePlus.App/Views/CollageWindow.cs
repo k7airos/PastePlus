@@ -202,7 +202,7 @@ internal sealed class CollageWindow : Window
         right.Children.Add(Segment(_scaleChoices));
         right.Children.Add(_pixels);
         right.Children.Add(CommandButton(L("复制", "Copy"), Icons.Copy, L("复制拼图到剪贴板（Ctrl+C）", "Copy collage to clipboard (Ctrl+C)"), prominent: false, () => ExportAsync(save: false)));
-        right.Children.Add(CommandButton(L("导出 PNG", "Export PNG"), Icons.Download, L("保存为 PNG（Ctrl+S）", "Save as PNG (Ctrl+S)"), prominent: true, () => ExportAsync(save: true)));
+        right.Children.Add(CommandButton(L("导出图片", "Export Image"), Icons.Download, L("保存拼图图片（Ctrl+S）", "Save collage image (Ctrl+S)"), prominent: true, () => ExportAsync(save: true)));
         Grid.SetColumn(right, 3);
         header.Children.Add(right);
         return header;

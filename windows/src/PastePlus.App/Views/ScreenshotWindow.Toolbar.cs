@@ -93,7 +93,7 @@ internal sealed partial class ScreenshotWindow
         _redoButton = _chrome.ToolButton(Icons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
         tools.Children.Add(_undoButton.Element);
         tools.Children.Add(_redoButton.Element);
-        tools.Children.Add(_chrome.ToolButton(Icons.Download, L("保存：导出为 PNG 图片（Ctrl+S）", "Save: export as PNG image (Ctrl+S)"), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
+        tools.Children.Add(_chrome.ToolButton(Icons.Download, L("保存：导出图片（Ctrl+S）", "Save: export image (Ctrl+S)"), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
         _recordButton = _chrome.ToolButton(CaptureIcons.Record, L("录屏：录制选区并导出 MP4 / GIF", "Record: record region to MP4 / GIF"), ShowRecordSettings);
         _recordButton.Enabled = !_imageMode;
         tools.Children.Add(_recordButton.Element);

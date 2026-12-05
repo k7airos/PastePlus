@@ -324,9 +324,9 @@ struct CollagePanelView: View {
                     copyCollage()
                 }
                 CollageCommandButton(
-                    title: isRendering ? L("合成中…", "Rendering…") : L("导出 PNG", "Export PNG"),
+                    title: isRendering ? L("合成中…", "Rendering…") : L("导出 \(appState.settings.imageExportFormat.displayName)", "Export \(appState.settings.imageExportFormat.displayName)"),
                     systemImage: isRendering ? "hourglass" : "square.and.arrow.down",
-                    help: L("保存为 PNG（⌘S）", "Save as PNG (⌘S)"),
+                    help: L("保存为 \(appState.settings.imageExportFormat.displayName)（⌘S）", "Save as \(appState.settings.imageExportFormat.displayName) (⌘S)"),
                     isProminent: true,
                     isEnabled: !isRendering
                 ) {
