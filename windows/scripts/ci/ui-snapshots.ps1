@@ -237,6 +237,7 @@ db = sqlite3.connect(sys.argv[1])
 row = db.execute('SELECT payload FROM settings WHERE id = 1').fetchone()
 data = json.loads(row[0]) if row else {}
 data['historyPanelStyle'] = sys.argv[2]
+data['lastHistoryTab'] = 'all'
 db.execute('INSERT OR REPLACE INTO settings(id, payload, updated_at) VALUES(1, ?, ?)', (json.dumps(data).encode(), time.time()))
 db.commit()
 "@ $db $style

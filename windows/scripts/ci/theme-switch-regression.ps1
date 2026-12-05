@@ -277,6 +277,7 @@ if row:
     data['historyPanelStyle'] = 'cards'
     data['autoHidePanels'] = True
     data['theme'] = 'system'
+    data['lastHistoryTab'] = 'all'
     db.execute('INSERT OR REPLACE INTO settings(id, payload, updated_at) VALUES(1, ?, ?)', (json.dumps(data).encode(), time.time()))
     db.commit()
 "@ $dbPath

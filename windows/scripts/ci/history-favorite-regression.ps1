@@ -80,6 +80,7 @@ row = db.execute('SELECT payload FROM settings WHERE id = 1').fetchone()
 data = json.loads(row[0]) if row else {}
 data['historyPanelStyle'] = sys.argv[2]
 data['autoHidePanels'] = False
+data['lastHistoryTab'] = 'all'
 db.execute('INSERT OR REPLACE INTO settings(id, payload, updated_at) VALUES(1, ?, ?)', (json.dumps(data).encode(), time.time()))
 db.commit()
 "@ (Join-Path $Data 'database.sqlite3') $style
@@ -354,16 +355,13 @@ function Run-Panel([string] $style) {
     }
     Step "$style：有收藏夹后快捷键收藏" { Favorite-ViaHotKey 6 $style }
     Step "$style：收藏分类里取消收藏" {
-        if ($style -eq 'cursor') {
-            $favTab = Find-Element '^收藏$|^Favorites$|^Starred$' -TimeoutMs 2000 -MinWidth 16
-            if ($null -eq $favTab) { throw '跟随光标面板未找到「收藏」分类标签' }
-            $fx, $fy = Center $favTab
-            [FavInput]::Click($fx, $fy, $false)
-            Start-Sleep -Milliseconds 400
-            Assert-Alive
-        } else {
-            for ($index = 0; $index -lt 4; $index++) { [FavInput]::Chord($tab); Start-Sleep -Milliseconds 250 }
-        }
+        Ensure-ToolbarExpanded $style
+        $favTab = Find-Element '^收藏$|^Favorites$|^Starred$' -TimeoutMs 2000 -MinWidth 16
+        if ($null -eq $favTab) { throw "$style 面板未找到「收藏」分类标签" }
+        $fx, $fy = Center $favTab
+        [FavInput]::Click($fx, $fy, $false)
+        Start-Sleep -Milliseconds 400
+        Assert-Alive
         Favorite-ViaHotKey 4 $style
     }
     Step "$style：关闭面板" { [FavInput]::Chord($esc); Start-Sleep -Milliseconds 300; [FavInput]::Chord($esc) }
