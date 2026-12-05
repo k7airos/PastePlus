@@ -8,6 +8,13 @@ description: >-
 
 本清单补充仓库级架构红线与必跑验证命令；通用 PR 流程、合并顺序和回复规范请先遵循全局 `pr-review` skill。
 
+## 0. 产品原则与兼容性红线（先于代码细节审查）
+
+- **以全量兼容性为前提**：功能新增和 Bug 修复都不得以牺牲全量用户在主流生态应用（编辑器、终端、IDE、浏览器、IM、Finder/资源管理器、浮窗/启动器、全屏与多语言系统）上的默认稳定性和性能为代价。
+- **区分自身缺陷与第三方软件 Bug**：当根因落在第三方闭源进程的缺陷（如跨线程竞态、全局 Hook 冲突）时，严禁为绕过单一第三方应用而替换面向全部用户的核心默认主路径（粘贴、剪贴板监听、全局热键等）。
+- **不为单一第三方兼容新增设置项**：设置界面保持克制，不通过“加一个兼容开关”来兜底个别第三方软件的 workaround，避免配置膨胀与长期维护负担。
+- **核心链路验证覆盖面门槛**：改动粘贴、激活、热键、剪贴板写入、拖拽等核心交互路径时，仅靠少数标准文本输入框的正向手测不足以放行，必须核查终端、IDE、Electron/Java/Qt、无独立菜单栏浮窗、未聚焦态与非中英文系统语言等场景。
+
 ## 1. macOS（`Sources/`）重点核查
 
 - **SwiftUI 大 `body` 拆分与 Swift 6.2 兼容**：
@@ -18,6 +25,10 @@ description: >-
 - **音效与系统资源**：
   - 默认关闭（`SoundFeedbackSettings.default.isEnabled == false`），关闭态不扫盘、不实例化 `NSSound`、不唤醒音频设备；禁用或离开设置页时停止试听并清理模板缓存。
   - 目录扫描在后台线程完成，不阻塞 `@MainActor`；限制用户音频体积并封顶并发 `NSSound` 实例数；核对所有粘贴路径（含晾衣架拖拽回退）与截图/贴图下载路径无漏触发或双触发。
+- **自动粘贴与辅助功能（`AXUIElement`）规范**：
+  - 保持 `sendCommandV()` 为默认粘贴主路径，且严格遵守「仅在目标进程存活且确实位于前台时才发送全局按键」；任何异步重试或延迟派发任务必须纳入可取消生命周期（新粘贴取消旧任务），并在真正派发前重新校验目标进程存活与 `frontmostApplication`，防切窗误贴或双贴。
+  - `completion(.pasted)` 与 `PasteTrace` 必须在粘贴动作实际派发完成后触发，并在 `PasteTrace` 中记录分支与耗时，不得提前回调导致音效/关窗错位或诊断日志失真。
+  - 禁止在 `@MainActor` 主线程同步递归遍历跨进程 `AXUIElement` 树；AX 桥接值必须先做 `CFGetTypeID(...) == AXUIElementGetTypeID()` 校验（禁止 `as!` 强转）；`AXUIElementSetMessagingTimeout` 不会从父元素继承，必须逐节点设置到每个子 `AXUIElement`，防止慢响应节点触发系统默认 6 秒 IPC 阻塞。
 - **调试隔离**：`ControlPlaneRouter`、`DemoSeedBuilder`、`SelfCaptureEngine` 等必须严格包裹在 `#if PASTEPLUS_DEBUG_TOOLS` 内，不得泄漏进 Release 产物。
 
 ## 2. Windows（`windows/`）重点核查
