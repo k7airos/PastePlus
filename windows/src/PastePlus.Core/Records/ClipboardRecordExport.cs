@@ -1,37 +1,52 @@
 using System.Text;
 using PastePlus.Core.Models;
+using PastePlus.Core.Settings;
 
 namespace PastePlus.Core.Records;
 
 /// <summary>导出原始历史内容，不覆盖已有文件。</summary>
 public static class ClipboardRecordExport
 {
-    public static string Save(ClipboardRecord record, string? imagePath, string directory)
+    public static string Save(ClipboardRecord record, string? imagePath, string directory) =>
+        SaveAsync(record, imagePath, directory, ImageExportFormat.Png).GetAwaiter().GetResult();
+
+    public static async Task<string> SaveAsync(
+        ClipboardRecord record,
+        string? imagePath,
+        string directory,
+        ImageExportFormat format = ImageExportFormat.Png,
+        Func<string, Task<byte[]>>? transcodeImageAsync = null)
     {
-        if (record.Kind == ClipboardKind.File) return SaveFiles(record, directory);
+        if (record.Kind == ClipboardKind.File)
+            return await Task.Run(() => SaveFiles(record, directory)).ConfigureAwait(false);
+
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, $".PastePlus-{Guid.NewGuid():N}.tmp");
         try
         {
-            var extension = record.Kind == ClipboardKind.Image ? ".png" : ".txt";
+            var extension = record.Kind == ClipboardKind.Image ? "." + ImageExport.FileExtension(format) : ".txt";
             if (record.Kind == ClipboardKind.Image)
             {
-                if (imagePath is null) throw new FileNotFoundException(L("图片文件已不存在", "Image file no longer exists"));
-                File.Copy(imagePath, temporary);
-            }
-            else File.WriteAllText(temporary, record.Text ?? record.UrlString ?? record.Preview, new UTF8Encoding(false));
-
-            for (var suffix = 0; ; suffix++)
-            {
-                var name = $"PastePlus-{record.Id:D}" + (suffix == 0 ? "" : $"-{suffix}") + extension;
-                var destination = Path.Combine(directory, name);
-                try
+                if (imagePath is null || !File.Exists(imagePath))
+                    throw new FileNotFoundException(L("图片文件已不存在", "Image file no longer exists"));
+                if (ImageExport.MatchesFormat(imagePath, format))
                 {
-                    File.Move(temporary, destination, overwrite: false);
-                    return destination;
+                    await Task.Run(() => File.Copy(imagePath, temporary)).ConfigureAwait(false);
                 }
-                catch (IOException) when (File.Exists(destination)) { }
+                else
+                {
+                    if (transcodeImageAsync is null)
+                        throw new InvalidOperationException("Image transcoder is required when exporting to a different format.");
+                    var encoded = await transcodeImageAsync(imagePath).ConfigureAwait(false);
+                    await File.WriteAllBytesAsync(temporary, encoded).ConfigureAwait(false);
+                }
             }
+            else
+            {
+                await File.WriteAllTextAsync(temporary, record.Text ?? record.UrlString ?? record.Preview, new UTF8Encoding(false)).ConfigureAwait(false);
+            }
+
+            return MoveToUniqueDestination(temporary, directory, $"PastePlus-{record.Id:D}", extension);
         }
         finally
         {
@@ -41,32 +56,42 @@ public static class ClipboardRecordExport
     }
 
     /// <summary>直接导出原始 PNG 字节（用于未关联历史记录的钉图），不覆盖已有文件。</summary>
-    public static string SavePng(byte[] png, string directory, DateTimeOffset? now = null)
+    public static string SavePng(byte[] png, string directory, DateTimeOffset? now = null) =>
+        SaveImage(png, directory, ImageExportFormat.Png, now);
+
+    /// <summary>直接导出编码后的图片字节（用于未关联历史记录的钉图），不覆盖已有文件。</summary>
+    public static string SaveImage(byte[] imageBytes, string directory, ImageExportFormat format = ImageExportFormat.Png, DateTimeOffset? now = null)
     {
-        ArgumentNullException.ThrowIfNull(png);
-        if (png.Length == 0) throw new ArgumentException(L("图片内容为空", "Image content is empty"), nameof(png));
+        ArgumentNullException.ThrowIfNull(imageBytes);
+        if (imageBytes.Length == 0) throw new ArgumentException(L("图片内容为空", "Image content is empty"), nameof(imageBytes));
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, $".PastePlus-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllBytes(temporary, png);
+            File.WriteAllBytes(temporary, imageBytes);
             var stamp = (now ?? DateTimeOffset.Now).ToLocalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-            for (var suffix = 0; ; suffix++)
-            {
-                var name = $"PastePlus-{stamp}" + (suffix == 0 ? "" : $"-{suffix}") + ".png";
-                var destination = Path.Combine(directory, name);
-                try
-                {
-                    File.Move(temporary, destination, overwrite: false);
-                    return destination;
-                }
-                catch (IOException) when (File.Exists(destination)) { }
-            }
+            var extension = "." + ImageExport.FileExtension(format);
+            return MoveToUniqueDestination(temporary, directory, $"PastePlus-{stamp}", extension);
         }
         finally
         {
             try { if (File.Exists(temporary)) File.Delete(temporary); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static string MoveToUniqueDestination(string temporary, string directory, string baseName, string extension)
+    {
+        for (var suffix = 0; ; suffix++)
+        {
+            var name = baseName + (suffix == 0 ? "" : $"-{suffix}") + extension;
+            var destination = Path.Combine(directory, name);
+            try
+            {
+                File.Move(temporary, destination, overwrite: false);
+                return destination;
+            }
+            catch (IOException) when (File.Exists(destination)) { }
         }
     }
 

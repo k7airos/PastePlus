@@ -44,13 +44,14 @@ public static class SettingsCodec
         var limits = DecodeLimits(root["historyLimits"] as JsonObject);
         var screenshot = root["screenshotStyle"] as JsonObject;
         var recording = root["screenRecordSettings"] as JsonObject ?? new JsonObject();
+        var recordGif = ReadString(recording, "exportFormat") == "gif";
         return new AppSettings
         {
             Recording = new RecordingPreferences
             {
-                Duration = Math.Clamp(ReadInt(recording, "durationSeconds") ?? 5, 1, 1800),
+                Duration = DecodeRecordingDuration(recording, recordGif),
                 Fps = ReadInt(recording, "framesPerSecond") is 10 or 15 or 24 or 30 or 60 ? ReadInt(recording, "framesPerSecond")!.Value : 15,
-                Gif = ReadString(recording, "exportFormat") == "gif", Cursor = ReadBool(recording, "showsCursor") ?? true,
+                Gif = recordGif, Cursor = ReadBool(recording, "showsCursor") ?? true,
                 Clicks = ReadBool(recording, "showClickEffects") ?? true, Keys = ReadBool(recording, "showKeyHUD") ?? true,
                 Countdown = ReadBool(recording, "countdownEnabled") ?? true, AutoZoom = ReadBool(recording, "autoZoomEnabled") ?? false,
                 Intensity = Math.Clamp(ReadInt(recording, "windowsZoomIntensity") ?? 1, 0, 2), Sensitivity = Math.Clamp(ReadInt(recording, "windowsZoomSensitivity") ?? 1, 0, 2),
@@ -60,6 +61,7 @@ public static class SettingsCodec
                 AskOutputPath = ReadBool(recording, "askOutputPathEveryTime") ?? true,
             },
             ExportDirectoryPath = ReadString(root, "exportDirectoryPath")?.Trim() ?? "",
+            ImageExportFormat = DecodeImageExportFormat(ReadString(root, "imageExportFormat")),
             CollageLayout = Math.Clamp(ReadInt(root, "windowsCollageLayout") ?? 7, 0, 9), CollageAspect = Math.Clamp(ReadInt(root, "windowsCollageAspect") ?? 0, 0, 4),
             CollageScale = Math.Clamp(ReadInt(root, "windowsCollageScale") ?? 1, 1, 3), CollageGap = Math.Clamp(ReadInt(root, "windowsCollageGap") ?? 0, 0, 120),
             CollageRadius = Math.Clamp(ReadInt(root, "windowsCollageRadius") ?? 0, 0, 200), CollagePadding = Math.Clamp(ReadInt(root, "windowsCollagePadding") ?? 0, 0, 120), CollageBackground = Math.Clamp(ReadInt(root, "windowsCollageBackground") ?? 0, 0, 2),
@@ -119,7 +121,9 @@ public static class SettingsCodec
         root["schemaVersion"] = SchemaVersion;
         var recording = root["screenRecordSettings"] as JsonObject ?? new JsonObject();
         var preferences = settings.Recording;
-        recording["durationSeconds"] = preferences.Duration; recording["framesPerSecond"] = preferences.Fps; recording["exportFormat"] = preferences.Gif ? "gif" : "mp4";
+        recording["durationSeconds"] = Recording.RecordingQuality.NormalizeDuration(preferences.Duration, preferences.Gif);
+        recording["framesPerSecond"] = preferences.Fps;
+        recording["exportFormat"] = preferences.Gif ? "gif" : "mp4";
         recording["showsCursor"] = preferences.Cursor; recording["showClickEffects"] = preferences.Clicks; recording["showKeyHUD"] = preferences.Keys;
         recording["countdownEnabled"] = preferences.Countdown; recording["autoZoomEnabled"] = preferences.AutoZoom;
         recording["windowsZoomIntensity"] = preferences.Intensity; recording["windowsZoomSensitivity"] = preferences.Sensitivity;
@@ -129,6 +133,7 @@ public static class SettingsCodec
         recording["askOutputPathEveryTime"] = preferences.AskOutputPath;
         if (root["screenRecordSettings"] is not JsonObject) root["screenRecordSettings"] = recording;
         root["exportDirectoryPath"] = settings.ExportDirectoryPath.Trim();
+        root["imageExportFormat"] = EncodeImageExportFormat(settings.ImageExportFormat);
         root["windowsCollageLayout"] = settings.CollageLayout; root["windowsCollageAspect"] = settings.CollageAspect; root["windowsCollageScale"] = settings.CollageScale;
         root["windowsCollageGap"] = settings.CollageGap; root["windowsCollageRadius"] = settings.CollageRadius; root["windowsCollagePadding"] = settings.CollagePadding; root["windowsCollageBackground"] = settings.CollageBackground;
         root["windowsCollageBorder"] = settings.CollageBorder; root["windowsCollageCanvasRadius"] = settings.CollageCanvasRadius;
@@ -387,6 +392,30 @@ public static class SettingsCodec
 
     private static int? ReadInt(JsonObject node, string key) =>
         ReadLong(node, key) is long value && value is >= int.MinValue and <= int.MaxValue ? (int)value : null;
+
+    private static ImageExportFormat DecodeImageExportFormat(string? value) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            "jpeg" or "jpg" => ImageExportFormat.Jpeg,
+            "png" => ImageExportFormat.Png,
+            _ => ImageExportFormat.Png,
+        };
+
+    private static string EncodeImageExportFormat(ImageExportFormat format) => format switch
+    {
+        ImageExportFormat.Jpeg => "jpeg",
+        _ => "png",
+    };
+
+    private static int DecodeRecordingDuration(JsonObject recording, bool gif)
+    {
+        var raw = ReadInt(recording, "durationSeconds");
+        if (raw is null && recording["durationSeconds"] is JsonValue value && value.TryGetValue(out double numeric) && double.IsFinite(numeric))
+        {
+            raw = (int)Math.Clamp(Math.Round(numeric), int.MinValue, int.MaxValue);
+        }
+        return Recording.RecordingQuality.NormalizeDuration(raw, gif);
+    }
 
     private static int DecodeElementSnapDelayMs(JsonObject? screenshot)
     {

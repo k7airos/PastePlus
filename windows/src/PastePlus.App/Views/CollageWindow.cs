@@ -1172,7 +1172,7 @@ internal sealed class CollageWindow : Window
             if (save)
             {
                 var initialDirectory = ExportPaths.ResolveExportDirectory(_settings.Current);
-                if (!await ImageRendering.SaveAsAsync(png, Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id), initialDirectory)) return;
+                if (!await ImageRendering.SaveAsAsync(png, Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id), initialDirectory, _settings.Current.ImageExportFormat)) return;
                 ShowStatus(L("拼图已保存", "Collage saved"));
             }
             else

@@ -632,6 +632,14 @@ public sealed partial class SettingsWindow : Window
             () => _settings.Current.ExportDirectoryPath,
             path => _settings.Update(s => s with { ExportDirectoryPath = path }));
 
+        var imageFormatControl = Segmented(
+            ["PNG", "JPEG"],
+            current.ImageExportFormat == ImageExportFormat.Jpeg ? 1 : 0,
+            index => _settings.Update(s => s with
+            {
+                ImageExportFormat = index == 1 ? ImageExportFormat.Jpeg : ImageExportFormat.Png,
+            }));
+
         var recordingControl = FolderPickerControl(
             current.Recording.Directory,
             L("选择录屏保存位置", "Choose Recording Save Folder"),
@@ -643,6 +651,10 @@ public sealed partial class SettingsWindow : Window
                 L("图片与下载位置", "Images & Downloads"),
                 L("用于截图保存、钉图保存、历史下载、拼图与二维码导出。", "Used for screenshots, pinned images, downloads, collages, and QR exports."),
                 exportControl),
+            Row(
+                L("图片导出格式", "Image Export Format"),
+                L("仅用于保存或下载图片（截图、钉图、拼图、历史下载），不影响复制粘贴。", "Applies only when saving or downloading images (screenshots, pins, collages, history downloads); copy and paste are unchanged."),
+                imageFormatControl),
             Row(
                 L("录屏保存位置", "Recording Save Location"),
                 L("不询问时录完直接保存到这里；询问时也会默认打开此目录。", "Recordings save here when prompt is off, and Save As opens here."),

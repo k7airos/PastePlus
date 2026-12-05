@@ -14,9 +14,9 @@ namespace PastePlus.App.Views;
 /// </summary>
 internal sealed partial class ScreenshotWindow
 {
-    private static readonly int[] DurationPresets = [5, 10, 15, 30, 60, 120];
-    private static readonly int[] FrameRates = [10, 15, 24, 30, 60];
-    private static double RecordPanelWidth => IsEnglish ? 340 : 300;
+    private static readonly int[] DurationPresets = Core.Recording.RecordingQuality.Mp4DurationPresets;
+    private static readonly int[] FrameRates = Core.Recording.RecordingQuality.FrameRates;
+    private static double RecordPanelWidth => IsEnglish ? 360 : 316;
 
     private Grid? _recordPanel;
     private RecordingPreferences _recordDraft = new();
@@ -25,7 +25,8 @@ internal sealed partial class ScreenshotWindow
     {
         if (_imageMode || !_locked || !CommitText()) return;
         if (_recordPanel is not null) { CloseRecordSettings(); return; }
-        _recordDraft = _settings.Current.Recording;
+        var saved = _settings.Current.Recording;
+        _recordDraft = saved with { Duration = Core.Recording.RecordingQuality.NormalizeDuration(saved.Duration, saved.Gif) };
         _recordPanel = _chrome.Panel(BuildRecordSettings(), new Microsoft.UI.Xaml.Thickness(12), fill: _chrome.SettingsFill);
         _recordPanel.Width = RecordPanelWidth;
         _recordPanel.PointerPressed += (_, args) => args.Handled = true;
@@ -79,39 +80,66 @@ internal sealed partial class ScreenshotWindow
         header.Children.Add(size);
         panel.Children.Add(header);
 
-        // 时长：输入秒数，或点预设。
+        // 时长：输入秒数，或点预设（MP4 支持 0 / 不限时长）。
+        var syncingDurationText = false;
         var duration = new TextBox
         {
-            Width = 64, MinWidth = 0, MinHeight = 0, Height = 28, Padding = new Microsoft.UI.Xaml.Thickness(8, 4, 8, 4), FontSize = 13,
-            Text = _recordDraft.Duration.ToString(System.Globalization.CultureInfo.InvariantCulture), TextAlignment = TextAlignment.Right,
+            Width = 72, MinWidth = 0, MinHeight = 0, Height = 28, Padding = new Microsoft.UI.Xaml.Thickness(8, 4, 8, 4), FontSize = 13,
+            PlaceholderText = L("不限", "Unlimited"),
+            Text = _recordDraft.Duration == 0 ? "" : _recordDraft.Duration.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            TextAlignment = TextAlignment.Right,
             Background = Palette.Brush(c.ButtonFill), Foreground = Palette.Brush(c.LabelColor), BorderBrush = Palette.Brush(c.PanelStroke),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(duration, L("录制时长（秒）", "Recording duration (seconds)"));
+        var durationUnit = c.Text("s", 12, c.LabelMuted);
+        durationUnit.Visibility = _recordDraft.Duration == 0 ? Visibility.Collapsed : Visibility.Visible;
         ChoiceGroup? presets = null;
         // mac 录屏面板在时长下面写“约占用 …”，超过 1 GB 用警示色。
         var estimate = c.Text("", 10, c.LabelMuted, semibold: false);
         estimate.TextWrapping = TextWrapping.Wrap;
         void RefreshEstimate()
         {
-            var (bytes, _) = Core.Recording.RecordingQuality.Estimate(_recordDraft.Duration, _recordDraft.Fps, _recordDraft.Gif, _recordDraft.HighQuality, _region.Width, _region.Height);
+            if (!_recordDraft.Gif && _recordDraft.Duration == 0)
+            {
+                var (bytesPerMin, _) = Core.Recording.RecordingQuality.EstimatePerMinute(_recordDraft.Fps, _recordDraft.HighQuality, _region.Width, _region.Height);
+                estimate.Text = L(
+                    $"约 {Core.Recording.RecordingQuality.FormatBytes(bytesPerMin)} / 分钟（手动停止）",
+                    $"~{Core.Recording.RecordingQuality.FormatBytes(bytesPerMin)} / min (stop manually)");
+                estimate.Foreground = Palette.Brush(c.LabelMuted);
+                return;
+            }
+            var effectiveDuration = Core.Recording.RecordingQuality.NormalizeDuration(_recordDraft.Duration, _recordDraft.Gif);
+            var (bytes, _) = Core.Recording.RecordingQuality.Estimate(effectiveDuration, _recordDraft.Fps, _recordDraft.Gif, _recordDraft.HighQuality, _region.Width, _region.Height);
             estimate.Text = L($"约占用 {Core.Recording.RecordingQuality.FormatBytes(bytes)}", $"~{Core.Recording.RecordingQuality.FormatBytes(bytes)}");
             estimate.Foreground = Palette.Brush(bytes >= Core.Recording.RecordingQuality.LargeEstimateBytes ? _palette.Warning : c.LabelMuted);
         }
-        void SetDuration(int seconds)
+        void SyncDurationText()
         {
-            seconds = Math.Clamp(seconds, 1, 1800);
+            syncingDurationText = true;
+            duration.Text = _recordDraft.Duration == 0 ? "" : _recordDraft.Duration.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            syncingDurationText = false;
+        }
+        void SetDuration(int seconds, bool syncText)
+        {
+            seconds = Core.Recording.RecordingQuality.NormalizeDuration(seconds, _recordDraft.Gif);
             _recordDraft = _recordDraft with { Duration = seconds };
             presets!.Selected = Array.IndexOf(DurationPresets, seconds);
+            durationUnit.Visibility = seconds == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (syncText) SyncDurationText();
             RefreshEstimate();
         }
-        presets = c.Choices([.. DurationPresets.Select(seconds => $"{seconds}s")], Array.IndexOf(DurationPresets, _recordDraft.Duration), index =>
+        string[] presetTitles = [L("不限", "Unlimited"), .. DurationPresets.Skip(1).Select(seconds => $"{seconds}s")];
+        presets = c.Choices(presetTitles, Array.IndexOf(DurationPresets, _recordDraft.Duration), index =>
         {
-            SetDuration(DurationPresets[index]);
-            duration.Text = DurationPresets[index].ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }, horizontalPadding: 7);
-        duration.TextChanged += (_, _) => { if (int.TryParse(duration.Text.Trim(), out var seconds)) SetDuration(seconds); };
-        duration.LostFocus += (_, _) => duration.Text = _recordDraft.Duration.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var durationRow = Row(c, L("时长", "Duration"), duration, c.Text("s", 12, c.LabelMuted));
+            SetDuration(DurationPresets[index], syncText: true);
+        }, horizontalPadding: 6);
+        duration.TextChanged += (_, _) =>
+        {
+            if (syncingDurationText) return;
+            if (int.TryParse(duration.Text.Trim(), out var seconds)) SetDuration(seconds, syncText: false);
+        };
+        duration.LostFocus += (_, _) => SyncDurationText();
+        var durationRow = Row(c, L("时长", "Duration"), duration, durationUnit);
         panel.Children.Add(durationRow);
         panel.Children.Add(presets.Element);
         panel.Children.Add(estimate);
@@ -128,13 +156,25 @@ internal sealed partial class ScreenshotWindow
         void RefreshAvailability()
         {
             var mp4 = !_recordDraft.Gif;
+            presets.SetItemEnabled(0, mp4);
+            presets.SetItemTooltip(0, mp4 ? L("手动停止前不限时长", "Record until stopped manually") : L("GIF 不支持不限时长", "Unlimited duration is not available for GIF"));
             soundRow!.Opacity = mp4 ? 1 : 0.45; soundRow.IsHitTestVisible = mp4;
             zoomRow!.Opacity = mp4 ? 1 : 0.45; zoomRow.IsHitTestVisible = mp4;
             var zoom = mp4 && _recordDraft.AutoZoom;
             intensity!.Enabled = zoom; intensity.Element.IsHitTestVisible = zoom;
             sensitivity!.Enabled = zoom; sensitivity.Element.IsHitTestVisible = zoom;
         }
-        var format = c.Choices(["MP4", "GIF"], _recordDraft.Gif ? 1 : 0, index => { _recordDraft = _recordDraft with { Gif = index == 1 }; RefreshAvailability(); RefreshEstimate(); });
+        var format = c.Choices(["MP4", "GIF"], _recordDraft.Gif ? 1 : 0, index =>
+        {
+            var gif = index == 1;
+            var nextDuration = Core.Recording.RecordingQuality.NormalizeDuration(_recordDraft.Duration, gif);
+            _recordDraft = _recordDraft with { Gif = gif, Duration = nextDuration };
+            presets.Selected = Array.IndexOf(DurationPresets, nextDuration);
+            durationUnit.Visibility = nextDuration == 0 ? Visibility.Collapsed : Visibility.Visible;
+            SyncDurationText();
+            RefreshAvailability();
+            RefreshEstimate();
+        });
         var quality = c.Choices([L("高", "High"), L("低", "Low")], _recordDraft.HighQuality ? 0 : 1, index => { _recordDraft = _recordDraft with { HighQuality = index == 0 }; RefreshEstimate(); });
         var formatRow = Row(c, L("格式", "Format"), format.Element);
         var qualityPart = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
@@ -268,6 +308,7 @@ internal sealed partial class ScreenshotWindow
     private async Task StartRecordingAsync()
     {
         if (_recordPanel is null || _saving || _closing) return;
+        _recordDraft = _recordDraft with { Duration = Core.Recording.RecordingQuality.NormalizeDuration(_recordDraft.Duration, _recordDraft.Gif) };
         try { _settings.Update(settings => settings with { Recording = _recordDraft }); }
         catch (Exception error) { Log.Error("保存录屏设置失败", error); }
         RecordingWindow? window = null;
