@@ -75,7 +75,7 @@ enum PasteController {
                 completion(.activationFailed)
                 return
             }
-            sendCommandV()
+            deliverPaste(to: targetApplication.processIdentifier)
             trace.finish("pasted")
             promptPolicy.reset()
             completion(.pasted)
@@ -87,6 +87,84 @@ enum PasteController {
     private static func promptForAccessibility() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    /// 把粘贴交出去：优先按目标应用的「编辑 › 粘贴」菜单项，完全不产生键盘事件。
+    ///
+    /// 小米互联服务在全局按键回调里读 NSPasteboard，和它的后台剪贴板线程撞在一起
+    /// 会把自己的 AppKit 类型缓存读坏。走菜单项就没有这次按键，也就没有第二次并发读。
+    /// 菜单项找不到（个别应用不暴露菜单）才退回合成 ⌘V。
+    private static func deliverPaste(to pid: pid_t) {
+        if pressPasteMenuItem(pid: pid) { return }
+        // 目标刚激活时菜单项可能还在更新，给它一拍再试一次。
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            if pressPasteMenuItem(pid: pid) { return }
+            sendCommandV()
+        }
+    }
+
+    /// 按目标应用的纯 ⌘V 菜单项。菜单项不存在或不可用时返回 false。
+    private static func pressPasteMenuItem(pid: pid_t) -> Bool {
+        guard let item = pasteMenuItem(pid: pid) else { return false }
+        if let enabled = attribute(item, kAXEnabledAttribute) as? Bool, !enabled { return false }
+        AXUIElementSetMessagingTimeout(item, 0.2)
+        return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+    }
+
+    private static func pasteMenuItem(pid: pid_t) -> AXUIElement? {
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.2)
+        guard let barValue = attribute(application, kAXMenuBarAttribute) else { return nil }
+        let bar = barValue as! AXUIElement
+        let deadline = Date().addingTimeInterval(0.25)
+        // 「编辑 / Edit」优先，读不到标题再全量兜底。
+        let barItems = children(of: bar)
+        for barItem in barItems where ["编辑", "Edit"].contains(title(of: barItem)) {
+            if let item = findPasteItem(under: barItem, deadline: deadline) { return item }
+        }
+        for barItem in barItems {
+            if let item = findPasteItem(under: barItem, deadline: deadline) { return item }
+        }
+        return nil
+    }
+
+    private static func findPasteItem(under menuBarItem: AXUIElement, deadline: Date) -> AXUIElement? {
+        for menu in children(of: menuBarItem) {
+            if let item = findPasteItem(in: menu, depth: 0, deadline: deadline) { return item }
+        }
+        return nil
+    }
+
+    private static func findPasteItem(in element: AXUIElement, depth: Int, deadline: Date) -> AXUIElement? {
+        guard depth <= 4, Date() < deadline else { return nil }
+        if role(of: element) == kAXMenuItemRole as String,
+           (attribute(element, kAXMenuItemCmdCharAttribute) as? String)?.lowercased() == "v",
+           (attribute(element, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue == 0,
+           !title(of: element).isEmpty {
+            return element
+        }
+        for child in children(of: element) {
+            if let item = findPasteItem(in: child, depth: depth + 1, deadline: deadline) { return item }
+        }
+        return nil
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    private static func children(of element: AXUIElement) -> [AXUIElement] {
+        attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    }
+
+    private static func role(of element: AXUIElement) -> String {
+        attribute(element, kAXRoleAttribute) as? String ?? ""
+    }
+
+    private static func title(of element: AXUIElement) -> String {
+        attribute(element, kAXTitleAttribute) as? String ?? ""
     }
 
     private static func sendCommandV() {
