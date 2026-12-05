@@ -52,7 +52,7 @@ internal sealed class RecordingWindow : Window
     private ScreenRecorder? _recorder;
     private ScreenRecording? _recording;
     private string _temporary = "";
-    private double _maximumDuration;
+    private double? _maximumDuration;
     private bool _starting;
     private bool _stopping;
     private bool _exportFailed;
@@ -182,7 +182,7 @@ internal sealed class RecordingWindow : Window
                 _frame = new RegionFrame(_region.X, _region.Y, _region.Width, _region.Height, (uint)(accent.R << 16 | accent.G << 8 | accent.B), WindowHelper.ScaleFor(hwnd));
             }
             catch (Exception error) { Log.Error("显示录制区域边框失败", error); }
-            _maximumDuration = Math.Clamp(_preferences.Duration, 1, 1800);
+            _maximumDuration = RecordingQuality.EffectiveMaxDuration(_preferences.Duration, _preferences.Gif);
             _temporary = Path.Combine(Path.GetTempPath(), "PastePlus-recording-" + Guid.NewGuid().ToString("N"));
             if (_preferences.Countdown)
             {
@@ -215,14 +215,26 @@ internal sealed class RecordingWindow : Window
                 Intensity = (RecordingZoomIntensity)Math.Clamp(_preferences.Intensity, 0, 2),
                 Sensitivity = (RecordingZoomSensitivity)Math.Clamp(_preferences.Sensitivity, 0, 2),
                 MaxDuration = _maximumDuration,
+                OutputDirectory = ExportPaths.ResolveRecordingDirectory(_preferences),
                 TemporaryDirectory = _temporary,
                 Accent = (uint)(accentColor.R << 16 | accentColor.G << 8 | accentColor.B),
             };
             var recorder = await ScreenRecorder.StartAsync(options);
             if (_closed || token.IsCancellationRequested) { recorder.Cancel(); return; }
             _recorder = recorder;
-            _dot.Visibility = Visibility.Collapsed;
-            _ringHost.Visibility = Visibility.Visible;
+            if (_maximumDuration is not null)
+            {
+                _dot.Visibility = Visibility.Collapsed;
+                _ringHost.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _ringHost.Visibility = Visibility.Collapsed;
+                _dot.Width = 10;
+                _dot.Height = 10;
+                _dot.Fill = Palette.Brush(Recording);
+                _dot.Visibility = Visibility.Visible;
+            }
             _stop.Visibility = Visibility.Visible;
             _timer.Start();
             UpdateProgress();
@@ -282,7 +294,18 @@ internal sealed class RecordingWindow : Window
         }
         _stopping = false;
         if (_closed) { _recording = null; return; }
-        if (_recording.FrameCount == 0) { _notice(L("没有录到画面", "No frames captured")); Discard(); return; }
+        if (_recording.FrameCount == 0)
+        {
+            _notice(_recording.StoppedDueToLowDiskSpace
+                ? L("可用磁盘空间不足 500 MB，已自动停止录屏。", "Available disk space fell below 500 MB; recording stopped automatically.")
+                : L("没有录到画面", "No frames captured"));
+            Discard();
+            return;
+        }
+        if (_recording.StoppedDueToLowDiskSpace && _preferences.AskOutputPath)
+        {
+            _notice(L("可用磁盘空间不足 500 MB，已自动停止录屏，请保存文件。", "Available disk space fell below 500 MB. Recording stopped automatically — please save your file."));
+        }
         await ExportAsync();
     }
 
@@ -295,6 +318,8 @@ internal sealed class RecordingWindow : Window
             var token = _cancellation.Token;
             _stop.Visibility = Visibility.Collapsed;
             _ringHost.Visibility = Visibility.Collapsed;
+            _dot.Width = 16;
+            _dot.Height = 16;
             _dot.Visibility = Visibility.Visible;
             _dot.Fill = Palette.Brush(_palette.Accent);
             _label.Text = L("正在保存…", "Saving…");
@@ -320,7 +345,9 @@ internal sealed class RecordingWindow : Window
             _recording = null;
             DeleteTemporaryDirectory();
             if (_closed) return;
-            _notice(L("录屏已保存：", "Recording saved: ") + destination);
+            _notice((recording.StoppedDueToLowDiskSpace
+                ? L("磁盘空间不足 500 MB，已自动停止录屏并保存：", "Disk space fell below 500 MB; recording stopped and saved: ")
+                : L("录屏已保存：", "Recording saved: ")) + destination);
             _allowClose = true;
             Close();
         }
@@ -341,6 +368,8 @@ internal sealed class RecordingWindow : Window
         _stopText.Text = _preferences.AskOutputPath ? L("保存", "Save") : L("重试", "Retry");
         _stop.Visibility = Visibility.Visible;
         _ringHost.Visibility = Visibility.Collapsed;
+        _dot.Width = 16;
+        _dot.Height = 16;
         _dot.Visibility = Visibility.Visible;
         _dot.Fill = Palette.Brush(Preparing);
     }
@@ -372,24 +401,31 @@ internal sealed class RecordingWindow : Window
         }
     }
 
-    /// <summary>进度环和“已录 / 上限”时间（mac formatClock：一分钟内写 3s，之后写 1:05）。</summary>
+    /// <summary>进度环和“已录 / 上限”时间（不限时长时仅显示已录时间）。</summary>
     private void UpdateProgress()
     {
         if (_recorder is not { } recorder || _stopping) return;
         var elapsed = recorder.Elapsed;
-        _label.Text = $"{RecordingQuality.Clock(elapsed)} / {RecordingQuality.Clock(_maximumDuration)}";
-        var fraction = Math.Clamp(elapsed / _maximumDuration, 0, 0.9999);
-        var angle = fraction * 2 * Math.PI;
-        const double radius = 6.75, center = 8;
-        var figure = new PathFigure { StartPoint = new Point(center, center - radius), IsClosed = false };
-        figure.Segments.Add(new ArcSegment
+        if (_maximumDuration is { } maxDuration and > 0)
         {
-            Point = new Point(center + radius * Math.Sin(angle), center - radius * Math.Cos(angle)),
-            Size = new Size(radius, radius), SweepDirection = SweepDirection.Clockwise, IsLargeArc = fraction > 0.5,
-        });
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        _ring.Data = geometry;
+            _label.Text = $"{RecordingQuality.Clock(elapsed)} / {RecordingQuality.Clock(maxDuration)}";
+            var fraction = Math.Clamp(elapsed / maxDuration, 0, 0.9999);
+            var angle = fraction * 2 * Math.PI;
+            const double radius = 6.75, center = 8;
+            var figure = new PathFigure { StartPoint = new Point(center, center - radius), IsClosed = false };
+            figure.Segments.Add(new ArcSegment
+            {
+                Point = new Point(center + radius * Math.Sin(angle), center - radius * Math.Cos(angle)),
+                Size = new Size(radius, radius), SweepDirection = SweepDirection.Clockwise, IsLargeArc = fraction > 0.5,
+            });
+            var geometry = new PathGeometry();
+            geometry.Figures.Add(figure);
+            _ring.Data = geometry;
+        }
+        else
+        {
+            _label.Text = RecordingQuality.Clock(elapsed);
+        }
     }
 }
 

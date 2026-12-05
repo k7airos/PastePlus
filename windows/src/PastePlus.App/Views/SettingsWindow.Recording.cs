@@ -18,8 +18,10 @@ public sealed partial class SettingsWindow
         var current = _settings.Current.Recording;
         void Save(Func<RecordingPreferences, RecordingPreferences> change) => _settings.Update(s => s with { Recording = change(s.Recording) });
 
-        var duration = Number(current.Duration, 1, 1_800);
-        duration.ValueChanged += (_, _) => { if (double.IsFinite(duration.Value)) Save(r => r with { Duration = (int)Math.Clamp(duration.Value, 1, 1_800) }); };
+        var initialDuration = RecordingQuality.NormalizeDuration(current.Duration, current.Gif);
+        var lastFiniteDuration = initialDuration > 0 ? initialDuration : RecordingQuality.DefaultDurationSeconds;
+        var syncing = false;
+        var duration = Number(lastFiniteDuration, 1, RecordingQuality.MaxDurationSeconds);
         var estimate = Label("", 11, _palette.TextMuted, FontWeights.Medium);
         estimate.TextWrapping = TextWrapping.Wrap;
         void RefreshEstimate()
@@ -27,7 +29,17 @@ public sealed partial class SettingsWindow
             // 按主屏全屏录制估算（mac ScreenRecordStorageEstimate）：MP4 是成品大小，GIF 是录制时的临时帧。
             var screen = Microsoft.UI.Windowing.DisplayArea.Primary.OuterBounds;
             var r = _settings.Current.Recording;
-            var (bytes, gif) = RecordingQuality.Estimate(r.Duration, r.Fps, r.Gif, r.HighQuality, screen.Width, screen.Height);
+            if (!r.Gif && r.Duration == 0)
+            {
+                var (bytesPerMin, _) = RecordingQuality.EstimatePerMinute(r.Fps, r.HighQuality, screen.Width, screen.Height);
+                estimate.Text = L(
+                    $"全屏录制约 {RecordingQuality.FormatBytes(bytesPerMin)} / 分钟（手动停止）。",
+                    $"Full-screen recording uses ~{RecordingQuality.FormatBytes(bytesPerMin)} / min (stop manually).");
+                estimate.Foreground = Palette.Brush(_palette.TextMuted);
+                return;
+            }
+            var effectiveDuration = RecordingQuality.NormalizeDuration(r.Duration, r.Gif);
+            var (bytes, gif) = RecordingQuality.Estimate(effectiveDuration, r.Fps, r.Gif, r.HighQuality, screen.Width, screen.Height);
             estimate.Text = L(
                 $"全屏录制约占用 {RecordingQuality.FormatBytes(bytes)}{(gif ? "（录制时的临时文件，导出的 GIF 会小得多）" : "")}。"
                     + (bytes >= RecordingQuality.LargeEstimateBytes ? "文件较大，可以缩短时长、降低帧率或改用低画质。" : ""),
@@ -35,14 +47,84 @@ public sealed partial class SettingsWindow
                     + (bytes >= RecordingQuality.LargeEstimateBytes ? " Large file — consider a shorter duration, lower FPS, or Low quality." : ""));
             estimate.Foreground = Palette.Brush(bytes >= RecordingQuality.LargeEstimateBytes ? _palette.Warning : _palette.TextMuted);
         }
-        duration.ValueChanged += (_, _) => RefreshEstimate();
+
+        Grid unlimitedRow = null!;
+        Grid durationRow = null!;
+        void SyncDurationState(bool gif, int durationSeconds)
+        {
+            var unlimited = !gif && durationSeconds == 0;
+            unlimitedRow.Opacity = gif ? 0.56 : 1;
+            unlimitedRow.IsHitTestVisible = !gif;
+            durationRow.Opacity = unlimited ? 0.56 : 1;
+            durationRow.IsHitTestVisible = !unlimited;
+        }
+
+        ToggleSwitch unlimitedToggle = null!;
+        unlimitedToggle = Toggle(!current.Gif && initialDuration == 0, on =>
+        {
+            if (syncing) return;
+            if (on)
+            {
+                if (_settings.Current.Recording.Gif)
+                {
+                    syncing = true;
+                    unlimitedToggle.IsOn = false;
+                    syncing = false;
+                    return;
+                }
+                Save(r => r with { Duration = 0 });
+                SyncDurationState(gif: false, 0);
+            }
+            else
+            {
+                var restored = Math.Clamp(lastFiniteDuration, 1, RecordingQuality.MaxDurationSeconds);
+                syncing = true;
+                duration.Value = restored;
+                syncing = false;
+                Save(r => r with { Duration = restored });
+                SyncDurationState(_settings.Current.Recording.Gif, restored);
+            }
+            RefreshEstimate();
+        });
+
+        duration.ValueChanged += (_, _) =>
+        {
+            if (syncing || !double.IsFinite(duration.Value)) return;
+            var clamped = (int)Math.Clamp(duration.Value, 1, RecordingQuality.MaxDurationSeconds);
+            lastFiniteDuration = clamped;
+            if (!_settings.Current.Recording.Gif && _settings.Current.Recording.Duration == 0) return;
+            Save(r => r with { Duration = clamped });
+            RefreshEstimate();
+        };
+
         var fps = Dropdown([.. RecordingQuality.FrameRates.Select(rate => $"{rate} fps")], Array.IndexOf(RecordingQuality.FrameRates, RecordingQuality.ClampFps(current.Fps)),
             index => { Save(r => r with { Fps = RecordingQuality.FrameRates[index] }); RefreshEstimate(); });
-        var format = Segmented(["MP4", "GIF"], current.Gif ? 1 : 0, index => { Save(r => r with { Gif = index == 1 }); RefreshEstimate(); });
+        var format = Segmented(["MP4", "GIF"], current.Gif ? 1 : 0, index =>
+        {
+            var gif = index == 1;
+            var currentRecording = _settings.Current.Recording;
+            var nextDuration = RecordingQuality.NormalizeDuration(currentRecording.Duration, gif);
+            if (gif && currentRecording.Duration == 0)
+            {
+                lastFiniteDuration = nextDuration;
+                syncing = true;
+                unlimitedToggle.IsOn = false;
+                duration.Value = nextDuration;
+                syncing = false;
+            }
+            Save(r => r with { Gif = gif, Duration = nextDuration });
+            SyncDurationState(gif, nextDuration);
+            RefreshEstimate();
+        });
         var quality = Segmented([L("高", "High"), L("低", "Low")], current.HighQuality ? 0 : 1, index => { Save(r => r with { HighQuality = index == 0 }); RefreshEstimate(); });
+
+        unlimitedRow = Row(L("不限时长（仅 MP4）", "Unlimited Duration (MP4 Only)"), L("开启后持续录制，直到手动停止或按空格结束；GIF 为避免临时文件过大保留时长上限。", "Records continuously until stopped manually or with Space; GIF keeps a duration limit to avoid huge temporary files."), unlimitedToggle);
+        durationRow = Row(L("默认时长（秒）", "Default Duration (s)"), L("录到这个时长自动停止，也可以随时按停止或空格提前结束。", "Stops automatically at this limit, or press Stop / Space anytime to finish early."), duration);
+        SyncDurationState(current.Gif, initialDuration);
         RefreshEstimate();
         var parameters = Group(L("录制参数", "Recording"), null,
-            Row(L("默认时长（秒）", "Default Duration (s)"), L("录到这个时长自动停止，也可以随时按停止或空格提前结束。", "Stops automatically at this limit, or press Stop / Space anytime to finish early."), duration),
+            unlimitedRow,
+            durationRow,
             Row(L("默认帧率", "Default Frame Rate"), L("GIF 最多 15 帧。", "GIF is capped at 15 fps."), fps),
             Row(L("默认格式", "Default Format"), null, format),
             Row(L("画质", "Quality"), L("高：最长边 3840，码率更高；低：最长边 1920，文件更小。", "High: up to 3840px, higher bitrate; Low: up to 1920px, smaller file."), quality));

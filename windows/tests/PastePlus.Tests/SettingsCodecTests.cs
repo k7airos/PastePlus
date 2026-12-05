@@ -201,4 +201,57 @@ public class SettingsCodecTests
         Assert.Equal(@"D:\Videos\Clips", decoded.Recording.Directory);
         Assert.False(decoded.Recording.AskOutputPath);
     }
+
+    [Fact]
+    public void ImageExportFormatRoundTripsFallsBackAndPreservesUnknownKeys()
+    {
+        Assert.Equal(ImageExportFormat.Png, new AppSettings().ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Png, SettingsCodec.Decode(SettingsCodec.Parse("{}"u8.ToArray())).ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Png, SettingsCodec.Decode(SettingsCodec.Parse("""{"imageExportFormat":"png"}"""u8.ToArray())).ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Jpeg, SettingsCodec.Decode(SettingsCodec.Parse("""{"imageExportFormat":"jpeg"}"""u8.ToArray())).ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Jpeg, SettingsCodec.Decode(SettingsCodec.Parse("""{"imageExportFormat":"jpg"}"""u8.ToArray())).ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Jpeg, SettingsCodec.Decode(SettingsCodec.Parse("""{"imageExportFormat":"JPEG"}"""u8.ToArray())).ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Png, SettingsCodec.Decode(SettingsCodec.Parse("""{"imageExportFormat":"heic"}"""u8.ToArray())).ImageExportFormat);
+        Assert.Equal(ImageExportFormat.Png, SettingsCodec.Decode(SettingsCodec.Parse("""{"imageExportFormat":123}"""u8.ToArray())).ImageExportFormat);
+
+        var original = SettingsCodec.Parse("""{"futureMacKey":"keep","imageExportFormat":"jpg"}"""u8.ToArray());
+        var decoded = SettingsCodec.Decode(original);
+        Assert.Equal(ImageExportFormat.Jpeg, decoded.ImageExportFormat);
+
+        var saved = SettingsCodec.Parse(SettingsCodec.Encode(decoded, original));
+        Assert.Equal("jpeg", saved["imageExportFormat"]!.GetValue<string>());
+        Assert.Equal("keep", saved["futureMacKey"]!.GetValue<string>());
+
+        var savedPng = SettingsCodec.Parse(SettingsCodec.Encode(decoded with { ImageExportFormat = ImageExportFormat.Png }, original));
+        Assert.Equal("png", savedPng["imageExportFormat"]!.GetValue<string>());
+        Assert.Equal("keep", savedPng["futureMacKey"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void RecordingDurationDefaultsTo30AllowsUnlimitedMp4AndProtectsGif()
+    {
+        Assert.Equal(30, new AppSettings().Recording.Duration);
+        Assert.Equal(30, SettingsCodec.Decode(SettingsCodec.Parse("{}"u8.ToArray())).Recording.Duration);
+
+        // 0 表示不限时长（仅允许 MP4，含 macOS 写入的浮点 0.0）
+        Assert.Equal(0, SettingsCodec.Decode(SettingsCodec.Parse("""{"screenRecordSettings":{"durationSeconds":0,"exportFormat":"mp4"}}"""u8.ToArray())).Recording.Duration);
+        Assert.Equal(0, SettingsCodec.Decode(SettingsCodec.Parse("""{"screenRecordSettings":{"durationSeconds":0.0}}"""u8.ToArray())).Recording.Duration);
+
+        // GIF 绝不允许不限时长，0 回落到 30
+        var gifZero = SettingsCodec.Decode(SettingsCodec.Parse("""{"screenRecordSettings":{"durationSeconds":0,"exportFormat":"gif"}}"""u8.ToArray()));
+        Assert.True(gifZero.Recording.Gif);
+        Assert.Equal(30, gifZero.Recording.Duration);
+
+        // 负数回落 30，超过 1800 夹紧到 1800
+        Assert.Equal(30, SettingsCodec.Decode(SettingsCodec.Parse("""{"screenRecordSettings":{"durationSeconds":-5}}"""u8.ToArray())).Recording.Duration);
+        Assert.Equal(1800, SettingsCodec.Decode(SettingsCodec.Parse("""{"screenRecordSettings":{"durationSeconds":2500}}"""u8.ToArray())).Recording.Duration);
+        Assert.Equal(1, SettingsCodec.Decode(SettingsCodec.Parse("""{"screenRecordSettings":{"durationSeconds":1}}"""u8.ToArray())).Recording.Duration);
+
+        // 编码时对 GIF+0 也做保护
+        var encodedGif = SettingsCodec.Parse(SettingsCodec.Encode(new AppSettings { Recording = new() { Gif = true, Duration = 0 } }));
+        Assert.Equal(30, encodedGif["screenRecordSettings"]!["durationSeconds"]!.GetValue<int>());
+
+        var encodedMp4 = SettingsCodec.Parse(SettingsCodec.Encode(new AppSettings { Recording = new() { Gif = false, Duration = 0 } }));
+        Assert.Equal(0, encodedMp4["screenRecordSettings"]!["durationSeconds"]!.GetValue<int>());
+    }
 }

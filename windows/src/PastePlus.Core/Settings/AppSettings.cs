@@ -2,7 +2,7 @@ namespace PastePlus.Core.Settings;
 
 public sealed record RecordingPreferences
 {
-    public int Duration { get; init; } = 5;
+    public int Duration { get; init; } = Recording.RecordingQuality.DefaultDurationSeconds;
     public int Fps { get; init; } = 15;
     public bool Gif { get; init; }
     public bool Cursor { get; init; } = true;
@@ -46,6 +46,13 @@ public enum HistoryPanelStyle
 /// <summary>历史面板贴靠位置，横向面板支持顶部和底部。</summary>
 public enum HistoryPanelPlacement { Bottom, Top }
 
+/// <summary>图片导出/保存的默认文件格式（仅用于保存与下载，不影响剪贴板复制）。</summary>
+public enum ImageExportFormat
+{
+    Png,
+    Jpeg,
+}
+
 /// <summary>
 /// 0.1.0 用到的设置。后续版本新增功能时只往这里加属性，并在 <see cref="SettingsCodec"/> 里读写，
 /// 旧数据缺字段就取默认值，不需要数据迁移。
@@ -55,6 +62,8 @@ public sealed record AppSettings
     public RecordingPreferences Recording { get; init; } = new();
     /// <summary>图片与下载的自定义保存位置（空字符串表示系统「下载」文件夹；与 mac exportDirectoryPath 键一致）。</summary>
     public string ExportDirectoryPath { get; init; } = "";
+    /// <summary>图片导出/保存的默认文件格式（顶层 JSON 键 imageExportFormat）。</summary>
+    public ImageExportFormat ImageExportFormat { get; init; } = ImageExportFormat.Png;
     /// <summary>每小时自动检查更新（mac 自动检查更新，默认开）。</summary>
     public bool AutoCheckUpdates { get; init; } = true;
     /// <summary>

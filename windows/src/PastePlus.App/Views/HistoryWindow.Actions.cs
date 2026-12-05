@@ -1,5 +1,6 @@
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Records;
+using PastePlus.Native.Clipboard;
 using static PastePlus.App.Views.PanelControls;
 
 namespace PastePlus.App.Views;
@@ -33,7 +34,13 @@ public sealed partial class HistoryWindow
         try
         {
             var directory = ExportPaths.ResolveExportDirectory(_settings.Current);
-            await Task.Run(() => ClipboardRecordExport.Save(record, _history.ImageFilePath(record), directory));
+            var format = _settings.Current.ImageExportFormat;
+            await ClipboardRecordExport.SaveAsync(
+                record,
+                _history.ImageFilePath(record),
+                directory,
+                format,
+                path => ImageCodec.TranscodeFileAsync(path, format));
             if (_destroying) return;
             ShowBanner(ExportPaths.SavedNotice(directory), Icons.Download, _palette.Success);
         }

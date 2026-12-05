@@ -27,7 +27,9 @@ public sealed record ScreenRecorderOptions
     public bool AutoZoom { get; init; }
     public RecordingZoomIntensity Intensity { get; init; } = RecordingZoomIntensity.Standard;
     public RecordingZoomSensitivity Sensitivity { get; init; } = RecordingZoomSensitivity.Standard;
-    public double MaxDuration { get; init; } = 5;
+    public double? MaxDuration { get; init; } = RecordingQuality.DefaultDurationSeconds;
+    /// <summary>最终输出目录（用于同步检查输出卷剩余磁盘空间）。</summary>
+    public string? OutputDirectory { get; init; }
     /// <summary>这次录制的临时文件夹（录完导出成功后删除）。</summary>
     public required string TemporaryDirectory { get; init; }
     /// <summary>点击波纹的强调色 0xRRGGBB。</summary>
@@ -50,7 +52,8 @@ public sealed record ScreenRecording(
     RecordingTelemetry Telemetry,
     IReadOnlyList<RecordingClickPulse> Pulses,
     IReadOnlyList<RecordingKeyChip> KeyChips,
-    bool OverlaysPending);
+    bool OverlaysPending,
+    bool StoppedDueToLowDiskSpace = false);
 
 /// <summary>
 /// 区域录屏引擎：专用线程按目标帧率抓帧（DXGI 桌面复制 / GDI），MP4 边录边用 Media Foundation 编码，
@@ -60,6 +63,7 @@ public sealed record ScreenRecording(
 public sealed class ScreenRecorder : IDisposable
 {
     private readonly ScreenRecorderOptions _options;
+    private readonly double? _maxDuration;
     private readonly Stopwatch _clock = new();
     private readonly Thread _thread;
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -69,6 +73,7 @@ public sealed class ScreenRecorder : IDisposable
     private readonly ManualResetEvent _stopSignal = new(false);
     private volatile bool _stop;
     private volatile bool _cancelled;
+    private volatile bool _stoppedDueToLowDiskSpace;
     private long _audioOrigin;
 
     /// <summary>声音时间轴的零点；录制真正开始之前为 null。</summary>
@@ -79,7 +84,21 @@ public sealed class ScreenRecorder : IDisposable
     private ScreenRecorder(ScreenRecorderOptions options)
     {
         _options = options;
+        _maxDuration = ResolveMaxDuration(options);
         _thread = new Thread(Run) { IsBackground = true, Name = "PastePlus 录屏", Priority = ThreadPriority.AboveNormal };
+    }
+
+    private static double? ResolveMaxDuration(ScreenRecorderOptions options)
+    {
+        if (options.Gif)
+        {
+            return options.MaxDuration is { } limit && double.IsFinite(limit) && limit > 0
+                ? Math.Min(limit, RecordingQuality.MaxDurationSeconds)
+                : RecordingQuality.DefaultDurationSeconds;
+        }
+        return options.MaxDuration is { } mp4Limit && double.IsFinite(mp4Limit) && mp4Limit > 0
+            ? mp4Limit
+            : null;
     }
 
     /// <summary>
@@ -101,7 +120,9 @@ public sealed class ScreenRecorder : IDisposable
     }
 
     /// <summary>已经录了多少秒。</summary>
-    public double Elapsed => Math.Min(_clock.Elapsed.TotalSeconds, _options.MaxDuration);
+    public double Elapsed => _maxDuration is { } limit
+        ? Math.Min(_clock.Elapsed.TotalSeconds, limit)
+        : _clock.Elapsed.TotalSeconds;
 
     public int FrameCount => Volatile.Read(ref _frames);
 
@@ -223,6 +244,7 @@ public sealed class ScreenRecorder : IDisposable
         var mixed = new float[AudioMixer.SampleRate * AudioMixer.Channels];
         var slowFrames = 0;
         var frameIndex = 0L;
+        var nextDiskCheck = 2.0;
         // 视频时钟和声音的零点在同一刻取：之前打开设备、编码器花的时间不会让声音比画面提前。
         Interlocked.Exchange(ref _audioOrigin, AudioCapture.Now100ns());
         _clock.Start();
@@ -231,11 +253,11 @@ public sealed class ScreenRecorder : IDisposable
             while (!_stop)
             {
                 var due = frameIndex * interval;
-                if (due >= options.MaxDuration) break;
+                if (_maxDuration is { } maxDue && due >= maxDue) break;
                 timer.WaitUntil(_clock, due, _stopSignal, () => _stop);
                 if (_stop) break;
                 var time = _clock.Elapsed.TotalSeconds;
-                if (time >= options.MaxDuration) break;
+                if (_maxDuration is { } maxTime && time >= maxTime) break;
                 var began = _clock.Elapsed.TotalSeconds;
 
                 grabber.Capture(options.Cursor);
@@ -271,13 +293,26 @@ public sealed class ScreenRecorder : IDisposable
                 Interlocked.Increment(ref _frames);
                 if (_frames == 1) _started.TrySetResult();
 
+                if (time >= nextDiskCheck)
+                {
+                    nextDiskCheck = time + 2.0;
+                    if (RecordingQuality.IsDiskSpaceLow([options.TemporaryDirectory, options.OutputDirectory], out var lowVolume))
+                    {
+                        Log.Warn($"可用磁盘空间低于 500 MB（{lowVolume ?? "unknown"}），自动停止录屏并保存");
+                        _stoppedDueToLowDiskSpace = true;
+                        break;
+                    }
+                }
+
                 // 跟不上目标帧率时跳过已经过时的帧，时间戳始终是真实采集时刻，画面和声音不会越录越偏。
                 var spent = _clock.Elapsed.TotalSeconds - began;
                 if (spent > interval * 1.5 && ++slowFrames % 60 == 1) Log.Info($"录屏单帧耗时 {spent * 1000:F0} ms（目标 {interval * 1000:F0} ms）");
                 frameIndex = Math.Max(frameIndex + 1, (long)Math.Floor(_clock.Elapsed.TotalSeconds / interval) + 1);
             }
             _clock.Stop();
-            var duration = Math.Min(Math.Max(lastTime + interval, _clock.Elapsed.TotalSeconds), options.MaxDuration);
+            var duration = _maxDuration is { } limit
+                ? Math.Min(Math.Max(lastTime + interval, _clock.Elapsed.TotalSeconds), limit)
+                : _clock.Elapsed.TotalSeconds;
             foreach (var capture in audio) capture.Dispose();
             audio.Clear();
             if (!_cancelled && writer is not null)
@@ -297,7 +332,7 @@ public sealed class ScreenRecorder : IDisposable
             Log.Info($"录屏结束：{_frames} 帧，{duration:F1} 秒（平均 {_frames / Math.Max(duration, 0.001):F1} fps），点击 {pulseHistory.Count}，按键 {keyHistory.Count}");
             Cleanup();
             _result.TrySetResult(new ScreenRecording(options, videoPath, gifFrames, width, height, finalWidth, finalHeight, duration, _frames,
-                telemetry, pulseHistory, keyHistory, OverlaysPending: options.AutoZoom && !options.Gif));
+                telemetry, pulseHistory, keyHistory, OverlaysPending: options.AutoZoom && !options.Gif, StoppedDueToLowDiskSpace: _stoppedDueToLowDiskSpace));
         }
         catch (Exception error)
         {

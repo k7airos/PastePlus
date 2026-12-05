@@ -381,6 +381,7 @@ internal sealed class ChoiceGroup
 {
     private readonly CaptureChrome _chrome;
     private readonly List<(Border Chip, TextBlock Text)> _items = [];
+    private readonly bool[] _itemEnabled;
     private int _selected;
     private bool _enabled = true;
 
@@ -388,6 +389,8 @@ internal sealed class ChoiceGroup
     {
         _chrome = chrome;
         _selected = selected;
+        _itemEnabled = new bool[titles.Length];
+        Array.Fill(_itemEnabled, true);
         Element = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         for (var index = 0; index < titles.Length; index++)
         {
@@ -397,7 +400,7 @@ internal sealed class ChoiceGroup
             chip.Tapped += (_, args) =>
             {
                 args.Handled = true;
-                if (!_enabled) return;
+                if (!_enabled || !_itemEnabled[itemIndex]) return;
                 Selected = itemIndex;
                 changed(itemIndex);
             };
@@ -420,16 +423,32 @@ internal sealed class ChoiceGroup
     public bool Enabled
     {
         get => _enabled;
-        set { _enabled = value; Element.Opacity = value ? 1 : 0.45; }
+        set { _enabled = value; Element.Opacity = value ? 1 : 0.45; Paint(); }
+    }
+
+    public void SetItemEnabled(int index, bool enabled)
+    {
+        if ((uint)index >= (uint)_itemEnabled.Length) return;
+        _itemEnabled[index] = enabled;
+        Paint();
+    }
+
+    public void SetItemTooltip(int index, string? tooltip)
+    {
+        if ((uint)index >= (uint)_items.Count) return;
+        ToolTipService.SetToolTip(_items[index].Chip, tooltip);
     }
 
     private void Paint()
     {
         for (var index = 0; index < _items.Count; index++)
         {
-            var selected = index == _selected;
+            var itemEnabled = _enabled && _itemEnabled[index];
+            var selected = index == _selected && _itemEnabled[index];
             _items[index].Chip.Background = Palette.Brush(selected ? _chrome.Palette.Accent : _chrome.ButtonFill);
             _items[index].Text.Foreground = Palette.Brush(selected ? _chrome.Palette.AccentForeground : _chrome.LabelMuted);
+            _items[index].Chip.Opacity = _itemEnabled[index] ? 1 : 0.42;
+            _items[index].Chip.IsHitTestVisible = itemEnabled;
         }
     }
 }

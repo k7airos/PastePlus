@@ -9,8 +9,12 @@ public static class RecordingQuality
 {
     public const double GifMaxEdge = 800;
     public const int GifMaxFps = 15;
+    public const int DefaultDurationSeconds = 30;
+    public const int MaxDurationSeconds = 1800;
+    public const long MinimumFreeDiskBytes = 500L * 1024 * 1024;
     public static readonly int[] FrameRates = [10, 15, 24, 30, 60];
     public static readonly int[] DurationPresets = [5, 10, 15, 30, 60, 120];
+    public static readonly int[] Mp4DurationPresets = [0, 5, 10, 15, 30, 60, 120];
     /// <summary>估算超过这个值时提醒用户（mac largeThresholdBytes）。</summary>
     public const long LargeEstimateBytes = 1_000_000_000;
 
@@ -28,7 +32,29 @@ public static class RecordingQuality
 
     public static int ClampFps(int value) => FrameRates.Contains(value) ? value : FrameRates.MinBy(rate => Math.Abs(rate - value));
 
-    public static double ClampDuration(double seconds) => double.IsFinite(seconds) ? Math.Clamp(seconds, 1, 1800) : 5;
+    /// <summary>
+    /// 规范化录屏时长：0 表示不限时长（仅允许 MP4；GIF 时回落为 30 秒），缺失或负数回落 30 秒，大于 1800 夹紧到 1800。
+    /// </summary>
+    public static int NormalizeDuration(int? seconds, bool gif = false)
+    {
+        if (seconds is null or < 0) return DefaultDurationSeconds;
+        if (seconds == 0) return gif ? DefaultDurationSeconds : 0;
+        return Math.Min(seconds.Value, MaxDurationSeconds);
+    }
+
+    /// <summary>返回实际录屏时长上限（不限时长 MP4 返回 null，GIF 绝不返回 null）。</summary>
+    public static double? EffectiveMaxDuration(int seconds, bool gif)
+    {
+        var normalized = NormalizeDuration(seconds, gif);
+        return normalized == 0 ? null : normalized;
+    }
+
+    public static double ClampDuration(double seconds, bool gif = false)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) return DefaultDurationSeconds;
+        if (seconds == 0) return gif ? DefaultDurationSeconds : 0;
+        return Math.Clamp(seconds, 1, MaxDurationSeconds);
+    }
 
     /// <summary>按最长边等比缩小（不放大），宽高取偶数（H.264 要求）。</summary>
     public static (int Width, int Height, double Scale) Fit(double width, double height, double maxEdge)
@@ -47,7 +73,7 @@ public static class RecordingQuality
     /// </summary>
     public static (long Bytes, bool GifTemporary) Estimate(double durationSeconds, int framesPerSecond, bool gif, bool highQuality, int pixelWidth, int pixelHeight)
     {
-        var duration = ClampDuration(durationSeconds);
+        var duration = ClampDuration(durationSeconds, gif);
         if (gif)
         {
             var fps = Math.Min(ClampFps(framesPerSecond), GifMaxFps);
@@ -59,6 +85,9 @@ public static class RecordingQuality
         var bitrate = AverageBitrate(highQuality, Math.Max(size.Width, 2), Math.Max(size.Height, 2), ClampFps(framesPerSecond));
         return ((long)Math.Round(bitrate / 8.0 * duration), false);
     }
+
+    public static (long Bytes, bool GifTemporary) EstimatePerMinute(int framesPerSecond, bool highQuality, int pixelWidth, int pixelHeight) =>
+        Estimate(60, framesPerSecond, gif: false, highQuality, pixelWidth, pixelHeight);
 
     /// <summary>与 mac formatBytes 相同：≥1 GB 保留一位小数，MB / KB 取整。</summary>
     public static string FormatBytes(long bytes)
@@ -76,5 +105,43 @@ public static class RecordingQuality
     {
         var whole = (int)Math.Floor(Math.Max(0, seconds));
         return whole < 60 ? $"{whole}s" : $"{whole / 60}:{whole % 60:00}";
+    }
+
+    /// <summary>检查录屏输出/临时目录所在卷剩余空间是否低于阈值（默认 500 MB）。</summary>
+    public static bool IsDiskSpaceLow(
+        IEnumerable<string?> directories,
+        out string? lowVolume,
+        long minimumFreeBytes = MinimumFreeDiskBytes,
+        Func<string, long?>? availableFreeSpaceBytes = null)
+    {
+        lowVolume = null;
+        var checkedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var probe = availableFreeSpaceBytes ?? DefaultAvailableFreeSpace;
+        foreach (var directory in directories)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) continue;
+            try
+            {
+                var full = Path.GetFullPath(directory);
+                var root = Path.GetPathRoot(full);
+                if (string.IsNullOrWhiteSpace(root) || !checkedRoots.Add(root)) continue;
+                if (root.StartsWith(@"\\", StringComparison.Ordinal)) continue;
+                if (probe(root) is { } freeBytes && freeBytes < minimumFreeBytes)
+                {
+                    lowVolume = root.TrimEnd('\\', '/');
+                    return true;
+                }
+            }
+            catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+            }
+        }
+        return false;
+    }
+
+    private static long? DefaultAvailableFreeSpace(string root)
+    {
+        var drive = new DriveInfo(root);
+        return drive.IsReady ? drive.AvailableFreeSpace : null;
     }
 }

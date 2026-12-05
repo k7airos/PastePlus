@@ -477,7 +477,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
             if (binding.Action == QuickAction.Download)
             {
                 var directory = ExportPaths.ResolveExportDirectory(_settings.Current);
-                await Task.Run(() => ClipboardRecordExport.Save(record, _history.ImageFilePath(record), directory));
+                var format = _settings.Current.ImageExportFormat;
+                await ClipboardRecordExport.SaveAsync(
+                    record,
+                    _history.ImageFilePath(record),
+                    directory,
+                    format,
+                    path => PastePlus.Native.Clipboard.ImageCodec.TranscodeFileAsync(path, format));
                 _notifier.Show("PastePlus", ExportPaths.SavedNotice(directory) + L("。", "."));
             }
             else if (binding.Action == QuickAction.Pin) await PinRecordAsync(record);

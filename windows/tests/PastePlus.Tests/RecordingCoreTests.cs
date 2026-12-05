@@ -101,6 +101,51 @@ public sealed class RecordingCoreTests
         Assert.Equal(150L * 800 * 450 * 4, gifBytes); // GIF 最多 15 帧、最长边 800
         var (mp4Bytes, _) = RecordingQuality.Estimate(10, 30, gif: false, highQuality: false, 1920, 1080);
         Assert.Equal((long)Math.Round(1920 * 1080 * 4 / 8.0 * 10), mp4Bytes);
+        Assert.Equal(RecordingQuality.Estimate(60, 30, gif: false, highQuality: true, 1920, 1080),
+            RecordingQuality.EstimatePerMinute(30, highQuality: true, 1920, 1080));
+    }
+
+    [Fact]
+    public void DurationNormalizationAndDiskSpaceGuardBehaveCorrectly()
+    {
+        Assert.Equal(30, RecordingQuality.DefaultDurationSeconds);
+        Assert.Equal(30, RecordingQuality.NormalizeDuration(null, gif: false));
+        Assert.Equal(30, RecordingQuality.NormalizeDuration(-10, gif: false));
+        Assert.Equal(0, RecordingQuality.NormalizeDuration(0, gif: false));
+        Assert.Equal(30, RecordingQuality.NormalizeDuration(0, gif: true));
+        Assert.Equal(1800, RecordingQuality.NormalizeDuration(5000, gif: false));
+        Assert.Equal(1800, RecordingQuality.NormalizeDuration(5000, gif: true));
+
+        Assert.Null(RecordingQuality.EffectiveMaxDuration(0, gif: false));
+        Assert.Equal(30, RecordingQuality.EffectiveMaxDuration(0, gif: true));
+        Assert.Equal(45, RecordingQuality.EffectiveMaxDuration(45, gif: false));
+
+        Assert.Equal(30, RecordingQuality.ClampDuration(double.NaN));
+        Assert.Equal(30, RecordingQuality.ClampDuration(-1));
+        Assert.Equal(0, RecordingQuality.ClampDuration(0, gif: false));
+        Assert.Equal(30, RecordingQuality.ClampDuration(0, gif: true));
+        Assert.Equal(1800, RecordingQuality.ClampDuration(3600));
+
+        // 磁盘空间守卫：阈值 500 MB，同卷去重，UNC 与异常安全跳过
+        Assert.Equal(500L * 1024 * 1024, RecordingQuality.MinimumFreeDiskBytes);
+        var probed = 0;
+        var low = RecordingQuality.IsDiskSpaceLow(
+            ["/tmp/a", "/tmp/b", null, @"\\server\share\clips"],
+            out var volume,
+            availableFreeSpaceBytes: root =>
+            {
+                probed++;
+                return 499L * 1024 * 1024;
+            });
+        Assert.True(low);
+        Assert.NotNull(volume);
+        Assert.Equal(1, probed);
+
+        var ok = RecordingQuality.IsDiskSpaceLow(
+            ["/tmp/a"],
+            out _,
+            availableFreeSpaceBytes: _ => 500L * 1024 * 1024);
+        Assert.False(ok);
     }
 
     [Fact]

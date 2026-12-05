@@ -17,6 +17,7 @@ using PastePlus.Core.Records;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Capture;
+using PastePlus.Native.Clipboard;
 using PastePlus.Native.Windowing;
 using Windows.Graphics;
 using Windows.System;
@@ -418,9 +419,10 @@ internal sealed class PinWindow : Window
         var liveRecord = FindLiveRecord();
 
         // Group 1 — 内容操作
+        var formatLabel = ImageExport.DisplayName(_services.Settings.Current.ImageExportFormat);
         menu.Items.Add(MenuItem(L("复制（Ctrl+C）", "Copy (Ctrl+C)"), Icons.Copy, CopyAsync));
         menu.Items.Add(MenuItem(L("下载", "Download"), Icons.Download, DownloadAsync));
-        menu.Items.Add(MenuItem(L("另存为 PNG…（Ctrl+S）", "Save As PNG… (Ctrl+S)"), Icons.Save, SaveAsAsync));
+        menu.Items.Add(MenuItem(L($"另存为 {formatLabel}…（Ctrl+S）", $"Save As {formatLabel}… (Ctrl+S)"), Icons.Save, SaveAsAsync));
         if (_isImage)
         {
             menu.Items.Add(MenuItem(L("识别文字", "Recognize Text (OCR)"), Icons.Ocr, RecognizeTextAsync));
@@ -572,23 +574,31 @@ internal sealed class PinWindow : Window
         try
         {
             var directory = ExportPaths.ResolveExportDirectory(_services.Settings.Current);
+            var format = _services.Settings.Current.ImageExportFormat;
             var live = FindLiveRecord();
             if (live is not null)
             {
                 try
                 {
-                    await Task.Run(() => ClipboardRecordExport.Save(live, _services.History.ImageFilePath(live), directory));
+                    await ClipboardRecordExport.SaveAsync(
+                        live,
+                        _services.History.ImageFilePath(live),
+                        directory,
+                        format,
+                        path => ImageCodec.TranscodeFileAsync(path, format));
                 }
                 catch (FileNotFoundException) when (_isImage)
                 {
                     var png = await EnsurePngAsync();
-                    await Task.Run(() => ClipboardRecordExport.SavePng(png, directory));
+                    var encoded = await ImageCodec.EncodeImageAsync(png, format);
+                    await Task.Run(() => ClipboardRecordExport.SaveImage(encoded, directory, format));
                 }
             }
             else
             {
                 var png = await EnsurePngAsync();
-                await Task.Run(() => ClipboardRecordExport.SavePng(png, directory));
+                var encoded = await ImageCodec.EncodeImageAsync(png, format);
+                await Task.Run(() => ClipboardRecordExport.SaveImage(encoded, directory, format));
             }
             _services.Notice(ExportPaths.SavedNotice(directory) + L("。", "."));
         }
@@ -608,7 +618,7 @@ internal sealed class PinWindow : Window
         {
             var png = await EnsurePngAsync();
             var initialDirectory = ExportPaths.ResolveExportDirectory(_services.Settings.Current);
-            if (await ImageRendering.SaveAsAsync(png, Hwnd, initialDirectory))
+            if (await ImageRendering.SaveAsAsync(png, Hwnd, initialDirectory, _services.Settings.Current.ImageExportFormat))
                 _services.Notice(L("钉图已保存。", "Pin saved."));
         }
         catch (Exception error)
