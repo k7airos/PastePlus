@@ -113,13 +113,17 @@ internal sealed partial class ScreenshotWindow
         tools.Children.Add(_ocrButton.Element);
         var pinKey = _settings.Current.PinHotKey;
         var copyKey = _settings.Current.CopyHotKey;
-        tools.Children.Add(_chrome.ToolButton(Icons.Pin, pinKey.IsAssigned
-            ? L($"钉到屏幕：将截图置顶悬浮在桌面（{pinKey}）", $"Pin: float capture above other windows ({pinKey})")
-            : L("钉到屏幕：将截图置顶悬浮在桌面", "Pin: float capture above other windows"), SafeAsync("贴图失败", () => CompleteAsync("pin"))).Element);
+        var pinButton = _chrome.ToolButton(Icons.Pin, _pinEdit is not null
+            ? L("完成并更新钉图（Enter）", "Done & Update Pin (Enter)")
+            : pinKey.IsAssigned
+                ? L($"钉到屏幕：将截图置顶悬浮在桌面（{pinKey}）", $"Pin: float capture above other windows ({pinKey})")
+                : L("钉到屏幕：将截图置顶悬浮在桌面", "Pin: float capture above other windows"), SafeAsync("贴图失败", () => CompleteAsync("pin")));
+        if (_pinEdit is not null) pinButton.Selected = true;
+        tools.Children.Add(pinButton.Element);
         var copy = _chrome.ToolButton(CaptureIcons.Copy, L(
             $"复制：复制到剪贴板（{(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / 双击选区）",
             $"Copy: copy capture to clipboard ({(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / Double-click)"), SafeAsync("复制截图失败", () => CompleteAsync("copy")));
-        copy.Selected = true; // mac 用强调色标出主操作
+        if (_pinEdit is null) copy.Selected = true; // mac 用强调色标出主操作
         tools.Children.Add(copy.Element);
         tools.Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图并放弃标注（Esc）", "Cancel: exit capture and discard annotations (Esc)"), _finish).Element);
 
@@ -513,6 +517,48 @@ internal sealed partial class ScreenshotWindow
             _mask.Visibility = _paddingRing.Visibility = _paddingOutline.Visibility = _sizeLabel.Visibility = Visibility.Collapsed;
             foreach (var handle in _handles) handle.Visibility = Visibility.Collapsed;
             _handlesShown = false;
+            return;
+        }
+        if (!_locked && _sharedSelection is { IsValid: true } shared && _session is not null)
+        {
+            var local = MultiMonitorRegion.ToLocalDipRect(shared, _session.MonitorAt(_monitorIndex));
+            _paddingRing.Visibility = _paddingOutline.Visibility = Visibility.Collapsed;
+            foreach (var handle in _handles) handle.Visibility = Visibility.Collapsed;
+            _handlesShown = false;
+            if (!local.Intersects)
+            {
+                if (_maskGeometry.Update(full, 0, new Rect(0, 0, 0, 0), 0)) _mask.Data = _maskGeometry.Current;
+                _mask.Visibility = Visibility.Visible;
+                _selection.Visibility = Visibility.Collapsed;
+                _sizeLabel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var sharedContent = new Rect(local.DipX, local.DipY, local.DipWidth, local.DipHeight);
+            if (_maskGeometry.Update(full, 0, sharedContent, 0)) _mask.Data = _maskGeometry.Current;
+            _mask.Visibility = Visibility.Visible;
+            var selLeft = local.ClipsLeft ? local.DipX - 4 : local.DipX;
+            var selTop = local.ClipsTop ? local.DipY - 4 : local.DipY;
+            var selRight = local.ClipsRight ? local.DipX + local.DipWidth + 4 : local.DipX + local.DipWidth;
+            var selBottom = local.ClipsBottom ? local.DipY + local.DipHeight + 4 : local.DipY + local.DipHeight;
+            Canvas.SetLeft(_selection, selLeft);
+            Canvas.SetTop(_selection, selTop);
+            _selection.Width = Math.Max(0, selRight - selLeft);
+            _selection.Height = Math.Max(0, selBottom - selTop);
+            _selection.RadiusX = _selection.RadiusY = 0;
+            _selection.StrokeThickness = 2;
+            _selection.Visibility = Visibility.Visible;
+            if (_sharedSelectionIsSizeOwner)
+            {
+                _sizeLabel.Visibility = Visibility.Visible;
+                _sizeText.Text = $"{shared.Width} × {shared.Height}";
+                _sizeLabelAnchor = sharedContent;
+                _sizeLabelPadding = 0;
+                PlaceSizeLabel();
+            }
+            else
+            {
+                _sizeLabel.Visibility = Visibility.Collapsed;
+            }
             return;
         }
         var morphing = !_locked && _morphSample is not null;

@@ -1368,7 +1368,8 @@ public sealed partial class SettingsWindow : Window
             Row(L("识别文字", "OCR"), L("截图后直接识别选区里的文字。", "Capture a region and recognize text immediately."), Box(HotKeySlot.Ocr)),
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
             todoRoutingHint,
-            Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage))));
+            Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
+            Row(L("切换贴图穿透", "Toggle Pin Click-Through"), L("切换所有已打开贴图的鼠标点击穿透状态（默认未绑定）。", "Toggle mouse click-through for all open pins (unbound by default)."), Box(HotKeySlot.PinClickThroughToggle))));
         if (current.ScreenshotQuickPresets.Count > 0)
         {
             var presetRows = current.ScreenshotQuickPresets
@@ -1396,6 +1397,7 @@ public sealed partial class SettingsWindow : Window
             || current.OcrHotKey != defaults.OcrHotKey
             || current.TodoHotKey != defaults.TodoHotKey
             || current.CollageHotKey != defaults.CollageHotKey
+            || current.PinClickThroughToggleHotKey != defaults.PinClickThroughToggleHotKey
             || current.PinHotKey != defaults.PinHotKey
             || current.FavoriteHotKey != defaults.FavoriteHotKey
             || current.CopyHotKey != defaults.CopyHotKey
@@ -1438,6 +1440,7 @@ public sealed partial class SettingsWindow : Window
                             OcrHotKey = defaults.OcrHotKey,
                             TodoHotKey = defaults.TodoHotKey,
                             CollageHotKey = defaults.CollageHotKey,
+                            PinClickThroughToggleHotKey = defaults.PinClickThroughToggleHotKey,
                             PinHotKey = defaults.PinHotKey,
                             FavoriteHotKey = defaults.FavoriteHotKey,
                             CopyHotKey = defaults.CopyHotKey,
@@ -1494,6 +1497,10 @@ public sealed partial class SettingsWindow : Window
                 }
             }))));
 
+        page.Children.Add(Group(L("贴图", "Pins"), null,
+            Row(L("启动时恢复贴图", "Restore Pins on Launch"), L("重新打开 PastePlus 时自动恢复上次未关闭的贴图（点击穿透始终默认关闭）。", "Automatically restore previously open pins on relaunch (click-through always resets to off)."),
+                Toggle(current.RestorePinsOnLaunch, value => _settings.Update(settings => settings with { RestorePinsOnLaunch = value })))));
+
         BuildQuickPresets(page);
 
         page.Children.Add(Footnote(L(
@@ -1506,7 +1513,8 @@ public sealed partial class SettingsWindow : Window
             + (!current.ScreenshotRememberLastAnnotationTool ? 1 : 0)
             + (current.ScreenshotDefaultAnnotationTool != defaults.ScreenshotDefaultAnnotationTool ? 1 : 0)
             + (current.ScreenshotRenumber != defaults.ScreenshotRenumber ? 1 : 0)
-            + (current.ScreenshotNumberedAnnotations != defaults.ScreenshotNumberedAnnotations ? 1 : 0);
+            + (current.ScreenshotNumberedAnnotations != defaults.ScreenshotNumberedAnnotations ? 1 : 0)
+            + (current.ScreenshotHdrToneMapping != defaults.ScreenshotHdrToneMapping ? 1 : 0);
 
         page.Children.Add(BuildAdvancedDrawer(
             "screenshot",
@@ -1567,6 +1575,10 @@ public sealed partial class SettingsWindow : Window
 
                 advanced.Children.Add(Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
                     Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls)));
+
+                advanced.Children.Add(Group(L("显示与色彩", "Display & Color"), null,
+                    Row(L("HDR 色调映射", "HDR Tone Mapping"), L("在开启 Windows HDR 的显示器上截图时，自动将高动态范围画面映射为标准 sRGB，避免过曝发白。", "Automatically tone-map HDR displays to standard sRGB during capture to prevent blown-out highlights."),
+                        Toggle(latest.ScreenshotHdrToneMapping, value => _settings.Update(settings => settings with { ScreenshotHdrToneMapping = value })))));
 
                 (CaptureTool Tool, string Title)[] toolChoices =
                 [

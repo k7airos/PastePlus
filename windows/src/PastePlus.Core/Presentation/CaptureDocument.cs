@@ -308,6 +308,17 @@ public sealed class CaptureDocument
 
     public void Clear() { _annotations.Clear(); _undo.Clear(); _redo.Clear(); }
 
+    /// <summary>加载已有标注（如从钉图恢复再编辑），不产生撤销节点。</summary>
+    public void Load(IEnumerable<CaptureAnnotation> annotations)
+    {
+        ArgumentNullException.ThrowIfNull(annotations);
+        Clear();
+        foreach (var annotation in annotations)
+        {
+            if (annotation.IsValid) _annotations.Add(annotation);
+        }
+    }
+
     public void Rebase(CaptureRegion oldRegion, CaptureRegion newRegion)
     {
         if (!oldRegion.IsValid || !newRegion.IsValid) throw new ArgumentException("截图选区无效");

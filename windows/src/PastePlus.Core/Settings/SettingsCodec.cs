@@ -75,6 +75,8 @@ public static class SettingsCodec
             AutoInstallUpdates = ReadBool(root, "windowsAutoInstallUpdates") ?? defaults.AutoInstallUpdates,
             IsMonitoringPaused = ReadBool(root, "isMonitoringPaused") ?? defaults.IsMonitoringPaused,
             AutoHidePanels = ReadBool(root, "autoHidePanels") ?? defaults.AutoHidePanels,
+            RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
+            PinClickThroughToggleHotKey = DecodeHotKey(root["pinClickThroughToggleHotKey"] as JsonObject) is { IsAssigned: true } pinClickThroughKey ? pinClickThroughKey : null,
             HistoryHotKey = DecodeHotKey(root["historyHotKey"] as JsonObject) ?? defaults.HistoryHotKey,
             ScreenshotHotKey = DecodeHotKey(root["screenshotHotKey"] as JsonObject) ?? defaults.ScreenshotHotKey,
             ScreenshotNumberedAnnotations = screenshot is not null && ReadBool(screenshot, "numberedTextEnabled") == true,
@@ -87,6 +89,7 @@ public static class SettingsCodec
             ScreenshotShadow = screenshot is not null && ReadBool(screenshot, "shadowEnabled") == true,
             ScreenshotMemory = ReadBool(root, "screenshotMemoryEnabled") ?? true,
             ScreenshotRenumber = ReadBool(screenshot ?? new(), "renumberNumberedTextOnDelete") ?? true,
+            ScreenshotHdrToneMapping = screenshot is null ? defaults.ScreenshotHdrToneMapping : ReadBool(screenshot, "hdrToneMappingEnabled") ?? defaults.ScreenshotHdrToneMapping,
             ScreenshotElementSnapDelayMs = DecodeElementSnapDelayMs(screenshot),
             ScreenshotPostSelectionAction = DecodePostSelectionAction(screenshot is null ? null : ReadString(screenshot, "postSelectionAction")),
             ScreenshotQuickPresets = DecodeQuickPresets(root["screenshotQuickPresets"] as JsonArray),
@@ -157,6 +160,11 @@ public static class SettingsCodec
         root["windowsAutoInstallUpdates"] = settings.AutoInstallUpdates;
         root["isMonitoringPaused"] = settings.IsMonitoringPaused;
         root["autoHidePanels"] = settings.AutoHidePanels;
+        root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;
+        if (settings.PinClickThroughToggleHotKey is { IsAssigned: true } pinClickThroughHotKey)
+            root["pinClickThroughToggleHotKey"] = EncodeHotKey(pinClickThroughHotKey);
+        else
+            root.Remove("pinClickThroughToggleHotKey");
         root["historyHotKey"] = EncodeHotKey(settings.HistoryHotKey);
         root["screenshotHotKey"] = EncodeHotKey(settings.ScreenshotHotKey);
         var screenshot = root["screenshotStyle"] as JsonObject ?? new JsonObject();
@@ -170,6 +178,7 @@ public static class SettingsCodec
         screenshot["shadowEnabled"] = settings.ScreenshotShadow;
         root["screenshotMemoryEnabled"] = settings.ScreenshotMemory;
         screenshot["renumberNumberedTextOnDelete"] = settings.ScreenshotRenumber;
+        screenshot["hdrToneMappingEnabled"] = settings.ScreenshotHdrToneMapping;
         screenshot["elementSnapDelayMilliseconds"] = Presentation.CaptureElementPolicy.ClampSnapDelayMs(settings.ScreenshotElementSnapDelayMs);
         screenshot["postSelectionAction"] = EncodePostSelectionAction(settings.ScreenshotPostSelectionAction);
         screenshot["lastAnnotationTool"] = EncodeAnnotationTool(settings.ScreenshotLastAnnotationTool);
