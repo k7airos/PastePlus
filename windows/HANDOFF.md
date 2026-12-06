@@ -54,7 +54,7 @@
     - `HistoryWindow` 补齐 `TodoCard` / `QrCard` 与 macOS 统一（二维码卡片图片存在性检查移至后台线程预计算），移除旧版硬编码「文件」标签（文件记录仍可在「全部」「收藏」中查看）；`TrayWindow` 补齐「全部」「链接」标签、静默清空搜索防重复刷新，并支持 `Ctrl+1–7` / `Tab` 按可见顺序切换。
     - 「设置 › 通用 › 历史面板标签栏」提供实时胶囊预览、拖拽与上下按钮排序、显隐开关（最后一项禁关）、隐藏「待办」自动关闭提示与「在历史面板中打开待办」（`openTodoInHistoryPanel`）联动开关，「快捷键」页同步展示该开关与 `Tab / Ctrl+1–7` 提示。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 396/396，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）；Windows x64 打包及实机验收（含设置页拖拽排序、卡片栏/晾衣架内待办与二维码卡片交互及 `openTodoInHistoryPanel` 快捷键路由）待完成。
-12. **图片导出格式（PNG / JPEG）与录屏默认 30 秒 / MP4 不限时长**：
+12. **图片导出格式（PNG / JPEG）与录屏默认 30 秒 / MP4 不限时长（已合并 `main` 并发布 `windows-v0.15.1` / build 28）**：
     - 新增顶层设置 `imageExportFormat`（`Png` 默认 / `Jpeg`，兼容解析 `jpg`/`jpeg` 并在未知值如 `heic` 时回落 `Png`）；「设置 › 通用 › 文件保存」在「图片与下载位置」下方新增 `PNG / JPEG` 分段选择及双语说明。
     - `ImageCodec` 扩展支持原生 WIC 编码（JPEG 设 `ImageQuality = 0.9f`，导出前经 `ImageExport` 将透明像素合成到白色背景防止圆角/阴影变黑）；接入截图/长截图、拼图、钉图另存为与快速下载、历史下载与快速操作下载（历史文件格式已匹配时直接拷贝不重编码；剪贴板复制、历史原图存储与二维码 PNG 保持不变）。
     - `RecordingPreferences.Duration` 与 `durationSeconds` 默认值由 `5` 调整为 `30`；MP4 允许 `0`（不限时长、手动停止），GIF 始终保持有界（`0` 自动回落 `30` 且界面禁用不限选项）；`ScreenRecorder` 支持 `double? MaxDuration` 与每 ~2 秒检查临时/输出卷可用空间（低于 500 MB 自动安全停止保存并通知）；`RecordingWindow` 在不限时长下隐藏进度环、仅显示已录计时；录屏面板与「设置 › 录屏」补齐不限时长与每分钟占用估算。
