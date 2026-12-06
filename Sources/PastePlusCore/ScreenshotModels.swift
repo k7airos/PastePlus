@@ -44,6 +44,14 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
     public var customAnnotationColor: ScreenshotAnnotationColor?
     /// 截图选区时鼠标停留多久后吸附到界面元素（毫秒）。
     public var elementSnapDelayMilliseconds: Int
+    /// 完成选区后的默认动作：进入标注（默认）或直接复制/贴图/保存/OCR。
+    public var postSelectionAction: ScreenshotPostSelectionAction
+    /// 荧光笔绘制模式：手绘（默认）或矩形高亮框。
+    public var highlighterStyle: ScreenshotHighlighterStyle
+    /// 荧光笔不透明度（0.2…0.7，默认 0.38）。
+    public var highlighterOpacity: Double
+    /// 橡皮擦模式：整条擦除（默认）或还原涂抹遮罩。
+    public var eraserMode: ScreenshotEraserMode
 
     public static let `default` = ScreenshotStyle()
 
@@ -59,6 +67,13 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
     public static let defaultElementSnapDelayMilliseconds: Int = 0
     public static let elementSnapDelayRange: ClosedRange<Int> = 0...1000
     public static let elementSnapDelayStep: Int = 20
+    public static let defaultHighlighterOpacity: Double = 0.38
+    public static let highlighterOpacityRange: ClosedRange<Double> = 0.2...0.7
+
+    public static func clampedHighlighterOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultHighlighterOpacity }
+        return min(max(value, highlighterOpacityRange.lowerBound), highlighterOpacityRange.upperBound)
+    }
 
     public static func clampedElementSnapDelayMilliseconds(_ value: Int) -> Int {
         min(max(value, elementSnapDelayRange.lowerBound), elementSnapDelayRange.upperBound)
@@ -96,6 +111,10 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         case annotationColor
         case customAnnotationColor
         case elementSnapDelayMilliseconds
+        case postSelectionAction
+        case highlighterStyle
+        case highlighterOpacity
+        case eraserMode
         /// Legacy key — migrated into `contentPadding` when present.
         case shadowPadding
     }
@@ -119,7 +138,11 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         toolSizesByDisplay: [String: ScreenshotToolSizes] = [:],
         annotationColor: ScreenshotAnnotationColor = .default,
         customAnnotationColor: ScreenshotAnnotationColor? = nil,
-        elementSnapDelayMilliseconds: Int = ScreenshotStyle.defaultElementSnapDelayMilliseconds
+        elementSnapDelayMilliseconds: Int = ScreenshotStyle.defaultElementSnapDelayMilliseconds,
+        postSelectionAction: ScreenshotPostSelectionAction = .annotate,
+        highlighterStyle: ScreenshotHighlighterStyle = .freehand,
+        highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity,
+        eraserMode: ScreenshotEraserMode = .vector
     ) {
         self.cornerRadius = min(max(cornerRadius, 0), 200)
         self.shadowEnabled = shadowEnabled
@@ -154,6 +177,10 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         self.annotationColor = annotationColor
         self.customAnnotationColor = customAnnotationColor
         self.elementSnapDelayMilliseconds = Self.clampedElementSnapDelayMilliseconds(elementSnapDelayMilliseconds)
+        self.postSelectionAction = postSelectionAction
+        self.highlighterStyle = highlighterStyle
+        self.highlighterOpacity = Self.clampedHighlighterOpacity(highlighterOpacity)
+        self.eraserMode = eraserMode
     }
 
     /// 进入标注时选中的工具：记住上次时用上次的工具，否则用设置里的默认工具。
@@ -233,7 +260,23 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
             )) ?? [:],
             annotationColor: (try? container.decodeIfPresent(ScreenshotAnnotationColor.self, forKey: .annotationColor)) ?? .default,
             customAnnotationColor: try? container.decodeIfPresent(ScreenshotAnnotationColor.self, forKey: .customAnnotationColor),
-            elementSnapDelayMilliseconds: decodedElementSnapDelay
+            elementSnapDelayMilliseconds: decodedElementSnapDelay,
+            postSelectionAction: (try? container.decodeIfPresent(
+                ScreenshotPostSelectionAction.self,
+                forKey: .postSelectionAction
+            )) ?? .annotate,
+            highlighterStyle: (try? container.decodeIfPresent(
+                ScreenshotHighlighterStyle.self,
+                forKey: .highlighterStyle
+            )) ?? .freehand,
+            highlighterOpacity: (try? container.decodeIfPresent(
+                Double.self,
+                forKey: .highlighterOpacity
+            )) ?? Self.defaultHighlighterOpacity,
+            eraserMode: (try? container.decodeIfPresent(
+                ScreenshotEraserMode.self,
+                forKey: .eraserMode
+            )) ?? .vector
         )
     }
 
@@ -258,6 +301,147 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         try container.encode(annotationColor, forKey: .annotationColor)
         try container.encodeIfPresent(customAnnotationColor, forKey: .customAnnotationColor)
         try container.encode(elementSnapDelayMilliseconds, forKey: .elementSnapDelayMilliseconds)
+        try container.encode(postSelectionAction, forKey: .postSelectionAction)
+        try container.encode(highlighterStyle, forKey: .highlighterStyle)
+        try container.encode(highlighterOpacity, forKey: .highlighterOpacity)
+        try container.encode(eraserMode, forKey: .eraserMode)
+    }
+}
+
+/// 框选或单击确定截图区域后执行的操作。
+public enum ScreenshotPostSelectionAction: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    case annotate
+    case copy
+    case pin
+    case save
+    case ocr
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .annotate: L("进入标注（默认）", "Annotate (Default)")
+        case .copy: L("直接复制", "Direct Copy")
+        case .pin: L("直接贴图", "Direct Pin")
+        case .save: L("直接保存", "Direct Save")
+        case .ocr: L("直接 OCR 识别", "Direct OCR")
+        }
+    }
+}
+
+/// 快速截图预设绑定的直接输出动作。
+public enum ScreenshotQuickPresetAction: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    case copy
+    case pin
+    case save
+    case ocr
+
+    public var id: String { rawValue }
+
+    public var postSelectionAction: ScreenshotPostSelectionAction {
+        switch self {
+        case .copy: .copy
+        case .pin: .pin
+        case .save: .save
+        case .ocr: .ocr
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .copy: L("直接复制", "Direct Copy")
+        case .pin: L("直接贴图", "Direct Pin")
+        case .save: L("直接保存", "Direct Save")
+        case .ocr: L("直接 OCR", "Direct OCR")
+        }
+    }
+}
+
+/// 独立的快速截图预设，支持绑定专属全局快捷键与输出目录。
+public struct ScreenshotQuickPreset: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var action: ScreenshotQuickPresetAction
+    public var applyStyle: Bool
+    public var saveDirectoryPath: String?
+    public var hotKey: HotKey?
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "",
+        action: ScreenshotQuickPresetAction = .copy,
+        applyStyle: Bool = true,
+        saveDirectoryPath: String? = nil,
+        hotKey: HotKey? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.action = action
+        self.applyStyle = applyStyle
+        let trimmedPath = saveDirectoryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.saveDirectoryPath = (trimmedPath?.isEmpty == false) ? trimmedPath : nil
+        self.hotKey = (hotKey?.isAssigned == true) ? hotKey : nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, action, applyStyle, saveDirectoryPath, hotKey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        let decodedName = (try? container.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        let decodedAction = (try? container.decodeIfPresent(ScreenshotQuickPresetAction.self, forKey: .action)) ?? .copy
+        let decodedApplyStyle = (try? container.decodeIfPresent(Bool.self, forKey: .applyStyle)) ?? true
+        let decodedPath = try? container.decodeIfPresent(String.self, forKey: .saveDirectoryPath)
+        let decodedHotKey = try? container.decodeIfPresent(HotKey.self, forKey: .hotKey)
+        self.init(
+            id: decodedID,
+            name: decodedName,
+            action: decodedAction,
+            applyStyle: decodedApplyStyle,
+            saveDirectoryPath: decodedPath,
+            hotKey: decodedHotKey
+        )
+    }
+
+    public var assignedHotKey: HotKey {
+        hotKey ?? .unset
+    }
+
+    public var displayTitle: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? action.title : trimmed
+    }
+}
+
+/// 荧光笔绘制样式。
+public enum ScreenshotHighlighterStyle: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    case freehand
+    case rectangle
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .freehand: L("手绘", "Freehand")
+        case .rectangle: L("矩形", "Rectangle")
+        }
+    }
+}
+
+/// 橡皮擦工作模式。
+public enum ScreenshotEraserMode: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    case vector
+    case restoreMask
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .vector: L("整条擦除", "Vector")
+        case .restoreMask: L("还原涂抹", "Restore")
+        }
     }
 }
 
@@ -318,15 +502,19 @@ public enum ScreenshotAnnotationKind: String, Codable, Equatable, Sendable, Case
     /// 画笔：自由绘制的笔迹，几何在 `points` 里。
     case pen
     case rectangle
+    case ellipse
     case arrow
+    case highlighter
     case mosaic
     case text
+    case stepStamp
+    case eraser
 
-    /// 可以带序号的标注：文字把序号写在前缀里，矩形、直线、箭头在起点上方画序号徽标。
+    /// 可以带序号的标注：文字把序号写在前缀里，步骤序号本身是圆章，矩形、椭圆、直线、箭头在起点上方画序号徽标。
     public var supportsSequenceNumber: Bool {
         switch self {
-        case .text, .rectangle, .line, .arrow: true
-        case .pen, .mosaic: false
+        case .text, .rectangle, .ellipse, .line, .arrow, .stepStamp: true
+        case .pen, .highlighter, .mosaic, .eraser: false
         }
     }
 
@@ -336,15 +524,19 @@ public enum ScreenshotAnnotationKind: String, Codable, Equatable, Sendable, Case
         case .line: L("直线", "Line")
         case .pen: L("画笔", "Pen")
         case .rectangle: L("矩形", "Rectangle")
+        case .ellipse: L("椭圆", "Ellipse")
         case .arrow: L("箭头", "Arrow")
+        case .highlighter: L("荧光笔", "Highlighter")
         case .mosaic: L("马赛克", "Mosaic")
         case .text: L("文字", "Text")
+        case .stepStamp: L("步骤序号", "Step Stamp")
+        case .eraser: L("橡皮擦", "Eraser")
         }
     }
 
-    /// 序号以徽标形式画在起点上方（文字标注的序号在文本里，不画徽标）。
+    /// 序号以徽标形式画在起点上方（文字标注在文本里、步骤序号本身是圆章，均不额外画悬浮徽标）。
     public var drawsSequenceBadge: Bool {
-        supportsSequenceNumber && self != .text
+        supportsSequenceNumber && self != .text && self != .stepStamp
     }
 }
 
@@ -467,12 +659,23 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
     public var curvature: Double
     /// 矩形圆角半径，相对选区短边归一化；其他标注为 0。
     public var cornerRadiusNormalized: Double
-    /// 画笔笔迹的折线点；其他标注为空。
+    /// 画笔、手绘荧光笔、还原橡皮擦笔迹的折线点；其他标注为空。
     public var points: [ScreenshotPoint]
+    /// 荧光笔样式（手绘 / 矩形）；其他标注固定为 `.freehand`。
+    public var highlighterStyle: ScreenshotHighlighterStyle
+    /// 荧光笔不透明度（0.2…0.7）；其他标注保留默认值。
+    public var highlighterOpacity: Double
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, startX, startY, endX, endY, lineWidthNormalized, text, color, sequenceNumber
         case lineStyle, curvature, cornerRadiusNormalized, points
+        case highlighterStyle, highlighterOpacity
+    }
+
+    public var usesStrokePoints: Bool {
+        kind == .pen
+            || (kind == .highlighter && highlighterStyle == .freehand)
+            || kind == .eraser
     }
 
     public init(
@@ -489,11 +692,19 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
         lineStyle: ScreenshotLineStyle = .solid,
         curvature: Double = 0,
         cornerRadiusNormalized: Double = 0,
-        points: [ScreenshotPoint] = []
+        points: [ScreenshotPoint] = [],
+        highlighterStyle: ScreenshotHighlighterStyle = .freehand,
+        highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity
     ) {
         self.id = id
         self.kind = kind
-        let clampedPoints = kind == .pen
+        let resolvedHighlighterStyle: ScreenshotHighlighterStyle = kind == .highlighter ? highlighterStyle : .freehand
+        self.highlighterStyle = resolvedHighlighterStyle
+        self.highlighterOpacity = ScreenshotStyle.clampedHighlighterOpacity(highlighterOpacity)
+        let usesPoints = kind == .pen
+            || (kind == .highlighter && resolvedHighlighterStyle == .freehand)
+            || kind == .eraser
+        let clampedPoints = usesPoints
             ? points.map { ScreenshotPoint(x: min(max($0.x, 0), 1), y: min(max($0.y, 0), 1)) }
             : []
         self.points = clampedPoints
@@ -508,15 +719,22 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
             self.endX = min(max(endX, 0), 1)
             self.endY = min(max(endY, 0), 1)
         }
+        let maxLineWidth: Double = {
+            switch kind {
+            case .text: ScreenshotStyle.textFontRange.upperBound
+            case .highlighter, .eraser: 0.16
+            default: 0.08
+            }
+        }()
         // 下限很小：粗细按屏幕点计算，大选区里 1 点的线归一化后可能只有 0.001。
         self.lineWidthNormalized = min(
             max(lineWidthNormalized, Self.minimumLineWidthNormalized),
-            kind == .text ? ScreenshotStyle.textFontRange.upperBound : 0.08
+            maxLineWidth
         )
         self.text = text
         self.color = color
         self.sequenceNumber = kind.supportsSequenceNumber ? sequenceNumber.map { max(1, $0) } : nil
-        self.lineStyle = kind == .line || kind == .pen ? lineStyle : .solid
+        self.lineStyle = (kind == .line || kind == .pen || kind == .ellipse) ? lineStyle : .solid
         self.curvature = kind == .arrow && curvature.isFinite ? min(max(curvature, -1), 1) : 0
         self.cornerRadiusNormalized = kind == .rectangle && cornerRadiusNormalized.isFinite
             ? min(max(cornerRadiusNormalized, 0), 1)
@@ -531,6 +749,14 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
         let decodedEndY = try container.decode(Double.self, forKey: .endY)
         let decodedLineWidth = try container.decodeIfPresent(Double.self, forKey: .lineWidthNormalized) ?? 0.012
         let decodedPoints = try container.decodeIfPresent([ScreenshotPoint].self, forKey: .points) ?? []
+        let decodedHighlighterStyle = (try? container.decodeIfPresent(
+            ScreenshotHighlighterStyle.self,
+            forKey: .highlighterStyle
+        )) ?? .freehand
+        let decodedHighlighterOpacity = (try? container.decodeIfPresent(
+            Double.self,
+            forKey: .highlighterOpacity
+        )) ?? ScreenshotStyle.defaultHighlighterOpacity
         self.init(
             id: try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
             kind: try container.decode(ScreenshotAnnotationKind.self, forKey: .kind),
@@ -545,7 +771,9 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
             lineStyle: (try? container.decodeIfPresent(ScreenshotLineStyle.self, forKey: .lineStyle)) ?? .solid,
             curvature: try container.decodeIfPresent(Double.self, forKey: .curvature) ?? 0,
             cornerRadiusNormalized: try container.decodeIfPresent(Double.self, forKey: .cornerRadiusNormalized) ?? 0,
-            points: decodedPoints
+            points: decodedPoints,
+            highlighterStyle: decodedHighlighterStyle,
+            highlighterOpacity: decodedHighlighterOpacity
         )
         // Preserve resize-produced, off-canvas coordinates across relaunch. New annotations still
         // use the clamping initializer above.
@@ -553,7 +781,7 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
         startY = decodedStartY
         endX = decodedEndX
         endY = decodedEndY
-        if kind == .pen {
+        if usesStrokePoints {
             points = decodedPoints
         }
         lineWidthNormalized = max(decodedLineWidth, Self.minimumLineWidthNormalized)
@@ -687,10 +915,134 @@ public enum ScreenshotAnnotationRecolor {
         }
         guard let index,
               annotations[index].kind != .mosaic,
+              annotations[index].kind != .eraser,
               annotations[index].color != color else {
             return nil
         }
         return index
+    }
+}
+
+/// 批量删除标注并在需要时重排序号（用于矢量橡皮擦与单条删除共用）。
+public enum ScreenshotAnnotationBatchDelete {
+    public struct Result: Equatable, Sendable {
+        public var annotations: [ScreenshotAnnotation]
+        public var removedCount: Int
+        public var removedAnyNumbered: Bool
+    }
+
+    public static func delete(
+        ids: Set<UUID>,
+        from annotations: [ScreenshotAnnotation],
+        renumber: Bool
+    ) -> Result {
+        guard !ids.isEmpty else {
+            return Result(annotations: annotations, removedCount: 0, removedAnyNumbered: false)
+        }
+        var removedCount = 0
+        var removedAnyNumbered = false
+        var remaining: [ScreenshotAnnotation] = []
+        remaining.reserveCapacity(annotations.count)
+        for annotation in annotations {
+            if ids.contains(annotation.id) {
+                removedCount += 1
+                if annotation.sequenceNumber != nil {
+                    removedAnyNumbered = true
+                }
+            } else {
+                remaining.append(annotation)
+            }
+        }
+        guard removedCount > 0 else {
+            return Result(annotations: annotations, removedCount: 0, removedAnyNumbered: false)
+        }
+        if removedAnyNumbered && renumber {
+            remaining = ScreenshotAnnotationNumbering.renumber(remaining)
+        }
+        return Result(
+            annotations: remaining,
+            removedCount: removedCount,
+            removedAnyNumbered: removedAnyNumbered
+        )
+    }
+}
+
+/// 将标注按还原橡皮擦（`restoreMask`）切分为有序图层段：
+/// 每段内先绘制马赛克，再绘制荧光笔（位于前景笔画/文字之下），最后绘制前景标注，
+/// 随后由该段末尾的还原橡皮擦恢复原始未标注像素。
+public struct ScreenshotAnnotationRenderSegment: Equatable, Sendable {
+    public var mosaics: [ScreenshotAnnotation]
+    public var highlighters: [ScreenshotAnnotation]
+    public var foregrounds: [ScreenshotAnnotation]
+    public var restoreMask: ScreenshotAnnotation?
+}
+
+public enum ScreenshotAnnotationLayering {
+    public static func segments(from annotations: [ScreenshotAnnotation]) -> [ScreenshotAnnotationRenderSegment] {
+        var result: [ScreenshotAnnotationRenderSegment] = []
+        var mosaics: [ScreenshotAnnotation] = []
+        var highlighters: [ScreenshotAnnotation] = []
+        var foregrounds: [ScreenshotAnnotation] = []
+
+        func flush(restoreMask: ScreenshotAnnotation?) {
+            guard !mosaics.isEmpty || !highlighters.isEmpty || !foregrounds.isEmpty || restoreMask != nil else {
+                return
+            }
+            result.append(
+                ScreenshotAnnotationRenderSegment(
+                    mosaics: mosaics,
+                    highlighters: highlighters,
+                    foregrounds: foregrounds,
+                    restoreMask: restoreMask
+                )
+            )
+            mosaics.removeAll(keepingCapacity: true)
+            highlighters.removeAll(keepingCapacity: true)
+            foregrounds.removeAll(keepingCapacity: true)
+        }
+
+        for annotation in annotations {
+            switch annotation.kind {
+            case .mosaic:
+                mosaics.append(annotation)
+            case .highlighter:
+                highlighters.append(annotation)
+            case .eraser:
+                flush(restoreMask: annotation)
+            case .line, .pen, .rectangle, .ellipse, .arrow, .text, .stepStamp:
+                foregrounds.append(annotation)
+            }
+        }
+        flush(restoreMask: nil)
+        return result
+    }
+}
+
+/// 步骤序号圆章的几何：中心即点击位置，带高对比度外环与数字。
+public enum ScreenshotStepStampGeometry {
+    public struct Layout: Equatable, Sendable {
+        public var centerX: Double
+        public var centerY: Double
+        public var radius: Double
+        public var fontSize: Double
+        public var ringWidth: Double
+    }
+
+    public static func layout(
+        centerX: Double,
+        centerY: Double,
+        lineWidth: Double
+    ) -> Layout {
+        let fontSize = max(11.0, min(36.0, lineWidth * 1.8 + 4.0))
+        let radius = fontSize * 0.85
+        let ringWidth = max(1.2, radius * 0.14)
+        return Layout(
+            centerX: centerX,
+            centerY: centerY,
+            radius: radius,
+            fontSize: fontSize,
+            ringWidth: ringWidth
+        )
     }
 }
 
@@ -854,18 +1206,60 @@ public enum ScreenshotAnnotationHitTest {
             return false
         case .pen:
             let pad = max(threshold, annotation.lineWidthNormalized * 1.5)
-            let points = annotation.points
-            guard let first = points.first else { return false }
-            if points.count == 1 {
-                return distanceToSegment(px: x, py: y, x1: first.x, y1: first.y, x2: first.x, y2: first.y) <= pad
+            return hitsPolyline(annotation.points, x: x, y: y, pad: pad)
+        case .highlighter:
+            if annotation.highlighterStyle == .rectangle {
+                let pad = max(threshold * 0.5, 0.006)
+                let minX = min(annotation.startX, annotation.endX)
+                let maxX = max(annotation.startX, annotation.endX)
+                let minY = min(annotation.startY, annotation.endY)
+                let maxY = max(annotation.startY, annotation.endY)
+                return x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad
             }
-            for index in 1..<points.count {
-                let a = points[index - 1]
-                let b = points[index]
-                if distanceToSegment(px: x, py: y, x1: a.x, y1: a.y, x2: b.x, y2: b.y) <= pad {
+            let pad = max(threshold, annotation.lineWidthNormalized * 0.65)
+            return hitsPolyline(annotation.points, x: x, y: y, pad: pad)
+        case .stepStamp:
+            let aspect = selectionAspect.isFinite && selectionAspect > 0 ? selectionAspect : 1
+            let scaleX = aspect >= 1 ? aspect : 1
+            let scaleY = aspect >= 1 ? 1 : 1 / aspect
+            let dx = (x - annotation.startX) * scaleX
+            let dy = (y - annotation.startY) * scaleY
+            let hitRadius = max(threshold, annotation.lineWidthNormalized * 1.6 + 0.012)
+            return (dx * dx + dy * dy).squareRoot() <= hitRadius
+        case .ellipse:
+            let pad = max(threshold, annotation.lineWidthNormalized * 1.5)
+            let aspect = selectionAspect.isFinite && selectionAspect > 0 ? selectionAspect : 1
+            let scaleX = aspect >= 1 ? aspect : 1
+            let scaleY = aspect >= 1 ? 1 : 1 / aspect
+            let cx = (annotation.startX + annotation.endX) * 0.5
+            let cy = (annotation.startY + annotation.endY) * 0.5
+            let rx = abs(annotation.endX - annotation.startX) * 0.5 * scaleX
+            let ry = abs(annotation.endY - annotation.startY) * 0.5 * scaleY
+            let px = (x - cx) * scaleX
+            let py = (y - cy) * scaleY
+            if rx < 1e-6 && ry < 1e-6 {
+                return hypot(px, py) <= pad
+            }
+            if rx < pad * 1.5 || ry < pad * 1.5 {
+                let nx = px / max(rx + pad, pad)
+                let ny = py / max(ry + pad, pad)
+                return nx * nx + ny * ny <= 1.0
+            }
+            let segments = 48
+            var prevX = rx
+            var prevY = 0.0
+            for step in 1...segments {
+                let angle = (Double(step) / Double(segments)) * (2.0 * .pi)
+                let curX = rx * cos(angle)
+                let curY = ry * sin(angle)
+                if distanceToSegment(px: px, py: py, x1: prevX, y1: prevY, x2: curX, y2: curY) <= pad {
                     return true
                 }
+                prevX = curX
+                prevY = curY
             }
+            return false
+        case .eraser:
             return false
         case .line, .arrow:
             let pad = max(threshold, annotation.lineWidthNormalized * 1.5)
@@ -925,6 +1319,26 @@ public enum ScreenshotAnnotationHitTest {
         let ex = px - projX
         let ey = py - projY
         return (ex * ex + ey * ey).squareRoot()
+    }
+
+    private static func hitsPolyline(
+        _ points: [ScreenshotPoint],
+        x: Double,
+        y: Double,
+        pad: Double
+    ) -> Bool {
+        guard let first = points.first else { return false }
+        if points.count == 1 {
+            return distanceToSegment(px: x, py: y, x1: first.x, y1: first.y, x2: first.x, y2: first.y) <= pad
+        }
+        for index in 1..<points.count {
+            let a = points[index - 1]
+            let b = points[index]
+            if distanceToSegment(px: x, py: y, x1: a.x, y1: a.y, x2: b.x, y2: b.y) <= pad {
+                return true
+            }
+        }
+        return false
     }
 }
 

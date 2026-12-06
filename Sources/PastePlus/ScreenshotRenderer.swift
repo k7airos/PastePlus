@@ -243,17 +243,40 @@ enum ScreenshotRenderer {
 
         cg.draw(cropped, in: bounds)
 
-        if let mosaicSample {
-            drawMosaicAnnotations(annotations, sample: mosaicSample, in: bounds, context: cg)
+        let segments = ScreenshotAnnotationLayering.segments(from: annotations)
+        for segment in segments {
+            if let mosaicSample, !segment.mosaics.isEmpty {
+                drawMosaicAnnotations(segment.mosaics, sample: mosaicSample, in: bounds, context: cg)
+            }
+            if !segment.highlighters.isEmpty {
+                drawAnnotations(
+                    segment.highlighters,
+                    in: bounds,
+                    imageWidth: Double(imageWidth),
+                    imageHeight: Double(imageHeight),
+                    pointsToPixels: pointsToPixels
+                )
+            }
+            if !segment.foregrounds.isEmpty {
+                drawAnnotations(
+                    segment.foregrounds,
+                    in: bounds,
+                    imageWidth: Double(imageWidth),
+                    imageHeight: Double(imageHeight),
+                    pointsToPixels: pointsToPixels
+                )
+            }
+            if let restoreMask = segment.restoreMask {
+                drawRestoreMask(
+                    restoreMask,
+                    cropped: cropped,
+                    in: bounds,
+                    imageWidth: Double(imageWidth),
+                    imageHeight: Double(imageHeight),
+                    context: cg
+                )
+            }
         }
-
-        drawAnnotations(
-            annotations,
-            in: bounds,
-            imageWidth: Double(imageWidth),
-            imageHeight: Double(imageHeight),
-            pointsToPixels: pointsToPixels
-        )
         cg.restoreGState()
 
         NSGraphicsContext.restoreGraphicsState()
@@ -457,8 +480,122 @@ enum ScreenshotRenderer {
                 path.lineWidth = lineWidth
                 path.stroke()
 
-            case .mosaic:
+            case .mosaic, .eraser:
                 continue
+
+            case .ellipse:
+                let rect = NSRect(
+                    x: min(start.x, end.x),
+                    y: min(start.y, end.y),
+                    width: abs(end.x - start.x),
+                    height: abs(end.y - start.y)
+                )
+                let path: NSBezierPath
+                if annotation.lineStyle == .wavy {
+                    let cx = Double(rect.midX)
+                    let cy = Double(rect.midY)
+                    let rx = Double(rect.width) / 2
+                    let ry = Double(rect.height) / 2
+                    let count = 72
+                    let ovalPoints = (0...count).map { step -> ScreenshotPoint in
+                        let angle = (Double(step) / Double(count)) * (2 * .pi)
+                        return ScreenshotPoint(x: cx + rx * cos(angle), y: cy + ry * sin(angle))
+                    }
+                    let wave = ScreenshotPenGeometry.wavePoints(ovalPoints, lineWidth: lineWidth, yAxisUp: true)
+                    path = NSBezierPath()
+                    if let first = wave.first {
+                        path.move(to: CGPoint(x: first.x, y: first.y))
+                        for point in wave.dropFirst() {
+                            path.line(to: CGPoint(x: point.x, y: point.y))
+                        }
+                        path.close()
+                    }
+                } else {
+                    path = NSBezierPath(ovalIn: rect)
+                    if annotation.lineStyle == .dashed {
+                        let dash = ScreenshotLineGeometry.dashPattern(lineWidth: lineWidth).map { CGFloat($0) }
+                        path.setLineDash(dash, count: dash.count, phase: 0)
+                    }
+                }
+                path.lineWidth = lineWidth
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.stroke()
+
+            case .highlighter:
+                let highlighterColor = NSColor(
+                    calibratedRed: rgb.r,
+                    green: rgb.g,
+                    blue: rgb.b,
+                    alpha: annotation.highlighterOpacity
+                )
+                if annotation.highlighterStyle == .rectangle {
+                    let rect = NSRect(
+                        x: min(start.x, end.x),
+                        y: min(start.y, end.y),
+                        width: abs(end.x - start.x),
+                        height: abs(end.y - start.y)
+                    )
+                    highlighterColor.setFill()
+                    NSBezierPath(rect: rect).fill()
+                } else {
+                    let canvasPoints = annotation.points.map {
+                        ScreenshotPoint(
+                            x: contentRect.minX + $0.x * contentRect.width,
+                            y: contentRect.minY + (1 - $0.y) * contentRect.height
+                        )
+                    }
+                    guard let first = canvasPoints.first else { continue }
+                    let points = canvasPoints.count == 1
+                        ? [first, first]
+                        : ScreenshotPenGeometry.strokePoints(canvasPoints, lineWidth: lineWidth)
+                    let path = NSBezierPath()
+                    path.move(to: CGPoint(x: points[0].x, y: points[0].y))
+                    for point in points.dropFirst() {
+                        path.line(to: CGPoint(x: point.x, y: point.y))
+                    }
+                    path.lineWidth = lineWidth
+                    path.lineCapStyle = .round
+                    path.lineJoinStyle = .round
+                    highlighterColor.setStroke()
+                    path.stroke()
+                }
+
+            case .stepStamp:
+                let stamp = ScreenshotStepStampGeometry.layout(
+                    centerX: Double(start.x),
+                    centerY: Double(start.y),
+                    lineWidth: lineWidth
+                )
+                let circleRect = NSRect(
+                    x: stamp.centerX - stamp.radius,
+                    y: stamp.centerY - stamp.radius,
+                    width: stamp.radius * 2,
+                    height: stamp.radius * 2
+                )
+                let usesDark = ScreenshotSequenceBadgeGeometry.usesDarkLabel(on: annotation.color)
+                let ringColor = usesDark
+                    ? NSColor.black.withAlphaComponent(0.45)
+                    : NSColor.white.withAlphaComponent(0.92)
+                let ringRect = circleRect.insetBy(dx: -stamp.ringWidth / 2, dy: -stamp.ringWidth / 2)
+                let ringPath = NSBezierPath(ovalIn: ringRect)
+                ringPath.lineWidth = stamp.ringWidth
+                ringColor.setStroke()
+                ringPath.stroke()
+
+                strokeColor.setFill()
+                NSBezierPath(ovalIn: circleRect).fill()
+
+                let label = "\(annotation.sequenceNumber ?? 1)" as NSString
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: stamp.fontSize, weight: .bold),
+                    .foregroundColor: usesDark ? NSColor.black : NSColor.white
+                ]
+                let size = label.size(withAttributes: attrs)
+                label.draw(
+                    at: CGPoint(x: stamp.centerX - size.width / 2, y: stamp.centerY - size.height / 2),
+                    withAttributes: attrs
+                )
 
             case .arrow:
                 let headLength = max(lineWidth * 3.5, shorter * 0.03)
@@ -557,6 +694,52 @@ enum ScreenshotRenderer {
                 )
             }
         }
+    }
+
+    private static func drawRestoreMask(
+        _ annotation: ScreenshotAnnotation,
+        cropped: CGImage,
+        in contentRect: NSRect,
+        imageWidth: Double,
+        imageHeight: Double,
+        context: CGContext
+    ) {
+        let canvasPoints = annotation.points.map {
+            ScreenshotPoint(
+                x: contentRect.minX + $0.x * contentRect.width,
+                y: contentRect.minY + (1 - $0.y) * contentRect.height
+            )
+        }
+        guard let first = canvasPoints.first else { return }
+        let shorter = min(imageWidth, imageHeight)
+        let lineWidth = max(1, annotation.lineWidthNormalized * shorter)
+        let clipPath: CGPath?
+        if canvasPoints.count == 1 {
+            let r = lineWidth / 2
+            clipPath = CGPath(
+                ellipseIn: CGRect(x: first.x - r, y: first.y - r, width: lineWidth, height: lineWidth),
+                transform: nil
+            )
+        } else {
+            let points = ScreenshotPenGeometry.strokePoints(canvasPoints, lineWidth: lineWidth)
+            let mutable = CGMutablePath()
+            mutable.move(to: CGPoint(x: points[0].x, y: points[0].y))
+            for point in points.dropFirst() {
+                mutable.addLine(to: CGPoint(x: point.x, y: point.y))
+            }
+            clipPath = mutable.copy(
+                strokingWithWidth: CGFloat(lineWidth),
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 4
+            )
+        }
+        guard let clipPath else { return }
+        context.saveGState()
+        context.addPath(clipPath)
+        context.clip()
+        context.draw(cropped, in: contentRect)
+        context.restoreGState()
     }
 
     private static func continuousRoundedPath(in rect: CGRect, radius: Double) -> CGPath {

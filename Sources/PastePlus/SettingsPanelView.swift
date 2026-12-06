@@ -17,6 +17,8 @@ struct SettingsPanelView: View {
     @State var historyHotKey: HotKey = .historyDefault
     /// 快速操作草稿，选择项与快捷键整体保存。
     @State var quickActions = QuickActionBinding.defaults
+    /// 快速截图预设草稿，增删与快捷键整体保存。
+    @State var screenshotQuickPresets: [ScreenshotQuickPreset] = []
     /// 历史面板内的收藏快捷键草稿。
     @State var favoriteHotKey: HotKey = .favoriteDefault
     @State var todoHotKey: HotKey = .todoDefault

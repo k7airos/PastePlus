@@ -97,11 +97,19 @@ extension SettingsPanelView {
 
                 quickActionsSection
 
+                screenshotPresetShortcutsSection
+
                 historyPanelFixedKeysCard
 
                 HStack(spacing: 8) {
                     Button {
-                        applyDraftHotKeys(HotKeyAssignmentSet.from(settings: AppSettings()))
+                        var reset = HotKeyAssignmentSet.from(settings: AppSettings())
+                        reset.screenshotQuickPresets = screenshotQuickPresets.map { preset in
+                            var cleared = preset
+                            cleared.hotKey = nil
+                            return cleared
+                        }
+                        applyDraftHotKeys(reset)
                     } label: {
                         Label(L("恢复默认快捷键", "Reset All Shortcuts"), appSymbol: "arrow.counterclockwise")
                     }
@@ -341,7 +349,37 @@ extension SettingsPanelView {
         }
     }
 
-    private func shortcutFeedbackBanner(_ hotKeyMessage: String) -> some View {
+    @ViewBuilder
+    private var screenshotPresetShortcutsSection: some View {
+        SettingsGroup(
+            title: L("截图快速预设", "Screenshot Quick Presets"),
+            help: L("预设内容可在「截图」设置页配置；此处可直接修改全局快捷键。", "Configure preset actions and folders in Screenshot settings; edit shortcuts here.")
+        ) {
+            if screenshotQuickPresets.isEmpty {
+                SettingsInlineHintRow(
+                    message: L("暂无快速预设。", "No screenshot quick presets yet."),
+                    actionTitle: L("前往「截图」添加 →", "Add in Screenshot →")
+                ) {
+                    navigateTo(section: .screenshot)
+                }
+            } else {
+                ForEach(Array(screenshotQuickPresets.enumerated()), id: \.element.id) { index, preset in
+                    if index > 0 {
+                        SettingsDivider()
+                    }
+                    SettingsRow(
+                        title: preset.displayTitle,
+                        detail: preset.action.title
+                    ) {
+                        ShortcutRecorderView(hotKey: assignmentBinding(for: .screenshotQuickPreset(preset.id)))
+                            .frame(width: 170, height: 28)
+                    }
+                }
+            }
+        }
+    }
+
+    func shortcutFeedbackBanner(_ hotKeyMessage: String) -> some View {
         let isSuccess = hotKeyMessage.hasPrefix("快捷键已应用") || hotKeyMessage.hasPrefix("Shortcuts applied")
         let isHardFailure = hotKeyMessage.contains("失败")
             || hotKeyMessage.contains("其他应用")
@@ -384,6 +422,7 @@ extension SettingsPanelView {
         if s.previousScreenshotRegionHotKey != defaults.previousScreenshotRegionHotKey { count += 1 }
         if s.nextScreenshotRegionHotKey != defaults.nextScreenshotRegionHotKey { count += 1 }
         if s.quickActions != defaults.quickActions { count += 1 }
+        if s.screenshotQuickPresets != defaults.screenshotQuickPresets { count += 1 }
         return count
     }
 
@@ -481,7 +520,7 @@ extension SettingsPanelView {
         }
     }
 
-    private func applyDraftHotKeys(_ set: HotKeyAssignmentSet) {
+    func applyDraftHotKeys(_ set: HotKeyAssignmentSet) {
         _ = appState.applyHotKeys(set)
         applyDraftAssignment(HotKeyAssignmentSet.from(settings: appState.settings))
     }
@@ -489,6 +528,7 @@ extension SettingsPanelView {
     private var hotKeysHaveChanges: Bool {
         historyHotKey != appState.settings.historyHotKey
             || quickActions != appState.settings.quickActions
+            || screenshotQuickPresets != appState.settings.screenshotQuickPresets
             || favoriteHotKey != appState.settings.favoriteHotKey
             || todoHotKey != appState.settings.todoHotKey
             || collageHotKey != appState.settings.collageHotKey
@@ -505,7 +545,7 @@ extension SettingsPanelView {
             || nextScreenshotRegionHotKey != appState.settings.nextScreenshotRegionHotKey
     }
 
-    private var draftAssignmentSet: HotKeyAssignmentSet {
+    var draftAssignmentSet: HotKeyAssignmentSet {
         HotKeyAssignmentSet(
             history: historyHotKey,
             todo: todoHotKey,
@@ -517,6 +557,7 @@ extension SettingsPanelView {
             previousScreenshotRegion: previousScreenshotRegionHotKey,
             nextScreenshotRegion: nextScreenshotRegionHotKey,
             quickActions: quickActions,
+            screenshotQuickPresets: screenshotQuickPresets,
             favorite: favoriteHotKey,
             screenshotSave: screenshotSaveHotKey,
             screenshotLongCapture: screenshotLongCaptureHotKey,
@@ -526,7 +567,7 @@ extension SettingsPanelView {
         )
     }
 
-    private func assignmentBinding(for slot: HotKeySlot) -> Binding<HotKey> {
+    func assignmentBinding(for slot: HotKeySlot) -> Binding<HotKey> {
         Binding {
             draftAssignmentSet.hotKey(for: slot)
         } set: { hotKey in
@@ -577,6 +618,7 @@ extension SettingsPanelView {
         previousScreenshotRegionHotKey = set.previousScreenshotRegion
         nextScreenshotRegionHotKey = set.nextScreenshotRegion
         quickActions = set.quickActions
+        screenshotQuickPresets = set.screenshotQuickPresets
         favoriteHotKey = set.favorite
         screenshotSaveHotKey = set.screenshotSave
         screenshotLongCaptureHotKey = set.screenshotLongCapture

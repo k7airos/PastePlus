@@ -93,7 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onCollage: { [weak self] in self?.showCollagePanel() },
                 onScreenshot: { [weak self] in self?.startScreenshot() },
                 onOCRScreenshot: { [weak self] in self?.startScreenshot(autoOpenOCR: true) },
-                onQuickAction: { [weak self] binding in self?.performQuickAction(binding) }
+                onQuickAction: { [weak self] binding in self?.performQuickAction(binding) },
+                onScreenshotPreset: { [weak self] preset in self?.startScreenshot(preset: preset) }
             )
             hotKeyManager?.onRegistrationFailure = { [weak self] message in
                 self?.appState.hotKeyMessage = message
@@ -684,19 +685,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         collagePanel?.show()
     }
 
-    private func startScreenshot(autoOpenOCR: Bool = false) {
+    private func startScreenshot(autoOpenOCR: Bool = false, preset: ScreenshotQuickPreset? = nil) {
         if screenshotController.blocksScreenshotStart {
             DiagnosticLogger.warn(
                 .screenshot,
-                "start blocked=recording ocr=\(autoOpenOCR) phase=\(screenshotController.phase)"
+                "start blocked=recording ocr=\(autoOpenOCR) preset=\(preset?.displayTitle ?? "-") phase=\(screenshotController.phase)"
             )
             appState.permissionMessage = L("录制或导出中，请先结束当前任务。", "Recording or exporting in progress. Finish the current task first.")
             return
         }
-        DiagnosticLogger.info(.screenshot, "start requested ocr=\(autoOpenOCR)")
+        DiagnosticLogger.info(.screenshot, "start requested ocr=\(autoOpenOCR) preset=\(preset?.displayTitle ?? "-")")
         // Do not hide history / todo / settings / collage — capture includes open PastePlus UI
         // so users can screenshot their own panels.
-        screenshotController.start(autoOpenOCR: autoOpenOCR)
+        screenshotController.start(autoOpenOCR: autoOpenOCR, preset: preset)
     }
 
     private func frontmostExternalApplication() -> NSRunningApplication? {
