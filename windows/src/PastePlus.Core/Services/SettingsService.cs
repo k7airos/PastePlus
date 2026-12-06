@@ -21,6 +21,22 @@ public sealed class SettingsService
     /// <summary>设置变化后触发，参数为新设置。</summary>
     public event EventHandler<AppSettings>? Changed;
 
+    public void ReconcileGuidanceOnLaunch(string currentVersion)
+    {
+        AppSettings next;
+        lock (_gate)
+        {
+            var current = _current;
+            var hasExisting = _store.HasSavedSettings;
+            var reconciled = current.Guidance.ReconcileOnLaunch(currentVersion, hasExisting);
+            if (hasExisting && reconciled == current.Guidance) return;
+            next = (current with { Guidance = reconciled }).NormalizeHistoryTabs();
+            _store.SaveSettings(next);
+            _current = next;
+        }
+        Changed?.Invoke(this, next);
+    }
+
     public CleanupResult Update(Func<AppSettings, AppSettings> change)
     {
         CleanupResult result;

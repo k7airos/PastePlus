@@ -111,6 +111,7 @@ public static class SettingsCodec
             LastHistoryTab = DecodeHistoryTab(ReadString(root, "lastHistoryTab")),
             TodoPanelOnLeft = ReadString(root, "todoPanelPlacement") == "left",
             QuickActions = DecodeQuickActions(root["quickActions"] as JsonArray),
+            Guidance = DecodeGuidance(root["settingsGuidance"] as JsonObject),
         }.NormalizeHistoryTabs();
     }
 
@@ -200,7 +201,40 @@ public static class SettingsCodec
             ["position"] = binding.Position,
             ["hotKey"] = EncodeHotKey(binding.HotKey),
         }).ToArray());
+        EncodeGuidance(root, settings.Guidance);
         return JsonSerializer.SerializeToUtf8Bytes(root, SettingsJsonContext.Default.JsonObject);
+    }
+
+    private static SettingsGuidance DecodeGuidance(JsonObject? node)
+    {
+        if (node is null) return new SettingsGuidance();
+        var seen = new List<string>();
+        if (node["seenFeatureIDs"] is JsonArray array)
+        {
+            foreach (var item in array)
+            {
+                if (item is JsonValue value && value.TryGetValue(out string? id) && !string.IsNullOrWhiteSpace(id))
+                    seen.Add(id);
+            }
+        }
+        return new SettingsGuidance
+        {
+            QuickStartDismissed = ReadBool(node, "quickStartDismissed") ?? false,
+            LastSeenAppVersion = ReadString(node, "lastSeenAppVersion")?.Trim() ?? "",
+            DismissedUpdateBannerVersion = ReadString(node, "dismissedUpdateBannerVersion")?.Trim() ?? "",
+            SeenFeatureIDs = seen,
+        }.Normalize();
+    }
+
+    private static void EncodeGuidance(JsonObject root, SettingsGuidance? guidance)
+    {
+        var normalized = (guidance ?? new SettingsGuidance()).Normalize();
+        var node = root["settingsGuidance"] as JsonObject ?? new JsonObject();
+        node["quickStartDismissed"] = normalized.QuickStartDismissed;
+        node["lastSeenAppVersion"] = normalized.LastSeenAppVersion;
+        node["dismissedUpdateBannerVersion"] = normalized.DismissedUpdateBannerVersion;
+        node["seenFeatureIDs"] = new JsonArray(normalized.SeenFeatureIDs.Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
+        if (root["settingsGuidance"] is not JsonObject) root["settingsGuidance"] = node;
     }
 
     /// <summary>忽略不完整的规则，保留有效规则及其固定 ID。</summary>

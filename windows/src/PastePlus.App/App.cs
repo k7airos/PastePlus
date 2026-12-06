@@ -133,6 +133,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         var images = new ImageFileStore(paths.Images);
         _store = HistoryStore.Open(paths.Database, images);
         _settings = new SettingsService(_store);
+        _settings.ReconcileGuidanceOnLaunch(AppInfo.Version);
         _lastHistoryTab = _settings.Current.LastHistoryTab;
         _lastHistoryTabSave = new Debouncer(_dispatcher, LastHistoryTabSaveDelay, () =>
         {

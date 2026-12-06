@@ -5,9 +5,30 @@ namespace PastePlus.App.Views;
 
 public sealed partial class SettingsWindow
 {
-    /// <summary>沿用 mac 的规则编辑方式：动作、来源、序号和快捷键独立配置。</summary>
+    /// <summary>沿用 mac 的规则编辑方式：动作、来源、序号和快捷键独立配置（合并到快捷键 › 高级设置）。</summary>
     private void BuildQuickActions(StackPanel page)
     {
+        var footnote = L(
+            "从完整历史按序号取记录，不受面板筛选影响。快捷键默认未设置；可使用 Ctrl+Alt+1–5。下载保存原始内容，重名时自动避让。",
+            "Picks items by position from full history, independent of panel filters. Shortcuts are unset by default; Ctrl+Alt+1–5 is recommended. Download saves the original content without overwriting existing files.");
+
+        if (_settings.Current.QuickActions.Count == 0)
+        {
+            page.Children.Add(Group(
+                L("快速操作", "Quick Actions"),
+                footnote,
+                Row(
+                    L("快速操作规则", "Quick Action Rules"),
+                    L("为常用历史记录绑定直达粘贴、钉图或下载快捷键。", "Bind direct paste, pin, or download shortcuts to recent history slots."),
+                    ActionButton(L("添加规则", "Add Rule"), false, () =>
+                    {
+                        _expandedAdvancedSections.Add("hotkeys");
+                        _settings.Update(settings => settings with { QuickActions = [.. settings.QuickActions, new QuickActionBinding()] });
+                        ShowSection(_section);
+                    }))));
+            return;
+        }
+
         foreach (var binding in _settings.Current.QuickActions)
         {
             var title = GroupTitle(binding.Title);
@@ -23,8 +44,9 @@ public sealed partial class SettingsWindow
             hotKey.Changed += (_, key) => Change(item => item with { HotKey = key });
             var remove = ActionButton(L("删除规则", "Remove"), false, () =>
             {
+                _expandedAdvancedSections.Add("hotkeys");
                 _settings.Update(settings => settings with { QuickActions = settings.QuickActions.Where(item => item.Id != binding.Id).ToArray() });
-                ShowSection(_section);
+                ShowSection(_section, focusAdvanced: true);
             });
             var group = Group(binding.Title, null,
                 Row(L("动作", "Action"), null, Segmented([L("粘贴", "Paste"), L("下载", "Download"), L("钉图", "Pin")], (int)binding.Action,
@@ -40,12 +62,11 @@ public sealed partial class SettingsWindow
         }
         page.Children.Add(ActionButton(L("添加规则", "Add Rule"), false, () =>
         {
+            _expandedAdvancedSections.Add("hotkeys");
             _settings.Update(settings => settings with { QuickActions = [.. settings.QuickActions, new QuickActionBinding()] });
-            ShowSection(_section);
+            ShowSection(_section, focusAdvanced: true);
         }));
-        page.Children.Add(Footnote(L(
-            "从完整历史按序号取记录，不受面板筛选影响。快捷键默认未设置；可使用 Ctrl+Alt+1–5。下载保存原始内容，重名时自动避让。",
-            "Picks items by position from full history, independent of panel filters. Shortcuts are unset by default; Ctrl+Alt+1–5 is recommended. Download saves the original content without overwriting existing files.")));
+        page.Children.Add(Footnote(footnote));
     }
 
     /// <summary>复用操作按钮和系统菜单选择较多的互斥选项。</summary>

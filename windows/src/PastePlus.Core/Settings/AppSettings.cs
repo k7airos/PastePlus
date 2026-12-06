@@ -132,6 +132,7 @@ public sealed record AppSettings
     public bool OpenTodoInHistoryPanel { get; init; }
     public HistoryTab? LastHistoryTab { get; init; }
     public IReadOnlyList<QuickActionBinding> QuickActions { get; init; } = Array.Empty<QuickActionBinding>();
+    public SettingsGuidance Guidance { get; init; } = new();
 
     public AppSettings NormalizeHistoryTabs()
     {

@@ -34,28 +34,29 @@ namespace PastePlus.App.Views;
 public sealed partial class SettingsWindow : Window
 {
     private const long MB = 1024 * 1024;
-    private const double WindowWidth = 680;
-    private const double WindowHeight = 480;
+    private const double WindowWidth = 760;
+    private const double WindowHeight = 560;
     private const double SidebarWidth = 196;
 
-    private sealed record Section(string Key, string TitleZh, string TitleEn, string SubtitleZh, string SubtitleEn, string Glyph, Color Tint)
+    private enum SidebarGroup { Preferences, Features, System }
+
+    private sealed record Section(string Key, SidebarGroup Group, string TitleZh, string TitleEn, string SubtitleZh, string SubtitleEn, string Glyph, Color Tint)
     {
         public string Title => L(TitleZh, TitleEn);
         public string Subtitle => L(SubtitleZh, SubtitleEn);
     }
 
-    // 分区顺序与 mac 相同（通用、外观、截图、历史、录屏、快捷键……），颜色沿用 mac 版的系统色。
-    // mac 的「权限」分区在 Windows 上没有对应（不需要辅助功能 / 屏幕录制授权），不设。
+    // 3 组 7 分区：偏好（通用、外观、快捷键）、功能（历史与存储、截图、录屏）、系统（诊断）。
+    // 快速操作已并入「快捷键 › 高级设置」；Windows 不需要 mac 的「权限」分区。
     private static readonly Section[] Sections =
     [
-        new("general", "通用", "General", "启动、语言、监听、文件保存与软件更新。", "Startup, language, monitoring, file saving, and updates.", Icons.Settings, Rgb(0x0A84FF)),
-        new("theme", "主题", "Appearance", "选择面板的配色。", "Choose panel appearance and colors.", Icons.Palette, Rgb(0xAF52DE)),
-        new("screenshot", "截图", "Screenshot", "输出样式、标注与选区记忆。", "Output style, annotations, and region memory.", Icons.Image, Rgb(0x30B0C7)),
-        new("storage", "历史与存储", "History & Storage", "控制历史记录的数量、容量与保留时间。", "Manage history limits, storage, and retention.", Icons.Storage, Rgb(0xFF9500)),
-        new("recording", "录屏", "Recording", "录制参数、画面叠加、声音与自动运镜。", "Capture settings, overlays, audio, and auto-zoom.", Icons.Record, Rgb(0xFF3B30)),
-        new("hotkeys", "快捷键", "Shortcuts", "全局与面板内的键盘快捷键。", "Global and in-panel keyboard shortcuts.", Icons.Keyboard, Rgb(0x30B0C7)),
-        new("quick-actions", "快速操作", "Quick Actions", "为常用历史配置粘贴与下载快捷键。", "Configure direct paste, pin, and download shortcuts.", Icons.Paste, Rgb(0xFF9500)),
-        new("diagnostics", "诊断", "Diagnostics", "导出运行日志，协助排查问题。", "Export diagnostic logs and send feedback.", Icons.Diagnostic, Rgb(0x34C759)),
+        new("general", SidebarGroup.Preferences, "通用", "General", "启动、语言、监听、文件保存与软件更新。", "Startup, language, monitoring, file saving, and updates.", Icons.Settings, Rgb(0x0A84FF)),
+        new("theme", SidebarGroup.Preferences, "外观", "Appearance", "选择面板配色与透明效果。", "Choose panel appearance and translucency.", Icons.Palette, Rgb(0xAF52DE)),
+        new("hotkeys", SidebarGroup.Preferences, "快捷键", "Shortcuts", "全局、面板内快捷键与快速操作。", "Global, in-panel shortcuts, and quick actions.", Icons.Keyboard, Rgb(0x30B0C7)),
+        new("storage", SidebarGroup.Features, "历史与存储", "History & Storage", "控制历史记录的数量、容量与保留时间。", "Manage history limits, storage, and retention.", Icons.Storage, Rgb(0xFF9500)),
+        new("screenshot", SidebarGroup.Features, "截图", "Screenshot", "输出样式、标注与选区记忆。", "Output style, annotations, and region memory.", Icons.Image, Rgb(0x30B0C7)),
+        new("recording", SidebarGroup.Features, "录屏", "Recording", "录制参数、画面叠加、声音与自动运镜。", "Capture settings, overlays, audio, and auto-zoom.", Icons.Record, Rgb(0xFF3B30)),
+        new("diagnostics", SidebarGroup.System, "诊断", "Diagnostics", "导出运行日志，协助排查问题。", "Export diagnostic logs and send feedback.", Icons.Diagnostic, Rgb(0x34C759)),
     ];
 
     private readonly SettingsService _settings;
@@ -74,7 +75,9 @@ public sealed partial class SettingsWindow : Window
     private ScrollViewer _detail = null!;
     private int _section;
     private TextBlock? _usage;
+    private Border? _usageBudgetHint;
     private Action? _detachPage;
+    private Action? _pendingFocusAdvanced;
     private DeleteConfirmationView? _clearDialog;
     private UiTimer? _versionTimer;
     private bool _closed;
@@ -101,11 +104,13 @@ public sealed partial class SettingsWindow : Window
         _history.Changed += onHistoryChanged;
         this.WhenClosed(() =>
         {
+            DismissViewedBadges();
             _closed = true;
             _history.Changed -= onHistoryChanged;
             _detachPage?.Invoke();
             _detachPage = null;
             _usage = null;
+            _usageBudgetHint = null;
             _sidebar = null;
             _opacitySlider = null;
             _opacityValueLabel = null;
@@ -171,11 +176,31 @@ public sealed partial class SettingsWindow : Window
     public void ShowSection(string title)
     {
         var trimmed = title.Trim();
-        var index = Array.FindIndex(Sections, section =>
-            section.Key.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
-            || section.TitleZh.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
-            || section.TitleEn.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
-        if (index >= 0) ShowSection(index);
+        var expandAdvanced = false;
+        var targetKey = trimmed.ToLowerInvariant() switch
+        {
+            "theme" or "主题" or "appearance" or "外观" => "theme",
+            "quick-actions" or "快速操作" => "hotkeys",
+            "shortcuts" => "hotkeys",
+            "history" => "storage",
+            _ => null,
+        };
+        if (trimmed.Equals("quick-actions", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("快速操作", StringComparison.OrdinalIgnoreCase))
+        {
+            _expandedAdvancedSections.Add("hotkeys");
+            expandAdvanced = true;
+        }
+        var index = targetKey is not null
+            ? Array.FindIndex(Sections, section => section.Key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
+            : Array.FindIndex(Sections, section =>
+                section.Key.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
+                || section.TitleZh.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
+                || section.TitleEn.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
+        {
+            ShowSection(index, focusAdvanced: expandAdvanced);
+        }
     }
 
     /// <summary>托盘“检查更新”打开设置时，直接显示“通用”页里的更新卡片。</summary>
@@ -233,20 +258,44 @@ public sealed partial class SettingsWindow : Window
         sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 18, 14, 14) };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 18, 14, 12) };
         brand.Children.Add(new Image { Width = 18, Height = 18, Source = new BitmapImage(new Uri(AppInfo.IconPath)) });
         brand.Children.Add(Label("PastePlus", 14, _palette.TextPrimary, FontWeights.SemiBold));
         sidebar.Children.Add(brand);
 
-        var nav = new StackPanel { Spacing = 4, Padding = new Thickness(10, 0, 10, 0) };
-        for (var i = 0; i < Sections.Length; i++) nav.Children.Add(NavItem(i));
-        Grid.SetRow(nav, 1);
-        sidebar.Children.Add(nav);
+        var nav = new StackPanel { Spacing = 3, Padding = new Thickness(10, 0, 10, 8) };
+        SidebarGroup? lastGroup = null;
+        for (var i = 0; i < Sections.Length; i++)
+        {
+            var section = Sections[i];
+            if (lastGroup != section.Group)
+            {
+                var headerText = section.Group switch
+                {
+                    SidebarGroup.Preferences => L("偏好", "Preferences"),
+                    SidebarGroup.Features => L("功能", "Features"),
+                    _ => L("系统", "System"),
+                };
+                var header = Label(headerText, 10, _palette.TextMuted, FontWeights.SemiBold);
+                header.Margin = new Thickness(10, lastGroup is null ? 2 : 10, 10, 2);
+                nav.Children.Add(header);
+                lastGroup = section.Group;
+            }
+            nav.Children.Add(NavItem(i));
+        }
+        var navScroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = nav,
+        };
+        Grid.SetRow(navScroller, 1);
+        sidebar.Children.Add(navScroller);
 
         // 版本号：点击复制，方便反馈问题时附上。
         var version = Label(AppInfo.VersionLabel, 11, _palette.TextMuted, FontWeights.Medium);
         version.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        var footer = new StackPanel { Spacing = 4, Padding = new Thickness(14, 0, 14, 16) };
+        var footer = new StackPanel { Spacing = 4, Padding = new Thickness(14, 8, 14, 14) };
         footer.Children.Add(Label(L("版本", "Version"), 10, _palette.TextMuted, FontWeights.SemiBold));
         footer.Children.Add(version);
         ToolTipService.SetToolTip(version, L("点击复制版本号", "Click to copy version"));
@@ -264,13 +313,22 @@ public sealed partial class SettingsWindow : Window
             }
             catch (Exception error) { Log.Error("复制版本号失败", error); }
         };
-        var changelogLink = Label(L("更新日志 ↗", "Release Notes ↗"), 11, _palette.Accent, FontWeights.Medium);
-        changelogLink.Margin = new Thickness(0, 2, 0, 0);
-        ToolTipService.SetToolTip(changelogLink, L("在浏览器中查看本次及历史更新内容", "View current and past release notes in your browser"));
-        changelogLink.PointerEntered += (_, _) => changelogLink.Opacity = 0.78;
-        changelogLink.PointerExited += (_, _) => changelogLink.Opacity = 1;
-        changelogLink.Tapped += (_, _) => ExternalLinks.Open(UpdateConfig.ChangelogUri(AppInfo.Version));
+
+        var userGuideLink = LinkActionButton(
+            L("使用指南 ↗", "User Guide ↗"),
+            _palette.Accent,
+            () => ExternalLinks.Open(UpdateConfig.UserGuideUri()),
+            L("在浏览器中打开 PastePlus 使用指南", "Open PastePlus user guide in your browser"));
+        userGuideLink.Margin = new Thickness(0, 2, 0, 0);
+        footer.Children.Add(userGuideLink);
+
+        var changelogLink = LinkActionButton(
+            L("更新日志 ↗", "Release Notes ↗"),
+            _palette.Accent,
+            () => ExternalLinks.Open(UpdateConfig.ChangelogUri(AppInfo.Version)),
+            L("在浏览器中查看本次及历史更新内容", "View current and past release notes in your browser"));
         footer.Children.Add(changelogLink);
+
         Grid.SetRow(footer, 2);
         sidebar.Children.Add(footer);
         return sidebar;
@@ -280,6 +338,7 @@ public sealed partial class SettingsWindow : Window
     {
         var section = Sections[index];
         var selected = index == _section;
+        var hasUnseenBadge = HasUnseenSectionBadge(section.Key);
         var navOuterCorner = Math.Min(8, _palette.ControlCorner);
         var navIconCorner = Math.Max(0, Math.Min(6, navOuterCorner - 2));
         var icon = new Border
@@ -292,9 +351,26 @@ public sealed partial class SettingsWindow : Window
         };
         var text = Label(section.Title, 13, selected ? _palette.TextPrimary : _palette.TextMuted, selected ? FontWeights.SemiBold : FontWeights.Medium);
         text.VerticalAlignment = VerticalAlignment.Center;
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+
+        var content = new Grid { ColumnSpacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.Children.Add(icon);
+        Grid.SetColumn(text, 1);
         content.Children.Add(text);
+        if (hasUnseenBadge)
+        {
+            var dot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = Palette.Brush(_palette.Accent),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(dot, 2);
+            content.Children.Add(dot);
+        }
 
         var layout = new Grid();
         if (selected)
@@ -333,13 +409,17 @@ public sealed partial class SettingsWindow : Window
         return item;
     }
 
-    private void ShowSection(int index)
+    private void ShowSection(int index, bool focusAdvanced = false)
     {
-        var changed = index != _section || _root.Children.Count == 0;
-        _section = index;
-        if (changed && _root.Children.Count > 0)
+        var sectionChanged = index != _section && _root.Children.Count > 0;
+        if (sectionChanged)
         {
-            // 侧栏的选中状态跟着变：只重建侧栏。
+            DismissViewedBadges();
+        }
+        _section = index;
+        if (sectionChanged)
+        {
+            // 侧栏的选中状态（及看过即消红点）跟着变：只重建侧栏。
             _root.Children.RemoveAt(0);
             _sidebar = BuildSidebar();
             _root.Children.Insert(0, _sidebar);
@@ -347,11 +427,14 @@ public sealed partial class SettingsWindow : Window
         _detachPage?.Invoke();
         _detachPage = null;
         _usage = null;
+        _usageBudgetHint = null;
+        _pendingFocusAdvanced = null;
         _opacitySlider = null;
         _opacityValueLabel = null;
         _opacityResetButton = null;
 
         var section = Sections[index];
+        MarkCurrentSectionViewed(section.Key);
         var page = new StackPanel { Spacing = 20, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Stretch };
         var heading = new StackPanel { Spacing = 4 };
         heading.Children.Add(Label(section.Title, 22, _palette.TextPrimary, FontWeights.SemiBold));
@@ -365,11 +448,17 @@ public sealed partial class SettingsWindow : Window
             case "storage": BuildStorage(page); break;
             case "recording": BuildRecording(page); break;
             case "hotkeys": BuildHotKeys(page); break;
-            case "quick-actions": BuildQuickActions(page); break;
             case "diagnostics": BuildDiagnostics(page); break;
         }
         _detail.Content = page;
-        _detail.ChangeView(null, 0, null, disableAnimation: true);
+        if (focusAdvanced && _pendingFocusAdvanced is not null)
+        {
+            _pendingFocusAdvanced();
+        }
+        else
+        {
+            _detail.ChangeView(null, 0, null, disableAnimation: true);
+        }
     }
 
     // ───────────── 各分区 ─────────────
@@ -377,292 +466,351 @@ public sealed partial class SettingsWindow : Window
     private void BuildGeneral(StackPanel page)
     {
         var current = _settings.Current;
+
+        Border? topBanner = null;
+        void RemoveTopBanner()
+        {
+            if (topBanner is not null)
+            {
+                page.Children.Remove(topBanner);
+                topBanner = null;
+            }
+        }
+        if (!current.Guidance.QuickStartDismissed)
+        {
+            topBanner = BuildQuickStartBanner(current, RemoveTopBanner);
+            page.Children.Add(topBanner);
+        }
+        else if (current.Guidance.ShouldShowUpdateBanner(AppInfo.Version))
+        {
+            topBanner = BuildUpdateMicroBanner(AppInfo.Version, RemoveTopBanner);
+            page.Children.Add(topBanner);
+        }
+
         page.Children.Add(Group(L("基本", "Basic"), null,
             Row(L("语言", "Language"), L("默认跟随系统语言，可随时切换中英文。", "Follows system language by default; switch anytime."),
                 Segmented([L("跟随系统", "System"), "简体中文", "English"], (int)current.Language,
                     index => _settings.Update(s => s with { Language = (PastePlus.Core.Localization.AppLanguage)index }))),
-            Row(L("暂停监听剪贴板", "Pause Clipboard Monitoring"), L("开启后，新复制的内容不会保存到历史。", "When enabled, newly copied items will not be saved to history."),
-                Toggle(current.IsMonitoringPaused, on => _settings.Update(s => s with { IsMonitoringPaused = on }))),
             Row(L("开机自动启动", "Launch at Startup"), L("登录 Windows 后在托盘中静默运行。", "Start silently in the system tray when you sign in to Windows."), Toggle(AutoStart.IsEnabled, on =>
             {
                 try { AutoStart.SetEnabled(on); }
                 catch (Exception error) { Log.Error("设置开机自启失败", error); }
             })),
-            Row(L("点击面板外区域时自动隐藏", "Auto-Hide on Click Outside"), null,
-                Toggle(current.AutoHidePanels, on => _settings.Update(s => s with { AutoHidePanels = on })))));
-        // 跟随光标的面板出现在指针旁边，上下贴靠只对卡片栏和晾衣架生效；该形态下整行按禁用样式显示（mac 同样禁用）。
+            Row(L("暂停监听剪贴板", "Pause Clipboard Monitoring"), L("开启后，新复制的内容不会保存到历史。", "When enabled, newly copied items will not be saved to history."),
+                Toggle(current.IsMonitoringPaused, on => _settings.Update(s => s with { IsMonitoringPaused = on })))));
+
         var placement = Row(L("历史面板位置", "History Panel Position"), L("只对卡片栏和晾衣架生效。", "Applies to Card Bar and Clothesline styles only."),
             Segmented([L("底部", "Bottom"), L("顶部", "Top")], (int)current.HistoryPanelPlacement,
                 index => _settings.Update(s => s with { HistoryPanelPlacement = (HistoryPanelPlacement)index })));
-        void SyncPlacement(HistoryPanelStyle style)
+        var clotheslineHint = BuildInlineHintBanner(
+            L("晾衣架支持把卡片直接拖进其他应用；光标移到屏幕底部或顶部即可呼出悬浮工具条。", "Drag cards directly into other apps in Clothesline mode; move your pointer near the edge to show the toolbar."));
+        StackPanel layoutGroup = null!;
+        void SyncLayoutHints(HistoryPanelStyle style)
         {
-            placement.Opacity = style == HistoryPanelStyle.Cursor ? 0.56 : 1;
-            placement.IsHitTestVisible = style != HistoryPanelStyle.Cursor;
+            SetGroupRowVisibility(layoutGroup, placement, style != HistoryPanelStyle.Cursor);
+            clotheslineHint.Visibility = style == HistoryPanelStyle.Clothesline ? Visibility.Visible : Visibility.Collapsed;
         }
-        SyncPlacement(current.HistoryPanelStyle);
-        string TodoPlacementDetail(bool openInHistory) => openInHistory
-            ? L("待办快捷键当前会改为打开历史面板；独立待办面板仍贴靠在屏幕右侧或左侧边缘。", "The Todos shortcut currently opens in History; the standalone Todos panel still docks to the right or left edge.")
-            : L("贴靠在屏幕的右侧或左侧边缘。", "Dock to the right or left edge of the screen.");
-        var todoPlacement = Row(L("待办面板位置", "Todos Panel Position"), TodoPlacementDetail(current.OpenTodoInHistoryPanel),
-            Segmented([L("右侧", "Right"), L("左侧", "Left")], current.TodoPanelOnLeft ? 1 : 0, index => _settings.Update(s => s with { TodoPanelOnLeft = index == 1 })));
-        var todoPlacementDetail = todoPlacement.Children[0] is StackPanel todoTextStack && todoTextStack.Children.Count > 1
-            ? todoTextStack.Children[1] as TextBlock
-            : null;
-        page.Children.Add(Group(L("面板布局", "Panel Layout"), null,
+        layoutGroup = Group(L("面板布局", "Panel Layout"), null,
             Row(L("历史面板形态", "History Panel Style"), L("晾衣架：透明背景，卡片夹在横杆上，可以拖到其他应用里粘贴。跟随光标：在鼠标旁弹出紧凑面板，可直接搜索、Tab 切换分类、方向键选择。", "Clothesline: transparent bar where cards clip onto a rail and can be dragged into other apps. At Cursor: compact panel near the pointer with search, Tab switching, and arrow navigation."),
                 Segmented([L("卡片栏", "Card Bar"), L("晾衣架", "Clothesline"), L("跟随光标", "At Cursor")], (int)current.HistoryPanelStyle, index =>
                 {
-                    _settings.Update(s => s with { HistoryPanelStyle = (HistoryPanelStyle)index });
-                    SyncPlacement((HistoryPanelStyle)index);
+                    var nextStyle = (HistoryPanelStyle)index;
+                    _settings.Update(s => s with { HistoryPanelStyle = nextStyle });
+                    SyncLayoutHints(nextStyle);
                 })),
             placement,
-            todoPlacement));
+            clotheslineHint);
+        SyncLayoutHints(current.HistoryPanelStyle);
+        page.Children.Add(layoutGroup);
 
-        page.Children.Add(BuildHistoryTabsGroup(() =>
-        {
-            if (todoPlacementDetail is not null)
-            {
-                todoPlacementDetail.Text = TodoPlacementDetail(_settings.Current.OpenTodoInHistoryPanel);
-            }
-        }));
-
-        page.Children.Add(BuildFileSavingGroup());
-
-        var changelogRow = Row(
-            L("更新日志", "Release Notes"),
-            L($"查看 v{AppInfo.Version} 及历史版本的更新内容。", $"View release notes for v{AppInfo.Version} and earlier versions."),
-            ActionButton(L("查看更新日志", "View Notes"), accent: false, () => ExternalLinks.Open(UpdateConfig.ChangelogUri(AppInfo.Version))));
-
-        if (_updates is null)
-        {
-            page.Children.Add(Group(L("更新", "Updates"), null,
-                Row(L("软件更新", "Software Updates"), L("这个版本没有配置自动更新。", "Automatic updates are not configured in this build."), new TextBlock()),
-                changelogRow));
-            return;
-        }
-        var status = Label("", 11, _palette.TextMuted, FontWeights.Medium);
-        status.TextWrapping = TextWrapping.Wrap;
-        status.VerticalAlignment = VerticalAlignment.Center;
-        var button = ActionButton(L("检查更新", "Check Now"), accent: false, () => { });
-
-        var notesHeading = Label("", 12, _palette.TextPrimary, FontWeights.SemiBold);
-        var notesOpenWeb = Label(L("在网页查看 ↗", "View on Web ↗"), 11, _palette.Accent, FontWeights.Medium);
-        notesOpenWeb.VerticalAlignment = VerticalAlignment.Center;
-        notesOpenWeb.PointerEntered += (_, _) => notesOpenWeb.Opacity = 0.78;
-        notesOpenWeb.PointerExited += (_, _) => notesOpenWeb.Opacity = 1;
-        string? notesVersion = null;
-        notesOpenWeb.Tapped += (_, _) => ExternalLinks.Open(UpdateConfig.ChangelogUri(notesVersion ?? AppInfo.Version));
-        var notesHeader = new Grid();
-        notesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        notesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(notesOpenWeb, 1);
-        notesHeader.Children.Add(notesHeading);
-        notesHeader.Children.Add(notesOpenWeb);
-
-        var notesContent = new StackPanel { Spacing = 8 };
-        var notesScroller = new ScrollViewer
-        {
-            MaxHeight = 180,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = notesContent,
-        };
-        var notesInner = new StackPanel { Spacing = 8 };
-        notesInner.Children.Add(notesHeader);
-        notesInner.Children.Add(notesScroller);
-        var notesBox = new Border
-        {
-            Margin = new Thickness(14, 0, 14, 12),
-            Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(_palette.ControlCorner),
-            Background = Palette.Brush(_palette.BgHighlight),
-            BorderBrush = Palette.Brush(_palette.Border),
-            BorderThickness = new Thickness(1),
-            Visibility = Visibility.Collapsed,
-            Child = notesInner,
-        };
-
-        void Refresh(UpdateState state)
-        {
-            status.Text = state.Status switch
-            {
-                UpdateStatus.Unavailable => state.Message ?? L("不可用", "Unavailable"),
-                UpdateStatus.Checking => L("正在检查…", "Checking…"),
-                UpdateStatus.Downloading => state.Download is { } download
-                    ? L($"正在下载 v{state.Version}：{download.Describe()}", $"Downloading v{state.Version}: {download.Describe()}")
-                    : L($"正在下载 v{state.Version}（{state.Progress}%）", $"Downloading v{state.Version} ({state.Progress}%)"),
-                UpdateStatus.UpToDate => L("已是最新版本", "You're up to date"),
-                UpdateStatus.Available => L($"v{state.Version} 可以更新了", $"v{state.Version} is available"),
-                UpdateStatus.ReadyToRestart => _settings.Current.AutoInstallUpdates
-                    ? L($"v{state.Version} 已下载。点「立即安装」马上更新，或在面板、钉图都关闭后自动安装。", $"v{state.Version} downloaded. Click Install Now or it will install automatically when PastePlus is idle.")
-                    : L($"v{state.Version} 已下载，重启后完成更新", $"v{state.Version} downloaded. Restart to finish updating."),
-                UpdateStatus.Failed => L($"更新失败：{state.Message}", $"Update failed: {state.Message}"),
-                _ => "",
-            };
-            SetButtonText(button, state.Status switch
-            {
-                UpdateStatus.ReadyToRestart => L("立即安装", "Install Now"),
-                UpdateStatus.Available => L("下载并安装", "Download"),
-                _ => L("检查更新", "Check Now"),
-            });
-            button.IsEnabled = state.Status is not (UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Unavailable);
-
-            var sections = state.Status is UpdateStatus.Available or UpdateStatus.ReadyToRestart
-                ? ReleaseNotesParser.ParseMarkdown(state.Message)
-                : [];
-            notesContent.Children.Clear();
-            if (sections.Count > 0)
-            {
-                notesVersion = state.Version;
-                notesHeading.Text = string.IsNullOrWhiteSpace(state.Version)
-                    ? L("新版本更新内容", "What's New")
-                    : L($"v{state.Version} 更新内容", $"What's New in v{state.Version}");
-                foreach (var section in sections)
-                {
-                    var block = new StackPanel { Spacing = 3 };
-                    block.Children.Add(Label(section.Title, 11, _palette.Accent, FontWeights.SemiBold));
-                    foreach (var item in section.Items)
-                    {
-                        var line = Label($"• {item}", 11, _palette.TextSecondary);
-                        line.TextWrapping = TextWrapping.Wrap;
-                        block.Children.Add(line);
-                    }
-                    notesContent.Children.Add(block);
-                }
-                notesBox.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                notesVersion = null;
-                notesBox.Visibility = Visibility.Collapsed;
-            }
-        }
-        Refresh(_updates.State);
-        EventHandler<UpdateState> onChanged = (_, state) => DispatcherQueue.TryEnqueue(() => Refresh(state));
-        _updates.StateChanged += onChanged;
-        _detachPage = () => _updates.StateChanged -= onChanged;
-        button.Click += async (_, _) =>
-        {
-            try
-            {
-                if (_updates.State.Status == UpdateStatus.ReadyToRestart) _restartForUpdate();
-                else await _updates.CheckAndDownloadAsync();
-            }
-            catch (Exception error) { Log.Error("检查更新失败", error); }
-        };
-        var current2 = _settings.Current;
-        Grid? installRow = null;
-        var autoCheck = Toggle(current2.AutoCheckUpdates, on =>
-        {
-            _settings.Update(s => s with { AutoCheckUpdates = on });
-            if (installRow is not null) { installRow.Opacity = on ? 1 : 0.56; installRow.IsHitTestVisible = on; }
-        });
-        installRow = Row(L("自动下载并安装", "Auto-Install Updates"), L("在后台下载新版本，空闲时自动安装并重新打开 PastePlus，完成后发送系统通知。", "Downloads updates in the background and installs when PastePlus is idle, then notifies you after relaunch."),
-            Toggle(current2.AutoInstallUpdates, on => _settings.Update(s => s with { AutoInstallUpdates = on })));
-        installRow.Opacity = current2.AutoCheckUpdates ? 1 : 0.56;
-        installRow.IsHitTestVisible = current2.AutoCheckUpdates;
-        page.Children.Add(Group(L("更新", "Updates"), null,
-            Row(L("软件更新", "Software Updates"), null, button),
-            new Border { Padding = new Thickness(14, 0, 14, 9), Child = status },
-            notesBox,
-            Row(L("自动检查更新", "Auto-Check Updates"), L("每小时检查一次，发现新版本时发送系统通知。", "Checks hourly and sends a notification when a new version is available."), autoCheck),
-            installRow,
-            changelogRow));
-    }
-
-    /// <summary>通用 › 文件保存：统一管理图片/下载保存位置与录屏保存位置（从「录屏」迁入）。</summary>
-    private StackPanel BuildFileSavingGroup()
-    {
-        var current = _settings.Current;
-
-        StackPanel FolderPickerControl(
-            string initialPath,
-            string pickerTitle,
-            Func<string> currentPath,
-            Action<string> applyPath)
-        {
-            var pathLabel = Label("", 11, _palette.TextMuted, FontWeights.Medium);
-            pathLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-            pathLabel.MaxWidth = 176;
-            pathLabel.VerticalAlignment = VerticalAlignment.Center;
-
-            Border resetButton = null!;
-            void Refresh(string configured)
-            {
-                var custom = !string.IsNullOrWhiteSpace(configured);
-                pathLabel.Text = custom ? configured : L("默认（下载）", "Default (Downloads)");
-                ToolTipService.SetToolTip(pathLabel, custom ? configured : ExportPaths.SystemDownloads());
-                resetButton.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
-            }
-
-            resetButton = IconButton(_palette, Icons.Refresh, L("恢复默认（下载）", "Reset to Default (Downloads)"), () =>
-            {
-                applyPath("");
-                Refresh("");
-            });
-            AutomationProperties.SetName(resetButton, L("恢复默认（下载）", "Reset to Default (Downloads)"));
-
-            var changeButton = ActionButton(L("更改…", "Change…"), accent: false, () =>
-            {
-                try
-                {
-                    var start = currentPath() is { Length: > 0 } saved ? saved : ExportPaths.SystemDownloads();
-                    if (FolderDialog.Choose(Hwnd, pickerTitle, start, L("保存到这里", "Save Here")) is not { } picked) return;
-                    applyPath(picked);
-                    Refresh(picked);
-                }
-                catch (Exception error)
-                {
-                    Log.Error("选择保存位置失败", error);
-                    MessageBoxes.Error(Hwnd, "PastePlus", L($"无法打开文件夹选择框：{error.Message}", $"Unable to open folder picker: {error.Message}"));
-                }
-            });
-
-            Refresh(initialPath);
-            var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            control.Children.Add(pathLabel);
-            control.Children.Add(changeButton);
-            control.Children.Add(resetButton);
-            return control;
-        }
-
+        Action expandGeneralAdvanced = null!;
         var exportControl = FolderPickerControl(
             current.ExportDirectoryPath,
             L("选择图片与下载保存位置", "Choose Images & Downloads Folder"),
             () => _settings.Current.ExportDirectoryPath,
             path => _settings.Update(s => s with { ExportDirectoryPath = path }));
-
-        var imageFormatControl = Segmented(
-            ["PNG", "JPEG"],
-            current.ImageExportFormat == ImageExportFormat.Jpeg ? 1 : 0,
-            index => _settings.Update(s => s with
-            {
-                ImageExportFormat = index == 1 ? ImageExportFormat.Jpeg : ImageExportFormat.Png,
-            }));
-
-        var recordingControl = FolderPickerControl(
-            current.Recording.Directory,
-            L("选择录屏保存位置", "Choose Recording Save Folder"),
-            () => _settings.Current.Recording.Directory,
-            path => _settings.Update(s => s with { Recording = s.Recording with { Directory = path } }));
-
-        return Group(L("文件保存", "File Saving"), null,
+        string ExportHintText(ImageExportFormat format) =>
+            format == ImageExportFormat.Jpeg
+                ? L("当前图片默认保存为 JPEG，可在高级设置切换格式 →", "Currently saving images as JPEG; switch format in Advanced →")
+                : L("默认保存为 PNG，可在高级设置切换 JPEG →", "Saves as PNG by default; switch to JPEG in Advanced →");
+        var exportHint = BuildInlineHintBanner(
+            ExportHintText(current.ImageExportFormat),
+            onClick: () => expandGeneralAdvanced());
+        var exportHintButton = exportHint.Child is Grid hintGrid && hintGrid.Children.Count > 1
+            ? hintGrid.Children[1] as Button
+            : null;
+        page.Children.Add(Group(L("文件保存", "File Saving"), null,
             Row(
                 L("图片与下载位置", "Images & Downloads"),
                 L("用于截图保存、钉图保存、历史下载、拼图与二维码导出。", "Used for screenshots, pinned images, downloads, collages, and QR exports."),
                 exportControl),
-            Row(
-                L("图片导出格式", "Image Export Format"),
-                L("仅用于保存或下载图片（截图、钉图、拼图、历史下载），不影响复制粘贴。", "Applies only when saving or downloading images (screenshots, pins, collages, history downloads); copy and paste are unchanged."),
-                imageFormatControl),
-            Row(
-                L("录屏保存位置", "Recording Save Location"),
-                L("不询问时录完直接保存到这里；询问时也会默认打开此目录。", "Recordings save here when prompt is off, and Save As opens here."),
-                recordingControl),
-            Row(
-                L("录屏每次询问保存位置", "Always Ask for Recordings"),
-                null,
-                Toggle(current.Recording.AskOutputPath, on => _settings.Update(s => s with { Recording = s.Recording with { AskOutputPath = on } }))));
+            exportHint));
+
+        // 软件更新（Basic）
+        Grid? installRow = null;
+        if (_updates is null)
+        {
+            page.Children.Add(Group(L("更新", "Updates"), null,
+                Row(L("软件更新", "Software Updates"), L("这个版本没有配置自动更新。", "Automatic updates are not configured in this build."), new TextBlock())));
+        }
+        else
+        {
+            var status = Label("", 11, _palette.TextMuted, FontWeights.Medium);
+            status.TextWrapping = TextWrapping.Wrap;
+            status.VerticalAlignment = VerticalAlignment.Center;
+            var button = ActionButton(L("检查更新", "Check Now"), accent: false, () => { });
+
+            var notesHeading = Label("", 12, _palette.TextPrimary, FontWeights.SemiBold);
+            var notesOpenWeb = LinkActionButton(L("在网页查看 ↗", "View on Web ↗"), _palette.Accent, () => { });
+            string? notesVersion = null;
+            notesOpenWeb.Click += (_, _) => ExternalLinks.Open(UpdateConfig.ChangelogUri(notesVersion ?? AppInfo.Version));
+            var notesHeader = new Grid();
+            notesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            notesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(notesOpenWeb, 1);
+            notesHeader.Children.Add(notesHeading);
+            notesHeader.Children.Add(notesOpenWeb);
+
+            var notesContent = new StackPanel { Spacing = 8 };
+            var notesScroller = new ScrollViewer
+            {
+                MaxHeight = 180,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = notesContent,
+            };
+            var notesInner = new StackPanel { Spacing = 8 };
+            notesInner.Children.Add(notesHeader);
+            notesInner.Children.Add(notesScroller);
+            var notesBox = new Border
+            {
+                Margin = new Thickness(14, 0, 14, 12),
+                Padding = new Thickness(12, 10, 12, 10),
+                CornerRadius = new CornerRadius(_palette.ControlCorner),
+                Background = Palette.Brush(_palette.BgHighlight),
+                BorderBrush = Palette.Brush(_palette.Border),
+                BorderThickness = new Thickness(1),
+                Visibility = Visibility.Collapsed,
+                Child = notesInner,
+            };
+
+            void Refresh(UpdateState state)
+            {
+                status.Text = state.Status switch
+                {
+                    UpdateStatus.Unavailable => state.Message ?? L("不可用", "Unavailable"),
+                    UpdateStatus.Checking => L("正在检查…", "Checking…"),
+                    UpdateStatus.Downloading => state.Download is { } download
+                        ? L($"正在下载 v{state.Version}：{download.Describe()}", $"Downloading v{state.Version}: {download.Describe()}")
+                        : L($"正在下载 v{state.Version}（{state.Progress}%）", $"Downloading v{state.Version} ({state.Progress}%)"),
+                    UpdateStatus.UpToDate => L("已是最新版本", "You're up to date"),
+                    UpdateStatus.Available => L($"v{state.Version} 可以更新了", $"v{state.Version} is available"),
+                    UpdateStatus.ReadyToRestart => _settings.Current.AutoInstallUpdates
+                        ? L($"v{state.Version} 已下载。点「立即安装」马上更新，或在面板、钉图都关闭后自动安装。", $"v{state.Version} downloaded. Click Install Now or it will install automatically when PastePlus is idle.")
+                        : L($"v{state.Version} 已下载，重启后完成更新", $"v{state.Version} downloaded. Restart to finish updating."),
+                    UpdateStatus.Failed => L($"更新失败：{state.Message}", $"Update failed: {state.Message}"),
+                    _ => "",
+                };
+                SetButtonText(button, state.Status switch
+                {
+                    UpdateStatus.ReadyToRestart => L("立即安装", "Install Now"),
+                    UpdateStatus.Available => L("下载并安装", "Download"),
+                    _ => L("检查更新", "Check Now"),
+                });
+                button.IsEnabled = state.Status is not (UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Unavailable);
+
+                var sections = state.Status is UpdateStatus.Available or UpdateStatus.ReadyToRestart
+                    ? ReleaseNotesParser.ParseMarkdown(state.Message)
+                    : [];
+                notesContent.Children.Clear();
+                if (sections.Count > 0)
+                {
+                    notesVersion = state.Version;
+                    notesHeading.Text = string.IsNullOrWhiteSpace(state.Version)
+                        ? L("新版本更新内容", "What's New")
+                        : L($"v{state.Version} 更新内容", $"What's New in v{state.Version}");
+                    foreach (var section in sections)
+                    {
+                        var block = new StackPanel { Spacing = 3 };
+                        block.Children.Add(Label(section.Title, 11, _palette.Accent, FontWeights.SemiBold));
+                        foreach (var item in section.Items)
+                        {
+                            var line = Label($"• {item}", 11, _palette.TextSecondary);
+                            line.TextWrapping = TextWrapping.Wrap;
+                            block.Children.Add(line);
+                        }
+                        notesContent.Children.Add(block);
+                    }
+                    notesBox.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    notesVersion = null;
+                    notesBox.Visibility = Visibility.Collapsed;
+                }
+            }
+            Refresh(_updates.State);
+            EventHandler<UpdateState> onChanged = (_, state) => DispatcherQueue.TryEnqueue(() => Refresh(state));
+            _updates.StateChanged += onChanged;
+            _detachPage = () => _updates.StateChanged -= onChanged;
+            button.Click += async (_, _) =>
+            {
+                try
+                {
+                    if (_updates.State.Status == UpdateStatus.ReadyToRestart) _restartForUpdate();
+                    else await _updates.CheckAndDownloadAsync();
+                }
+                catch (Exception error) { Log.Error("检查更新失败", error); }
+            };
+            var autoCheck = Toggle(current.AutoCheckUpdates, on =>
+            {
+                _settings.Update(s => s with { AutoCheckUpdates = on });
+                if (installRow is not null) { installRow.Opacity = on ? 1 : 0.56; installRow.IsHitTestVisible = on; }
+            });
+            page.Children.Add(Group(L("更新", "Updates"), null,
+                Row(L("软件更新", "Software Updates"), null, button),
+                new Border { Padding = new Thickness(14, 0, 14, 9), Child = status },
+                notesBox,
+                Row(L("自动检查更新", "Auto-Check Updates"), L("每小时检查一次，发现新版本时发送系统通知。", "Checks hourly and sends a notification when a new version is available."), autoCheck)));
+        }
+
+        var defaults = new AppSettings();
+        var generalCustomizedCount =
+            (current.AutoHidePanels != defaults.AutoHidePanels ? 1 : 0)
+            + (current.TodoPanelOnLeft != defaults.TodoPanelOnLeft ? 1 : 0)
+            + (current.HistoryTabs != HistoryTabSettings.Default || current.OpenTodoInHistoryPanel ? 1 : 0)
+            + (current.ImageExportFormat != defaults.ImageExportFormat ? 1 : 0)
+            + (!string.IsNullOrWhiteSpace(current.Recording.Directory) ? 1 : 0)
+            + (current.Recording.AskOutputPath != defaults.Recording.AskOutputPath ? 1 : 0)
+            + (_updates is not null && current.AutoInstallUpdates != defaults.AutoInstallUpdates ? 1 : 0);
+
+        page.Children.Add(BuildAdvancedDrawer(
+            "general",
+            L("交互细节、历史标签栏、导出格式与录屏保存位置", "Interaction details, history tabs, export format, and recording paths"),
+            generalCustomizedCount,
+            () =>
+            {
+                var latest = _settings.Current;
+                var advanced = new StackPanel { Spacing = 20 };
+
+                string TodoPlacementDetail(bool openInHistory) => openInHistory
+                    ? L("待办快捷键当前会改为打开历史面板；独立待办面板仍贴靠在屏幕右侧或左侧边缘。", "The Todos shortcut currently opens in History; the standalone Todos panel still docks to the right or left edge.")
+                    : L("贴靠在屏幕的右侧或左侧边缘。", "Dock to the right or left edge of the screen.");
+                var todoPlacement = Row(L("待办面板位置", "Todos Panel Position"), TodoPlacementDetail(latest.OpenTodoInHistoryPanel),
+                    Segmented([L("右侧", "Right"), L("左侧", "Left")], latest.TodoPanelOnLeft ? 1 : 0, index => _settings.Update(s => s with { TodoPanelOnLeft = index == 1 })));
+                var todoPlacementDetail = todoPlacement.Children[0] is StackPanel todoTextStack && todoTextStack.Children.Count > 1
+                    ? todoTextStack.Children[1] as TextBlock
+                    : null;
+
+                advanced.Children.Add(Group(L("面板与交互细节", "Panel & Interaction"), null,
+                    Row(L("点击面板外区域时自动隐藏", "Auto-Hide on Click Outside"), null,
+                        Toggle(latest.AutoHidePanels, on => _settings.Update(s => s with { AutoHidePanels = on }))),
+                    todoPlacement));
+
+                advanced.Children.Add(BuildHistoryTabsGroup(() =>
+                {
+                    if (todoPlacementDetail is not null)
+                    {
+                        todoPlacementDetail.Text = TodoPlacementDetail(_settings.Current.OpenTodoInHistoryPanel);
+                    }
+                }));
+
+                var imageFormatControl = Segmented(
+                    ["PNG", "JPEG"],
+                    latest.ImageExportFormat == ImageExportFormat.Jpeg ? 1 : 0,
+                    index =>
+                    {
+                        var format = index == 1 ? ImageExportFormat.Jpeg : ImageExportFormat.Png;
+                        _settings.Update(s => s with { ImageExportFormat = format });
+                        if (exportHintButton is not null) SetButtonText(exportHintButton, ExportHintText(format));
+                    });
+                var recordingControl = FolderPickerControl(
+                    latest.Recording.Directory,
+                    L("选择录屏保存位置", "Choose Recording Save Folder"),
+                    () => _settings.Current.Recording.Directory,
+                    path => _settings.Update(s => s with { Recording = s.Recording with { Directory = path } }));
+
+                advanced.Children.Add(Group(L("更多保存与导出设置", "More Save & Export Settings"), null,
+                    RowWithBadge(
+                        L("图片导出格式", "Image Export Format"),
+                        L("仅用于保存或下载图片（截图、钉图、拼图、历史下载），不影响复制粘贴。", "Applies only when saving or downloading images (screenshots, pins, collages, history downloads); copy and paste are unchanged."),
+                        imageFormatControl,
+                        showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.ImageExportFormatId)),
+                    Row(
+                        L("录屏保存位置", "Recording Save Location"),
+                        L("不询问时录完直接保存到这里；询问时也会默认打开此目录。", "Recordings save here when prompt is off, and Save As opens here."),
+                        recordingControl),
+                    Row(
+                        L("录屏每次询问保存位置", "Always Ask for Recordings"),
+                        null,
+                        Toggle(latest.Recording.AskOutputPath, on => _settings.Update(s => s with { Recording = s.Recording with { AskOutputPath = on } })))));
+
+                if (_updates is not null)
+                {
+                    installRow = Row(
+                        L("自动下载并安装", "Auto-Install Updates"),
+                        L("在后台下载新版本，空闲时自动安装并重新打开 PastePlus，完成后发送系统通知。", "Downloads updates in the background and installs when PastePlus is idle, then notifies you after relaunch."),
+                        Toggle(latest.AutoInstallUpdates, on => _settings.Update(s => s with { AutoInstallUpdates = on })));
+                    installRow.Opacity = _settings.Current.AutoCheckUpdates ? 1 : 0.56;
+                    installRow.IsHitTestVisible = _settings.Current.AutoCheckUpdates;
+                    advanced.Children.Add(Group(L("更新方式", "Update Behavior"), null, installRow));
+                }
+
+                return advanced;
+            },
+            out expandGeneralAdvanced));
+        _pendingFocusAdvanced = expandGeneralAdvanced;
+    }
+
+    private StackPanel FolderPickerControl(
+        string initialPath,
+        string pickerTitle,
+        Func<string> currentPath,
+        Action<string> applyPath)
+    {
+        var pathLabel = Label("", 11, _palette.TextMuted, FontWeights.Medium);
+        pathLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+        pathLabel.MaxWidth = 176;
+        pathLabel.VerticalAlignment = VerticalAlignment.Center;
+
+        Border resetButton = null!;
+        void Refresh(string configured)
+        {
+            var custom = !string.IsNullOrWhiteSpace(configured);
+            pathLabel.Text = custom ? configured : L("默认（下载）", "Default (Downloads)");
+            ToolTipService.SetToolTip(pathLabel, custom ? configured : ExportPaths.SystemDownloads());
+            resetButton.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        resetButton = IconButton(_palette, Icons.Refresh, L("恢复默认（下载）", "Reset to Default (Downloads)"), () =>
+        {
+            applyPath("");
+            Refresh("");
+        });
+        AutomationProperties.SetName(resetButton, L("恢复默认（下载）", "Reset to Default (Downloads)"));
+
+        var changeButton = ActionButton(L("更改…", "Change…"), accent: false, () =>
+        {
+            try
+            {
+                var start = currentPath() is { Length: > 0 } saved ? saved : ExportPaths.SystemDownloads();
+                if (FolderDialog.Choose(Hwnd, pickerTitle, start, L("保存到这里", "Save Here")) is not { } picked) return;
+                applyPath(picked);
+                Refresh(picked);
+            }
+            catch (Exception error)
+            {
+                Log.Error("选择保存位置失败", error);
+                MessageBoxes.Error(Hwnd, "PastePlus", L($"无法打开文件夹选择框：{error.Message}", $"Unable to open folder picker: {error.Message}"));
+            }
+        });
+
+        Refresh(initialPath);
+        var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        control.Children.Add(pathLabel);
+        control.Children.Add(changeButton);
+        control.Children.Add(resetButton);
+        return control;
     }
 
     private void BuildTheme(StackPanel page)
@@ -882,57 +1030,127 @@ public sealed partial class SettingsWindow : Window
         var limits = _settings.Current.HistoryLimits;
         _usage = Label("", 13, _palette.TextPrimary, FontWeights.Medium);
         _usage.TextWrapping = TextWrapping.Wrap;
+        Action expandStorageAdvanced = null!;
+        _usageBudgetHint = BuildInlineHintBanner(
+            L("图片磁盘占用接近预算上限，可在高级设置调整存储预算 →", "Image disk usage is nearing your budget; adjust limits in Advanced →"),
+            warning: true,
+            onClick: () => expandStorageAdvanced());
+        _usageBudgetHint.Margin = new Thickness(0, 10, 0, 0);
+        _usageBudgetHint.Visibility = Visibility.Collapsed;
+
+        var usageStack = new StackPanel();
+        usageStack.Children.Add(_usage);
+        usageStack.Children.Add(_usageBudgetHint);
         UpdateUsage();
-        var usageCard = Card(new Border { Padding = new Thickness(14, 12, 14, 12), Child = _usage });
+        var usageCard = Card(new Border { Padding = new Thickness(14, 12, 14, 12), Child = usageStack });
         var usageGroup = new StackPanel { Spacing = 7 };
         usageGroup.Children.Add(GroupTitle(L("当前用量", "Current Usage")));
         usageGroup.Children.Add(usageCard);
         page.Children.Add(usageGroup);
 
-        var retention = Number(limits.RetentionDays, 0, 3_650);
+        int[] retentionPresets = [7, 30, 90, 0];
+        var initialPresetIndex = Array.IndexOf(retentionPresets, limits.RetentionDays);
+        var isCustomRetention = initialPresetIndex < 0;
+        var retention = Number(isCustomRetention ? limits.RetentionDays : Math.Max(1, limits.RetentionDays), 0, 3_650);
+        var selectedRetentionSegment = isCustomRetention ? 4 : initialPresetIndex;
+
         var count = Number(limits.MaximumRecordCount, 1, 100_000);
         var textItem = Number(limits.MaximumTextItemBytes / MB, 1, 64);
         var textTotal = Number(limits.MaximumTotalTextBytes / MB, 16, 16_384);
         var imageItem = Number(limits.MaximumImageBytes / MB, 1, 512);
         var imagePixels = Number(limits.MaximumImagePixels / 1_000_000, 1, 250);
         var imageTotal = Number(limits.MaximumImageDiskBytes / (1024 * MB), 1, 1_024);
-        page.Children.Add(Group(L("历史预算", "History Limits"), L("超出预算时从最旧的记录开始清理。", "Oldest items are pruned first when limits are exceeded."),
-            Row(L("历史记录上限（条）", "Max History Items"), null, count),
-            Row(L("单条文本上限（MB）", "Max Single Text Size (MB)"), null, textItem),
-            Row(L("文本总量上限（MB）", "Max Total Text Size (MB)"), null, textTotal),
-            Row(L("单张图片上限（MB）", "Max Single Image Size (MB)"), null, imageItem),
-            Row(L("单张图片像素上限（百万像素）", "Max Image Pixels (MP)"), L("超过的图片（例如超长截图）不保存到历史，避免占用大量内存。", "Larger images (e.g., very long screenshots) are skipped to avoid high memory usage."), imagePixels),
-            Row(L("图片磁盘总量（GB）", "Max Image Disk Usage (GB)"), null, imageTotal),
-            Row(L("历史保留时间（天）", "Retention Period (Days)"), L("超过天数的记录会被清理；填 0 表示永久保留。", "Older items are pruned automatically; set 0 to keep forever."), retention)));
 
-        var status = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
-        status.TextWrapping = TextWrapping.Wrap;
-        status.VerticalAlignment = VerticalAlignment.Center;
-        var reset = ActionButton(L("恢复默认值", "Reset"), accent: false, () =>
+        StackPanel retentionGroup = null!;
+        Grid customRetentionRow = null!;
+        var retentionSegmentHost = new Border();
+        void RebuildRetentionPicker()
         {
-            var defaults = ClipboardHistoryLimits.Default;
-            retention.Value = defaults.RetentionDays;
-            count.Value = defaults.MaximumRecordCount;
-            textItem.Value = defaults.MaximumTextItemBytes / MB;
-            textTotal.Value = defaults.MaximumTotalTextBytes / MB;
-            imageItem.Value = defaults.MaximumImageBytes / MB;
-            imagePixels.Value = defaults.MaximumImagePixels / 1_000_000;
-            imageTotal.Value = defaults.MaximumImageDiskBytes / (1024 * MB);
-        });
-        var apply = ActionButton(L("应用预算", "Apply"), accent: true, () =>
+            retentionSegmentHost.Child = Segmented(
+                [L("7天", "7d"), L("30天", "30d"), L("90天", "90d"), L("永久", "Forever"), L("自定义", "Custom")],
+                selectedRetentionSegment,
+                index =>
+                {
+                    selectedRetentionSegment = index;
+                    if (index < retentionPresets.Length)
+                    {
+                        retention.Value = retentionPresets[index];
+                        SetGroupRowVisibility(retentionGroup, customRetentionRow, false);
+                    }
+                    else
+                    {
+                        if (!double.IsFinite(retention.Value) || Array.IndexOf(retentionPresets, (int)retention.Value) >= 0)
+                        {
+                            retention.Value = 14;
+                        }
+                        SetGroupRowVisibility(retentionGroup, customRetentionRow, true);
+                    }
+                },
+                minItemWidth: 44);
+        }
+        RebuildRetentionPicker();
+
+        customRetentionRow = Row(
+            L("自定义保留时间（天）", "Custom Retention (Days)"),
+            L("超过天数的记录会被清理；填 0 表示永久保留。", "Older items are pruned automatically; set 0 to keep forever."),
+            retention);
+        retentionGroup = Group(
+            L("保留与容量", "Retention & Capacity"),
+            L("超出预算时从最旧的记录开始清理。", "Oldest items are pruned first when limits are exceeded."),
+            Row(L("历史保留时间", "Retention Period"), L("超过所选时间自动清理旧记录。", "Automatically prunes items older than the selected period."), retentionSegmentHost),
+            customRetentionRow,
+            Row(L("历史记录上限（条）", "Max History Items"), null, count));
+        SetGroupRowVisibility(retentionGroup, customRetentionRow, isCustomRetention);
+        page.Children.Add(retentionGroup);
+
+        var basicStatus = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
+        basicStatus.TextWrapping = TextWrapping.Wrap;
+        basicStatus.VerticalAlignment = VerticalAlignment.Center;
+        TextBlock? advancedStatus = null;
+
+        void ShowLimitsStatus(string message, Color color)
         {
-            if (!double.IsFinite(retention.Value) || !double.IsFinite(count.Value) ||
+            basicStatus.Text = message;
+            basicStatus.Foreground = Palette.Brush(color);
+            if (advancedStatus is not null)
+            {
+                advancedStatus.Text = message;
+                advancedStatus.Foreground = Palette.Brush(color);
+            }
+        }
+
+        void ResetLimitsDraft()
+        {
+            var d = ClipboardHistoryLimits.Default;
+            retention.Value = d.RetentionDays;
+            selectedRetentionSegment = Array.IndexOf(retentionPresets, d.RetentionDays);
+            RebuildRetentionPicker();
+            SetGroupRowVisibility(retentionGroup, customRetentionRow, false);
+            count.Value = d.MaximumRecordCount;
+            textItem.Value = d.MaximumTextItemBytes / MB;
+            textTotal.Value = d.MaximumTotalTextBytes / MB;
+            imageItem.Value = d.MaximumImageBytes / MB;
+            imagePixels.Value = d.MaximumImagePixels / 1_000_000;
+            imageTotal.Value = d.MaximumImageDiskBytes / (1024 * MB);
+            ShowLimitsStatus("", _palette.TextMuted);
+        }
+
+        void ApplyLimitsDraft()
+        {
+            var effectiveRetention = selectedRetentionSegment < retentionPresets.Length
+                ? retentionPresets[selectedRetentionSegment]
+                : retention.Value;
+            if (!double.IsFinite(effectiveRetention) || !double.IsFinite(count.Value) ||
                 !double.IsFinite(textItem.Value) || !double.IsFinite(textTotal.Value) ||
                 !double.IsFinite(imageItem.Value) || !double.IsFinite(imagePixels.Value) ||
                 !double.IsFinite(imageTotal.Value))
             {
-                status.Text = L("请输入有效的数字。", "Please enter valid numbers.");
-                status.Foreground = Palette.Brush(_palette.Danger);
+                ShowLimitsStatus(L("请输入有效的数字。", "Please enter valid numbers."), _palette.Danger);
                 return;
             }
             var next = new ClipboardHistoryLimits
             {
-                RetentionDays = (int)retention.Value,
+                RetentionDays = (int)effectiveRetention,
                 MaximumRecordCount = (int)count.Value,
                 MaximumTextItemBytes = (int)(textItem.Value * MB),
                 MaximumTotalTextBytes = (long)textTotal.Value * MB,
@@ -942,27 +1160,34 @@ public sealed partial class SettingsWindow : Window
             };
             if (next.ValidationError() is { } error)
             {
-                status.Text = error;
-                status.Foreground = Palette.Brush(_palette.Danger);
+                ShowLimitsStatus(error, _palette.Danger);
                 return;
             }
             var result = _settings.Update(s => s with { HistoryLimits = next });
             UpdateUsage();
-            status.Text = result.RecordCount == 0
-                ? L("已保存。", "Saved.")
-                : L($"已保存，按“{result.Reason}”清理了 {result.RecordCount} 条记录。", $"Saved. Pruned {result.RecordCount} items ({result.Reason}).");
-            status.Foreground = Palette.Brush(_palette.Success);
-        });
-        var actions = new Grid { ColumnSpacing = 8 };
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(reset, 1);
-        Grid.SetColumn(apply, 2);
-        actions.Children.Add(status);
-        actions.Children.Add(reset);
-        actions.Children.Add(apply);
-        page.Children.Add(actions);
+            ShowLimitsStatus(
+                result.RecordCount == 0
+                    ? L("已保存。", "Saved.")
+                    : L($"已保存，按“{result.Reason}”清理了 {result.RecordCount} 条记录。", $"Saved. Pruned {result.RecordCount} items ({result.Reason})."),
+                _palette.Success);
+        }
+
+        Grid BuildLimitsActionBar(TextBlock statusLabel)
+        {
+            var reset = ActionButton(L("恢复默认值", "Reset"), accent: false, ResetLimitsDraft);
+            var apply = ActionButton(L("应用预算", "Apply"), accent: true, ApplyLimitsDraft);
+            var actions = new Grid { ColumnSpacing = 8 };
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(reset, 1);
+            Grid.SetColumn(apply, 2);
+            actions.Children.Add(statusLabel);
+            actions.Children.Add(reset);
+            actions.Children.Add(apply);
+            return actions;
+        }
+        page.Children.Add(BuildLimitsActionBar(basicStatus));
 
         // 数据位置：Windows 用户常希望数据不占 C 盘。移动在重启后、打开数据库之前进行。
         var openData = OpenFolderButton(_paths.Root);
@@ -982,6 +1207,41 @@ public sealed partial class SettingsWindow : Window
             Row(L("清空历史记录", "Clear History"), L("删除剪贴板历史和对应的图片，可选择是否保留收藏；待办和二维码不受影响。", "Removes clipboard history and image files (optionally keeping starred items). Todos and QR codes are untouched."),
                 ActionButton(L("清空历史…", "Clear…"), accent: false, () => ShowClearHistoryConfirmation(clearStatus)))));
         page.Children.Add(clearStatus);
+
+        var defaultLimits = ClipboardHistoryLimits.Default;
+        var storageCustomizedCount =
+            (limits.MaximumTextItemBytes != defaultLimits.MaximumTextItemBytes ? 1 : 0)
+            + (limits.MaximumTotalTextBytes != defaultLimits.MaximumTotalTextBytes ? 1 : 0)
+            + (limits.MaximumImageBytes != defaultLimits.MaximumImageBytes ? 1 : 0)
+            + (limits.MaximumImagePixels != defaultLimits.MaximumImagePixels ? 1 : 0)
+            + (limits.MaximumImageDiskBytes != defaultLimits.MaximumImageDiskBytes ? 1 : 0);
+
+        page.Children.Add(BuildAdvancedDrawer(
+            "storage",
+            L("单条与总量文本、图片像素及磁盘上限预算", "Text, image pixel, and disk usage protection budgets"),
+            storageCustomizedCount,
+            () =>
+            {
+                var advanced = new StackPanel { Spacing = 16 };
+                var calmNote = BuildInlineHintBanner(
+                    L("这些阈值用于保护内存与磁盘不被超大文本或超长截图占满，一般保持默认即可。", "These caps protect memory and disk from oversized text or very long screenshots. Defaults work well for most users."));
+                calmNote.Margin = new Thickness(0);
+                advanced.Children.Add(calmNote);
+
+                advanced.Children.Add(Group(L("高级存储与内存保护预算", "Advanced Storage & Memory Budgets"), null,
+                    Row(L("单条文本上限（MB）", "Max Single Text Size (MB)"), null, textItem),
+                    Row(L("文本总量上限（MB）", "Max Total Text Size (MB)"), null, textTotal),
+                    Row(L("单张图片上限（MB）", "Max Single Image Size (MB)"), null, imageItem),
+                    Row(L("单张图片像素上限（百万像素）", "Max Image Pixels (MP)"), L("超过的图片（例如超长截图）不保存到历史，避免占用大量内存。", "Larger images (e.g., very long screenshots) are skipped to avoid high memory usage."), imagePixels),
+                    Row(L("图片磁盘总量（GB）", "Max Image Disk Usage (GB)"), null, imageTotal)));
+
+                advancedStatus = Label(basicStatus.Text, 12, _palette.TextMuted, FontWeights.SemiBold);
+                advancedStatus.TextWrapping = TextWrapping.Wrap;
+                advancedStatus.VerticalAlignment = VerticalAlignment.Center;
+                advanced.Children.Add(BuildLimitsActionBar(advancedStatus));
+                return advanced;
+            },
+            out expandStorageAdvanced));
     }
 
     private void ShowClearHistoryConfirmation(TextBlock status)
@@ -1029,6 +1289,12 @@ public sealed partial class SettingsWindow : Window
             target.Text = L(
                 $"当前共 {usage.RecordCount} 条记录，文本 {ClipboardRecordFactory.FormatBytes(usage.TextBytes)}，图片 {usage.ImageRecordCount} 张、{ClipboardRecordFactory.FormatBytes(usage.ImageBytes)}。",
                 $"{usage.RecordCount} items total · Text {ClipboardRecordFactory.FormatBytes(usage.TextBytes)} · {usage.ImageRecordCount} images ({ClipboardRecordFactory.FormatBytes(usage.ImageBytes)}).");
+            if (_usageBudgetHint is { } hint)
+            {
+                var maxDisk = _settings.Current.HistoryLimits.MaximumImageDiskBytes;
+                var over80 = maxDisk > 0 && usage.ImageBytes >= maxDisk * 0.8;
+                hint.Visibility = over80 ? Visibility.Visible : Visibility.Collapsed;
+            }
         }
         catch (Exception error)
         {
@@ -1038,13 +1304,11 @@ public sealed partial class SettingsWindow : Window
 
     private void BuildHotKeys(StackPanel page)
     {
+        var current = _settings.Current;
         var status = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
         status.TextWrapping = TextWrapping.Wrap;
         status.Margin = new Thickness(4, 0, 4, 0);
         status.Visibility = Visibility.Collapsed;
-        var openTodoRowHost = new Border();
-        void RefreshOpenTodoRow() => openTodoRowHost.Child = BuildOpenTodoInHistoryRow(_settings.Current, inShortcutsPage: true);
-        RefreshOpenTodoRow();
 
         // 与 mac 相同：后设置的生效，同一组合键原来所在的位置自动清空；截图快捷键不能被占用。
         FrameworkElement Box(HotKeySlot slot, bool plainKeys = false)
@@ -1063,7 +1327,6 @@ public sealed partial class SettingsWindow : Window
                 if (result.Cleared.Count == 0)
                 {
                     status.Visibility = Visibility.Collapsed;
-                    if (slot == HotKeySlot.Todo) RefreshOpenTodoRow();
                     return;
                 }
                 var titles = string.Join(L("、", ", "), result.Cleared.Select(other => L($"「{HotKeyAssignment.Title(_settings.Current, other)}」", HotKeyAssignment.Title(_settings.Current, other))));
@@ -1088,28 +1351,99 @@ public sealed partial class SettingsWindow : Window
             status.Visibility = Visibility.Visible;
             _hotKeyStatus = null;
         }
+
+        var todoRoutingHint = BuildInlineHintBanner(
+            current.OpenTodoInHistoryPanel && current.HistoryTabs.ContainsTodos
+                ? L("待办快捷键当前会在历史面板「待办」标签中打开，可在通用 › 高级设置调整 →", "Todos shortcut currently opens the Todos tab in History; change in General › Advanced →")
+                : L("待办快捷键当前会打开独立待办面板，可在通用 › 高级设置改为在历史面板打开 →", "Todos shortcut currently opens the standalone panel; switch to History in General › Advanced →"),
+            onClick: () =>
+            {
+                _expandedAdvancedSections.Add("general");
+                ShowSection(0, focusAdvanced: true);
+            });
+
         page.Children.Add(Group(L("全局快捷键", "Global Shortcuts"), L("在任何应用中都可以使用。点击输入框后按下新的组合键；Backspace 清除，Esc 取消。F1–F24 可以单独作为快捷键。", "Works in any app. Click a box and press a new key combination; Backspace to clear, Esc to cancel. F1–F24 can be used alone."),
             Row(L("打开历史面板", "Open History"), null, Box(HotKeySlot.History)),
-            Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
-            openTodoRowHost,
-            Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
             Row(L("区域截图", "Screenshot"), null, Box(HotKeySlot.Screenshot)),
-            Row(L("识别文字", "OCR"), L("截图后直接识别选区里的文字。", "Capture a region and recognize text immediately."), Box(HotKeySlot.Ocr))));
-        page.Children.Add(Group(L("面板内快捷键", "In-Panel Shortcuts"), L("只在历史面板或截图标注时生效，可以是单独的按键。", "Active inside the history panel or screenshot annotation; single keys are allowed."),
-            Row(L("钉到屏幕", "Pin to Screen"), L("把截图或历史记录钉在屏幕上。", "Pin a screenshot or history item above other windows."), Box(HotKeySlot.Pin, plainKeys: true)),
-            Row(L("收藏／取消收藏", "Star / Unstar"), L("在历史面板中切换选中记录的收藏状态。", "Toggle star status for the selected item in history."), Box(HotKeySlot.Favorite, plainKeys: true)),
-            Row(L("复制", "Copy"), L("复制选中的记录或截图。", "Copy the selected item or screenshot."), Box(HotKeySlot.Copy, plainKeys: true)),
-            Row(L("上一截图区域", "Prev Region"), L("截图时切换到之前记住的选区。", "Cycle back to a previously captured region."), Box(HotKeySlot.PreviousRegion, plainKeys: true)),
-            Row(L("下一截图区域", "Next Region"), null, Box(HotKeySlot.NextRegion, plainKeys: true))));
+            Row(L("识别文字", "OCR"), L("截图后直接识别选区里的文字。", "Capture a region and recognize text immediately."), Box(HotKeySlot.Ocr)),
+            Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
+            todoRoutingHint,
+            Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage))));
         page.Children.Add(status);
 
-        page.Children.Add(Group(L("历史面板内的固定按键", "Built-in History Controls"), null,
-            ShortcutRow(L("粘贴选中的记录", "Paste selected item"), L("Enter / 双击", "Enter / Double-click")),
-            ShortcutRow(L("选择上一条 / 下一条", "Select previous / next"), "← → / ↑ ↓"),
-            ShortcutRow(L("搜索", "Search"), "Ctrl+F"),
-            ShortcutRow(L("切换筛选", "Switch filter"), "Tab / Ctrl+1–7"),
-            ShortcutRow(L("删除选中的记录", "Delete selected item"), "Shift+Delete / Ctrl+Backspace"),
-            ShortcutRow(L("清空搜索 / 关闭面板", "Clear search / Close panel"), "Esc")));
+        var defaults = new AppSettings();
+        var shortcutsCustomizedCount =
+            (current.PinHotKey != defaults.PinHotKey ? 1 : 0)
+            + (current.FavoriteHotKey != defaults.FavoriteHotKey ? 1 : 0)
+            + (current.CopyHotKey != defaults.CopyHotKey ? 1 : 0)
+            + (current.PreviousRegionHotKey != defaults.PreviousRegionHotKey ? 1 : 0)
+            + (current.NextRegionHotKey != defaults.NextRegionHotKey ? 1 : 0)
+            + current.QuickActions.Count;
+
+        var hasAnyCustomHotKey =
+            current.HistoryHotKey != defaults.HistoryHotKey
+            || current.ScreenshotHotKey != defaults.ScreenshotHotKey
+            || current.OcrHotKey != defaults.OcrHotKey
+            || current.TodoHotKey != defaults.TodoHotKey
+            || current.CollageHotKey != defaults.CollageHotKey
+            || current.PinHotKey != defaults.PinHotKey
+            || current.FavoriteHotKey != defaults.FavoriteHotKey
+            || current.CopyHotKey != defaults.CopyHotKey
+            || current.PreviousRegionHotKey != defaults.PreviousRegionHotKey
+            || current.NextRegionHotKey != defaults.NextRegionHotKey;
+
+        page.Children.Add(BuildAdvancedDrawer(
+            "hotkeys",
+            L("面板内快捷键、快速操作规则与内置按键一览", "In-panel shortcuts, quick action rules, and built-in controls"),
+            shortcutsCustomizedCount,
+            () =>
+            {
+                var advanced = new StackPanel { Spacing = 20 };
+
+                advanced.Children.Add(Group(L("面板内快捷键", "In-Panel Shortcuts"), L("只在历史面板或截图标注时生效，可以是单独的按键。", "Active inside the history panel or screenshot annotation; single keys are allowed."),
+                    Row(L("钉到屏幕", "Pin to Screen"), L("把截图或历史记录钉在屏幕上。", "Pin a screenshot or history item above other windows."), Box(HotKeySlot.Pin, plainKeys: true)),
+                    Row(L("收藏／取消收藏", "Star / Unstar"), L("在历史面板中切换选中记录的收藏状态。", "Toggle star status for the selected item in history."), Box(HotKeySlot.Favorite, plainKeys: true)),
+                    Row(L("复制", "Copy"), L("复制选中的记录或截图。", "Copy the selected item or screenshot."), Box(HotKeySlot.Copy, plainKeys: true)),
+                    Row(L("上一截图区域", "Prev Region"), L("截图时切换到之前记住的选区。", "Cycle back to a previously captured region."), Box(HotKeySlot.PreviousRegion, plainKeys: true)),
+                    Row(L("下一截图区域", "Next Region"), null, Box(HotKeySlot.NextRegion, plainKeys: true))));
+
+                BuildQuickActions(advanced);
+
+                advanced.Children.Add(Group(L("历史面板内的固定按键", "Built-in History Controls"), null,
+                    ShortcutRow(L("粘贴选中的记录", "Paste selected item"), L("Enter / 双击", "Enter / Double-click")),
+                    ShortcutRow(L("选择上一条 / 下一条", "Select previous / next"), "← → / ↑ ↓"),
+                    ShortcutRow(L("搜索", "Search"), "Ctrl+F"),
+                    ShortcutRow(L("切换筛选", "Switch filter"), "Tab / Ctrl+1–7"),
+                    ShortcutRow(L("删除选中的记录", "Delete selected item"), "Shift+Delete / Ctrl+Backspace"),
+                    ShortcutRow(L("清空搜索 / 关闭面板", "Clear search / Close panel"), "Esc")));
+
+                if (hasAnyCustomHotKey)
+                {
+                    advanced.Children.Add(ActionButton(L("恢复默认快捷键", "Reset to Defaults"), accent: false, () =>
+                    {
+                        _settings.Update(s => s with
+                        {
+                            HistoryHotKey = defaults.HistoryHotKey,
+                            ScreenshotHotKey = defaults.ScreenshotHotKey,
+                            OcrHotKey = defaults.OcrHotKey,
+                            TodoHotKey = defaults.TodoHotKey,
+                            CollageHotKey = defaults.CollageHotKey,
+                            PinHotKey = defaults.PinHotKey,
+                            FavoriteHotKey = defaults.FavoriteHotKey,
+                            CopyHotKey = defaults.CopyHotKey,
+                            PreviousRegionHotKey = defaults.PreviousRegionHotKey,
+                            NextRegionHotKey = defaults.NextRegionHotKey,
+                        });
+                        _hotKeyStatus = L("已恢复默认快捷键。", "Shortcuts reset to defaults.");
+                        _hotKeyStatusColor = _palette.Success;
+                        ShowSection(_section, focusAdvanced: true);
+                    }));
+                }
+
+                return advanced;
+            },
+            out var expandHotKeysAdvanced));
+        _pendingFocusAdvanced = expandHotKeysAdvanced;
     }
 
     private string? _hotKeyStatus;
@@ -1128,58 +1462,7 @@ public sealed partial class SettingsWindow : Window
             Row(L("边距背景", "Padding Background"), null, Segmented([L("透明", "Transparent"), L("白色", "White"), L("深色", "Dark")], current.ScreenshotBackground == 0 ? 0 : current.ScreenshotBackground == 0xFFFFFFFF ? 1 : 2,
                 index => _settings.Update(settings => settings with { ScreenshotBackground = index switch { 1 => 0xFFFFFFFF, 2 => 0xFF14141A, _ => 0u } })))));
 
-        var initialDelay = CaptureElementPolicy.ClampSnapDelayMs(current.ScreenshotElementSnapDelayMs);
-        var delaySlider = new Slider
-        {
-            Minimum = CaptureElementPolicy.MinimumSnapDelayMs,
-            Maximum = CaptureElementPolicy.MaximumSnapDelayMs,
-            StepFrequency = CaptureElementPolicy.SnapDelayStepMs,
-            TickFrequency = CaptureElementPolicy.SnapDelayStepMs,
-            Width = 150,
-            Value = initialDelay,
-            IsThumbToolTipEnabled = false,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        AutomationProperties.SetName(delaySlider, L("元素吸附延迟", "Element Snap Delay"));
-        var delayLabel = new TextBlock
-        {
-            Text = $"{initialDelay} ms",
-            FontSize = 11,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            Foreground = Palette.Brush(_palette.TextSecondary),
-            MinWidth = 48,
-            TextAlignment = TextAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var resetDelay = IconButton(_palette, Icons.Refresh,
-            L($"恢复默认（{CaptureElementPolicy.DefaultSnapDelayMs} ms，即时吸附）", $"Reset to default ({CaptureElementPolicy.DefaultSnapDelayMs} ms, instant)"), () =>
-        {
-            delaySlider.Value = CaptureElementPolicy.DefaultSnapDelayMs;
-        });
-        void SyncResetDelay(int ms)
-        {
-            var isDefault = ms == CaptureElementPolicy.DefaultSnapDelayMs;
-            resetDelay.Opacity = isDefault ? 0.42 : 1;
-            resetDelay.IsHitTestVisible = !isDefault;
-        }
-        SyncResetDelay(initialDelay);
-        delaySlider.ValueChanged += (_, args) =>
-        {
-            if (!double.IsFinite(args.NewValue)) return;
-            var snapped = CaptureElementPolicy.ClampSnapDelayMs((int)Math.Round(args.NewValue / CaptureElementPolicy.SnapDelayStepMs) * CaptureElementPolicy.SnapDelayStepMs);
-            delayLabel.Text = $"{snapped} ms";
-            SyncResetDelay(snapped);
-            _settings.Update(settings => settings with { ScreenshotElementSnapDelayMs = snapped });
-        };
-        var delayControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        delayControls.Children.Add(delaySlider);
-        delayControls.Children.Add(delayLabel);
-        delayControls.Children.Add(resetDelay);
-        page.Children.Add(Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
-            Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls)));
-        page.Children.Add(Group(L("标注与记忆", "Annotations & Memory"), null,
-            Row(L("编号自动重排", "Auto-Renumber"), L("删除中间的序号后补齐后续编号。", "Renumbers remaining badges when an earlier one is deleted."), Toggle(current.ScreenshotRenumber, value => _settings.Update(settings => settings with { ScreenshotRenumber = value }))),
-            Row(L("标注序号", "Sequence Numbers"), L("文字和图形共用连续编号。", "Share sequential numbering across text and shapes."), Toggle(current.ScreenshotNumberedAnnotations, value => _settings.Update(settings => settings with { ScreenshotNumberedAnnotations = value }))),
+        page.Children.Add(Group(L("选区记忆", "Selection Memory"), null,
             Row(L("记住屏幕", "Remember Screen"), L("保留最近五次画面、选区和标注；关闭立即删除。", "Keeps the last 5 captures, selections, and annotations; turning off clears them immediately."), Toggle(current.ScreenshotMemory, value =>
             {
                 _settings.Update(settings => settings with { ScreenshotMemory = value });
@@ -1189,9 +1472,84 @@ public sealed partial class SettingsWindow : Window
                     catch (Exception error) { Log.Error("清理截图记忆失败", error); }
                 }
             }))));
+
         page.Children.Add(Footnote(L(
             "圆角、外边距和阴影也可以在截图工具条里直接调。截图工具条提供取色、文字识别、长截图和录屏；OCR 需要安装 Windows 对应语言组件。翻译由你配置 API 并主动发起。",
             "Corner radius, padding, and shadow can also be adjusted in the screenshot toolbar, alongside color picker, OCR, scrolling capture, and screen recording. OCR uses installed Windows language packs; translation runs only when you configure an API and invoke it.")));
+
+        var defaults = new AppSettings();
+        var screenshotCustomizedCount =
+            (CaptureElementPolicy.ClampSnapDelayMs(current.ScreenshotElementSnapDelayMs) != defaults.ScreenshotElementSnapDelayMs ? 1 : 0)
+            + (current.ScreenshotRenumber != defaults.ScreenshotRenumber ? 1 : 0)
+            + (current.ScreenshotNumberedAnnotations != defaults.ScreenshotNumberedAnnotations ? 1 : 0);
+
+        page.Children.Add(BuildAdvancedDrawer(
+            "screenshot",
+            L("元素吸附延迟与标注序号规则", "Element snap delay and annotation numbering"),
+            screenshotCustomizedCount,
+            () =>
+            {
+                var latest = _settings.Current;
+                var advanced = new StackPanel { Spacing = 20 };
+
+                var initialDelay = CaptureElementPolicy.ClampSnapDelayMs(latest.ScreenshotElementSnapDelayMs);
+                var delaySlider = new Slider
+                {
+                    Minimum = CaptureElementPolicy.MinimumSnapDelayMs,
+                    Maximum = CaptureElementPolicy.MaximumSnapDelayMs,
+                    StepFrequency = CaptureElementPolicy.SnapDelayStepMs,
+                    TickFrequency = CaptureElementPolicy.SnapDelayStepMs,
+                    Width = 150,
+                    Value = initialDelay,
+                    IsThumbToolTipEnabled = false,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                AutomationProperties.SetName(delaySlider, L("元素吸附延迟", "Element Snap Delay"));
+                var delayLabel = new TextBlock
+                {
+                    Text = $"{initialDelay} ms",
+                    FontSize = 11,
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    Foreground = Palette.Brush(_palette.TextSecondary),
+                    MinWidth = 48,
+                    TextAlignment = TextAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var resetDelay = IconButton(_palette, Icons.Refresh,
+                    L($"恢复默认（{CaptureElementPolicy.DefaultSnapDelayMs} ms，即时吸附）", $"Reset to default ({CaptureElementPolicy.DefaultSnapDelayMs} ms, instant)"), () =>
+                {
+                    delaySlider.Value = CaptureElementPolicy.DefaultSnapDelayMs;
+                });
+                void SyncResetDelay(int ms)
+                {
+                    var isDefault = ms == CaptureElementPolicy.DefaultSnapDelayMs;
+                    resetDelay.Opacity = isDefault ? 0.42 : 1;
+                    resetDelay.IsHitTestVisible = !isDefault;
+                }
+                SyncResetDelay(initialDelay);
+                delaySlider.ValueChanged += (_, args) =>
+                {
+                    if (!double.IsFinite(args.NewValue)) return;
+                    var snapped = CaptureElementPolicy.ClampSnapDelayMs((int)Math.Round(args.NewValue / CaptureElementPolicy.SnapDelayStepMs) * CaptureElementPolicy.SnapDelayStepMs);
+                    delayLabel.Text = $"{snapped} ms";
+                    SyncResetDelay(snapped);
+                    _settings.Update(settings => settings with { ScreenshotElementSnapDelayMs = snapped });
+                };
+                var delayControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                delayControls.Children.Add(delaySlider);
+                delayControls.Children.Add(delayLabel);
+                delayControls.Children.Add(resetDelay);
+
+                advanced.Children.Add(Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
+                    Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls)));
+
+                advanced.Children.Add(Group(L("标注", "Annotations"), null,
+                    Row(L("编号自动重排", "Auto-Renumber"), L("删除中间的序号后补齐后续编号。", "Renumbers remaining badges when an earlier one is deleted."), Toggle(latest.ScreenshotRenumber, value => _settings.Update(settings => settings with { ScreenshotRenumber = value }))),
+                    Row(L("标注序号", "Sequence Numbers"), L("文字和图形共用连续编号。", "Share sequential numbering across text and shapes."), Toggle(latest.ScreenshotNumberedAnnotations, value => _settings.Update(settings => settings with { ScreenshotNumberedAnnotations = value })))));
+
+                return advanced;
+            },
+            out _));
     }
 
     private void BuildDiagnostics(StackPanel page)
@@ -1283,12 +1641,24 @@ public sealed partial class SettingsWindow : Window
     /// 分段选择（mac 版 SettingsSegmentedPicker）：外框 bgHighlight、圆角跟随 ControlCorner；每段 11pt semibold，
     /// 选中段 bgElevated 底、accent@0.38 描边。
     /// </summary>
-    private Border Segmented(string[] titles, int selected, Action<int> changed)
+    private static void SetGroupRowVisibility(StackPanel group, FrameworkElement row, bool visible)
+    {
+        if (group.Children.Count > 1 && group.Children[1] is Border card && card.Child is Panel list)
+        {
+            var idx = list.Children.IndexOf(row);
+            var state = visible ? Visibility.Visible : Visibility.Collapsed;
+            row.Visibility = state;
+            if (idx > 0 && list.Children[idx - 1] is Border divider) divider.Visibility = state;
+        }
+    }
+
+    private Border Segmented(string[] titles, int selected, Action<int> changed, double minItemWidth = 56)
     {
         var segments = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var items = new List<Button>();
         var outerCorner = _palette.ControlCorner;
         var innerCorner = Math.Max(0, outerCorner - 2);
+        var horizontalPad = minItemWidth < 56 ? 9 : 11;
         void Paint()
         {
             for (var i = 0; i < items.Count; i++)
@@ -1304,9 +1674,9 @@ public sealed partial class SettingsWindow : Window
             var index = i;
             var item = new Button
             {
-                MinWidth = 56,
+                MinWidth = minItemWidth,
                 Height = 24,
-                Padding = new Thickness(11, 0, 11, 0),
+                Padding = new Thickness(horizontalPad, 0, horizontalPad, 0),
                 CornerRadius = new CornerRadius(innerCorner),
                 BorderThickness = new Thickness(1),
                 FontSize = 11,

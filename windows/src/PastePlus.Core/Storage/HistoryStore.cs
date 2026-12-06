@@ -159,12 +159,15 @@ public sealed partial class HistoryStore : IDisposable
 
     // ───────────────────────── 设置 ─────────────────────────
 
+    public bool HasSavedSettings { get; private set; }
+
     public AppSettings LoadSettings()
     {
         lock (_gate)
         {
             ThrowIfDisposed();
             var payload = Scalar<byte[]?>("SELECT payload FROM settings WHERE id = 1");
+            HasSavedSettings = payload is { Length: > 0 };
             _settingsJson = SettingsCodec.Parse(payload);
             return SettingsCodec.Decode(_settingsJson);
         }
@@ -188,6 +191,7 @@ public sealed partial class HistoryStore : IDisposable
                 return EnforceBudgetsInTransaction(settings.HistoryLimits);
             });
             _settingsJson = SettingsCodec.Parse(payload);
+            HasSavedSettings = true;
             AfterWrite(plan);
             return plan.Result;
         }
