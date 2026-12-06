@@ -205,6 +205,10 @@ struct PastePlusCoreBehaviorTests {
         try settingsGuidanceReconciliationAutoDismissAndPersistence()
         try screenshotM1LegacyCompatibilityAndQuickPresets()
         try screenshotM2StepStampEllipseHighlighterAndEraser()
+        hdrToneMapperPreservesSdrBandCompressesHighlightsAndHandlesEdgeCases()
+        multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins()
+        try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning()
+        try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -9016,5 +9020,295 @@ extension PastePlusCoreBehaviorTests {
             let decoded = try JSONDecoder().decode(ScreenshotAnnotation.self, from: encoded)
             expectEqual(decoded, sample)
         }
+    }
+
+    private static func hdrToneMapperPreservesSdrBandCompressesHighlightsAndHandlesEdgeCases() {
+        // 1. Exact black & SDR band [0, 0.80] preserved 1:1 with IEC sRGB OETF.
+        let black = HdrToneMapper.toneMapPixel(r: 0, g: 0, b: 0)
+        expectTrue(black == (0, 0, 0))
+        let midGray = HdrToneMapper.toneMapPixel(r: 0.25, g: 0.25, b: 0.25)
+        let expectedMid = UInt8((HdrToneMapper.linearToSrgb(0.25) * 255.0 + 0.5))
+        expectEqual(midGray.r, expectedMid)
+        expectEqual(midGray.g, expectedMid)
+        expectEqual(midGray.b, expectedMid)
+
+        // 2. Anti-normalization with sdrHeadroomScale = 2.5 (e.g. 200 nits / 80 nits):
+        // linear 1.25 -> normalized 0.50 (inside [0, 0.80] linear band).
+        let scaledMid = HdrToneMapper.toneMapPixel(r: 1.25, g: 1.25, b: 1.25, sdrHeadroomScale: 2.5)
+        let expectedScaledMid = UInt8((HdrToneMapper.linearToSrgb(0.5) * 255.0 + 0.5))
+        expectEqual(scaledMid.r, expectedScaledMid)
+
+        // 3. Smooth shoulder compression above knee (0.80): monotonic & hue-preserving.
+        let hdrLow = HdrToneMapper.toneMapPixel(r: 1.0, g: 0.5, b: 0.25)
+        let hdrHigh = HdrToneMapper.toneMapPixel(r: 4.0, g: 2.0, b: 1.0)
+        let hdrExtreme = HdrToneMapper.toneMapPixel(r: 16.0, g: 8.0, b: 4.0)
+        expectTrue(hdrLow.r < hdrHigh.r && hdrHigh.r <= hdrExtreme.r)
+        expectTrue(hdrHigh.r < 255, "Moderate HDR highlight should roll off smoothly without clipping to 255")
+        expectTrue(hdrLow.r > hdrLow.g && hdrLow.g > hdrLow.b, "Channel ordering / hue preserved")
+        expectTrue(hdrHigh.r > hdrHigh.g && hdrHigh.g > hdrHigh.b, "Channel ordering / hue preserved at 4x HDR")
+
+        // 4. NaN, negative, and +Inf safety.
+        expectTrue(HdrToneMapper.toneMapPixel(r: .nan, g: -0.5, b: -.infinity) == (0, 0, 0))
+        expectTrue(HdrToneMapper.toneMapPixel(r: .infinity, g: .infinity, b: .infinity) == (255, 255, 255))
+
+        // 5. Strided RGBA16F buffer conversion with padding and unpadded last row.
+        let width = 2
+        let height = 2
+        let srcStride = 20 // >= width * 8 (16), padded
+        let dstStride = 12 // >= width * 4 (8), padded
+        var srcBytes = [UInt8](repeating: 0, count: srcStride + width * 8)
+        let pixelValues: [(Float, Float, Float)] = [
+            (0.0, 0.0, 0.0),
+            (0.5, 0.25, 0.125),
+            (2.0, 1.0, 0.5),
+            (8.0, 8.0, 8.0)
+        ]
+        for row in 0..<height {
+            for col in 0..<width {
+                let (r, g, b) = pixelValues[row * width + col]
+                let offset = row * srcStride + col * 8
+                let halves = [
+                    HdrToneMapper.halfBitsFromFloat(r),
+                    HdrToneMapper.halfBitsFromFloat(g),
+                    HdrToneMapper.halfBitsFromFloat(b),
+                    HdrToneMapper.halfBitsFromFloat(1.0)
+                ]
+                for idx in 0..<4 {
+                    let v = halves[idx].littleEndian
+                    srcBytes[offset + idx * 2] = UInt8(v & 0xFF)
+                    srcBytes[offset + idx * 2 + 1] = UInt8((v >> 8) & 0xFF)
+                }
+            }
+        }
+        var dstBytes = [UInt8](repeating: 0, count: dstStride + width * 4)
+        let converted = srcBytes.withUnsafeBytes { srcPtr in
+            dstBytes.withUnsafeMutableBytes { dstPtr in
+                HdrToneMapper.convertRGBA16FToRGBA8(
+                    source: srcPtr,
+                    sourceBytesPerRow: srcStride,
+                    destination: dstPtr,
+                    destinationBytesPerRow: dstStride,
+                    width: width,
+                    height: height
+                )
+            }
+        }
+        expectTrue(converted)
+        expectEqual(dstBytes[0], 0)
+        expectEqual(dstBytes[3], 255)
+        let expected1 = HdrToneMapper.toneMapPixel(r: 0.5, g: 0.25, b: 0.125)
+        expectTrue((dstBytes[4], dstBytes[5], dstBytes[6], dstBytes[7]) == (expected1.r, expected1.g, expected1.b, 255))
+        let lastOffset = dstStride + 4
+        let expected3 = HdrToneMapper.toneMapPixel(r: 8.0, g: 8.0, b: 8.0)
+        expectTrue((dstBytes[lastOffset], dstBytes[lastOffset + 1], dstBytes[lastOffset + 2], dstBytes[lastOffset + 3]) == (expected3.r, expected3.g, expected3.b, 255))
+
+        // 6. RGBA32F conversion check.
+        let floats: [Float] = [0.25, 0.5, 0.75, 1.0]
+        var rgba8 = [UInt8](repeating: 0, count: 4)
+        let okFloat = floats.withUnsafeBytes { s in
+            rgba8.withUnsafeMutableBytes { d in
+                HdrToneMapper.convertRGBAFloatToRGBA8(
+                    source: s,
+                    sourceBytesPerRow: 16,
+                    destination: d,
+                    destinationBytesPerRow: 4,
+                    width: 1,
+                    height: 1
+                )
+            }
+        }
+        expectTrue(okFloat)
+        let expectedFloat = HdrToneMapper.toneMapPixel(r: 0.25, g: 0.5, b: 0.75)
+        expectTrue((rgba8[0], rgba8[1], rgba8[2], rgba8[3]) == (expectedFloat.r, expectedFloat.g, expectedFloat.b, 255))
+    }
+
+    private static func multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins() {
+        let retina = ScreenshotDisplayDescriptor(
+            displayID: 1,
+            frame: ScreenshotRect(x: 0, y: 0, width: 1440, height: 900),
+            backingScaleFactor: 2.0,
+            pixelWidth: 2880,
+            pixelHeight: 1800
+        )
+        let external1080p = ScreenshotDisplayDescriptor(
+            displayID: 2,
+            frame: ScreenshotRect(x: 1440, y: 0, width: 1920, height: 1080),
+            backingScaleFactor: 1.0,
+            pixelWidth: 1920,
+            pixelHeight: 1080
+        )
+        let displays = [retina, external1080p]
+
+        // 1. Single-display selection stays single-slice.
+        let singlePlan = ScreenshotMultiDisplayGeometry.plan(
+            selection: ScreenshotRect(x: 100, y: 100, width: 400, height: 300),
+            displays: displays
+        )
+        expectTrue(singlePlan != nil)
+        expectTrue(singlePlan!.isSingleDisplay)
+        expectEqual(singlePlan!.slices.first?.displayID, 1)
+
+        // 2. Cross-display selection across Retina (2x) and 1080p (1x) composites at 2x without edge gap.
+        let crossSelection = ScreenshotRect(x: 1340, y: 200, width: 300, height: 200)
+        let crossPlan = ScreenshotMultiDisplayGeometry.plan(selection: crossSelection, displays: displays)
+        expectTrue(crossPlan != nil)
+        expectFalse(crossPlan!.isSingleDisplay)
+        expectEqual(crossPlan!.targetScale, 2.0)
+        expectEqual(crossPlan!.canvasPixelWidth, 600)
+        expectEqual(crossPlan!.canvasPixelHeight, 400)
+        expectEqual(crossPlan!.slices.count, 2)
+
+        let leftSlice = crossPlan!.slices[0]
+        let rightSlice = crossPlan!.slices[1]
+        expectEqual(leftSlice.displayID, 1)
+        expectEqual(rightSlice.displayID, 2)
+        // Left slice: 100pt * 2 = 200px wide; right slice: 200pt * 2 = 400px wide; exact abutment at x=200.
+        expectEqual(leftSlice.destinationPixelRect.minX, 0)
+        expectEqual(leftSlice.destinationPixelRect.maxX, 200)
+        expectEqual(rightSlice.destinationPixelRect.minX, 200)
+        expectEqual(rightSlice.destinationPixelRect.maxX, 600)
+        // Source crop pixel width: 100pt on 2x -> 200px; 200pt on 1x -> 200px.
+        expectEqual(leftSlice.sourceCropPixelRect.width, 200)
+        expectEqual(rightSlice.sourceCropPixelRect.width, 200)
+
+        // 3. Primary display picks pointer display or largest overlap.
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.primaryDisplayID(for: crossSelection, in: displays, pointer: (1500, 300)),
+            2
+        )
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.primaryDisplayID(for: crossSelection, in: displays, pointer: nil),
+            2
+        )
+
+        // 4. Pin origin clamping onto connected visible screen bounds.
+        let clamped = ScreenshotMultiDisplayGeometry.clampPinOrigin(
+            originX: 9000,
+            originY: -500,
+            width: 300,
+            height: 200,
+            visibleFrames: [ScreenshotRect(x: 0, y: 0, width: 1440, height: 875)]
+        )
+        expectTrue(clamped.x <= 1440 - 40)
+        expectTrue(clamped.y >= -200 + 40)
+    }
+
+    private static func pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning() throws {
+        // 1. Corrupt manifest JSON falls back cleanly to an empty manifest.
+        let corrupt = PinManifest.decodeSafely(from: Data("{broken json".utf8))
+        expectTrue(corrupt.openPins.isEmpty)
+        expectTrue(corrupt.recentlyClosedPins.isEmpty)
+
+        // 2. Round-trip with M2 annotations + clamping.
+        var manifest = PinManifest()
+        let pin1ID = UUID()
+        let pin1 = PersistedPinRecord(
+            id: pin1ID,
+            selectionWidthPoints: 320,
+            annotations: [
+                ScreenshotAnnotation(kind: .stepStamp, startX: 0.2, startY: 0.3, endX: 0.2, endY: 0.3, sequenceNumber: 1),
+                ScreenshotAnnotation(kind: .highlighter, startX: 0.1, startY: 0.5, endX: 0.8, endY: 0.6, highlighterStyle: .rectangle, highlighterOpacity: 0.4)
+            ],
+            style: ScreenshotStyle(cornerRadius: 12, hdrToneMappingEnabled: false),
+            frameOriginX: 120,
+            frameOriginY: 240,
+            displayWidth: 320,
+            displayHeight: 180,
+            zoom: 10.0, // clamps to 4.0
+            opacity: 0.05, // clamps to 0.2
+            recordID: UUID()
+        )
+        expectEqual(pin1.zoom, 4.0)
+        expectEqual(pin1.opacity, 0.2)
+        manifest.upsertOpen(pin1)
+
+        let data = try manifest.encodeData()
+        let decoded = PinManifest.decodeSafely(from: data)
+        expectEqual(decoded.openPins.count, 1)
+        expectEqual(decoded.openPins[0].annotations.count, 2)
+        expectEqual(decoded.openPins[0].style.cornerRadius, 12)
+        expectEqual(decoded.openPins[0].style.hdrToneMappingEnabled, false)
+
+        // 3. Closing >5 pins keeps only the 5 most recently closed pins and detects orphaned PNGs.
+        var closingManifest = PinManifest()
+        var closedIDs: [UUID] = []
+        for idx in 0..<7 {
+            let id = UUID()
+            closedIDs.append(id)
+            closingManifest.upsertOpen(
+                PersistedPinRecord(
+                    id: id,
+                    selectionWidthPoints: 100,
+                    frameOriginX: Double(idx * 10),
+                    frameOriginY: 0,
+                    displayWidth: 100,
+                    displayHeight: 100
+                )
+            )
+            closingManifest.closePin(id: id, closedAt: Date(timeIntervalSince1970: Double(1000 + idx)))
+        }
+        expectEqual(closingManifest.openPins.count, 0)
+        expectEqual(closingManifest.recentlyClosedPins.count, 5)
+        expectEqual(closingManifest.recentlyClosedPins.first?.id, closedIDs.last)
+        let orphans = closingManifest.orphanedImageFileNames(
+            existingFiles: closedIDs.map { "\($0.uuidString).png" } + ["manifest.json"]
+        )
+        expectEqual(Set(orphans), Set(["\(closedIDs[0].uuidString).png", "\(closedIDs[1].uuidString).png"]))
+
+        // 4. Reopen pops most recently closed back into openPins.
+        let popped = closingManifest.popMostRecentClosed()
+        expectEqual(popped?.id, closedIDs.last)
+        expectEqual(closingManifest.openPins.count, 1)
+        expectEqual(closingManifest.recentlyClosedPins.count, 4)
+    }
+
+    private static func m3m4ConfigCompatibilityAndUnboundClickThroughHotKey() throws {
+        // 1. Legacy v0.21.2 JSON without M3/M4 keys decodes with safe defaults and schemaVersion = 1.
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "records": [],
+          "todos": [],
+          "qrCodes": [],
+          "settings": {
+            "schemaVersion": 1,
+            "screenshotStyle": {
+              "cornerRadius": 8,
+              "shadowEnabled": true
+            }
+          }
+        }
+        """
+        let decodedDB = try JSONDecoder().decode(PersistentDatabase.self, from: Data(legacyJSON.utf8))
+        let settings = decodedDB.settings.domainSettings
+        expectEqual(decodedDB.settings.schemaVersion, 1)
+        expectTrue(settings.screenshotStyle.hdrToneMappingEnabled)
+        expectTrue(settings.restorePinsOnLaunch)
+        expectNil(settings.pinClickThroughToggleHotKey)
+
+        // 2. Custom values round-trip cleanly.
+        let toggleKey = HotKey(keyCode: 35, modifierFlags: HotKey.screenshotDefault.modifierFlags)
+        var customSettings = AppSettings()
+        customSettings.screenshotStyle.hdrToneMappingEnabled = false
+        customSettings.restorePinsOnLaunch = false
+        customSettings.pinClickThroughToggleHotKey = toggleKey
+
+        let encoded = try JSONEncoder().encode(PersistentDatabase(settings: PersistentSettings(settings: customSettings)))
+        let roundTripped = try JSONDecoder().decode(PersistentDatabase.self, from: encoded).settings.domainSettings
+        expectFalse(roundTripped.screenshotStyle.hdrToneMappingEnabled)
+        expectFalse(roundTripped.restorePinsOnLaunch)
+        expectEqual(roundTripped.pinClickThroughToggleHotKey, toggleKey)
+
+        // 3. Conflict resolution: unbound by default never steals; if conflicting with screenshot, screenshot stays protected.
+        var set = HotKeyAssignmentSet.from(settings: AppSettings())
+        expectEqual(set.pinClickThroughToggle, .unset)
+        let conflictResult = HotKeyAssignmentPolicy.assign(set.screenshot, to: .pinClickThroughToggle, in: set)
+        expectTrue(conflictResult.rejected)
+        expectEqual(conflictResult.blockedBy, .screenshot)
+
+        set.pinClickThroughToggle = set.screenshot
+        let sanitized = HotKeyAssignmentPolicy.sanitizeLoaded(set)
+        expectEqual(sanitized.set.screenshot, AppSettings().screenshotHotKey)
+        expectEqual(sanitized.set.pinClickThroughToggle, .unset)
     }
 }

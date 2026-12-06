@@ -6,6 +6,8 @@ import SwiftUI
 /// keeping the full-screen frozen screenshot `Image` out of 60–120 Hz hover diffs.
 private struct ScreenshotSelectingHoverOverlay: View {
     @ObservedObject var hoverState: ScreenshotHoverState
+    let displayID: CGDirectDisplayID
+    let showsHintOnDisplay: (ScreenshotRect) -> Bool
     let size: CGSize
     let origin: CGPoint
     let screenHeight: Double
@@ -62,7 +64,7 @@ private struct ScreenshotSelectingHoverOverlay: View {
                 }
                 .allowsHitTesting(false)
 
-                if let sample, let hint = hoverState.snapLevelHint {
+                if let sample, let hint = hoverState.snapLevelHint, showsHintOnDisplay(sample.rect) {
                     let local = localRect(sample.rect)
                     let clampedX = min(max(local.midX, 90), max(90, size.width - 90))
                     Text(hint)
@@ -107,6 +109,8 @@ private struct ScreenshotSelectingHoverOverlay: View {
 
 struct ScreenshotOverlayView: View {
     @ObservedObject var controller: ScreenshotCaptureController
+    let displayID: CGDirectDisplayID
+    let displayFrame: CGRect
     let previewImage: NSImage
     @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -119,11 +123,24 @@ struct ScreenshotOverlayView: View {
     var body: some View {
         let _ = themeController.revision
         GeometryReader { geo in
-            let origin = CGPoint(x: controller.screenFrame.minX, y: controller.screenFrame.minY)
-            let screenHeight = Double(controller.screenFrame.height)
+            let origin = CGPoint(x: displayFrame.minX, y: displayFrame.minY)
+            let screenHeight = Double(displayFrame.height)
             let style = controller.exportStyle
             ZStack(alignment: .topLeading) {
-                if controller.isLongImageSession, let selection = controller.selection {
+                if controller.isEditingPin, let selection = controller.selection {
+                    Image(nsImage: controller.previewImage(for: displayID) ?? previewImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    let local = localRect(selection, origin: origin, screenHeight: screenHeight)
+                    if let editPreview = controller.editingBasePreviewImage {
+                        Image(nsImage: editPreview)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: max(local.width, 1), height: max(local.height, 1))
+                            .position(x: local.midX, y: local.midY)
+                    }
+                } else if controller.isLongImageSession, let selection = controller.selection {
                     Color.black
                         .frame(width: geo.size.width, height: geo.size.height)
                     let local = localRect(selection, origin: origin, screenHeight: screenHeight)
@@ -133,7 +150,7 @@ struct ScreenshotOverlayView: View {
                         .frame(width: max(local.width, 1), height: max(local.height, 1))
                         .position(x: local.midX, y: local.midY)
                 } else {
-                    Image(nsImage: controller.screenPreviewImage ?? previewImage)
+                    Image(nsImage: controller.previewImage(for: displayID) ?? previewImage)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: geo.size.width, height: geo.size.height)
@@ -142,6 +159,10 @@ struct ScreenshotOverlayView: View {
                 if controller.phase == .selecting && activeSelection == nil {
                     ScreenshotSelectingHoverOverlay(
                         hoverState: controller.hoverState,
+                        displayID: displayID,
+                        showsHintOnDisplay: { rect in
+                            controller.shouldRenderHoverHint(on: displayID, rect: rect)
+                        },
                         size: geo.size,
                         origin: origin,
                         screenHeight: screenHeight
@@ -180,7 +201,8 @@ struct ScreenshotOverlayView: View {
                             screenHeight: screenHeight
                         )
                     }
-                    if case .selection = controller.hoverTarget {
+                    if case .selection = controller.hoverTarget,
+                       controller.shouldRenderToolbar(on: displayID) {
                         selectionMoveBadge(selection, origin: origin, screenHeight: screenHeight)
                     }
                     if let draft = controller.textDraft {
@@ -191,38 +213,41 @@ struct ScreenshotOverlayView: View {
                             screenHeight: screenHeight
                         )
                     }
-                    toolbar(in: geo.size, selection: selection, origin: origin, screenHeight: screenHeight)
-                    if let tooltipID = tooltipState.presentedID,
-                       let buttonFrame = tooltipState.buttonFrames[tooltipID] {
-                        ScreenshotToolbarTooltipView(
-                            content: ScreenshotToolbarTooltipContent.content(
-                                for: tooltipID,
-                                isPickingColor: controller.isPickingColor,
-                                isOCRPresented: controller.isOCRPresented,
-                                hotKeys: ScreenshotToolbarHotKeys(
-                                    pin: controller.pinHotKeyDisplay,
-                                    copy: controller.copyHotKeyDisplay,
-                                    save: controller.saveHotKeyDisplay,
-                                    longScreenshot: controller.longCaptureHotKeyDisplay,
-                                    ocr: controller.ocrHotKeyDisplay,
-                                    record: controller.recordHotKeyDisplay,
-                                    colorPicker: controller.colorPickerHotKeyDisplay
-                                )
-                            ),
-                            buttonFrame: buttonFrame,
-                            toolbarFrame: tooltipState.toolbarFrame,
-                            canvasSize: geo.size
-                        )
+                    if controller.shouldRenderToolbar(on: displayID) {
+                        toolbar(in: geo.size, selection: selection, origin: origin, screenHeight: screenHeight)
+                        if let tooltipID = tooltipState.presentedID,
+                           let buttonFrame = tooltipState.buttonFrames[tooltipID] {
+                            ScreenshotToolbarTooltipView(
+                                content: ScreenshotToolbarTooltipContent.content(
+                                    for: tooltipID,
+                                    isPickingColor: controller.isPickingColor,
+                                    isOCRPresented: controller.isOCRPresented,
+                                    hotKeys: ScreenshotToolbarHotKeys(
+                                        pin: controller.pinHotKeyDisplay,
+                                        copy: controller.copyHotKeyDisplay,
+                                        save: controller.saveHotKeyDisplay,
+                                        longScreenshot: controller.longCaptureHotKeyDisplay,
+                                        ocr: controller.ocrHotKeyDisplay,
+                                        record: controller.recordHotKeyDisplay,
+                                        colorPicker: controller.colorPickerHotKeyDisplay
+                                    )
+                                ),
+                                buttonFrame: buttonFrame,
+                                toolbarFrame: tooltipState.toolbarFrame,
+                                canvasSize: geo.size
+                            )
+                        }
+                        if controller.isOCRPresented {
+                            ocrPopover(
+                                in: geo.size,
+                                selection: selection,
+                                origin: origin,
+                                screenHeight: screenHeight
+                            )
+                        }
                     }
-                    if controller.isOCRPresented {
-                        ocrPopover(
-                            in: geo.size,
-                            selection: selection,
-                            origin: origin,
-                            screenHeight: screenHeight
-                        )
-                    }
-                    if controller.isPickingColor {
+                    if controller.isPickingColor,
+                       controller.shouldRenderColorPickHUD(on: displayID) {
                         colorPickHUD(in: geo.size, origin: origin, screenHeight: screenHeight)
                     }
                 }
@@ -230,7 +255,8 @@ struct ScreenshotOverlayView: View {
                 // Recording HUD lives in a separate floating panel so the full-screen
                 // overlay can be hidden and not block desktop interaction.
 
-                if let message = controller.statusMessage {
+                if let message = controller.statusMessage,
+                   controller.shouldRenderStatusMessage(on: displayID) {
                     Text(message)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
@@ -410,7 +436,7 @@ struct ScreenshotOverlayView: View {
                 .frame(width: max(local.width, 1), height: max(local.height, 1))
                 .position(x: local.midX, y: local.midY)
 
-            if controller.phase == .annotating, !controller.isLongImageSession {
+            if controller.phase == .annotating, !controller.isLongImageSession, !controller.isEditingPin {
                 ForEach(ScreenshotResizeHandle.allCases, id: \.self) { handle in
                     resizeHandle(handle, selection: local)
                 }
@@ -568,10 +594,12 @@ struct ScreenshotOverlayView: View {
             if case let .annotation(id) = controller.hoverTarget { return id }
             return nil
         }()
-        let restoreSource = controller.screenPreviewImage ?? previewImage
+        let restoreSource = controller.isEditingPin
+            ? (controller.editingBasePreviewImage ?? previewImage)
+            : (controller.previewImage(for: displayID) ?? previewImage)
         return ZStack {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                if let mosaicPreview = controller.mosaicPreviewImage, !segment.mosaics.isEmpty {
+                if let mosaicPreview = controller.mosaicPreviewImage(for: displayID), !segment.mosaics.isEmpty {
                     mosaicSegmentOverlay(
                         segment.mosaics,
                         preview: mosaicPreview,
@@ -693,7 +721,7 @@ struct ScreenshotOverlayView: View {
         }
         context.drawLayer { layerCtx in
             layerCtx.clip(to: clipPath)
-            let imageRect = controller.isLongImageSession
+            let imageRect = (controller.isLongImageSession || controller.isEditingPin)
                 ? CGRect(origin: .zero, size: local.size)
                 : CGRect(x: -local.minX, y: -local.minY, width: canvasSize.width, height: canvasSize.height)
             layerCtx.draw(Image(nsImage: restoreSource), in: imageRect)
@@ -1159,6 +1187,9 @@ struct ScreenshotOverlayView: View {
     }
 
     private var copyHelpText: String {
+        if controller.isEditingPin {
+            return L("保存贴图标注（回车 / 双击选区）", "Save pin annotations (Return / Double-click)")
+        }
         if let key = controller.copyHotKeyDisplay {
             return L("复制到剪贴板（\(key) / 回车 / 双击选区）", "Copy to clipboard (\(key) / Return / Double-click)")
         }
@@ -1192,7 +1223,7 @@ struct ScreenshotOverlayView: View {
         // Solid chrome — not vibrancy/material — so labels stay bright over the dim mask.
         return VStack(spacing: 6) {
             screenshotPanelHeader(
-                title: "CAPTURE // ANNOTATE",
+                title: controller.isEditingPin ? "PIN // EDIT" : "CAPTURE // ANNOTATE",
                 detail: "\(Int(selection.width.rounded())) × \(Int(selection.height.rounded()))"
             )
 
@@ -1264,8 +1295,8 @@ struct ScreenshotOverlayView: View {
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.showRecordPopover))
                 .help(recordHelpText)
-                .disabled(controller.isLongImageSession)
-                .opacity(controller.isLongImageSession ? 0.45 : 1)
+                .disabled(controller.isLongImageSession || controller.isEditingPin)
+                .opacity((controller.isLongImageSession || controller.isEditingPin) ? 0.45 : 1)
                 .screenshotToolbarTooltip(.record, state: tooltipState)
 
                 Button {
@@ -1276,8 +1307,8 @@ struct ScreenshotOverlayView: View {
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
                 .help(longScreenshotHelpText)
-                .disabled(controller.isLongImageSession)
-                .opacity(controller.isLongImageSession ? 0.45 : 1)
+                .disabled(controller.isLongImageSession || controller.isEditingPin)
+                .opacity((controller.isLongImageSession || controller.isEditingPin) ? 0.45 : 1)
                 .screenshotToolbarTooltip(.longScreenshot, state: tooltipState)
 
                 Button {
@@ -1304,7 +1335,10 @@ struct ScreenshotOverlayView: View {
                     tooltipState.dismissImmediately()
                     controller.copyAndClose()
                 } label: {
-                    toolbarIcon(.copy, title: L("复制", "Copy"))
+                    toolbarIcon(
+                        controller.isEditingPin ? .pin : .copy,
+                        title: controller.isEditingPin ? L("保存贴图", "Save Pin") : L("复制", "Copy")
+                    )
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: true))
                 .help(copyHelpText)
@@ -1423,7 +1457,7 @@ struct ScreenshotOverlayView: View {
         .colorScheme(PanelTheme.preferredColorScheme)
         .position(
             x: toolbarCenterX,
-            y: min(local.maxY + pad + 48, size.height - 52)
+            y: min(max(local.maxY + pad + 48, 52), max(52, size.height - 52))
         )
     }
 
@@ -2775,7 +2809,9 @@ struct RecordSettingsPanelView: View {
 
     private var storageEstimate: ScreenRecordStorageEstimate {
         let selection = controller.selection
-        let screen = NSScreen.screens.first(where: { $0.frame == controller.screenFrame })
+        let selCenter = selection.map { NSPoint(x: $0.midX, y: $0.midY) }
+        let screen = selCenter.flatMap { center in NSScreen.screens.first(where: { $0.frame.contains(center) }) }
+            ?? NSScreen.screens.first(where: { $0.frame == controller.screenFrame })
             ?? NSScreen.screens.first(where: { $0.frame.intersects(controller.screenFrame) })
             ?? NSScreen.main
         return ScreenRecordStorageEstimate.estimate(

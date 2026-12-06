@@ -1,0 +1,236 @@
+import Foundation
+
+/// Persisted pin metadata stored in `<AppSupport>/PastePlus/Pins/manifest.json`.
+public struct PersistedPinRecord: Codable, Equatable, Sendable, Identifiable {
+    public static let opacityRange: ClosedRange<Double> = 0.2...1.0
+    public static let zoomRange: ClosedRange<Double> = 0.35...4.0
+
+    public var id: UUID
+    /// Base image PNG filename inside `<AppSupport>/PastePlus/Pins/`, e.g. `<id>.png`.
+    public var imageFileName: String
+    /// Original selection width in screen points (used to scale normalized strokes/corner radii identically).
+    public var selectionWidthPoints: Double
+    public var annotations: [ScreenshotAnnotation]
+    public var style: ScreenshotStyle
+    public var frameOriginX: Double
+    public var frameOriginY: Double
+    public var displayWidth: Double
+    public var displayHeight: Double
+    public var zoom: Double
+    public var opacity: Double
+    public var recordID: UUID?
+    public var isOpen: Bool
+    public var closedAt: Date?
+    public var createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case imageFileName
+        case selectionWidthPoints
+        case annotations
+        case style
+        case frameOriginX
+        case frameOriginY
+        case displayWidth
+        case displayHeight
+        case zoom
+        case opacity
+        case recordID
+        case isOpen
+        case closedAt
+        case createdAt
+    }
+
+    public init(
+        id: UUID = UUID(),
+        imageFileName: String? = nil,
+        selectionWidthPoints: Double,
+        annotations: [ScreenshotAnnotation] = [],
+        style: ScreenshotStyle = .default,
+        frameOriginX: Double,
+        frameOriginY: Double,
+        displayWidth: Double,
+        displayHeight: Double,
+        zoom: Double = 1.0,
+        opacity: Double = 1.0,
+        recordID: UUID? = nil,
+        isOpen: Bool = true,
+        closedAt: Date? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.imageFileName = imageFileName ?? "\(id.uuidString).png"
+        self.selectionWidthPoints = max(1, selectionWidthPoints)
+        self.annotations = annotations
+        self.style = style
+        self.frameOriginX = frameOriginX.isFinite ? frameOriginX : 0
+        self.frameOriginY = frameOriginY.isFinite ? frameOriginY : 0
+        self.displayWidth = max(40, displayWidth.isFinite ? displayWidth : 40)
+        self.displayHeight = max(40, displayHeight.isFinite ? displayHeight : 40)
+        self.zoom = Self.clampedZoom(zoom)
+        self.opacity = Self.clampedOpacity(opacity)
+        self.recordID = recordID
+        self.isOpen = isOpen
+        self.closedAt = closedAt
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(UUID.self, forKey: .id)
+        let imageFileName = try container.decodeIfPresent(String.self, forKey: .imageFileName)
+        let selectionWidthPoints = try container.decodeIfPresent(Double.self, forKey: .selectionWidthPoints) ?? 100
+        let annotations = (try? container.decodeIfPresent([ScreenshotAnnotation].self, forKey: .annotations)) ?? []
+        let style = (try? container.decodeIfPresent(ScreenshotStyle.self, forKey: .style)) ?? .default
+        let originX = try container.decodeIfPresent(Double.self, forKey: .frameOriginX) ?? 0
+        let originY = try container.decodeIfPresent(Double.self, forKey: .frameOriginY) ?? 0
+        let displayWidth = try container.decodeIfPresent(Double.self, forKey: .displayWidth) ?? selectionWidthPoints
+        let displayHeight = try container.decodeIfPresent(Double.self, forKey: .displayHeight) ?? 100
+        let zoom = try container.decodeIfPresent(Double.self, forKey: .zoom) ?? 1.0
+        let opacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        let recordID = try? container.decodeIfPresent(UUID.self, forKey: .recordID)
+        let isOpen = try container.decodeIfPresent(Bool.self, forKey: .isOpen) ?? true
+        let closedAt = try? container.decodeIfPresent(Date.self, forKey: .closedAt)
+        let createdAt = (try? container.decodeIfPresent(Date.self, forKey: .createdAt)) ?? Date()
+
+        self.init(
+            id: id,
+            imageFileName: imageFileName,
+            selectionWidthPoints: selectionWidthPoints,
+            annotations: annotations,
+            style: style,
+            frameOriginX: originX,
+            frameOriginY: originY,
+            displayWidth: displayWidth,
+            displayHeight: displayHeight,
+            zoom: zoom,
+            opacity: opacity,
+            recordID: recordID,
+            isOpen: isOpen,
+            closedAt: closedAt,
+            createdAt: createdAt
+        )
+    }
+
+    public static func clampedOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(max(value, opacityRange.lowerBound), opacityRange.upperBound)
+    }
+
+    public static func clampedZoom(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(max(value, zoomRange.lowerBound), zoomRange.upperBound)
+    }
+}
+
+/// Manifest tracking currently open pins and up to `maxRecentlyClosed` closed pins.
+public struct PinManifest: Codable, Equatable, Sendable {
+    public static let currentVersion = 1
+    public static let maxRecentlyClosed = 5
+
+    public var version: Int
+    public var openPins: [PersistedPinRecord]
+    public var recentlyClosedPins: [PersistedPinRecord]
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case openPins
+        case recentlyClosedPins
+    }
+
+    public init(
+        version: Int = PinManifest.currentVersion,
+        openPins: [PersistedPinRecord] = [],
+        recentlyClosedPins: [PersistedPinRecord] = []
+    ) {
+        self.version = version
+        self.openPins = openPins
+        self.recentlyClosedPins = Array(recentlyClosedPins.prefix(Self.maxRecentlyClosed))
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+        let rawOpen = (try? container.decodeIfPresent([PersistedPinRecord].self, forKey: .openPins)) ?? []
+        let rawClosed = (try? container.decodeIfPresent([PersistedPinRecord].self, forKey: .recentlyClosedPins)) ?? []
+        var seenOpen: Set<UUID> = []
+        openPins = rawOpen.filter { seenOpen.insert($0.id).inserted }
+        var seenClosed: Set<UUID> = []
+        recentlyClosedPins = Array(
+            rawClosed
+                .filter { !seenOpen.contains($0.id) && seenClosed.insert($0.id).inserted }
+                .prefix(Self.maxRecentlyClosed)
+        )
+    }
+
+    public static func decodeSafely(from data: Data) -> PinManifest {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(PinManifest.self, from: data)) ?? PinManifest()
+    }
+
+    public func encodeData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    public mutating func upsertOpen(_ record: PersistedPinRecord) {
+        var normalized = record
+        normalized.isOpen = true
+        normalized.closedAt = nil
+        recentlyClosedPins.removeAll { $0.id == normalized.id }
+        if let index = openPins.firstIndex(where: { $0.id == normalized.id }) {
+            openPins[index] = normalized
+        } else {
+            openPins.append(normalized)
+        }
+    }
+
+    public mutating func closePin(id: UUID, closedAt: Date = Date()) {
+        guard let index = openPins.firstIndex(where: { $0.id == id }) else { return }
+        var record = openPins.remove(at: index)
+        record.isOpen = false
+        record.closedAt = closedAt
+        recentlyClosedPins.removeAll { $0.id == id }
+        recentlyClosedPins.insert(record, at: 0)
+        pruneClosed()
+    }
+
+    public mutating func popMostRecentClosed() -> PersistedPinRecord? {
+        guard !recentlyClosedPins.isEmpty else { return nil }
+        var record = recentlyClosedPins.removeFirst()
+        record.isOpen = true
+        record.closedAt = nil
+        upsertOpen(record)
+        return record
+    }
+
+    public mutating func removeCompletely(id: UUID) {
+        openPins.removeAll { $0.id == id }
+        recentlyClosedPins.removeAll { $0.id == id }
+    }
+
+    public mutating func pruneClosed(maxClosed: Int = PinManifest.maxRecentlyClosed) {
+        let limit = max(0, maxClosed)
+        if recentlyClosedPins.count > limit {
+            recentlyClosedPins = Array(recentlyClosedPins.prefix(limit))
+        }
+    }
+
+    public var referencedImageFileNames: Set<String> {
+        var names = Set(openPins.map(\.imageFileName))
+        for record in recentlyClosedPins {
+            names.insert(record.imageFileName)
+        }
+        return names
+    }
+
+    public func orphanedImageFileNames(existingFiles: [String]) -> [String] {
+        let referenced = referencedImageFileNames
+        return existingFiles.filter { fileName in
+            fileName.lowercased().hasSuffix(".png") && !referenced.contains(fileName)
+        }
+    }
+}

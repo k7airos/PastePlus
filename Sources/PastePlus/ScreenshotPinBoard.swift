@@ -4,10 +4,23 @@ import PastePlusCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct PinEditablePayload: @unchecked Sendable {
+    let baseCGImage: CGImage
+    let selectionWidthPoints: Double
+    var annotations: [ScreenshotAnnotation]
+    var style: ScreenshotStyle
+}
+
 /// Keeps multiple screenshot pins floating above other windows (including fullscreen apps).
 @MainActor
-final class ScreenshotPinBoard {
+final class ScreenshotPinBoard: ObservableObject {
     static let shared = ScreenshotPinBoard()
+
+    @Published private(set) var hasClickThroughPins = false
+    @Published private(set) var hasRecentlyClosedPins = false
+
+    var onEditPinRequested: ((UUID, PinEditablePayload, NSRect, NSScreen?) -> Void)?
+    var onPinBoardStateChanged: (() -> Void)?
 
     private weak var appState: AppState?
     private var pins: [PinnedScreenshotWindow] = []
@@ -25,6 +38,9 @@ final class ScreenshotPinBoard {
     private var pinCosts: [ObjectIdentifier: Int64] = [:]
     private var totalImageCost: Int64 = 0
     private var localKeyMonitor: Any?
+    private var clickThroughModifierLocalMonitor: Any?
+    private var clickThroughModifierGlobalMonitor: Any?
+    private var isRestoringLaunchPins = false
     private var modalSuspensionDepth = 0
     private var newCollectionController: PinNewCollectionWindowController?
     private let maximumPinCount = 12
@@ -64,7 +80,12 @@ final class ScreenshotPinBoard {
         preferredScreen: NSScreen?,
         recordID: UUID? = nil,
         isImageContent: Bool = true,
-        fallbackPNGData: Data? = nil
+        fallbackPNGData: Data? = nil,
+        pinID: UUID = UUID(),
+        opacity: CGFloat = 1.0,
+        zoom: CGFloat = 1.0,
+        editablePayload: PinEditablePayload? = nil,
+        persistToStore: Bool = true
     ) -> Bool {
         let prepared = prepareDisplayImage(
             image: image,
@@ -80,6 +101,9 @@ final class ScreenshotPinBoard {
         let imageForWindow = (prepared.displayImage.copy() as? NSImage) ?? prepared.displayImage
         imageForWindow.size = prepared.size
 
+        let clampedZoom = CGFloat(PersistedPinRecord.clampedZoom(Double(zoom)))
+        let zoomedOuterWidth = prepared.size.width * clampedZoom + 20
+        let zoomedOuterHeight = prepared.size.height * clampedZoom + 20
         var origin = NSPoint(
             x: anchorCenter.x - prepared.size.width / 2,
             y: anchorCenter.y - prepared.size.height / 2
@@ -87,6 +111,21 @@ final class ScreenshotPinBoard {
         if let screen = prepared.screen {
             origin = clampOrigin(origin, size: prepared.size, to: screen.visibleFrame)
         }
+        let clampedRect = ScreenshotMultiDisplayGeometry.clampPinOrigin(
+            originX: Double(origin.x),
+            originY: Double(origin.y),
+            width: Double(zoomedOuterWidth),
+            height: Double(zoomedOuterHeight),
+            visibleFrames: NSScreen.screens.map {
+                ScreenshotRect(
+                    x: Double($0.visibleFrame.minX),
+                    y: Double($0.visibleFrame.minY),
+                    width: Double($0.visibleFrame.width),
+                    height: Double($0.visibleFrame.height)
+                )
+            }
+        )
+        origin = NSPoint(x: clampedRect.x, y: clampedRect.y)
 
         // Only keep raw PNG fallback in RAM when not backed by a persisted history record.
         let unlinkedFallback = recordID == nil ? fallbackPNGData : nil
@@ -95,6 +134,7 @@ final class ScreenshotPinBoard {
             : NSWindow.Level(rawValue: baseLevel.rawValue + pins.count)
 
         let pin = PinnedScreenshotWindow(
+            pinID: pinID,
             image: imageForWindow,
             contentSize: prepared.size,
             origin: origin,
@@ -102,15 +142,18 @@ final class ScreenshotPinBoard {
             appState: appState,
             recordID: recordID,
             isImageContent: isImageContent,
-            fallbackPNGData: unlinkedFallback
+            fallbackPNGData: unlinkedFallback,
+            initialOpacity: CGFloat(PersistedPinRecord.clampedOpacity(Double(opacity))),
+            initialZoom: clampedZoom,
+            editablePayload: editablePayload
         )
         pin.onActivated = { [weak self, weak pin] in
             guard let self, let pin else { return }
             self.bringToFront(pin)
         }
-        pin.onClose = { [weak self, weak pin] in
+        pin.onClose = { [weak self, weak pin] permanent in
             guard let self, let pin else { return }
-            self.remove(pin)
+            self.remove(pin, permanent: permanent)
         }
         pin.onBeginModal = { [weak self] in
             self?.beginModalPresentation()
@@ -122,12 +165,33 @@ final class ScreenshotPinBoard {
             guard let self, let pin else { return }
             self.presentNewCollection(for: targetRecordID, defaultName: defaultName, from: pin)
         }
+        pin.onClickThroughChanged = { [weak self] in
+            self?.refreshClickThroughState()
+        }
+        pin.onEditRequested = { [weak self, weak pin] payload in
+            guard let self, let pin else { return }
+            self.onEditPinRequested?(pin.pinID, payload, pin.imageScreenFrame, pin.screen)
+        }
+        pin.onReopenClosedRequested = { [weak self] in
+            self?.reopenMostRecentClosedPin()
+        }
+        pin.onPersistenceChanged = { [weak self, weak pin] in
+            guard let self, let pin else { return }
+            self.persistUpdatedOpenPin(pin)
+        }
         pins.append(pin)
         pinCosts[ObjectIdentifier(pin)] = prepared.cost
         totalImageCost += prepared.cost
         installKeyMonitorIfNeeded()
         pin.show()
         bringToFront(pin)
+        if persistToStore, let record = pin.makePersistedRecord() {
+            PinPersistenceStore.shared.upsertOpenPin(
+                record: record,
+                baseImage: editablePayload?.baseCGImage
+            )
+        }
+        refreshClickThroughState()
         return true
     }
 
@@ -143,6 +207,239 @@ final class ScreenshotPinBoard {
         totalImageCost = 0
         modalSuspensionDepth = 0
         removeKeyMonitorIfNeeded()
+        refreshClickThroughState()
+    }
+
+    func disableAllClickThrough() {
+        var changed = false
+        for pin in pins where pin.isClickThrough {
+            pin.setClickThrough(false, showFeedback: true)
+            changed = true
+        }
+        if changed {
+            refreshClickThroughState()
+        }
+    }
+
+    func toggleAllClickThrough() {
+        guard !pins.isEmpty else { return }
+        if hasClickThroughPins {
+            disableAllClickThrough()
+        } else {
+            for pin in pins {
+                pin.setClickThrough(true, showFeedback: true)
+            }
+            refreshClickThroughState()
+        }
+    }
+
+    func setPinHiddenForEdit(_ pinID: UUID, hidden: Bool) {
+        guard let pin = pins.first(where: { $0.pinID == pinID }) else { return }
+        if hidden {
+            pin.orderOut(nil)
+        } else {
+            pin.orderFrontRegardless()
+        }
+    }
+
+    func updateEditedPin(
+        id: UUID,
+        image: NSImage,
+        payload: PinEditablePayload,
+        fallbackPNGData: Data?
+    ) {
+        guard let pin = pins.first(where: { $0.pinID == id }) else { return }
+        let previousCost = pinCosts[ObjectIdentifier(pin)] ?? 0
+        let prepared = prepareDisplayImage(
+            image: image,
+            displaySize: pin.baseContentSize,
+            anchorCenter: NSPoint(x: pin.frame.midX, y: pin.frame.midY),
+            preferredScreen: pin.screen
+        )
+        let imageForWindow = (prepared.displayImage.copy() as? NSImage) ?? prepared.displayImage
+        imageForWindow.size = pin.baseContentSize
+        pin.applyEditedContent(
+            image: imageForWindow,
+            payload: payload,
+            fallbackPNGData: fallbackPNGData
+        )
+        pinCosts[ObjectIdentifier(pin)] = prepared.cost
+        totalImageCost = max(0, totalImageCost - previousCost + prepared.cost)
+        pin.orderFrontRegardless()
+        pin.makeKey()
+        bringToFront(pin)
+        pin.showHUD(L("已更新标注", "Annotations updated"))
+        if let record = pin.makePersistedRecord() {
+            PinPersistenceStore.shared.upsertOpenPin(record: record, baseImage: nil)
+        }
+    }
+
+    func restorePersistedPinsOnLaunch() {
+        guard !isRestoringLaunchPins else { return }
+        isRestoringLaunchPins = true
+        Task { @MainActor [weak self] in
+            defer { self?.isRestoringLaunchPins = false }
+            let result = await PinPersistenceStore.shared.loadOpenPinsForRestore()
+            guard let self else { return }
+            self.setHasRecentlyClosedPins(result.hasRecentlyClosed)
+            guard self.appState?.settings.restorePinsOnLaunch ?? true else { return }
+
+            let visibleFrames = NSScreen.screens.map {
+                ScreenshotRect(
+                    x: Double($0.visibleFrame.minX),
+                    y: Double($0.visibleFrame.minY),
+                    width: Double($0.visibleFrame.width),
+                    height: Double($0.visibleFrame.height)
+                )
+            }
+            for loaded in result.openPins {
+                guard !self.pins.contains(where: { $0.pinID == loaded.record.id }) else { continue }
+                let rec = loaded.record
+                let baseImage = loaded.baseImage
+                let selectionRect = ScreenshotRect(
+                    x: 0,
+                    y: 0,
+                    width: rec.selectionWidthPoints,
+                    height: rec.selectionWidthPoints * Double(baseImage.height) / Double(max(1, baseImage.width))
+                )
+                var pinStyle = rec.style
+                pinStyle.contentPadding = 0
+                pinStyle.shadowEnabled = false
+                let renderStyle = pinStyle
+                let annotations = rec.annotations
+                let pngData = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        ScreenshotRenderer.renderCropped(
+                            cropped: baseImage,
+                            selection: selectionRect,
+                            annotations: annotations,
+                            style: renderStyle,
+                            format: .png
+                        )
+                    }
+                }.value
+                guard let pngData, let displayImage = NSImage(data: pngData) else { continue }
+                let size = NSSize(width: rec.displayWidth, height: rec.displayHeight)
+                let clampedOrigin = ScreenshotMultiDisplayGeometry.clampPinOrigin(
+                    originX: rec.frameOriginX,
+                    originY: rec.frameOriginY,
+                    width: rec.displayWidth,
+                    height: rec.displayHeight,
+                    visibleFrames: visibleFrames
+                )
+                let anchor = NSPoint(
+                    x: clampedOrigin.x + size.width / 2,
+                    y: clampedOrigin.y + size.height / 2
+                )
+                let preferredScreen = NSScreen.screens.first { $0.frame.contains(anchor) }
+                let payload = PinEditablePayload(
+                    baseCGImage: baseImage,
+                    selectionWidthPoints: rec.selectionWidthPoints,
+                    annotations: rec.annotations,
+                    style: pinStyle
+                )
+                // Always restore click-through = false on startup so pins never wake up permanently unclickable.
+                let didPin = self.pin(
+                    image: displayImage,
+                    displaySize: size,
+                    anchorCenter: anchor,
+                    preferredScreen: preferredScreen,
+                    recordID: rec.recordID,
+                    isImageContent: true,
+                    fallbackPNGData: rec.recordID == nil ? pngData : nil,
+                    pinID: rec.id,
+                    opacity: CGFloat(rec.opacity),
+                    zoom: CGFloat(rec.zoom),
+                    editablePayload: payload,
+                    persistToStore: false
+                )
+                if !didPin {
+                    break
+                }
+            }
+        }
+    }
+
+    func refreshRecentlyClosedState() {
+        Task { @MainActor [weak self] in
+            let hasClosed = await PinPersistenceStore.shared.peekHasRecentlyClosed()
+            self?.setHasRecentlyClosedPins(hasClosed)
+        }
+    }
+
+    func reopenMostRecentClosedPin() {
+        Task { @MainActor [weak self] in
+            let popped = await PinPersistenceStore.shared.popMostRecentClosed()
+            guard let self else { return }
+            self.setHasRecentlyClosedPins(popped.hasMoreClosed)
+            guard let loaded = popped.loaded else { return }
+            let rec = loaded.record
+            let baseImage = loaded.baseImage
+            let selectionRect = ScreenshotRect(
+                x: 0,
+                y: 0,
+                width: rec.selectionWidthPoints,
+                height: rec.selectionWidthPoints * Double(baseImage.height) / Double(max(1, baseImage.width))
+            )
+            var pinStyle = rec.style
+            pinStyle.contentPadding = 0
+            pinStyle.shadowEnabled = false
+            let renderStyle = pinStyle
+            let annotations = rec.annotations
+            let pngData = await Task.detached(priority: .userInitiated) {
+                autoreleasepool {
+                    ScreenshotRenderer.renderCropped(
+                        cropped: baseImage,
+                        selection: selectionRect,
+                        annotations: annotations,
+                        style: renderStyle,
+                        format: .png
+                    )
+                }
+            }.value
+            guard let pngData, let displayImage = NSImage(data: pngData) else { return }
+            let visibleFrames = NSScreen.screens.map {
+                ScreenshotRect(
+                    x: Double($0.visibleFrame.minX),
+                    y: Double($0.visibleFrame.minY),
+                    width: Double($0.visibleFrame.width),
+                    height: Double($0.visibleFrame.height)
+                )
+            }
+            let clampedOrigin = ScreenshotMultiDisplayGeometry.clampPinOrigin(
+                originX: rec.frameOriginX,
+                originY: rec.frameOriginY,
+                width: rec.displayWidth,
+                height: rec.displayHeight,
+                visibleFrames: visibleFrames
+            )
+            let size = NSSize(width: rec.displayWidth, height: rec.displayHeight)
+            let anchor = NSPoint(
+                x: clampedOrigin.x + size.width / 2,
+                y: clampedOrigin.y + size.height / 2
+            )
+            let preferredScreen = NSScreen.screens.first { $0.frame.contains(anchor) }
+            let payload = PinEditablePayload(
+                baseCGImage: baseImage,
+                selectionWidthPoints: rec.selectionWidthPoints,
+                annotations: rec.annotations,
+                style: pinStyle
+            )
+            _ = self.pin(
+                image: displayImage,
+                displaySize: size,
+                anchorCenter: anchor,
+                preferredScreen: preferredScreen,
+                recordID: rec.recordID,
+                isImageContent: true,
+                fallbackPNGData: rec.recordID == nil ? pngData : nil,
+                pinID: rec.id,
+                opacity: CGFloat(rec.opacity),
+                zoom: CGFloat(rec.zoom),
+                editablePayload: payload,
+                persistToStore: true
+            )
+        }
     }
 
     private func prepareDisplayImage(
@@ -230,12 +527,21 @@ final class ScreenshotPinBoard {
         }
     }
 
-    private func remove(_ pin: PinnedScreenshotWindow) {
+    private func remove(_ pin: PinnedScreenshotWindow, permanent: Bool = false) {
         pins.removeAll { $0 === pin }
         totalImageCost -= pinCosts.removeValue(forKey: ObjectIdentifier(pin)) ?? 0
         totalImageCost = max(0, totalImageCost)
+        let hadEditablePersistence = pin.editablePayload != nil
         pin.prepareForClose()
         pin.close()
+        if hadEditablePersistence {
+            if permanent {
+                PinPersistenceStore.shared.removePinCompletely(id: pin.pinID)
+            } else {
+                PinPersistenceStore.shared.closePin(id: pin.pinID)
+                setHasRecentlyClosedPins(true)
+            }
+        }
         if modalSuspensionDepth == 0 {
             for (i, item) in pins.enumerated() {
                 item.level = NSWindow.Level(rawValue: baseLevel.rawValue + i)
@@ -243,6 +549,75 @@ final class ScreenshotPinBoard {
         }
         if pins.isEmpty {
             removeKeyMonitorIfNeeded()
+        }
+        refreshClickThroughState()
+    }
+
+    private func persistUpdatedOpenPin(_ pin: PinnedScreenshotWindow) {
+        guard let record = pin.makePersistedRecord() else { return }
+        PinPersistenceStore.shared.updateOpenPinGeometryOrState(record)
+    }
+
+    private func setHasRecentlyClosedPins(_ value: Bool) {
+        guard hasRecentlyClosedPins != value else { return }
+        hasRecentlyClosedPins = value
+        onPinBoardStateChanged?()
+    }
+
+    private func refreshClickThroughState() {
+        let anyClickThrough = pins.contains(where: \.isClickThrough)
+        let changed = hasClickThroughPins != anyClickThrough
+        hasClickThroughPins = anyClickThrough
+        if anyClickThrough {
+            installClickThroughModifierMonitorIfNeeded()
+            let unlocked = Self.isTemporaryUnlockModifierHeld(NSEvent.modifierFlags)
+            for pin in pins {
+                pin.setTemporaryClickThroughUnlock(unlocked)
+            }
+        } else {
+            removeClickThroughModifierMonitorIfNeeded()
+            for pin in pins {
+                pin.setTemporaryClickThroughUnlock(false)
+            }
+        }
+        if changed {
+            onPinBoardStateChanged?()
+        }
+    }
+
+    private static func isTemporaryUnlockModifierHeld(_ flags: NSEvent.ModifierFlags) -> Bool {
+        let relevant = flags.intersection([.option, .command])
+        return relevant == [.option, .command]
+    }
+
+    private func installClickThroughModifierMonitorIfNeeded() {
+        guard clickThroughModifierLocalMonitor == nil else { return }
+        clickThroughModifierLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleClickThroughFlagsChanged(event.modifierFlags)
+            return event
+        }
+        clickThroughModifierGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleClickThroughFlagsChanged(event.modifierFlags)
+            }
+        }
+    }
+
+    private func removeClickThroughModifierMonitorIfNeeded() {
+        if let local = clickThroughModifierLocalMonitor {
+            NSEvent.removeMonitor(local)
+            clickThroughModifierLocalMonitor = nil
+        }
+        if let global = clickThroughModifierGlobalMonitor {
+            NSEvent.removeMonitor(global)
+            clickThroughModifierGlobalMonitor = nil
+        }
+    }
+
+    private func handleClickThroughFlagsChanged(_ flags: NSEvent.ModifierFlags) {
+        let unlocked = Self.isTemporaryUnlockModifierHeld(flags)
+        for pin in pins where pin.isClickThrough {
+            pin.setTemporaryClickThroughUnlock(unlocked)
         }
     }
 
@@ -293,21 +668,30 @@ final class ScreenshotPinBoard {
 @MainActor
 final class PinnedScreenshotWindow: NSPanel {
     var onActivated: (() -> Void)?
-    var onClose: (() -> Void)?
+    var onClose: ((Bool) -> Void)?
     var onBeginModal: (() -> Void)?
     var onEndModal: (() -> Void)?
     var onPresentNewCollection: ((UUID, String) -> Void)?
+    var onClickThroughChanged: (() -> Void)?
+    var onEditRequested: ((PinEditablePayload) -> Void)?
+    var onReopenClosedRequested: (() -> Void)?
+    var onPersistenceChanged: (() -> Void)?
 
+    let pinID: UUID
     private weak var appState: AppState?
     private var recordID: UUID?
     private let isImageContent: Bool
     private var fallbackPNGData: Data?
+    private(set) var editablePayload: PinEditablePayload?
+    private(set) var pinOpacity: CGFloat = 1.0
+    private(set) var isClickThrough = false
+    private var isTemporarilyUnlocked = false
 
     private let imageView: NonHitTestImageView
     private let borderView: PinnedBorderView
     private let closeButton: NSButton
     private let hudView: PinFeedbackHUDView
-    private let baseContentSize: NSSize
+    let baseContentSize: NSSize
     private let shadowPad: CGFloat = 10
     private var zoomScale: CGFloat = 1
     private var isDragging = false
@@ -323,8 +707,23 @@ final class PinnedScreenshotWindow: NSPanel {
     private let closeInset: CGFloat = 4
     private let minZoom: CGFloat = 0.35
     private let maxZoom: CGFloat = 4.0
+    private let minOpacity: CGFloat = 0.2
+    private let maxOpacity: CGFloat = 1.0
+
+    var isEditableImagePin: Bool { isImageContent && editablePayload != nil }
+
+    var imageScreenFrame: NSRect {
+        let content = imageContentFrame
+        return NSRect(
+            x: frame.origin.x + content.origin.x,
+            y: frame.origin.y + content.origin.y,
+            width: content.width,
+            height: content.height
+        )
+    }
 
     init(
+        pinID: UUID = UUID(),
         image: NSImage,
         contentSize: NSSize,
         origin: NSPoint,
@@ -332,27 +731,38 @@ final class PinnedScreenshotWindow: NSPanel {
         appState: AppState? = nil,
         recordID: UUID? = nil,
         isImageContent: Bool = true,
-        fallbackPNGData: Data? = nil
+        fallbackPNGData: Data? = nil,
+        initialOpacity: CGFloat = 1.0,
+        initialZoom: CGFloat = 1.0,
+        editablePayload: PinEditablePayload? = nil
     ) {
+        self.pinID = pinID
         self.appState = appState
         self.recordID = recordID
         self.isImageContent = isImageContent
         self.fallbackPNGData = recordID == nil ? fallbackPNGData : nil
+        self.editablePayload = editablePayload
+        self.pinOpacity = min(max(initialOpacity, 0.2), 1.0)
+        self.zoomScale = min(max(initialZoom, 0.35), 4.0)
 
         // Leave room for the active-theme drop shadow outside the image bounds.
         baseContentSize = NSSize(
             width: max(40, contentSize.width),
             height: max(40, contentSize.height)
         )
+        let zoomedSize = NSSize(
+            width: baseContentSize.width * zoomScale,
+            height: baseContentSize.height * zoomScale
+        )
         let outerSize = NSSize(
-            width: baseContentSize.width + shadowPad * 2,
-            height: baseContentSize.height + shadowPad * 2
+            width: zoomedSize.width + shadowPad * 2,
+            height: zoomedSize.height + shadowPad * 2
         )
         let imageFrame = NSRect(
             x: shadowPad,
             y: shadowPad,
-            width: baseContentSize.width,
-            height: baseContentSize.height
+            width: zoomedSize.width,
+            height: zoomedSize.height
         )
 
         imageView = NonHitTestImageView(frame: imageFrame)
@@ -362,6 +772,7 @@ final class PinnedScreenshotWindow: NSPanel {
         imageView.imageFrameStyle = .none
         imageView.isEditable = false
         imageView.animates = false
+        imageView.alphaValue = pinOpacity
         imageView.wantsLayer = true
         imageView.layer?.backgroundColor = NSColor.clear.cgColor
         // masksToBounds must be false so the layer shadow is visible outside the image.
@@ -518,13 +929,27 @@ final class PinnedScreenshotWindow: NSPanel {
         }
     }
 
-    /// Scroll when this pin is the key (selected) window. Positive delta zooms in.
+    /// Scroll when this pin is the key (selected) window or hovered with Option (⌥) for opacity.
     @discardableResult
     private func handleScrollZoom(_ event: NSEvent) -> Bool {
-        guard isKeyWindow, !isDragging else { return false }
+        guard !isDragging else { return false }
         let rawDelta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
         guard abs(rawDelta) > 0.01 else { return false }
 
+        let isHovering = (contentView as? PinnedScreenshotContentView)?.isHovering ?? false
+        if event.modifierFlags.contains(.option) {
+            guard isKeyWindow || isHovering else { return false }
+            let direction: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
+            let stepDelta = rawDelta * direction * 0.015
+            let clampedDelta = min(max(stepDelta, -0.10), 0.10)
+            let nextOpacity = min(max(pinOpacity + clampedDelta, minOpacity), maxOpacity)
+            if abs(nextOpacity - pinOpacity) > 0.001 {
+                setOpacity(nextOpacity, showFeedback: true)
+            }
+            return true
+        }
+
+        guard isKeyWindow else { return false }
         // Match natural trackpad feel: scroll up / fingers up → zoom in.
         let direction: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
         let factor = exp(rawDelta * direction * 0.012)
@@ -534,12 +959,84 @@ final class PinnedScreenshotWindow: NSPanel {
         let previousCenter = NSPoint(x: frame.midX, y: frame.midY)
         zoomScale = nextScale
         applyZoomLayout(preservingCenter: previousCenter)
+        onPersistenceChanged?()
         return true
     }
 
     private func resetZoomToActualSize() {
         zoomScale = 1
         applyZoomLayout(preservingCenter: NSPoint(x: frame.midX, y: frame.midY))
+        onPersistenceChanged?()
+    }
+
+    func setOpacity(_ value: CGFloat, showFeedback: Bool = true) {
+        let clamped = min(max(value, minOpacity), maxOpacity)
+        pinOpacity = clamped
+        imageView.alphaValue = clamped
+        applyAccentShadow(to: imageView.layer, elevated: borderView.emphasized)
+        if showFeedback {
+            let pct = Int((clamped * 100).rounded())
+            showHUD(L("不透明度 \(pct)%", "Opacity \(pct)%"))
+        }
+        onPersistenceChanged?()
+    }
+
+    func setClickThrough(_ enabled: Bool, showFeedback: Bool = true) {
+        guard isClickThrough != enabled else { return }
+        isClickThrough = enabled
+        if !enabled {
+            isTemporarilyUnlocked = false
+        }
+        updateMouseInteractivity()
+        updateBorderVisualState(hovering: (contentView as? PinnedScreenshotContentView)?.isHovering ?? false)
+        if showFeedback {
+            showHUD(enabled ? L("已开启鼠标穿透（按住 ⌥⌘ 可临时操作）", "Click-Through On (Hold ⌥⌘ to interact)") : L("已取消鼠标穿透", "Click-Through Off"))
+        }
+        onClickThroughChanged?()
+    }
+
+    func setTemporaryClickThroughUnlock(_ unlocked: Bool) {
+        guard isTemporarilyUnlocked != unlocked else { return }
+        isTemporarilyUnlocked = unlocked
+        updateMouseInteractivity()
+        updateBorderVisualState(hovering: (contentView as? PinnedScreenshotContentView)?.isHovering ?? false)
+    }
+
+    private func updateMouseInteractivity() {
+        let shouldIgnore = isClickThrough && !isTemporarilyUnlocked && !isDragging
+        ignoresMouseEvents = shouldIgnore
+    }
+
+    func applyEditedContent(
+        image: NSImage,
+        payload: PinEditablePayload,
+        fallbackPNGData: Data?
+    ) {
+        imageView.image = image
+        editablePayload = payload
+        if recordID == nil {
+            self.fallbackPNGData = fallbackPNGData
+        }
+    }
+
+    func makePersistedRecord() -> PersistedPinRecord? {
+        guard let payload = editablePayload else { return nil }
+        return PersistedPinRecord(
+            id: pinID,
+            imageFileName: "\(pinID.uuidString).png",
+            selectionWidthPoints: payload.selectionWidthPoints,
+            annotations: payload.annotations,
+            style: payload.style,
+            frameOriginX: Double(frame.origin.x + shadowPad),
+            frameOriginY: Double(frame.origin.y + shadowPad),
+            displayWidth: Double(baseContentSize.width),
+            displayHeight: Double(baseContentSize.height),
+            zoom: Double(zoomScale),
+            opacity: Double(pinOpacity),
+            recordID: recordID,
+            isOpen: true,
+            closedAt: nil
+        )
     }
 
     private func applyZoomLayout(preservingCenter center: NSPoint) {
@@ -577,8 +1074,9 @@ final class PinnedScreenshotWindow: NSPanel {
 
     private func applyAccentShadow(to layer: CALayer?, elevated: Bool) {
         guard let layer else { return }
+        let baseOpacity: Float = elevated ? 0.55 : 0.40
         layer.shadowColor = PanelDesign.nsAccent.cgColor
-        layer.shadowOpacity = elevated ? 0.55 : 0.40
+        layer.shadowOpacity = baseOpacity * Float(pinOpacity)
         layer.shadowRadius = elevated ? 7 : 5
         layer.shadowOffset = CGSize(width: 0, height: elevated ? -1.5 : -1)
         let bounds = layer.bounds.isEmpty ? imageView.bounds : layer.bounds
@@ -612,13 +1110,52 @@ final class PinnedScreenshotWindow: NSPanel {
 
     @objc private func closeClicked() {
         prepareForClose()
-        onClose?()
+        onClose?(false)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isKeyWindow else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command {
+            switch event.keyCode {
+            case 33: // ⌘[
+                setOpacity(pinOpacity - 0.10)
+                return true
+            case 30: // ⌘]
+                setOpacity(pinOpacity + 0.10)
+                return true
+            case 29, 82: // ⌘0
+                resetZoomToActualSize()
+                return true
+            case 14: // ⌘E
+                if let payload = editablePayload, isImageContent {
+                    onEditRequested?(payload)
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { // Escape
             closeClicked()
             return
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.shift), !flags.contains(.command) {
+            if event.charactersIgnoringModifiers == "+" || event.keyCode == 24 || event.keyCode == 69 {
+                setOpacity(pinOpacity + 0.10)
+                return
+            }
+            if event.charactersIgnoringModifiers == "_" || event.charactersIgnoringModifiers == "-" || event.keyCode == 27 || event.keyCode == 78 {
+                setOpacity(pinOpacity - 0.10)
+                return
+            }
         }
         super.keyDown(with: event)
     }
@@ -634,17 +1171,20 @@ final class PinnedScreenshotWindow: NSPanel {
         orderFrontRegardless()
         makeKey()
 
-        // 双击恢复首次钉图的显示尺寸，不进入拖动状态。
+        // 可编辑图片贴图双击打开标注编辑器；其余贴图双击恢复原始尺寸。
         if event.clickCount == 2 {
-            resetZoomToActualSize()
+            if let payload = editablePayload, isImageContent {
+                onEditRequested?(payload)
+            } else {
+                resetZoomToActualSize()
+            }
             return
         }
 
         isDragging = true
         dragStartMouse = NSEvent.mouseLocation
         dragStartOrigin = frame.origin
-        borderView.isHidden = false
-        borderView.emphasized = true
+        updateBorderVisualState(hovering: true)
         closeButton.alphaValue = 0
         closeButton.isHidden = true
         NSCursor.closedHand.set()
@@ -689,11 +1229,13 @@ final class PinnedScreenshotWindow: NSPanel {
         isDragging = false
         dragStartMouse = nil
         dragStartOrigin = nil
+        updateMouseInteractivity()
         if let content = contentView as? PinnedScreenshotContentView, content.isHovering {
             setHovering(true)
         } else {
             setHovering(false)
         }
+        onPersistenceChanged?()
     }
 
     private func stopDragMonitors() {
@@ -707,10 +1249,16 @@ final class PinnedScreenshotWindow: NSPanel {
         }
     }
 
+    private func updateBorderVisualState(hovering: Bool) {
+        let active = hovering || isDragging
+        borderView.emphasized = active
+        borderView.isClickThrough = isClickThrough
+        borderView.isHidden = !(active || isClickThrough)
+    }
+
     private func setHovering(_ hovering: Bool) {
         if isDragging { return }
-        borderView.isHidden = !hovering
-        borderView.emphasized = hovering
+        updateBorderVisualState(hovering: hovering)
         applyAccentShadow(to: imageView.layer, elevated: hovering)
         if hovering {
             NSCursor.openHand.set()
@@ -805,11 +1353,42 @@ final class PinnedScreenshotWindow: NSPanel {
             ))
         }
 
-        // Group 3 — Pin view controls
+        // Group 3 — Pin view controls (Edit, Opacity, Click-Through, Zoom, Reopen Closed)
+        entries.append(.separator)
+        if let payload = editablePayload, isImageContent {
+            entries.append(.action(L("编辑标注", "Edit Annotations"), symbol: "square.and.pencil") { [weak self] in
+                self?.onEditRequested?(payload)
+            })
+        }
+        let opacityPresets: [(percent: Int, value: CGFloat)] = [
+            (100, 1.0), (80, 0.8), (60, 0.6), (40, 0.4), (20, 0.2)
+        ]
+        entries.append(.submenu(
+            L("不透明度", "Opacity"),
+            symbol: "circle.lefthalf.filled",
+            opacityPresets.map { preset in
+                let isCurrent = abs(pinOpacity - preset.value) < 0.03
+                return .action("\(preset.percent)%", isChecked: isCurrent) { [weak self] in
+                    self?.setOpacity(preset.value, showFeedback: true)
+                }
+            }
+        ))
+        entries.append(.action(
+            L("鼠标穿透", "Click-Through"),
+            symbol: isClickThrough ? "hand.raised.slash.fill" : "hand.raised.slash",
+            isChecked: isClickThrough
+        ) { [weak self] in
+            guard let self else { return }
+            self.setClickThrough(!self.isClickThrough, showFeedback: true)
+        })
         if abs(zoomScale - 1) > 0.01 {
-            entries.append(.separator)
-            entries.append(.action(L("恢复原始尺寸", "Actual Size"), symbol: "1.magnifyingglass") { [weak self] in
+            entries.append(.action(L("恢复原始尺寸 (100%)", "Actual Size (100%)"), symbol: "1.magnifyingglass") { [weak self] in
                 self?.resetZoomToActualSize()
+            })
+        }
+        if ScreenshotPinBoard.shared.hasRecentlyClosedPins {
+            entries.append(.action(L("恢复最近关闭的贴图", "Reopen Closed Pin"), symbol: "arrow.uturn.backward.circle") { [weak self] in
+                self?.onReopenClosedRequested?()
             })
         }
 
@@ -1094,7 +1673,8 @@ final class PinnedScreenshotWindow: NSPanel {
     private func performDeleteFromHistoryAndClose(_ record: ClipboardRecord) {
         guard let appState else { return }
         if appState.deleteRecord(record) {
-            closeClicked()
+            prepareForClose()
+            onClose?(true)
         } else {
             showHUD(L("删除失败", "Delete failed"))
         }
@@ -1458,21 +2038,34 @@ private final class PinnedBorderView: NSView {
     var emphasized = false {
         didSet { needsDisplay = true }
     }
+    var isClickThrough = false {
+        didSet { needsDisplay = true }
+    }
 
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard emphasized else { return }
         let accent = PanelDesign.nsAccent
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3)
-        path.lineWidth = 2
-        accent.setStroke()
-        path.stroke()
-        let outer = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
-        outer.lineWidth = 3
-        accent.withAlphaComponent(0.28).setStroke()
-        outer.stroke()
+        if emphasized {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3)
+            path.lineWidth = 2
+            if isClickThrough {
+                path.setLineDash([6, 4], count: 2, phase: 0)
+            }
+            accent.setStroke()
+            path.stroke()
+            let outer = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            outer.lineWidth = 3
+            accent.withAlphaComponent(0.28).setStroke()
+            outer.stroke()
+        } else if isClickThrough {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3)
+            path.lineWidth = 1.5
+            path.setLineDash([5, 4], count: 2, phase: 0)
+            accent.withAlphaComponent(0.65).setStroke()
+            path.stroke()
+        }
     }
 }
 

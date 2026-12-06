@@ -45,6 +45,10 @@ enum AppPaths {
         supportDirectory.appendingPathComponent("custom-backdrop", isDirectory: true)
     }
 
+    static var pinsDirectory: URL {
+        supportDirectory.appendingPathComponent("Pins", isDirectory: true)
+    }
+
     /// Move `~/Library/Application Support/ClipboardTodoMac` → `PastePlus` when the latter has no data yet.
     /// Idempotent and driven only by filesystem state (no mutable globals).
     private static func migrateLegacySupportDirectoryIfNeeded(from legacy: URL, to modern: URL) {

@@ -12,6 +12,7 @@ struct MenuBarDropdownView: View {
     var onClose: () -> Void
 
     @ObservedObject private var theme = PanelThemeController.shared
+    @ObservedObject private var pinBoard = ScreenshotPinBoard.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isPanelVisible) private var isPanelVisible
     @State private var selectedTab: HistoryFilter
@@ -129,6 +130,9 @@ struct MenuBarDropdownView: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if pinBoard.hasClickThroughPins || pinBoard.hasRecentlyClosedPins {
+                pinControlsBar
             }
             Divider().overlay(PanelDesign.hairline)
             tabContent
@@ -484,6 +488,51 @@ struct MenuBarDropdownView: View {
     }
 
     private var hasSearch: Bool { !appliedQuery.isEmpty }
+
+    private var pinControlsBar: some View {
+        HStack(spacing: 6) {
+            if pinBoard.hasClickThroughPins {
+                Button {
+                    pinBoard.disableAllClickThrough()
+                } label: {
+                    Label(
+                        L("取消全部贴图穿透", "Disable All Pin Click-Through"),
+                        appSymbol: "hand.raised.slash"
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PanelDesign.accent)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(PanelDesign.accent.opacity(0.12))
+                    .clipShape(PanelChromeShape(role: .capsule))
+                }
+                .buttonStyle(.plain)
+            }
+            if pinBoard.hasRecentlyClosedPins {
+                Button {
+                    pinBoard.reopenMostRecentClosedPin()
+                    onClose()
+                } label: {
+                    Label(
+                        L("恢复最近关闭的贴图", "Reopen Closed Pin"),
+                        appSymbol: "arrow.uturn.backward.circle"
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PanelDesign.textSecondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(PanelDesign.selectedFill)
+                    .clipShape(PanelChromeShape(role: .capsule))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 6)
+    }
 
     private var header: some View {
         HStack(spacing: 4) {

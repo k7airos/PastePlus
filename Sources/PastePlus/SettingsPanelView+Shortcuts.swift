@@ -64,6 +64,16 @@ extension SettingsPanelView {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .collage))
                         .frame(width: 170, height: 28)
                 }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: L("切换贴图穿透", "Toggle Pin Click-Through"),
+                    help: L("一键切换全部屏幕贴图的鼠标穿透状态（默认未绑定）。", "Globally toggle click-through on all screen pins (unbound by default).")
+                ) {
+                    ShortcutRecorderView(hotKey: assignmentBinding(for: .pinClickThroughToggle))
+                        .frame(width: 170, height: 28)
+                }
             }
 
             HStack(spacing: 8) {
@@ -423,6 +433,7 @@ extension SettingsPanelView {
         if s.nextScreenshotRegionHotKey != defaults.nextScreenshotRegionHotKey { count += 1 }
         if s.quickActions != defaults.quickActions { count += 1 }
         if s.screenshotQuickPresets != defaults.screenshotQuickPresets { count += 1 }
+        if s.pinClickThroughToggleHotKey != defaults.pinClickThroughToggleHotKey { count += 1 }
         return count
     }
 
@@ -543,6 +554,7 @@ extension SettingsPanelView {
             || screenshotColorPickerHotKey != appState.settings.screenshotColorPickerHotKey
             || previousScreenshotRegionHotKey != appState.settings.previousScreenshotRegionHotKey
             || nextScreenshotRegionHotKey != appState.settings.nextScreenshotRegionHotKey
+            || pinClickThroughToggleHotKey != (appState.settings.pinClickThroughToggleHotKey ?? .unset)
     }
 
     var draftAssignmentSet: HotKeyAssignmentSet {
@@ -563,7 +575,8 @@ extension SettingsPanelView {
             screenshotLongCapture: screenshotLongCaptureHotKey,
             screenshotOCR: screenshotOCRHotKey,
             screenshotRecord: screenshotRecordHotKey,
-            screenshotColorPicker: screenshotColorPickerHotKey
+            screenshotColorPicker: screenshotColorPickerHotKey,
+            pinClickThroughToggle: pinClickThroughToggleHotKey
         )
     }
 
@@ -625,5 +638,6 @@ extension SettingsPanelView {
         screenshotOCRHotKey = set.screenshotOCR
         screenshotRecordHotKey = set.screenshotRecord
         screenshotColorPickerHotKey = set.screenshotColorPicker
+        pinClickThroughToggleHotKey = set.pinClickThroughToggle
     }
 }

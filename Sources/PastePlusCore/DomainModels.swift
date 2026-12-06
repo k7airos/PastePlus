@@ -328,6 +328,10 @@ public struct AppSettings: Equatable, Sendable {
     public var screenshotStyle: ScreenshotStyle
     /// 快速截图预设列表（绑定独立快捷键，选区后直接复制/贴图/保存/OCR）。
     public var screenshotQuickPresets: [ScreenshotQuickPreset]
+    /// 应用启动时自动恢复上次未关闭的屏幕贴图。
+    public var restorePinsOnLaunch: Bool
+    /// 全局切换全部贴图鼠标穿透状态的快捷键（默认未绑定）。
+    public var pinClickThroughToggleHotKey: HotKey?
     /// Default directory for exported images and downloads (empty = system Downloads).
     public var exportDirectoryPath: String
     /// Preferred file format for saved/downloaded images (does not affect clipboard writes).
@@ -404,6 +408,8 @@ public struct AppSettings: Equatable, Sendable {
         lastCollageTemplateID: String = CollageTemplateCatalog.default.id,
         screenshotStyle: ScreenshotStyle = .default,
         screenshotQuickPresets: [ScreenshotQuickPreset] = [],
+        restorePinsOnLaunch: Bool = true,
+        pinClickThroughToggleHotKey: HotKey? = nil,
         exportDirectoryPath: String = "",
         imageExportFormat: ImageExportFormat = .png,
         markdownExportDirectoryPath: String = "",
@@ -452,6 +458,8 @@ public struct AppSettings: Equatable, Sendable {
         self.lastCollageTemplateID = lastCollageTemplateID
         self.screenshotStyle = screenshotStyle
         self.screenshotQuickPresets = screenshotQuickPresets
+        self.restorePinsOnLaunch = restorePinsOnLaunch
+        self.pinClickThroughToggleHotKey = pinClickThroughToggleHotKey
         self.exportDirectoryPath = exportDirectoryPath
         self.imageExportFormat = imageExportFormat
         self.markdownExportDirectoryPath = markdownExportDirectoryPath
@@ -533,6 +541,7 @@ public struct AppSettingsChange: Equatable, Sendable {
             || previous.screenshotHotKey != next.screenshotHotKey
             || previous.ocrScreenshotHotKey != next.ocrScreenshotHotKey
             || previous.screenshotQuickPresets != next.screenshotQuickPresets
+            || previous.pinClickThroughToggleHotKey != next.pinClickThroughToggleHotKey
             || previous.pinHotKey != next.pinHotKey
             || previous.copyHotKey != next.copyHotKey
             || previous.screenshotSaveHotKey != next.screenshotSaveHotKey
@@ -1248,6 +1257,7 @@ public enum HotKeySlot: Equatable, Sendable {
     case screenshotOCR
     case screenshotRecord
     case screenshotColorPicker
+    case pinClickThroughToggle
 
     /// Screenshot is never stolen by another slot.
     public var isProtected: Bool { self == .screenshot }
@@ -1271,6 +1281,7 @@ public enum HotKeySlot: Equatable, Sendable {
         case .screenshotOCR: L("文字识别（OCR）", "OCR Text")
         case .screenshotRecord: L("区域录屏", "Record Region")
         case .screenshotColorPicker: L("取色器", "Color Picker")
+        case .pinClickThroughToggle: L("切换贴图穿透", "Toggle Pin Click-Through")
         }
     }
 }
@@ -1295,6 +1306,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
     public var screenshotOCR: HotKey
     public var screenshotRecord: HotKey
     public var screenshotColorPicker: HotKey
+    public var pinClickThroughToggle: HotKey
 
     public init(
         history: HotKey,
@@ -1313,7 +1325,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         screenshotLongCapture: HotKey = .screenshotLongCaptureDefault,
         screenshotOCR: HotKey = .screenshotOCRDefault,
         screenshotRecord: HotKey = .screenshotRecordDefault,
-        screenshotColorPicker: HotKey = .screenshotColorPickerDefault
+        screenshotColorPicker: HotKey = .screenshotColorPickerDefault,
+        pinClickThroughToggle: HotKey = .unset
     ) {
         self.history = history
         self.todo = todo
@@ -1332,6 +1345,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         self.screenshotOCR = screenshotOCR
         self.screenshotRecord = screenshotRecord
         self.screenshotColorPicker = screenshotColorPicker
+        self.pinClickThroughToggle = pinClickThroughToggle
     }
 
     public static func from(settings: AppSettings) -> HotKeyAssignmentSet {
@@ -1352,7 +1366,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             screenshotLongCapture: settings.screenshotLongCaptureHotKey,
             screenshotOCR: settings.screenshotOCRHotKey,
             screenshotRecord: settings.screenshotRecordHotKey,
-            screenshotColorPicker: settings.screenshotColorPickerHotKey
+            screenshotColorPicker: settings.screenshotColorPickerHotKey,
+            pinClickThroughToggle: settings.pinClickThroughToggleHotKey ?? .unset
         )
     }
 
@@ -1364,7 +1379,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             + screenshotQuickPresets.map { .screenshotQuickPreset($0.id) } + [
             .favorite,
             .screenshotSave, .screenshotLongCapture, .screenshotOCR,
-            .screenshotRecord, .screenshotColorPicker
+            .screenshotRecord, .screenshotColorPicker,
+            .pinClickThroughToggle
         ]
     }
 
@@ -1389,6 +1405,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .screenshotOCR: return screenshotOCR
         case .screenshotRecord: return screenshotRecord
         case .screenshotColorPicker: return screenshotColorPicker
+        case .pinClickThroughToggle: return pinClickThroughToggle
         }
     }
 
@@ -1417,6 +1434,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .screenshotOCR: screenshotOCR = hotKey
         case .screenshotRecord: screenshotRecord = hotKey
         case .screenshotColorPicker: screenshotColorPicker = hotKey
+        case .pinClickThroughToggle: pinClickThroughToggle = hotKey
         }
     }
 
