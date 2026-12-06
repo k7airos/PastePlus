@@ -77,43 +77,61 @@ public sealed partial class SettingsWindow
                 });
             }
 
-            // 1. Live Pill Bar Preview
-            AddSection(BuildHistoryTabsPreview(visible));
-
-            // 2. 7-Row Ordered List
-            var rowsPanel = new StackPanel();
-            for (var i = 0; i < tabs.Order.Count; i++)
-            {
-                if (i > 0)
-                {
-                    rowsPanel.Children.Add(new Border
+            // 1. Collapsible Summary Row
+            var summaryRow = RowWithBadge(
+                L("自定义历史标签", "Customize History Tabs"),
+                L($"已显示 {visible.Count}/{HistoryTabs.AllTabs.Count} 项", $"Showing {visible.Count}/{HistoryTabs.AllTabs.Count} tabs"),
+                ActionButton(
+                    _expandHistoryTabsEditor ? L("收起", "Collapse") : L("展开自定义", "Customize"),
+                    accent: false,
+                    () =>
                     {
-                        Height = 1,
-                        Margin = new Thickness(14, 0, 0, 0),
-                        Background = Palette.Brush(_palette.BorderSubtle),
-                    });
+                        _expandHistoryTabsEditor = !_expandHistoryTabsEditor;
+                        Render();
+                    }),
+                showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.HistoryTabsId));
+            AddSection(summaryRow);
+
+            if (_expandHistoryTabsEditor)
+            {
+                // 2. Live Pill Bar Preview
+                AddSection(BuildHistoryTabsPreview(visible));
+
+                // 3. 7-Row Ordered List
+                var rowsPanel = new StackPanel();
+                for (var i = 0; i < tabs.Order.Count; i++)
+                {
+                    if (i > 0)
+                    {
+                        rowsPanel.Children.Add(new Border
+                        {
+                            Height = 1,
+                            Margin = new Thickness(14, 0, 0, 0),
+                            Background = Palette.Brush(_palette.BorderSubtle),
+                        });
+                    }
+
+                    var orderIndex = i;
+                    var tab = tabs.Order[orderIndex];
+                    var isVisible = tabs.IsVisible(tab);
+                    var canHide = tabs.CanHide(tab);
+                    var visibleIndex = isVisible ? IndexOfTab(visible, tab) : -1;
+
+                    rowsPanel.Children.Add(BuildHistoryTabRow(
+                        tab,
+                        orderIndex,
+                        tabs.Order.Count,
+                        isVisible,
+                        canHide,
+                        visibleIndex,
+                        onMove: targetIndex => ApplyTabs(t => t.Move(tab, targetIndex)),
+                        onDropTab: (dragged, targetIndex) => ApplyTabs(t => t.Move(dragged, targetIndex)),
+                        onToggle: on => ApplyTabs(t => t.SetVisible(tab, on), tab, on)));
                 }
-
-                var orderIndex = i;
-                var tab = tabs.Order[orderIndex];
-                var isVisible = tabs.IsVisible(tab);
-                var canHide = tabs.CanHide(tab);
-                var visibleIndex = isVisible ? IndexOfTab(visible, tab) : -1;
-
-                rowsPanel.Children.Add(BuildHistoryTabRow(
-                    tab,
-                    orderIndex,
-                    tabs.Order.Count,
-                    isVisible,
-                    canHide,
-                    visibleIndex,
-                    onMove: targetIndex => ApplyTabs(t => t.Move(tab, targetIndex)),
-                    onDropTab: (dragged, targetIndex) => ApplyTabs(t => t.Move(dragged, targetIndex)),
-                    onToggle: on => ApplyTabs(t => t.SetVisible(tab, on), tab, on)));
+                AddSection(rowsPanel);
             }
-            AddSection(rowsPanel);
 
-            // 3. Inline auto-disable notice when Todos was hidden while OpenTodoInHistoryPanel was on
+            // 4. Inline auto-disable notice when Todos was hidden while OpenTodoInHistoryPanel was on
             if (_showAutoDisabledTodoNotice && !tabs.ContainsTodos)
             {
                 var noticeContent = new StackPanel
@@ -147,37 +165,40 @@ public sealed partial class SettingsWindow
                 AddSection(noticeBanner);
             }
 
-            // 4. Open Todos in History Panel row
+            // 5. Open Todos in History Panel row
             AddSection(BuildOpenTodoInHistoryRow(current, inShortcutsPage: false, () => onOpenTodoInHistoryChanged?.Invoke()));
 
-            // 5. Footer row
-            var footerNote = Label(
-                L("卡片栏、晾衣架与跟随光标面板共用此配置；重新打开会保留上次标签。", "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."),
-                11,
-                _palette.TextMuted,
-                FontWeights.Medium);
-            footerNote.TextWrapping = TextWrapping.Wrap;
-            footerNote.VerticalAlignment = VerticalAlignment.Center;
-
-            var resetButton = ActionButton(L("恢复默认", "Reset"), accent: false, () =>
+            if (_expandHistoryTabsEditor)
             {
-                _showAutoDisabledTodoNotice = false;
-                ApplyTabs(_ => HistoryTabSettings.Default);
-            });
-            resetButton.IsEnabled = !isDefault;
-            resetButton.VerticalAlignment = VerticalAlignment.Center;
+                // 6. Footer row
+                var footerNote = Label(
+                    L("卡片栏、晾衣架与跟随光标面板共用此配置；重新打开会保留上次标签。", "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."),
+                    11,
+                    _palette.TextMuted,
+                    FontWeights.Medium);
+                footerNote.TextWrapping = TextWrapping.Wrap;
+                footerNote.VerticalAlignment = VerticalAlignment.Center;
 
-            var footerRow = new Grid
-            {
-                ColumnSpacing = 12,
-                Padding = new Thickness(14, 10, 14, 10),
-            };
-            footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            footerRow.Children.Add(footerNote);
-            Grid.SetColumn(resetButton, 1);
-            footerRow.Children.Add(resetButton);
-            AddSection(footerRow);
+                var resetButton = ActionButton(L("恢复默认", "Reset"), accent: false, () =>
+                {
+                    _showAutoDisabledTodoNotice = false;
+                    ApplyTabs(_ => HistoryTabSettings.Default);
+                });
+                resetButton.IsEnabled = !isDefault;
+                resetButton.VerticalAlignment = VerticalAlignment.Center;
+
+                var footerRow = new Grid
+                {
+                    ColumnSpacing = 12,
+                    Padding = new Thickness(14, 10, 14, 10),
+                };
+                footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                footerRow.Children.Add(footerNote);
+                Grid.SetColumn(resetButton, 1);
+                footerRow.Children.Add(resetButton);
+                AddSection(footerRow);
+            }
         }
 
         Render();

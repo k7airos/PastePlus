@@ -59,6 +59,11 @@
     - `ImageCodec` 扩展支持原生 WIC 编码（JPEG 设 `ImageQuality = 0.9f`，导出前经 `ImageExport` 将透明像素合成到白色背景防止圆角/阴影变黑）；接入截图/长截图、拼图、钉图另存为与快速下载、历史下载与快速操作下载（历史文件格式已匹配时直接拷贝不重编码；剪贴板复制、历史原图存储与二维码 PNG 保持不变）。
     - `RecordingPreferences.Duration` 与 `durationSeconds` 默认值由 `5` 调整为 `30`；MP4 允许 `0`（不限时长、手动停止），GIF 始终保持有界（`0` 自动回落 `30` 且界面禁用不限选项）；`ScreenRecorder` 支持 `double? MaxDuration` 与每 ~2 秒检查临时/输出卷可用空间（低于 500 MB 自动安全停止保存并通知）；`RecordingWindow` 在不限时长下隐藏进度环、仅显示已录计时；录屏面板与「设置 › 录屏」补齐不限时长与每分钟占用估算。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 401/401，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机编码/录屏交互验收待完成。
+13. **设置窗口重设计、渐进式折叠与新手/版本引导（分支 `swarm-win-settings-a24ef07d-PastePlus`）**：
+    - 窗口默认尺寸调整为 `760 × 560`（保留 `PreferredMinimumWidth = 660 * scale`、`PreferredMinimumHeight = 420 * scale` 以兼容 CI `theme-switch-regression.ps1` 的 `MoveWindow 680×440`）；侧栏改为 3 组 7 分区（「偏好」：通用、外观、快捷键；「功能」：历史与存储、截图、录屏；「系统」：诊断），独立「快速操作」并入「快捷键 › 高级设置」，页脚补充 `使用指南 ↗` 与 `更新日志 ↗`，并保留 `theme`/`主题`/`appearance`/`外观` 与 `quick-actions`/`快速操作` 路由兼容（后者自动展开高级设置）。
+    - 新增跨平台 `SettingsGuidance` 与 `FeatureBadgeCatalog`（`history_tabs` / `image_export_format` / `recording_unlimited_mp4`），以 JSON 键 `settingsGuidance` 持久化（`schemaVersion = 1` 不变）；启动时在 `App.cs` 调用 `SettingsService.ReconcileGuidanceOnLaunch` 区分全新安装（显示快速上手卡片、抑制更新横幅与所有 NEW 红点）与老用户升级（跳过快速上手、激活对应版本 NEW 红点与单行更新微横幅），并实现“看过即消”自动清理侧栏 6pt 强调圆点与行内 NEW 徽章。
+    - 新增 `SettingsWindow.Guidance.cs`，为通用、历史与存储、截图、录屏、快捷键接入统一可折叠「高级设置」抽屉（含 `含新功能 · NEW` / `已自定义 X 项` 状态胶囊）、快速上手卡片、更新微横幅与行内引导链接（包含 80% 磁盘占用提示、跟随光标隐藏面板位置、晾衣架提示、关闭自动运镜隐藏参数、快捷键页移除重复待办开关并改为深链跳转）。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 409/409，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机交互验收（快速上手、微横幅、各页高级抽屉展开与深链滚动）待完成。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。

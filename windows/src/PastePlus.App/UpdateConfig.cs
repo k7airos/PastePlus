@@ -37,5 +37,9 @@ public static class UpdateConfig
             ? new Uri($"{ChangelogBaseUrl}?platform=windows")
             : new Uri($"{ChangelogBaseUrl}?platform=windows&v={Uri.EscapeDataString(version.Trim().TrimStart('v', 'V'))}");
 
+    public static Uri UserGuideUri() => new(PastePlus.Core.Localization.AppLocalization.IsEnglish
+        ? "https://pasteplus.akang.store/en"
+        : "https://pasteplus.akang.store");
+
     public static bool IsConfigured => PublicKey.Length > 0;
 }

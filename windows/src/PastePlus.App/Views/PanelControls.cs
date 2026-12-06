@@ -47,6 +47,8 @@ internal static class PanelControls
         public const string Download = "";
         public const string Pin = "\uE718";
         public const string ChevronDown = "\uE70D"; // mac chevron.down（下拉菜单）
+        public const string ChevronRight = "\uE76C"; // mac chevron.right（折叠展开）
+        public const string Info = "\uE946";        // mac info.circle（提示与引导）
         public const string Record = "\uE7C8";     // mac record.circle
         public const string Undo = "\uE7A7";
         public const string Redo = "\uE7A6";
