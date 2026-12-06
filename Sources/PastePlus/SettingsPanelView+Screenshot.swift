@@ -62,6 +62,15 @@ extension SettingsPanelView {
                 ) {
                     SettingsToggle(isOn: rememberScreenshotScreenBinding)
                 }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: L("启动时恢复贴图", "Restore Pins on Launch"),
+                    help: L("重启应用后自动恢复上次未关闭的贴图及其位置、透明度和可编辑标注（穿透状态始终安全重置）。", "Automatically restores unclosed pins, positions, opacity, and editable annotations on launch (click-through always resets safely).")
+                ) {
+                    SettingsToggle(isOn: restorePinsOnLaunchBinding)
+                }
             }
 
             SettingsAdvancedSection(
@@ -151,6 +160,15 @@ extension SettingsPanelView {
                             }
                         }
                         .settingsMenuPicker()
+                    }
+
+                    SettingsDivider()
+
+                    SettingsRow(
+                        title: L("HDR 显示器色彩校准", "HDR Color Calibration"),
+                        help: L("在 HDR/EDR 显示器截图时平滑压缩高光并映射到标准 sRGB，避免过曝泛白；普通 SDR 显示器无额外开销。", "Smoothly tone-maps HDR/EDR highlights to standard sRGB on HDR displays; zero overhead on SDR displays.")
+                    ) {
+                        SettingsToggle(isOn: hdrToneMappingEnabledBinding)
                     }
                 }
             }
@@ -333,6 +351,7 @@ extension SettingsPanelView {
         if !style.renumberNumberedTextOnDelete { count += 1 }
         if style.highlighterStyle != .freehand { count += 1 }
         if style.eraserMode != .vector { count += 1 }
+        if !style.hdrToneMappingEnabled { count += 1 }
         return count
     }
 
@@ -444,6 +463,26 @@ extension SettingsPanelView {
             appState.settings.rememberScreenshotScreen
         } set: { value in
             appState.setRememberScreenshotScreen(value)
+        }
+    }
+
+    private var restorePinsOnLaunchBinding: Binding<Bool> {
+        Binding {
+            appState.settings.restorePinsOnLaunch
+        } set: { value in
+            appState.updateSettings {
+                $0.restorePinsOnLaunch = value
+            }
+        }
+    }
+
+    private var hdrToneMappingEnabledBinding: Binding<Bool> {
+        Binding {
+            appState.settings.screenshotStyle.hdrToneMappingEnabled
+        } set: { value in
+            appState.updateSettings {
+                $0.screenshotStyle.hdrToneMappingEnabled = value
+            }
         }
     }
 }

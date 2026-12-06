@@ -20,6 +20,12 @@ using Path = System.IO.Path;
 
 namespace PastePlus.App.Views;
 
+internal sealed record PinEditOptions(
+    IReadOnlyList<CaptureAnnotation> Annotations,
+    PinStyleMetadata Style,
+    Func<PinCreationData, Task> OnSave,
+    string? CustomTitle = null);
+
 internal sealed partial class ScreenshotWindow
 {
     private bool _picking;
@@ -31,6 +37,36 @@ internal sealed partial class ScreenshotWindow
     public bool OcrOnSelection { get; init; }
     public ScreenshotQuickPreset? ActivePreset { get; init; }
     public event EventHandler<Window>? MediaWindowOpened;
+
+    public void ClearHoverFromSession()
+    {
+        if (!_imageMode && !_closing && !_locked && _start is null && !_picking)
+            ClearHover();
+    }
+
+    public void ApplySharedSelection(CaptureRegion? virtualSelection, bool isSizeOwner)
+    {
+        if (_closing || _imageMode || _locked) return;
+        if (virtualSelection is null)
+        {
+            if (_sharedSelection is null) return;
+            _sharedSelection = null;
+            _sharedSelectionIsSizeOwner = false;
+            _region = default;
+            _selection.Visibility = Visibility.Collapsed;
+            UpdateSelectionChrome();
+            return;
+        }
+        CancelElementDetection();
+        _settleTimer?.Stop();
+        StopSnapMorph();
+        _snapMorph.Reset();
+        _hoverTarget = null;
+        _hoverCandidatePoint = null;
+        _sharedSelection = virtualSelection;
+        _sharedSelectionIsSizeOwner = isSizeOwner;
+        UpdateSelectionChrome();
+    }
 
     private async Task BeginScrollingCaptureAsync()
     {
@@ -240,7 +276,7 @@ internal sealed partial class ScreenshotWindow
 
         try
         {
-            var png = await Task.Run(async () =>
+            var basePng = await Task.Run(async () =>
             {
                 var cropped = await frame.PngAsync(region).ConfigureAwait(false);
                 if (settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0)
@@ -257,7 +293,7 @@ internal sealed partial class ScreenshotWindow
 
             if (action == ScreenshotPostSelectionAction.Ocr)
             {
-                var recognized = (await Task.Run(() => PixelImages.RecognizeAsync(png))).Trim();
+                var recognized = (await Task.Run(() => PixelImages.RecognizeAsync(basePng))).Trim();
                 if (recognized.Length == 0)
                 {
                     notice(L("未识别到文字。", "No text recognized."));
@@ -268,6 +304,7 @@ internal sealed partial class ScreenshotWindow
                 return;
             }
 
+            var png = basePng;
             if (applyStyle)
             {
                 var forPin = action == ScreenshotPostSelectionAction.Pin;
@@ -278,7 +315,7 @@ internal sealed partial class ScreenshotWindow
                 {
                     png = await Task.Run(async () =>
                     {
-                        var decoded = await PixelImages.DecodeAsync(png).ConfigureAwait(false);
+                        var decoded = await PixelImages.DecodeAsync(basePng).ConfigureAwait(false);
                         var styled = new ScreenshotOutput(outputRadius, padding, shadow, background).Apply(decoded.Pixels, decoded.Width, decoded.Height, scale);
                         return await PixelImages.EncodeAsync(styled.Pixels, styled.Width, styled.Height).ConfigureAwait(false);
                     });
@@ -287,7 +324,9 @@ internal sealed partial class ScreenshotWindow
 
             if (action == ScreenshotPostSelectionAction.Pin)
             {
-                await pin(png, applyStyle ? outputRadius : 0);
+                var effectiveRadius = applyStyle ? outputRadius : 0;
+                var style = new PinStyleMetadata(effectiveRadius, outputPadding, outputShadow, settingsSnapshot.ScreenshotBackground, scale);
+                await pin(new PinCreationData(basePng, png, Array.Empty<CaptureAnnotation>(), style));
                 return;
             }
 
@@ -518,7 +557,7 @@ internal sealed partial class ScreenshotWindow
         SettingsService settings,
         Func<byte[], Task> copy,
         Func<string, Task> copyText,
-        Func<byte[], double, Task> pin,
+        Func<PinCreationData, Task> pin,
         Action<string> notice,
         EventHandler<Window>? mediaOpened)
     {

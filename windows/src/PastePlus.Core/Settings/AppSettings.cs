@@ -121,6 +121,8 @@ public sealed record AppSettings
     public ClipboardHistoryLimits HistoryLimits { get; init; } = ClipboardHistoryLimits.Default;
     public bool IsMonitoringPaused { get; init; }
     public bool AutoHidePanels { get; init; } = true;
+    public bool RestorePinsOnLaunch { get; init; } = true;
+    public HotKey? PinClickThroughToggleHotKey { get; init; }
     public HotKey HistoryHotKey { get; init; } = HotKey.HistoryDefault;
     public HotKey ScreenshotHotKey { get; init; } = HotKey.ScreenshotDefault;
     public bool ScreenshotNumberedAnnotations { get; init; }
@@ -134,6 +136,7 @@ public sealed record AppSettings
     public bool ScreenshotShadow { get; init; }
     public bool ScreenshotMemory { get; init; } = true;
     public bool ScreenshotRenumber { get; init; } = true;
+    public bool ScreenshotHdrToneMapping { get; init; } = true;
     public int ScreenshotElementSnapDelayMs { get; init; } = Presentation.CaptureElementPolicy.DefaultSnapDelayMs;
     public ScreenshotPostSelectionAction ScreenshotPostSelectionAction { get; init; } = ScreenshotPostSelectionAction.Annotate;
     public IReadOnlyList<ScreenshotQuickPreset> ScreenshotQuickPresets { get; init; } = Array.Empty<ScreenshotQuickPreset>();

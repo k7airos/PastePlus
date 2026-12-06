@@ -37,6 +37,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private const int OcrHotKeyId = 3;
     private const int CollageHotKeyId = 4;
     private const int TodoHotKeyId = 5;
+    private const int PinClickThroughHotKeyId = 6;
     private const int QuickActionHotKeyBaseId = 100;
     private const int QuickPresetHotKeyBaseId = 10000;
     private static readonly TimeSpan LastHistoryTabSaveDelay = TimeSpan.FromMilliseconds(750);
@@ -55,6 +56,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         public const int Todos = 8;
         public const int Qr = 9;
         public const int Changelog = 10;
+        public const int DisablePinClickThrough = 11;
+        public const int ReopenClosedPin = 12;
     }
 
     private readonly SingleInstance _instance;
@@ -86,7 +89,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private CaptureSpatialIndex? _captureIndex;
     /// <summary>截完隐藏起来复用的遮罩宿主（每块屏幕一个）。</summary>
     private readonly List<CaptureHost> _captureHosts = [];
-    private readonly List<PinWindow> _pinWindows = [];
+    private PinBoardManager _pinBoard = null!;
+    private MultiMonitorCaptureSession? _captureSession;
     private bool _startingCapture;
     private bool _shuttingDown;
     private AppSettings? _appliedSettings;
@@ -184,6 +188,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 else if (id == OcrHotKeyId) await BeginScreenshotAsync(ocr: true);
                 else if (id == CollageHotKeyId) OpenCollage();
                 else if (id == TodoHotKeyId) HandleTodoHotKey();
+                else if (id == PinClickThroughHotKeyId) TogglePinClickThroughFromHotKey();
                 else if (id is >= QuickActionHotKeyBaseId and < QuickPresetHotKeyBaseId && id - QuickActionHotKeyBaseId < _settings.Current.QuickActions.Count)
                     await RunQuickActionAsync(_settings.Current.QuickActions[id - QuickActionHotKeyBaseId]);
                 else if (id >= QuickPresetHotKeyBaseId && id - QuickPresetHotKeyBaseId < _settings.Current.ScreenshotQuickPresets.Count)
@@ -195,9 +200,18 @@ public sealed partial class App : Application, IXamlMetadataProvider
             }
         };
 
+        _pinBoard = Track(new PinBoardManager(paths.Pins, _dispatcher));
         _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus"));
         _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open));
-        _trayWindow = new TrayWindow(_history, _settings, _pasteTarget, _store, _clipboard.WriteImageAsync, () => _lastHistoryTab);
+        _trayWindow = new TrayWindow(
+            _history,
+            _settings,
+            _pasteTarget,
+            _store,
+            _clipboard.WriteImageAsync,
+            () => _lastHistoryTab,
+            () => _pinBoard.HasAnyClickThrough,
+            () => _pinBoard.DisableAllClickThrough());
         _trayWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _trayWindow.SettingsRequested += (_, _) => OpenSettings();
         _trayWindow.HistoryRequested += (_, _) => _historyWindow.Show();
@@ -227,6 +241,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         // 开机自启时安静地待在托盘里；用户手动打开时直接弹出面板，让人知道程序已经在运行。
         if (!_launchedAtLogin) ShowHistory();
         if (_launchCommand is not null) RunCommand(_launchCommand);
+        _ = _pinBoard.RestoreOnLaunchAsync(_settings.Current.RestorePinsOnLaunch, CreateRestoredPinAsync);
     }
 
     /// <summary>历史面板的窗口配置（边框、透明背景）随形态不同，切换形态时重新创建窗口。</summary>
@@ -418,6 +433,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             if (!_hotKeys.Register(TodoHotKeyId, settings.TodoHotKey))
                 _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L("待办快捷键已被占用", "Todos shortcut is already in use."));
+        }
+        var currentPinCt = settings.PinClickThroughToggleHotKey is { IsAssigned: true } assignedPinCt ? assignedPinCt : HotKey.Unset;
+        var previousPinCt = previous?.PinClickThroughToggleHotKey is { IsAssigned: true } prevAssignedPinCt ? prevAssignedPinCt : HotKey.Unset;
+        if (previous is null || currentPinCt != previousPinCt)
+        {
+            if (!_hotKeys.Register(PinClickThroughHotKeyId, currentPinCt))
+                _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L($"{currentPinCt} 已被占用，请在设置中更换贴图穿透快捷键。", $"{currentPinCt} is already in use. Change the pin click-through shortcut in Settings."));
         }
         if (previous is null || !QuickActionsHotKeysEqual(previous.QuickActions, settings.QuickActions))
         {
@@ -673,7 +695,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     private bool IsBusyForUpdate() =>
         _historyWindow.AppWindow.IsVisible || _trayWindow.AppWindow.IsVisible || _settingsWindow is not null
-        || _startingCapture || _captureWindows.Count > 0 || _pinWindows.Count > 0 || _collageWindow is not null
+        || _startingCapture || _captureWindows.Count > 0 || _pinBoard.OpenPinCount > 0 || _collageWindow is not null
         || _utilities.Count > 0 || _mediaWindows.Count > 0;
 
     private void ShowTrayMenu()
@@ -686,13 +708,20 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _ => new TrayMenuItem(TrayCommand.Update, L("检查更新", "Check for Updates")),
         };
 
-        var selected = _tray.ShowMenu(
+        var items = new List<TrayMenuItem>
+        {
+            new(TrayCommand.OpenHistory, $"{L("打开历史", "Open History")}\t{_settings.Current.HistoryHotKey}"),
+            new(TrayCommand.Screenshot, $"{L("区域截图", "Capture Region")}\t{_settings.Current.ScreenshotHotKey}"),
+            new(TrayCommand.Collage, L("拼图", "Collage")),
+            new(TrayCommand.Todos, L("待办", "Todos")),
+            new(TrayCommand.Qr, L("二维码", "QR Codes")),
+        };
+        if (_pinBoard.HasAnyClickThrough)
+            items.Add(new TrayMenuItem(TrayCommand.DisablePinClickThrough, L("取消全部贴图穿透", "Disable All Pin Click-Through")));
+        if (_pinBoard.HasRecentlyClosedPin)
+            items.Add(new TrayMenuItem(TrayCommand.ReopenClosedPin, L("恢复最近关闭的贴图", "Reopen Closed Pin")));
+        items.AddRange(
         [
-            new TrayMenuItem(TrayCommand.OpenHistory, $"{L("打开历史", "Open History")}\t{_settings.Current.HistoryHotKey}"),
-            new TrayMenuItem(TrayCommand.Screenshot, $"{L("区域截图", "Capture Region")}\t{_settings.Current.ScreenshotHotKey}"),
-            new TrayMenuItem(TrayCommand.Collage, L("拼图", "Collage")),
-            new TrayMenuItem(TrayCommand.Todos, L("待办", "Todos")),
-            new TrayMenuItem(TrayCommand.Qr, L("二维码", "QR Codes")),
             new TrayMenuItem(TrayCommand.TogglePause, L("暂停记录剪贴板", "Pause Clipboard Monitoring"), paused),
             TrayMenuItem.Separator,
             new TrayMenuItem(TrayCommand.Settings, L("设置…", "Settings…")),
@@ -701,6 +730,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             TrayMenuItem.Separator,
             new TrayMenuItem(TrayCommand.Quit, L("退出 PastePlus", "Quit PastePlus")),
         ]);
+
+        var selected = _tray.ShowMenu(items);
 
         switch (selected)
         {
@@ -713,6 +744,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
             case TrayCommand.Collage: OpenCollage(); break;
             case TrayCommand.Todos: OpenUtilities(qr: false); break;
             case TrayCommand.Qr: OpenUtilities(qr: true); break;
+            case TrayCommand.DisablePinClickThrough:
+                _pinBoard.DisableAllClickThrough();
+                _notifier.Show("PastePlus", L("已取消全部贴图点击穿透。", "Disabled click-through on all pins."));
+                break;
+            case TrayCommand.ReopenClosedPin:
+                _ = ReopenClosedPinAsync();
+                break;
             case TrayCommand.TogglePause:
                 _settings.Update(s => s with { IsMonitoringPaused = !paused });
                 break;
@@ -765,15 +803,36 @@ public sealed partial class App : Application, IXamlMetadataProvider
             for (var index = 0; index < areas.Length; index++) areas[index] = displays[index].OuterBounds;
             // 窗口快照（只用不发消息的 user32 调用）和冻结画面并行做；快照一出来就在后台预热指针所在窗口的元素缓存，
             // 与冻结、解码、露出遮罩这段时间重叠，第一次悬停直接命中缓存。
+            var hdrEnabled = _settings.Current.ScreenshotHdrToneMapping;
             var windowsTask = Task.Run(CaptureWindows.Snapshot);
-            var framesTask = Task.Run(() => areas.Select(area => ScreenCapture.Freeze(area.X, area.Y, area.Width, area.Height)).ToArray());
+            var framesTask = Task.Run(() => areas.Select(area => ScreenCapture.Freeze(area.X, area.Y, area.Width, area.Height, enableHdrToneMapping: hdrEnabled)).ToArray());
             var windows = await windowsTask;
             var spatialIndex = _captureIndex = new CaptureSpatialIndex();
             PrewarmCaptureElements(windows, spatialIndex);
             var frames = await framesTask;
             if (_shuttingDown) return;
-            foreach (var frame in frames)
+            var monitors = new MonitorSurface[frames.Length];
+            for (var index = 0; index < frames.Length; index++)
             {
+                var f = frames[index];
+                var dpi = WindowHelper.DpiForRect(f.X, f.Y, f.Width, f.Height);
+                monitors[index] = new MonitorSurface(index, f.X, f.Y, f.Width, f.Height, dpi / 96.0, f.Width, f.Height);
+            }
+            var session = _captureSession = new MultiMonitorCaptureSession(
+                _dispatcher,
+                monitors,
+                frames,
+                Palette.For(_settings.Current),
+                _settings,
+                _history.CopyImageAsync,
+                _history.CopyTextAsync,
+                PinScreenshotAsync,
+                EndScreenshot,
+                message => _notifier.Show("PastePlus", message),
+                TrackMediaWindow);
+            for (var index = 0; index < frames.Length; index++)
+            {
+                var frame = frames[index];
                 var placement = (frame.X, frame.Y, frame.Width, frame.Height, WindowHelper.DpiForRect(frame.X, frame.Y, frame.Width, frame.Height));
                 var reused = _captureHosts.FindIndex(candidate => candidate.Placement == placement);
                 CaptureHost host;
@@ -783,12 +842,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 try
                 {
                     var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, _history.CopyImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
-                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex) { OcrOnSelection = ocr, ActivePreset = preset };
-                    window.MediaWindowOpened += (_, media) =>
-                    {
-                        _mediaWindows.Add(media);
-                        media.WhenClosed(() => { _mediaWindows.Remove(media); MemoryTrim.Schedule(); });
-                    };
+                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index) { OcrOnSelection = ocr, ActivePreset = preset };
+                    window.MediaWindowOpened += (_, media) => TrackMediaWindow(media);
+                    session.RegisterWindow(window);
                     _captureWindows.Add(window);
                     await window.PrepareAsync();
                     if (_shuttingDown) { EndScreenshot(); return; }
@@ -822,8 +878,15 @@ public sealed partial class App : Application, IXamlMetadataProvider
         finally { _startingCapture = false; }
     }
 
+    private void TrackMediaWindow(Window media)
+    {
+        _mediaWindows.Add(media);
+        media.WhenClosed(() => { _mediaWindows.Remove(media); MemoryTrim.Schedule(); });
+    }
+
     private void EndScreenshot()
     {
+        _captureSession = null;
         foreach (var window in _captureWindows)
         {
             window.Dismiss();
@@ -860,7 +923,113 @@ public sealed partial class App : Application, IXamlMetadataProvider
     }
 
     private PinWindowServices CreatePinServices() =>
-        new(_history, _settings, _clipboard.WriteImageAsync, AddPngToCollageAsync, message => _notifier.Show("PastePlus", message));
+        new(_history, _settings, _clipboard.WriteImageAsync, AddPngToCollageAsync, message => _notifier.Show("PastePlus", message),
+            EditPinAnnotationsAsync, () => _pinBoard.HasRecentlyClosedPin, ReopenClosedPinAsync);
+
+    private void TogglePinClickThroughFromHotKey()
+    {
+        var toggled = _pinBoard.ToggleAllClickThrough();
+        if (toggled is null)
+        {
+            _notifier.Show("PastePlus", L("当前没有打开的贴图。", "No open pins."));
+            return;
+        }
+        _notifier.Show("PastePlus", toggled.Value
+            ? L("已开启全部贴图穿透。", "Enabled click-through on all pins.")
+            : L("已取消全部贴图穿透。", "Disabled click-through on all pins."));
+    }
+
+    private async Task ReopenClosedPinAsync()
+    {
+        try
+        {
+            if (!await _pinBoard.ReopenLastClosedPinAsync(CreateRestoredPinAsync))
+                _notifier.Show("PastePlus", L("没有可恢复的最近关闭贴图。", "No recently closed pin available to reopen."));
+        }
+        catch (Exception error)
+        {
+            Log.Error("恢复最近关闭贴图失败", error);
+            _notifier.Show("PastePlus", L("无法恢复最近关闭的贴图。", "Unable to reopen the recently closed pin."));
+        }
+    }
+
+    private async Task<PinWindow?> CreateRestoredPinAsync(PersistedPinEntry entry, byte[]? basePng, byte[]? renderedPng)
+    {
+        if (entry.Kind == PinContentKind.Text)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Text)) return null;
+            return PinWindow.FromText(entry.Text, Palette.For(_settings.Current), CreatePinServices(), entry.RecordId, entry.Id, entry.CreatedAtUtc);
+        }
+        if (basePng is null || basePng.Length == 0) return null;
+
+        var displayPng = renderedPng is { Length: > 0 } ? renderedPng : basePng;
+        if (renderedPng is null && entry.Style.CornerRadius > 0)
+        {
+            var scale = entry.Style.Scale > 0 && double.IsFinite(entry.Style.Scale) ? entry.Style.Scale : 1.0;
+            displayPng = await Task.Run(async () =>
+            {
+                var decoded = await PixelImages.DecodeAsync(basePng).ConfigureAwait(false);
+                var styled = new ScreenshotOutput(entry.Style.CornerRadius, 0, false, 0).Apply(decoded.Pixels, decoded.Width, decoded.Height, scale);
+                return await PixelImages.EncodeAsync(styled.Pixels, styled.Width, styled.Height).ConfigureAwait(false);
+            });
+        }
+        return await PinWindow.FromImageAsync(
+            displayPng,
+            Palette.For(_settings.Current),
+            CreatePinServices(),
+            entry.Style.CornerRadius,
+            entry.RecordId,
+            basePng: basePng,
+            annotations: entry.Annotations,
+            style: entry.Style,
+            pinId: entry.Id,
+            createdAtUtc: entry.CreatedAtUtc,
+            usesRenderedPngForExport: entry.Annotations.Count > 0);
+    }
+
+    private async Task EditPinAnnotationsAsync(PinWindow pin)
+    {
+        if (_shuttingDown || !pin.IsEditableImage || pin.BasePng is not { Length: > 0 } basePng) return;
+        ScreenshotWindow? editor = null;
+        try
+        {
+            var decoded = await Task.Run(() => PixelImages.DecodeAsync(basePng));
+            if (_shuttingDown) return;
+            var frame = new ScreenFrame(0, 0, decoded.Width, decoded.Height, decoded.Pixels);
+            var host = new CaptureHost(reusable: false);
+            var pinEdit = new PinEditOptions(
+                pin.Annotations,
+                pin.Style,
+                async updated =>
+                {
+                    await pin.UpdateEditableImageAsync(updated);
+                    _pinBoard.NotifyPinEdited(pin, updated.DisplayPng);
+                });
+            editor = new ScreenshotWindow(
+                host,
+                frame,
+                Palette.For(_settings.Current),
+                [],
+                _settings,
+                _history.CopyImageAsync,
+                _history.CopyTextAsync,
+                PinScreenshotAsync,
+                () => editor?.Dismiss(),
+                message => _notifier.Show("PastePlus", message),
+                imageMode: true,
+                pinEdit: pinEdit);
+            TrackMediaWindow(editor.Host);
+            await editor.PrepareAsync();
+            if (_shuttingDown) { editor.Dismiss(); return; }
+            editor.Present(focus: true);
+        }
+        catch (Exception error)
+        {
+            editor?.Dismiss();
+            Log.Error("打开钉图标注编辑失败", error);
+            _notifier.Show("PastePlus", L("无法打开钉图标注编辑，请重试。", "Unable to open pin annotation editor. Please try again."));
+        }
+    }
 
     private async Task AddPngToCollageAsync(byte[] png)
     {
@@ -877,18 +1046,28 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
     }
 
-    /// <summary>截图（含长截图）钉图时主动入历史（不覆盖系统剪贴板），再把规范记录 ID 关联到钉图窗口。</summary>
-    private async Task PinScreenshotAsync(byte[] png, double cornerRadius)
+    /// <summary>截图（含长截图）钉图时主动入历史（不覆盖系统剪贴板），再把规范记录 ID 与可编辑矢量标注关联到钉图窗口。</summary>
+    private async Task PinScreenshotAsync(PinCreationData data)
     {
-        var record = await _history.IngestImageAsync(png);
+        var record = await _history.IngestImageAsync(data.DisplayPng);
         if (_shuttingDown) return;
-        await PinImageAsync(png, originalSize: true, cornerRadius: cornerRadius, linkedRecordId: record?.Id);
+        var pin = await PinWindow.FromImageAsync(
+            data.DisplayPng,
+            Palette.For(_settings.Current),
+            CreatePinServices(),
+            data.Style.CornerRadius,
+            record?.Id,
+            basePng: data.BasePng,
+            annotations: data.Annotations,
+            style: data.Style,
+            usesRenderedPngForExport: data.Annotations.Count > 0);
+        _pinBoard.RegisterNewPin(pin, originalSize: true, basePng: data.BasePng, renderedPng: data.DisplayPng);
     }
 
     private async Task PinImageAsync(byte[] png, bool originalSize = false, double cornerRadius = 0, Guid? linkedRecordId = null)
     {
-        var pin = await PinWindow.FromImageAsync(png, Palette.For(_settings.Current), CreatePinServices(), cornerRadius, linkedRecordId);
-        PresentPin(pin, originalSize);
+        var pin = await PinWindow.FromImageAsync(png, Palette.For(_settings.Current), CreatePinServices(), cornerRadius, linkedRecordId, basePng: png);
+        _pinBoard.RegisterNewPin(pin, originalSize, basePng: png);
     }
 
     /// <summary>
@@ -912,18 +1091,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
             {
                 var text = record.Kind == PastePlus.Core.Models.ClipboardKind.File ? string.Join("\n", record.FilePaths.Select(Path.GetFileName)) : record.Text ?? record.UrlString ?? record.Preview;
                 if (string.IsNullOrWhiteSpace(text)) return;
-                PresentPin(PinWindow.FromText(text, Palette.For(_settings.Current), CreatePinServices(), record.Id));
+                _pinBoard.RegisterNewPin(PinWindow.FromText(text, Palette.For(_settings.Current), CreatePinServices(), record.Id), originalSize: false);
             }
             _historyWindow.HideForQuickAction();
         }
         catch (Exception error) { Log.Error("钉住历史记录失败", error); _notifier.Show("PastePlus", L("无法钉住记录，请检查图片文件后重试。", "Unable to pin item. Check the image file and try again.")); }
-    }
-
-    private void PresentPin(PinWindow pin, bool originalSize = false)
-    {
-        _pinWindows.Add(pin);
-        pin.WhenClosed(() => { _pinWindows.Remove(pin); MemoryTrim.Schedule(); });
-        pin.Present(originalSize);
     }
 
     private void OpenSettings()
@@ -1040,7 +1212,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         EndScreenshot();
         foreach (var host in _captureHosts) host.Destroy();
         _captureHosts.Clear();
-        foreach (var pin in _pinWindows.ToArray()) pin.Close();
+        _pinBoard?.FlushOnShutdown();
+        foreach (var pin in (_pinBoard?.OpenPins.ToArray() ?? [])) pin.Close();
         foreach (var window in _utilities.ToArray()) window.Close();
         foreach (var window in _mediaWindows.ToArray()) window.Close();
         _collageWindow?.Close();

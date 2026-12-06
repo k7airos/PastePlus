@@ -85,9 +85,15 @@ internal sealed partial class ScreenshotWindow
     private readonly Func<byte[], Task> _copy;
     /// <summary>复制识别出的文字、取色值：写入剪贴板并记入历史（App 传入 HistoryService.CopyTextAsync）。</summary>
     private readonly Func<string, Task> _copyText;
-    private readonly Func<byte[], double, Task> _pin;
+    private readonly Func<PinCreationData, Task> _pin;
     private readonly Action _finish;
     private readonly Action<string> _notice;
+    private readonly MultiMonitorCaptureSession? _session;
+    private readonly int _monitorIndex;
+    private readonly PinEditOptions? _pinEdit;
+    private CaptureRegion? _sharedSelection;
+    private bool _sharedSelectionIsSizeOwner;
+    private (int X, int Y)? _dragStartScreen;
     private ImageSource? _background;
     private Point? _start;
     private CapturePoint? _strokeStart;
@@ -165,8 +171,8 @@ internal sealed partial class ScreenshotWindow
     }
 
     public ScreenshotWindow(CaptureHost host, ScreenFrame frame, Palette palette, IReadOnlyList<CaptureWindowInfo> windows, SettingsService settings,
-        Func<byte[], Task> copy, Func<string, Task> copyText, Func<byte[], double, Task> pin, Action finish, Action<string> notice, bool imageMode = false,
-        CaptureSpatialIndex? spatialIndex = null)
+        Func<byte[], Task> copy, Func<string, Task> copyText, Func<PinCreationData, Task> pin, Action finish, Action<string> notice, bool imageMode = false,
+        CaptureSpatialIndex? spatialIndex = null, MultiMonitorCaptureSession? session = null, int monitorIndex = 0, PinEditOptions? pinEdit = null, string? customTitle = null)
     {
         _host = host;
         _frame = frame;
@@ -174,6 +180,9 @@ internal sealed partial class ScreenshotWindow
         _palette = palette;
         _windows = windows;
         _spatialIndex = spatialIndex ?? new CaptureSpatialIndex();
+        _session = session;
+        _monitorIndex = monitorIndex;
+        _pinEdit = pinEdit;
         _settings = settings;
         _numbered = settings.Current.ScreenshotNumberedAnnotations;
         _color = settings.Current.ScreenshotAnnotationColor & 0xFFFFFF; // 记住上次的颜色
@@ -183,9 +192,9 @@ internal sealed partial class ScreenshotWindow
         _highlighterStyle = settings.Current.ScreenshotHighlighterStyle;
         _highlighterOpacity = CaptureAnnotation.ClampHighlighterOpacity(settings.Current.ScreenshotHighlighterOpacity);
         _eraserMode = settings.Current.ScreenshotEraserMode;
-        _outputRadius = settings.Current.ScreenshotOutputRadius;
-        _outputPadding = settings.Current.ScreenshotPadding;
-        _outputShadow = settings.Current.ScreenshotShadow;
+        _outputRadius = pinEdit?.Style.CornerRadius ?? settings.Current.ScreenshotOutputRadius;
+        _outputPadding = pinEdit?.Style.Padding ?? settings.Current.ScreenshotPadding;
+        _outputShadow = pinEdit?.Style.Shadow ?? settings.Current.ScreenshotShadow;
         _toolSizesDebouncer = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(300), () => { if (!_closing && _toolSizesDirty) SaveToolSizes(); });
         _annotationPrefsDebouncer = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(300), () => { if (!_closing && _annotationPrefsDirty) SaveAnnotationPreferences(); });
         _outputStyleDebouncer = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(300), () => { if (!_closing && _outputStyleDirty) SaveOutputStyle(); });
@@ -273,7 +282,11 @@ internal sealed partial class ScreenshotWindow
             _toolbar.MaxWidth = area.Width / dpi;
             _selection.Visibility = Visibility.Collapsed;
             _toolbar.HorizontalAlignment = HorizontalAlignment.Center;
-            Title = L("PastePlus 长截图标注", "PastePlus Long Screenshot");
+            Title = pinEdit?.CustomTitle ?? customTitle ?? (pinEdit is not null ? L("PastePlus 钉图标注", "PastePlus Pin Annotations") : L("PastePlus 长截图标注", "PastePlus Long Screenshot"));
+        }
+        else if (customTitle is not null)
+        {
+            Title = customTitle;
         }
         _host.CloseRequested = () => { if (!_closing) _finish(); };
         _overlay.PointerPressed += BeginSelection;
@@ -294,6 +307,9 @@ internal sealed partial class ScreenshotWindow
         _overlay.PointerCaptureLost += (_, _) =>
         {
             if (_start is null && _strokeStart is null && _moving is null && _resizeEdges == 0 && _selectionMoveStart is null && !_erasingVector) return;
+            _session?.CancelDrag();
+            _sharedSelection = null;
+            _dragStartScreen = null;
             _resizeEdges = 0;
             _selectionMoveStart = null;
             _start = null;
@@ -318,6 +334,7 @@ internal sealed partial class ScreenshotWindow
         SetTool(CaptureTool.Select);
         if (_imageMode)
         {
+            if (pinEdit is not null) _document.Load(pinEdit.Annotations);
             _region = new CaptureRegion(0, 0, frame.Width, frame.Height);
             _locked = true;
             SetTool(StartingAnnotationTool());
@@ -572,7 +589,12 @@ internal sealed partial class ScreenshotWindow
         StopSnapMorph();
         _snapMorph.Reset();
         _scene.Visibility = Visibility.Collapsed;
+        _sharedSelection = null;
+        _sharedSelectionIsSizeOwner = false;
         _start = point;
+        _dragStartScreen = WindowHelper.CursorPosition();
+        if (!_imageMode && _session is { HasMultipleMonitors: true } session)
+            session.BeginDrag(_monitorIndex, _dragStartScreen.Value.X, _dragStartScreen.Value.Y);
         _toolbar.Visibility = Visibility.Collapsed;
         _overlay.CapturePointer(args.Pointer);
     }
@@ -645,7 +667,16 @@ internal sealed partial class ScreenshotWindow
         }
         else if (_start is { } origin)
         {
-            if (Math.Abs(point.X - origin.X) >= 3 || Math.Abs(point.Y - origin.Y) >= 3)
+            if (_session is { HasMultipleMonitors: true } session && _dragStartScreen is { } dragOrigin)
+            {
+                var cursor = WindowHelper.CursorPosition();
+                if (Math.Abs(cursor.X - dragOrigin.X) >= 3 || Math.Abs(cursor.Y - dragOrigin.Y) >= 3)
+                {
+                    ResetScrollSnapState();
+                    session.UpdateDrag(cursor.X, cursor.Y);
+                }
+            }
+            else if (Math.Abs(point.X - origin.X) >= 3 || Math.Abs(point.Y - origin.Y) >= 3)
             {
                 ResetScrollSnapState();
                 UpdateSelection(point);
@@ -736,22 +767,57 @@ internal sealed partial class ScreenshotWindow
         }
         if (_start is not { } origin) return;
         var point = args.GetCurrentPoint(_overlay).Position;
-        if (Math.Abs(point.X - origin.X) < 3 && Math.Abs(point.Y - origin.Y) < 3)
+        var cursorPos = WindowHelper.CursorPosition();
+        var isClick = _session is { HasMultipleMonitors: true } && _dragStartScreen is { } dragOriginForClick
+            ? Math.Abs(cursorPos.X - dragOriginForClick.X) < 3 && Math.Abs(cursorPos.Y - dragOriginForClick.Y) < 3
+            : Math.Abs(point.X - origin.X) < 3 && Math.Abs(point.Y - origin.Y) < 3;
+        var altHeld = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu)
+            || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
+        var effectiveAction = ActivePreset?.Action
+            ?? (OcrOnSelection ? ScreenshotPostSelectionAction.Annotate : _settings.Current.ScreenshotPostSelectionAction);
+
+        if (isClick)
         {
+            _session?.CancelDrag();
+            _sharedSelection = null;
+            _sharedSelectionIsSizeOwner = false;
             // 所见即所得：悬停框还罩着指针就用它，否则按当前位置同步算一次。
             var (screenX, screenY) = ScreenPoint(point);
             _region = _hoverTarget is { } shown && CaptureElementPolicy.Contains(shown.Region, screenX, screenY)
                 ? LocalRegion(shown.Region)
                 : Snap(point);
         }
-        else UpdateSelection(point);
+        else if (_session is { HasMultipleMonitors: true } session
+            && session.TryCompleteCrossMonitorDrag(
+                cursorPos.X,
+                cursorPos.Y,
+                altHeld,
+                effectiveAction,
+                ActivePreset?.ApplyStyle ?? true,
+                ActivePreset?.SaveDirectoryPath,
+                OcrOnSelection,
+                _outputRadius,
+                _outputPadding,
+                _outputShadow))
+        {
+            _start = null;
+            _dragStartScreen = null;
+            _overlay.ReleasePointerCapture(args.Pointer);
+            return;
+        }
+        else
+        {
+            _sharedSelection = null;
+            _sharedSelectionIsSizeOwner = false;
+            if (_session is { HasMultipleMonitors: true } && _dragStartScreen is { } dragOrigin)
+                _region = CaptureRegion.FromDrag(dragOrigin.X - _frame.X, dragOrigin.Y - _frame.Y, cursorPos.X - _frame.X, cursorPos.Y - _frame.Y, _frame.Width, _frame.Height);
+            else
+                UpdateSelection(point);
+        }
         _start = null;
+        _dragStartScreen = null;
         _overlay.ReleasePointerCapture(args.Pointer);
         if (!_region.IsValid) return;
-        var altHeld = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu)
-            || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
-        var effectiveAction = ActivePreset?.Action
-            ?? (OcrOnSelection ? ScreenshotPostSelectionAction.Annotate : _settings.Current.ScreenshotPostSelectionAction);
         if (!altHeld && effectiveAction != ScreenshotPostSelectionAction.Annotate)
         {
             _ = ExecuteDirectActionAsync(effectiveAction, ActivePreset?.ApplyStyle ?? true, ActivePreset?.SaveDirectoryPath);
@@ -956,6 +1022,7 @@ internal sealed partial class ScreenshotWindow
     private void UpdateHover(Point point, bool animate, bool force = false, bool settled = false)
     {
         if (_imageMode || _closing || _locked || _start is not null) return;
+        _session?.NotifyHoverEntered(_monitorIndex);
         _hoverPoint = point;
         var scale = Scale;
         var (x, y) = ScreenPoint(point);
@@ -1605,6 +1672,10 @@ internal sealed partial class ScreenshotWindow
                         if (!_region.IsValid) _region = LocalFullScreen;
                         LockSelection();
                     }
+                    else if (_pinEdit is not null)
+                    {
+                        await CompleteAsync("pin");
+                    }
                     else
                     {
                         await CompleteAsync("copy");
@@ -1651,8 +1722,9 @@ internal sealed partial class ScreenshotWindow
                 visual.StopAnimation("Opacity");
                 visual.Opacity = 1;
             }
+            var basePng = await _frame.PngAsync(_region);
             var png = _document.Annotations.Count == 0
-                ? await _frame.PngAsync(_region)
+                ? basePng
                 : await ImageRendering.PngAsync(_scene, _region.Width, _region.Height);
             if (_closing) return;
             if (!_imageMode && _settings.Current.ScreenshotMemory && _frame.Pixels.Length > 0)
@@ -1674,7 +1746,14 @@ internal sealed partial class ScreenshotWindow
                 var initialDirectory = ExportPaths.ResolveExportDirectory(_settings.Current);
                 if (!await ImageRendering.SaveAsAsync(png, Win32Interop.GetWindowFromWindowId(AppWindow.Id), initialDirectory, _settings.Current.ImageExportFormat)) return;
             }
-            else if (action == "pin") await _pin(png, _outputRadius);
+            else if (action == "pin")
+            {
+                var scale = _imageMode ? (_root.XamlRoot?.RasterizationScale ?? Scale) : Scale;
+                var style = new PinStyleMetadata(_outputRadius, _outputPadding, _outputShadow, _settings.Current.ScreenshotBackground, scale);
+                var payload = new PinCreationData(basePng, png, _document.Annotations.ToArray(), style);
+                if (_pinEdit is not null) await _pinEdit.OnSave(payload);
+                else await _pin(payload);
+            }
             else await _copy(png);
             if (_closing) return;
             _finish();

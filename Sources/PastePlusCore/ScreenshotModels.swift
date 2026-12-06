@@ -52,6 +52,8 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
     public var highlighterOpacity: Double
     /// 橡皮擦模式：整条擦除（默认）或还原涂抹遮罩。
     public var eraserMode: ScreenshotEraserMode
+    /// HDR/EDR 显示器截图时启用色调映射校准，关闭时保留原始色彩缓冲。
+    public var hdrToneMappingEnabled: Bool
 
     public static let `default` = ScreenshotStyle()
 
@@ -115,6 +117,7 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         case highlighterStyle
         case highlighterOpacity
         case eraserMode
+        case hdrToneMappingEnabled
         /// Legacy key — migrated into `contentPadding` when present.
         case shadowPadding
     }
@@ -142,7 +145,8 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         postSelectionAction: ScreenshotPostSelectionAction = .annotate,
         highlighterStyle: ScreenshotHighlighterStyle = .freehand,
         highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity,
-        eraserMode: ScreenshotEraserMode = .vector
+        eraserMode: ScreenshotEraserMode = .vector,
+        hdrToneMappingEnabled: Bool = true
     ) {
         self.cornerRadius = min(max(cornerRadius, 0), 200)
         self.shadowEnabled = shadowEnabled
@@ -181,6 +185,7 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         self.highlighterStyle = highlighterStyle
         self.highlighterOpacity = Self.clampedHighlighterOpacity(highlighterOpacity)
         self.eraserMode = eraserMode
+        self.hdrToneMappingEnabled = hdrToneMappingEnabled
     }
 
     /// 进入标注时选中的工具：记住上次时用上次的工具，否则用设置里的默认工具。
@@ -276,7 +281,11 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
             eraserMode: (try? container.decodeIfPresent(
                 ScreenshotEraserMode.self,
                 forKey: .eraserMode
-            )) ?? .vector
+            )) ?? .vector,
+            hdrToneMappingEnabled: (try? container.decodeIfPresent(
+                Bool.self,
+                forKey: .hdrToneMappingEnabled
+            )) ?? true
         )
     }
 
@@ -305,6 +314,7 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         try container.encode(highlighterStyle, forKey: .highlighterStyle)
         try container.encode(highlighterOpacity, forKey: .highlighterOpacity)
         try container.encode(eraserMode, forKey: .eraserMode)
+        try container.encode(hdrToneMappingEnabled, forKey: .hdrToneMappingEnabled)
     }
 }
 

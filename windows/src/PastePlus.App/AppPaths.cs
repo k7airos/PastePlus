@@ -26,6 +26,7 @@ public sealed class AppPaths
     public string Root { get; }
     public string Database => Path.Combine(Root, FolderLocations.DatabaseFileName);
     public string Images => Path.Combine(Root, "Images");
+    public string Pins => Path.Combine(Root, PastePlus.Core.Presentation.PinPersistence.PinsFolderName);
     public string Logs => Path.Combine(Root, "Logs");
     public string LastVersionFile => Path.Combine(Root, "last-version.txt");
 

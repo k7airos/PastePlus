@@ -73,6 +73,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         clipboardCoordinator.configure(appState: appState)
         ScreenshotPinBoard.shared.configure(appState: appState)
+        ScreenshotPinBoard.shared.onEditPinRequested = { [weak self] pinID, payload, pinFrame, screen in
+            self?.screenshotController.startPinEdit(
+                pinID: pinID,
+                payload: payload,
+                pinFrame: pinFrame,
+                screen: screen
+            )
+        }
+        ScreenshotPinBoard.shared.onPinBoardStateChanged = { [weak self] in
+            self?.statusItemRightClickMenu = self?.buildStatusItemRightClickMenu()
+        }
+        if appState.settings.restorePinsOnLaunch {
+            ScreenshotPinBoard.shared.restorePersistedPinsOnLaunch()
+        } else {
+            ScreenshotPinBoard.shared.refreshRecentlyClosedState()
+        }
         if integrations.clipboardMonitor {
             clipboardCoordinator.start()
         }
@@ -94,7 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onScreenshot: { [weak self] in self?.startScreenshot() },
                 onOCRScreenshot: { [weak self] in self?.startScreenshot(autoOpenOCR: true) },
                 onQuickAction: { [weak self] binding in self?.performQuickAction(binding) },
-                onScreenshotPreset: { [weak self] preset in self?.startScreenshot(preset: preset) }
+                onScreenshotPreset: { [weak self] preset in self?.startScreenshot(preset: preset) },
+                onPinClickThroughToggle: { ScreenshotPinBoard.shared.toggleAllClickThrough() }
             )
             hotKeyManager?.onRegistrationFailure = { [weak self] message in
                 self?.appState.hotKeyMessage = message
@@ -135,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         debugTools.stopControlPlane()
         #endif
         clipboardCoordinator.stop()
+        PinPersistenceStore.shared.flush()
         appState.flushPendingSave()
         appState.cancelActiveExports()
         appState.closePersistence()
@@ -229,6 +247,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildStatusItemRightClickMenu() -> NSMenu {
         let menu = NSMenu()
+        if ScreenshotPinBoard.shared.hasClickThroughPins {
+            menu.addItem(NSMenuItem(
+                title: L("取消全部贴图穿透", "Disable All Pin Click-Through"),
+                action: #selector(disableAllPinClickThroughAction),
+                keyEquivalent: ""
+            ))
+        }
+        if ScreenshotPinBoard.shared.hasRecentlyClosedPins {
+            menu.addItem(NSMenuItem(
+                title: L("恢复最近关闭的贴图", "Reopen Closed Pin"),
+                action: #selector(reopenClosedPinAction),
+                keyEquivalent: ""
+            ))
+        }
+        if ScreenshotPinBoard.shared.hasClickThroughPins || ScreenshotPinBoard.shared.hasRecentlyClosedPins {
+            menu.addItem(.separator())
+        }
         menu.addItem(NSMenuItem(title: L("设置", "Settings"), action: #selector(showSettingsPanelAction), keyEquivalent: ","))
         let updateItem = NSMenuItem(title: L("检查更新…", "Check for Updates…"), action: #selector(checkForUpdatesAction), keyEquivalent: "")
         updateItem.isEnabled = updateManager.isConfigured
@@ -236,6 +271,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: L("退出", "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return menu
+    }
+
+    @objc private func disableAllPinClickThroughAction() {
+        ScreenshotPinBoard.shared.disableAllClickThrough()
+    }
+
+    @objc private func reopenClosedPinAction() {
+        ScreenshotPinBoard.shared.reopenMostRecentClosedPin()
     }
 
     private func applyLanguageSetting() {

@@ -107,4 +107,29 @@ public sealed class HotKeyAssignmentTests
         Assert.Null(Assert.Single(clean.ScreenshotQuickPresets).HotKey);
         Assert.Equal([slot], cleared);
     }
+
+    [Fact]
+    public void PinClickThroughHotKeyFollowsConflictAndSanitizePolicies()
+    {
+        var settings = new AppSettings();
+        Assert.Null(settings.PinClickThroughToggleHotKey);
+
+        // Cannot steal protected ScreenshotHotKey.
+        var blocked = HotKeyAssignment.Assign(settings, HotKeySlot.PinClickThroughToggle, settings.ScreenshotHotKey);
+        Assert.Equal(HotKeySlot.Screenshot, blocked.BlockedBy);
+        Assert.Null(blocked.Settings.PinClickThroughToggleHotKey);
+
+        // Assigning an existing non-protected shortcut clears the previous slot.
+        var assigned = HotKeyAssignment.Assign(settings, HotKeySlot.PinClickThroughToggle, settings.CollageHotKey);
+        Assert.Null(assigned.BlockedBy);
+        Assert.Equal(settings.CollageHotKey, assigned.Settings.PinClickThroughToggleHotKey);
+        Assert.False(assigned.Settings.CollageHotKey.IsAssigned);
+        Assert.Equal([HotKeySlot.Collage], assigned.Cleared);
+
+        // Duplicate on load is sanitized cleanly.
+        var duplicate = new AppSettings { PinClickThroughToggleHotKey = HotKey.ScreenshotDefault };
+        var (clean, cleared) = HotKeyAssignment.Sanitize(duplicate);
+        Assert.Null(clean.PinClickThroughToggleHotKey);
+        Assert.Equal([HotKeySlot.PinClickThroughToggle], cleared);
+    }
 }

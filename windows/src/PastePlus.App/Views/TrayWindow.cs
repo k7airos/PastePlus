@@ -44,6 +44,8 @@ internal sealed class TrayWindow : Window
     private readonly HistoryStore _store;
     private readonly Func<byte[], Task> _copyImage;
     private readonly Func<HistoryTab?>? _lastHistoryTab;
+    private readonly Func<bool>? _hasClickThroughPins;
+    private readonly Action? _disableAllClickThrough;
     private readonly Grid _root = new();
     private readonly Debouncer _searchDelay;
     private readonly List<Control> _items = [];
@@ -95,13 +97,15 @@ internal sealed class TrayWindow : Window
     private DateTimeOffset _openedAt;
     private readonly EventHandler _changed;
 
-    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null)
+    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null)
     {
         _history = history;
         _settings = settings;
         _pasteTarget = pasteTarget;
         _store = store; _copyImage = copyImage;
         _lastHistoryTab = lastHistoryTab;
+        _hasClickThroughPins = hasClickThroughPins;
+        _disableAllClickThrough = disableAllClickThrough;
         _tab = _settings.Current.HistoryTabs.ResolveTab(_lastHistoryTab?.Invoke());
         Content = _root;
         Title = L("PastePlus 托盘", "PastePlus Tray");
@@ -334,7 +338,7 @@ internal sealed class TrayWindow : Window
         Grid.SetRow(search, 1);
         _root.Children.Add(search);
 
-        _collectingHost = new StackPanel { Margin = new Thickness(8, 0, 8, 8), Visibility = Visibility.Collapsed };
+        _collectingHost = new StackPanel { Spacing = 6, Margin = new Thickness(8, 0, 8, 8), Visibility = Visibility.Collapsed };
         Grid.SetRow(_collectingHost, 2);
         _root.Children.Add(_collectingHost);
 
@@ -560,6 +564,7 @@ internal sealed class TrayWindow : Window
     /// <summary>列表内容没变：刷新相对时间，回到顶部第一项。</summary>
     private void ReuseList()
     {
+        UpdateCollectingBanner();
         var now = DateTimeOffset.Now;
         foreach (var (label, record) in _timeLabels) label.Text = $"{RecordLabels.Source(record)} · {TimeLabel.Format(record.CreatedAt, now)}";
         foreach (var card in _imageCards) card.RefreshTime(now);
@@ -1131,13 +1136,35 @@ internal sealed class TrayWindow : Window
         var collecting = _history.CollectingGroupId is { } id
             ? _groups.FirstOrDefault(g => g.Id == id)?.Group
             : null;
-        if (collecting is null)
+        if (collecting is not null)
+            _collectingHost.Children.Add(GroupCollectingChip(collecting, _palette, () => _history.StopCollecting()));
+        if (_hasClickThroughPins?.Invoke() == true)
+            _collectingHost.Children.Add(BuildClickThroughRecoveryBanner());
+        _collectingHost.Visibility = _collectingHost.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private Border BuildClickThroughRecoveryBanner()
+    {
+        var label = Label(L("取消全部贴图穿透", "Disable All Pin Click-Through"), 11, _palette.Accent, FontWeights.SemiBold);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
+        row.Children.Add(Glyph(Icons.Select, 12, _palette.Accent));
+        row.Children.Add(label);
+        var banner = new Border
         {
-            _collectingHost.Visibility = Visibility.Collapsed;
-            return;
-        }
-        _collectingHost.Children.Add(GroupCollectingChip(collecting, _palette, () => _history.StopCollecting()));
-        _collectingHost.Visibility = Visibility.Visible;
+            Padding = new Thickness(10, 6, 10, 6),
+            CornerRadius = new CornerRadius(_palette.ControlCorner),
+            Background = Palette.Brush(Palette.Alpha(_palette.Accent, 0.12)),
+            BorderBrush = Palette.Brush(Palette.Alpha(_palette.Accent, 0.36)),
+            BorderThickness = new Thickness(1),
+            Child = row,
+        };
+        banner.Tapped += (_, _) =>
+        {
+            _disableAllClickThrough?.Invoke();
+            UpdateCollectingBanner();
+        };
+        return banner;
     }
 
     private void AppendFolderSection(IReadOnlyList<ClipboardGroupSummary> folders, bool hasRecords)

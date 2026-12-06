@@ -159,6 +159,10 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var screenshotStyle: ScreenshotStyle
     /// 快速截图预设列表；旧版本配置缺失时为空数组。
     public var screenshotQuickPresets: [ScreenshotQuickPreset]
+    /// 启动时恢复上次未关闭的屏幕贴图；旧版本配置缺失时默认为 true。
+    public var restorePinsOnLaunch: Bool
+    /// 全局切换贴图鼠标穿透快捷键（可选，默认 nil）。
+    public var pinClickThroughToggleHotKey: HotKey?
     /// Default directory for exported images and downloads; empty falls back to system Downloads.
     public var exportDirectoryPath: String
     /// Preferred file format when saving or downloading images; missing or unknown falls back to `.png`.
@@ -227,6 +231,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         case lastCollageTemplateID
         case screenshotStyle
         case screenshotQuickPresets
+        case restorePinsOnLaunch
+        case pinClickThroughToggleHotKey
         case exportDirectoryPath
         case imageExportFormat
         case markdownExportDirectoryPath
@@ -284,6 +290,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         lastCollageTemplateID = settings.lastCollageTemplateID
         screenshotStyle = settings.screenshotStyle
         screenshotQuickPresets = settings.screenshotQuickPresets
+        restorePinsOnLaunch = settings.restorePinsOnLaunch
+        pinClickThroughToggleHotKey = settings.pinClickThroughToggleHotKey
         exportDirectoryPath = settings.exportDirectoryPath
         imageExportFormat = settings.imageExportFormat
         markdownExportDirectoryPath = settings.markdownExportDirectoryPath
@@ -378,6 +386,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         let decodedPresets = (try? container.decodeIfPresent([ScreenshotQuickPreset].self, forKey: .screenshotQuickPresets)) ?? []
         var seenPresetIDs: Set<UUID> = []
         screenshotQuickPresets = decodedPresets.filter { seenPresetIDs.insert($0.id).inserted }
+        restorePinsOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .restorePinsOnLaunch) ?? true
+        pinClickThroughToggleHotKey = try container.decodeIfPresent(HotKey.self, forKey: .pinClickThroughToggleHotKey)
         exportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .exportDirectoryPath) ?? ""
         imageExportFormat = (try? container.decodeIfPresent(ImageExportFormat.self, forKey: .imageExportFormat)) ?? .png
         markdownExportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .markdownExportDirectoryPath) ?? ""
@@ -443,6 +453,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             lastCollageTemplateID: lastCollageTemplateID,
             screenshotStyle: screenshotStyle,
             screenshotQuickPresets: screenshotQuickPresets,
+            restorePinsOnLaunch: restorePinsOnLaunch,
+            pinClickThroughToggleHotKey: pinClickThroughToggleHotKey,
             exportDirectoryPath: exportDirectoryPath,
             imageExportFormat: imageExportFormat,
             markdownExportDirectoryPath: markdownExportDirectoryPath,

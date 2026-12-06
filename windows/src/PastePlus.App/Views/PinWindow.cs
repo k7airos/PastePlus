@@ -27,13 +27,16 @@ using static PastePlus.App.Views.PanelControls;
 
 namespace PastePlus.App.Views;
 
-/// <summary>钉图窗口依赖的应用服务：历史管理、保存目录设置、未关联 PNG 复制、加入拼图与系统通知。</summary>
+/// <summary>钉图窗口依赖的应用服务：历史管理、保存目录设置、未关联 PNG 复制、加入拼图、系统通知及二次编辑/恢复回调。</summary>
 internal sealed record PinWindowServices(
     HistoryService History,
     SettingsService Settings,
     Func<byte[], Task> CopyPng,
     Func<byte[], Task> AddToCollage,
-    Action<string> Notice);
+    Action<string> Notice,
+    Func<PinWindow, Task>? RequestEdit = null,
+    Func<bool>? CanReopenClosedPin = null,
+    Func<Task>? ReopenClosedPin = null);
 
 /// <summary>
 /// 独立置顶钉图，支持拖动、滚轮缩放、双击原始尺寸及动态右键菜单（复制、下载、另存、OCR、收藏、收藏夹、删除）。
@@ -48,20 +51,32 @@ internal sealed class PinWindow : Window
     private readonly Palette _palette;
     private readonly PinWindowServices _services;
     private readonly bool _isImage;
-    private readonly ShadowLayer _normalShadow;
-    private readonly ShadowLayer _elevatedShadow;
+    private readonly string? _textContent;
+    private readonly DateTimeOffset _createdAtUtc;
+    private ShadowLayer _normalShadow;
+    private ShadowLayer _elevatedShadow;
     private readonly Border _hoverBorder;
+    private readonly Microsoft.UI.Xaml.Shapes.Rectangle _clickThroughCue;
     private readonly Border _closeButton;
+    private readonly TextBlock _hudText;
+    private readonly Border _hudToast;
     private readonly FrameworkElement _view;
-    private readonly double _cornerRadius;
-    private readonly int _width;
-    private readonly int _height;
+    private double _cornerRadius;
+    private int _width;
+    private int _height;
     private Guid? _recordId;
+    private byte[]? _basePng;
     private byte[]? _png;
+    private CaptureAnnotation[] _annotations;
+    private PinStyleMetadata _style;
+    private bool _usesRenderedPngForExport;
     private bool _working;
     private bool _hovering;
     private bool _closed;
+    private bool _isClickThrough;
     private double _zoom = 1;
+    private double _opacity = PinLayout.DefaultOpacity;
+    private double _targetOpacity = PinLayout.DefaultOpacity;
     private (int X, int Y)? _dragStart;
     private (double X, double Y) _dragCenter;
     /// <summary>钉图中心（屏幕物理像素，浮点）。缩放围绕它进行，与 mac 一样；不从取整后的位置反推，避免逐步漂移。</summary>
@@ -69,6 +84,8 @@ internal sealed class PinWindow : Window
     private double _centerY;
     private double _targetZoom = 1;
     private readonly UiTimer _zoomTimer;
+    private readonly UiTimer _opacityTimer;
+    private readonly UiTimer _hudTimer;
     /// <summary>宿主窗口客户区（屏幕物理像素），等于钉图所在屏幕的工作区。</summary>
     private RectInt32 _host;
     /// <summary>图片含主题色阴影外框当前所在的矩形（相对宿主客户区，物理像素）。</summary>
@@ -80,24 +97,47 @@ internal sealed class PinWindow : Window
     private readonly PastePlus.App.Services.LiveObjects.Token _live = PastePlus.App.Services.LiveObjects.Track("钉图");
     private nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
 
+    public Guid PinId { get; }
+    public bool IsEditableImage => _isImage && _basePng is { Length: > 0 };
+    public bool HasRenderedVariant => _annotations.Length > 0 || _cornerRadius > 0;
+    public bool IsClickThrough => _isClickThrough;
+    public double OpacityLevel => _opacity;
+    public byte[]? BasePng => _basePng;
+    public IReadOnlyList<CaptureAnnotation> Annotations => _annotations;
+    public PinStyleMetadata Style => _style;
+    public event EventHandler? StateChanged;
+
     private PinWindow(
+        Guid pinId,
         FrameworkElement content,
         int width,
         int height,
         Palette palette,
         PinWindowServices services,
         bool isImage,
+        byte[]? basePng = null,
         byte[]? png = null,
+        string? textContent = null,
+        CaptureAnnotation[]? annotations = null,
+        PinStyleMetadata? style = null,
         double cornerRadius = 0,
-        Guid? linkedRecordId = null)
+        Guid? linkedRecordId = null,
+        DateTimeOffset? createdAtUtc = null)
     {
+        PinId = pinId;
         _width = width;
         _height = height;
         _palette = palette;
         _services = services;
         _isImage = isImage;
-        _cornerRadius = double.IsFinite(cornerRadius) && cornerRadius > 0 ? cornerRadius : 0;
+        _textContent = textContent;
+        _createdAtUtc = createdAtUtc ?? DateTimeOffset.UtcNow;
+        var effectiveRadius = double.IsFinite(cornerRadius) && cornerRadius > 0 ? cornerRadius : (style?.CornerRadius is { } sr && double.IsFinite(sr) && sr > 0 ? sr : 0);
+        _cornerRadius = effectiveRadius;
+        _basePng = basePng;
         _png = png;
+        _annotations = annotations ?? [];
+        _style = style ?? new PinStyleMetadata(effectiveRadius);
         _recordId = linkedRecordId;
         _root.RequestedTheme = palette.ElementTheme;
         ApplySystemControlTheme(_root, palette);
@@ -111,6 +151,31 @@ internal sealed class PinWindow : Window
             CornerRadius = new CornerRadius(_cornerRadius > 0 ? _cornerRadius : 3),
             IsHitTestVisible = false,
             Visibility = Visibility.Collapsed,
+        };
+
+        _clickThroughCue = new Microsoft.UI.Xaml.Shapes.Rectangle
+        {
+            Stroke = Palette.Brush(Palette.Alpha(palette.Accent, 0.78)),
+            StrokeThickness = 1.5,
+            StrokeDashArray = new DoubleCollection { 4, 3 },
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+
+        _hudText = Label("", 11, Color.FromArgb(255, 255, 255, 255), FontWeights.SemiBold);
+        _hudToast = new Border
+        {
+            Padding = new Thickness(9, 4, 9, 4),
+            CornerRadius = new CornerRadius(10),
+            Background = Palette.Brush(Color.FromArgb(196, 18, 20, 26)),
+            BorderBrush = Palette.Brush(Color.FromArgb(52, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 8),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+            Child = _hudText,
         };
 
         _closeButton = new Border
@@ -154,15 +219,19 @@ internal sealed class PinWindow : Window
 
         _contentBox.Children.Add(_view);
         _contentBox.Children.Add(_hoverBorder);
+        _contentBox.Children.Add(_clickThroughCue);
         _contentBox.Children.Add(_closeButton);
+        _contentBox.Children.Add(_hudToast);
         _frame.Children.Add(_normalShadow.Grid);
         _frame.Children.Add(_elevatedShadow.Grid);
         _frame.Children.Add(_contentBox);
         _root.Children.Add(_frame);
         Content = _root;
 
-        // 触控板一次滚动会连发很多滚轮事件：累计到目标倍率，每帧最多改一次窗口大小。
+        // 触控板一次滚动会连发很多滚轮事件：累计到目标倍率/不透明度，每帧最多更新一次视觉树。
         _zoomTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), () => ApplyZoom(_targetZoom));
+        _opacityTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), () => ApplyOpacity(_targetOpacity, showHud: true));
+        _hudTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(1200), () => _hudToast.Visibility = Visibility.Collapsed);
         // 内容比窗口区域晚一帧更新：移动 / 缩放时区域先取新旧两块的并集，等内容画好再收回到图片与阴影大小。
         _regionTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(80), () =>
         {
@@ -177,6 +246,8 @@ internal sealed class PinWindow : Window
             _activeMenu = null;
             CloseGroupEditor(restoreRegion: false);
             _zoomTimer.Dispose();
+            _opacityTimer.Dispose();
+            _hudTimer.Dispose();
             _regionTimer.Dispose();
             if (_view is Image image) image.Source = null;
             else if (_view is Viewbox viewbox) viewbox.Child = null;
@@ -185,14 +256,15 @@ internal sealed class PinWindow : Window
             _contentBox.Children.Clear();
             _frame.Children.Clear();
             _root.Children.Clear();
+            _basePng = null;
             _png = null;
         });
 
-        _contentBox.PointerEntered += (_, _) => { _hovering = true; UpdateInteractionVisuals(); };
+        _contentBox.PointerEntered += (_, _) => { if (!_isClickThrough) { _hovering = true; UpdateInteractionVisuals(); } };
         _contentBox.PointerExited += (_, _) => { _hovering = false; UpdateInteractionVisuals(); };
         _contentBox.PointerPressed += (_, args) =>
         {
-            if (_groupEditor is not null) return;
+            if (_isClickThrough || _groupEditor is not null) return;
             if (!args.GetCurrentPoint(_contentBox).Properties.IsLeftButtonPressed) return;
             _dragStart = WindowHelper.CursorPosition();
             _dragCenter = (_centerX, _centerY);
@@ -201,7 +273,7 @@ internal sealed class PinWindow : Window
         };
         _contentBox.PointerMoved += (_, _) =>
         {
-            if (_groupEditor is not null || _dragStart is not { } start) return;
+            if (_isClickThrough || _groupEditor is not null || _dragStart is not { } start) return;
             var cursor = WindowHelper.CursorPosition();
             _centerX = _dragCenter.X + cursor.X - start.X;
             _centerY = _dragCenter.Y + cursor.Y - start.Y;
@@ -211,17 +283,31 @@ internal sealed class PinWindow : Window
         _contentBox.PointerCaptureLost += (_, _) => EndDrag();
         _contentBox.PointerWheelChanged += (_, args) =>
         {
-            if (_groupEditor is not null) return;
-            // mac：exp(delta × 0.012)；滚轮一格（120）放大约 10%。
+            if (_isClickThrough || _groupEditor is not null) return;
             var delta = args.GetCurrentPoint(_contentBox).Properties.MouseWheelDelta;
+            if (IsDown(VirtualKey.Menu))
+            {
+                _targetOpacity = PinLayout.StepOpacityByWheel(_targetOpacity, delta);
+                if (!_opacityTimer.IsRunning) _opacityTimer.Start();
+                args.Handled = true;
+                return;
+            }
+            // mac：exp(delta × 0.012)；滚轮一格（120）放大约 10%。
             _targetZoom = Math.Clamp(_targetZoom * Math.Exp(delta / 120.0 * Math.Log(1.1)), MinimumZoom, MaximumZoom);
             if (!_zoomTimer.IsRunning) _zoomTimer.Start();
             args.Handled = true;
         };
         _contentBox.DoubleTapped += (_, args) =>
         {
-            if (_groupEditor is not null) return;
-            ApplyZoom(1);
+            if (_isClickThrough || _groupEditor is not null) return;
+            if (IsEditableImage && _services.RequestEdit is { } requestEdit)
+            {
+                _ = requestEdit(this);
+            }
+            else
+            {
+                ApplyZoom(1);
+            }
             args.Handled = true;
         };
         // 动态右键菜单：按需查询历史实时状态，并设 ShouldConstrainToRootBounds = false 避免被 SetWindowRgn 裁切。
@@ -234,11 +320,36 @@ internal sealed class PinWindow : Window
         Palette palette,
         PinWindowServices services,
         double cornerRadius = 0,
-        Guid? linkedRecordId = null)
+        Guid? linkedRecordId = null,
+        byte[]? basePng = null,
+        IReadOnlyList<CaptureAnnotation>? annotations = null,
+        PinStyleMetadata? style = null,
+        Guid? pinId = null,
+        DateTimeOffset? createdAtUtc = null,
+        bool usesRenderedPngForExport = false)
     {
         if (!PngInfo.TryReadSize(png, out var width, out var height)) throw new InvalidDataException(L("无法读取钉图尺寸", "Unable to read pin image size"));
         var image = new Image { Source = await ImageRendering.LoadAsync(png), Stretch = Stretch.Fill };
-        return new PinWindow(image, width, height, palette, services, isImage: true, png, cornerRadius, linkedRecordId);
+        var effectiveBase = basePng ?? png;
+        var pin = new PinWindow(
+            pinId ?? Guid.NewGuid(),
+            image,
+            width,
+            height,
+            palette,
+            services,
+            isImage: true,
+            basePng: effectiveBase,
+            png: png,
+            annotations: annotations?.ToArray(),
+            style: style ?? new PinStyleMetadata(cornerRadius),
+            cornerRadius: cornerRadius,
+            linkedRecordId: linkedRecordId,
+            createdAtUtc: createdAtUtc)
+        {
+            _usesRenderedPngForExport = usesRenderedPngForExport,
+        };
+        return pin;
     }
 
     /// <summary>文本与链接按 mac 的 340 内容宽、18/14 内边距渲染为卡片。</summary>
@@ -246,11 +357,14 @@ internal sealed class PinWindow : Window
         string text,
         Palette palette,
         PinWindowServices services,
-        Guid? linkedRecordId = null)
+        Guid? linkedRecordId = null,
+        Guid? pinId = null,
+        DateTimeOffset? createdAtUtc = null)
     {
+        var trimmed = text.Trim();
         var label = new TextBlock
         {
-            Text = text.Trim(), FontSize = 14, FontWeight = FontWeights.Medium,
+            Text = trimmed, FontSize = 14, FontWeight = FontWeights.Medium,
             Foreground = Palette.Brush(palette.TextPrimary), TextWrapping = TextWrapping.Wrap, Width = 340, MaxHeight = 2000,
         };
         label.Measure(new Windows.Foundation.Size(340, 2000));
@@ -263,7 +377,19 @@ internal sealed class PinWindow : Window
             Width = 376, Height = height, Padding = new Thickness(18, 14, 18, 14), CornerRadius = new CornerRadius(palette.CardCorner),
             Background = Palette.Brush(background), BorderBrush = Palette.Brush(palette.Border), BorderThickness = new Thickness(1), Child = label,
         };
-        return new PinWindow(card, 752, height * 2, palette, services, isImage: false, png: null, cornerRadius: palette.CardCorner, linkedRecordId: linkedRecordId);
+        return new PinWindow(
+            pinId ?? Guid.NewGuid(),
+            card,
+            752,
+            height * 2,
+            palette,
+            services,
+            isImage: false,
+            png: null,
+            textContent: trimmed,
+            cornerRadius: palette.CardCorner,
+            linkedRecordId: linkedRecordId,
+            createdAtUtc: createdAtUtc);
     }
 
     /// <summary>
@@ -281,7 +407,7 @@ internal sealed class PinWindow : Window
         var height = _height * fit;
         _centerX = Math.Clamp(cursorX, area.X + width / 2, Math.Max(area.X + width / 2, area.X + area.Width - width / 2));
         _centerY = Math.Clamp(cursorY, area.Y + height / 2, Math.Max(area.Y + height / 2, area.Y + area.Height - height / 2));
-        ApplyZoom(fit);
+        ApplyZoom(fit, notify: false);
         AppWindow.Show();
         // WinUI 显示时会把细框加回来：再摆一次，让客户区正好是工作区。
         Host(area);
@@ -291,24 +417,163 @@ internal sealed class PinWindow : Window
         _root.Focus(FocusState.Programmatic);
     }
 
-    private const double MinimumZoom = 0.1;
-    private const double MaximumZoom = 5;
+    /// <summary>启动恢复或重开最近关闭的贴图：按持久化的中心、缩放与不透明度还原，并强制夹紧到有效屏幕工作区、关闭穿透。</summary>
+    public void PresentRestored(double centerX, double centerY, double zoom, double opacity)
+    {
+        var probeX = double.IsFinite(centerX) ? (int)Math.Round(centerX) : 0;
+        var probeY = double.IsFinite(centerY) ? (int)Math.Round(centerY) : 0;
+        var area = DisplayArea.GetFromPoint(new PointInt32(probeX, probeY), DisplayAreaFallback.Nearest).WorkArea;
+        Host(area);
+        var safeZoom = PinLayout.ClampZoom(zoom);
+        var (clampedX, clampedY) = PinLayout.ClampCenterToWorkArea(centerX, centerY, _width, _height, safeZoom, area.X, area.Y, area.Width, area.Height);
+        _centerX = clampedX;
+        _centerY = clampedY;
+        ApplyOpacity(opacity, showHud: false, notify: false);
+        ApplyZoom(safeZoom, notify: false);
+        SetClickThrough(false, showHud: false, notify: false);
+        AppWindow.Show();
+        Host(area);
+        Layout(exact: true);
+        _root.IsTabStop = true;
+    }
+
+    public async Task UpdateEditableImageAsync(PinCreationData updated)
+    {
+        if (_closed || !_isImage) return;
+        if (!PngInfo.TryReadSize(updated.DisplayPng, out var nextWidth, out var nextHeight))
+            throw new InvalidDataException(L("无法读取钉图尺寸", "Unable to read pin image size"));
+
+        var loaded = await ImageRendering.LoadAsync(updated.DisplayPng);
+        if (_closed) return;
+
+        _basePng = updated.BasePng;
+        _png = updated.DisplayPng;
+        _annotations = updated.Annotations.ToArray();
+        _style = updated.Style;
+        _usesRenderedPngForExport = true;
+        _width = nextWidth;
+        _height = nextHeight;
+
+        if (_view is Image image) image.Source = loaded;
+
+        var nextRadius = double.IsFinite(updated.Style.CornerRadius) && updated.Style.CornerRadius > 0
+            ? updated.Style.CornerRadius
+            : 0;
+        if (Math.Abs(nextRadius - _cornerRadius) > 0.1)
+        {
+            _cornerRadius = nextRadius;
+            RebuildShadows();
+        }
+
+        Layout(exact: true);
+        ShowHud(L("标注已更新", "Annotations Updated"));
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetClickThrough(bool enabled, bool showHud = true, bool notify = true)
+    {
+        if (_closed) return;
+        if (_isClickThrough == enabled)
+        {
+            if (!enabled) TransparentWindow.SetMouseTransparent(Hwnd, false);
+            return;
+        }
+        if (enabled)
+        {
+            _activeMenu?.Hide();
+            EndDrag();
+            _hovering = false;
+            UpdateInteractionVisuals();
+        }
+        TransparentWindow.SetMouseTransparent(Hwnd, enabled);
+        _isClickThrough = enabled;
+        _clickThroughCue.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (showHud)
+            ShowHud(enabled ? L("已开启穿透", "Click-Through On") : L("已关闭穿透", "Click-Through Off"));
+        if (notify) StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public PersistedPinEntry ToPersistedEntry(string? imageFile, string? renderedImageFile) => new()
+    {
+        Id = PinId,
+        Kind = _isImage ? PinContentKind.Image : PinContentKind.Text,
+        ImageFile = _isImage ? imageFile : null,
+        RenderedImageFile = _isImage ? renderedImageFile : null,
+        Text = _isImage ? null : _textContent,
+        RecordId = _recordId,
+        CenterX = _centerX,
+        CenterY = _centerY,
+        Zoom = _zoom,
+        Opacity = _opacity,
+        IsClickThrough = _isClickThrough,
+        Style = _style,
+        Annotations = _annotations,
+        CreatedAtUtc = _createdAtUtc,
+    };
+
+    private const double MinimumZoom = PinLayout.MinZoom;
+    private const double MaximumZoom = PinLayout.MaxZoom;
+
+    private void RebuildShadows()
+    {
+        var tileScale = Math.Clamp(WindowHelper.ScaleFor(Hwnd), 1.0, 2.0);
+        var accentRgb = (uint)(_palette.Accent.R << 16 | _palette.Accent.G << 8 | _palette.Accent.B);
+
+        _frame.Children.Remove(_normalShadow.Grid);
+        _frame.Children.Remove(_elevatedShadow.Grid);
+        _normalShadow.Clear();
+        _elevatedShadow.Clear();
+
+        _normalShadow = ShadowLayer.Build(PinShadow.RenderSlices(accentRgb, _cornerRadius, tileScale, elevated: false), tileScale);
+        _elevatedShadow = ShadowLayer.Build(PinShadow.RenderSlices(accentRgb, _cornerRadius, tileScale, elevated: true), tileScale);
+        _normalShadow.Grid.Opacity = _opacity;
+        _elevatedShadow.Grid.Opacity = _opacity;
+        _elevatedShadow.Grid.Visibility = _hovering || _dragStart is not null ? Visibility.Visible : Visibility.Collapsed;
+        _normalShadow.Grid.Visibility = _hovering || _dragStart is not null ? Visibility.Collapsed : Visibility.Visible;
+
+        _frame.Children.Insert(0, _normalShadow.Grid);
+        _frame.Children.Insert(1, _elevatedShadow.Grid);
+    }
+
+    private void ShowHud(string text)
+    {
+        if (_closed) return;
+        _hudText.Text = text;
+        _hudToast.Visibility = Visibility.Visible;
+        _hudTimer.Restart();
+    }
+
+    private void ApplyOpacity(double opacity, bool showHud = true, bool notify = true)
+    {
+        _opacityTimer.Stop();
+        var clamped = PinLayout.ClampOpacity(opacity);
+        var changed = Math.Abs(clamped - _opacity) > 1e-4;
+        _opacity = _targetOpacity = clamped;
+        _view.Opacity = _opacity;
+        _normalShadow.Grid.Opacity = _opacity;
+        _elevatedShadow.Grid.Opacity = _opacity;
+        if (showHud) ShowHud($"{(int)Math.Round(_opacity * 100)}%");
+        if (changed && notify) StateChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     private void UpdateInteractionVisuals()
     {
         var dragging = _dragStart is not null;
-        var elevated = _hovering || dragging;
+        var elevated = !_isClickThrough && (_hovering || dragging);
         _hoverBorder.Visibility = elevated ? Visibility.Visible : Visibility.Collapsed;
         _normalShadow.Grid.Visibility = elevated ? Visibility.Collapsed : Visibility.Visible;
         _elevatedShadow.Grid.Visibility = elevated ? Visibility.Visible : Visibility.Collapsed;
-        _closeButton.Visibility = _hovering && !dragging ? Visibility.Visible : Visibility.Collapsed;
+        _closeButton.Visibility = !_isClickThrough && _hovering && !dragging ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ApplyZoom(double zoom)
+    private void ApplyZoom(double zoom, bool notify = true)
     {
         _zoomTimer.Stop();
-        _zoom = _targetZoom = Math.Clamp(zoom, MinimumZoom, MaximumZoom);
+        var clamped = PinLayout.ClampZoom(zoom);
+        var changed = Math.Abs(clamped - _zoom) > 1e-4;
+        _zoom = _targetZoom = clamped;
         Layout();
+        if (changed && notify) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -343,6 +608,7 @@ internal sealed class PinWindow : Window
             ? PinShadow.ClampCornerRadius(_cornerRadius, imgWidthDip, imgHeightDip)
             : Math.Min(3.0, Math.Min(imgWidthDip, imgHeightDip) * 0.5);
         _hoverBorder.CornerRadius = new CornerRadius(borderCorner);
+        _clickThroughCue.RadiusX = _clickThroughCue.RadiusY = borderCorner;
         if (_groupEditor is not null) return;
         if (exact || previous.Width == 0) { _regionTimer.Stop(); SetRegion(_shown); return; }
         var left = Math.Min(previous.X, _shown.X);
@@ -381,6 +647,7 @@ internal sealed class PinWindow : Window
         _centerY = _host.Y + _shown.Y + _shown.Height / 2.0;
         UpdateInteractionVisuals();
         Layout(exact: true);
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // ───────────── 右键菜单与键盘 ─────────────
@@ -425,6 +692,8 @@ internal sealed class PinWindow : Window
         menu.Items.Add(MenuItem(L($"另存为 {formatLabel}…（Ctrl+S）", $"Save As {formatLabel}… (Ctrl+S)"), Icons.Save, SaveAsAsync));
         if (_isImage)
         {
+            if (IsEditableImage && _services.RequestEdit is { } requestEdit)
+                menu.Items.Add(MenuItem(L("编辑标注（Ctrl+E）", "Edit Annotations (Ctrl+E)"), Icons.Edit, () => requestEdit(this)));
             menu.Items.Add(MenuItem(L("识别文字", "Recognize Text (OCR)"), Icons.Ocr, RecognizeTextAsync));
             menu.Items.Add(MenuItem(L("加入拼图", "Add to Collage"), Icons.Image, AddToCollageAsync));
         }
@@ -458,7 +727,23 @@ internal sealed class PinWindow : Window
 
         // Group 3 — 视图控制
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(MenuItem(L("恢复原始尺寸", "Actual Size"), Icons.Image, () => ApplyZoom(1)));
+        menu.Items.Add(MenuItem(L("恢复原始尺寸 (100%)（Ctrl+0）", "Actual Size (100%) (Ctrl+0)"), Icons.Image, () => { ApplyZoom(1); ShowHud("100%"); }));
+        var opacitySub = new MenuFlyoutSubItem { Text = L("不透明度", "Opacity"), Icon = new FontIcon { Glyph = Icons.Palette } };
+        foreach (var preset in PinLayout.OpacityPresets)
+        {
+            var targetOpacity = preset;
+            var selected = Math.Abs(_opacity - targetOpacity) < 0.025;
+            opacitySub.Items.Add(MenuItem($"{(int)Math.Round(targetOpacity * 100)}%", selected ? Icons.Check : "", () => ApplyOpacity(targetOpacity)));
+        }
+        menu.Items.Add(opacitySub);
+        menu.Items.Add(MenuItem(
+            _isClickThrough ? L("取消点击穿透（Ctrl+T）", "Disable Click-Through (Ctrl+T)") : L("点击穿透（Ctrl+T）", "Click-Through (Ctrl+T)"),
+            _isClickThrough ? Icons.Check : Icons.Select,
+            () => SetClickThrough(!_isClickThrough)));
+        if (_services.CanReopenClosedPin?.Invoke() == true && _services.ReopenClosedPin is { } reopen)
+        {
+            menu.Items.Add(MenuItem(L("恢复最近关闭的贴图", "Reopen Closed Pin"), Icons.Refresh, reopen));
+        }
 
         // Group 4 — 删除 / 关闭
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -519,6 +804,32 @@ internal sealed class PinWindow : Window
             args.Handled = true;
             await SaveAsAsync();
         }
+        else if (ctrl && !alt && !shift && !win && args.Key == VirtualKey.E && IsEditableImage && _services.RequestEdit is { } requestEdit)
+        {
+            args.Handled = true;
+            await requestEdit(this);
+        }
+        else if (ctrl && !alt && !shift && !win && args.Key == VirtualKey.T)
+        {
+            args.Handled = true;
+            SetClickThrough(!_isClickThrough);
+        }
+        else if (ctrl && !alt && !shift && !win && args.Key is VirtualKey.Number0 or VirtualKey.NumberPad0)
+        {
+            args.Handled = true;
+            ApplyZoom(1);
+            ShowHud("100%");
+        }
+        else if (!ctrl && alt && !shift && !win && args.Key is VirtualKey.Up or VirtualKey.Add or (VirtualKey)187)
+        {
+            args.Handled = true;
+            ApplyOpacity(_opacity + 0.1);
+        }
+        else if (!ctrl && alt && !shift && !win && args.Key is VirtualKey.Down or VirtualKey.Subtract or (VirtualKey)189)
+        {
+            args.Handled = true;
+            ApplyOpacity(_opacity - 0.1);
+        }
     }
 
     private ClipboardRecord? FindLiveRecord()
@@ -541,7 +852,7 @@ internal sealed class PinWindow : Window
         _working = true;
         try
         {
-            var live = FindLiveRecord();
+            var live = _usesRenderedPngForExport ? null : FindLiveRecord();
             if (live is not null)
             {
                 try
@@ -575,7 +886,7 @@ internal sealed class PinWindow : Window
         {
             var directory = ExportPaths.ResolveExportDirectory(_services.Settings.Current);
             var format = _services.Settings.Current.ImageExportFormat;
-            var live = FindLiveRecord();
+            var live = _usesRenderedPngForExport ? null : FindLiveRecord();
             if (live is not null)
             {
                 try
@@ -804,14 +1115,16 @@ internal sealed class PinWindow : Window
 
     private static MenuFlyoutItem MenuItem(string text, string glyph, Action action)
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+        var item = new MenuFlyoutItem { Text = text };
+        if (!string.IsNullOrEmpty(glyph)) item.Icon = new FontIcon { Glyph = glyph };
         item.Click += (_, _) => action();
         return item;
     }
 
     private static MenuFlyoutItem MenuItem(string text, string glyph, Func<Task> action)
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+        var item = new MenuFlyoutItem { Text = text };
+        if (!string.IsNullOrEmpty(glyph)) item.Icon = new FontIcon { Glyph = glyph };
         item.Click += async (_, _) =>
         {
             try { await action(); }

@@ -6,6 +6,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ScreenshotRenderer {
+    struct DisplaySource: @unchecked Sendable {
+        let displayID: CGDirectDisplayID
+        let frame: CGRect
+        let backingScaleFactor: Double
+        let cgImage: CGImage
+    }
+
     /// Crop → content (annotations + rounded clip) → pad → shadow last.
     static func renderPNG(
         source: CGImage,
@@ -21,6 +28,41 @@ enum ScreenshotRenderer {
             annotations: annotations,
             style: style,
             format: .png
+        )
+    }
+
+    static func renderPNG(
+        sources: [DisplaySource],
+        selection: ScreenshotRect,
+        annotations: [ScreenshotAnnotation],
+        style: ScreenshotStyle
+    ) -> Data? {
+        render(
+            sources: sources,
+            selection: selection,
+            annotations: annotations,
+            style: style,
+            format: .png
+        )
+    }
+
+    static func render(
+        sources: [DisplaySource],
+        selection: ScreenshotRect,
+        annotations: [ScreenshotAnnotation],
+        style: ScreenshotStyle,
+        format: ImageExportFormat
+    ) -> Data? {
+        let sel = selection.standardized
+        guard let cropped = crop(sources: sources, selection: sel) else {
+            return nil
+        }
+        return renderCropped(
+            cropped: cropped,
+            selection: sel,
+            annotations: annotations,
+            style: style,
+            format: format
         )
     }
 
@@ -40,6 +82,23 @@ enum ScreenshotRenderer {
         ) else {
             return nil
         }
+        return renderCropped(
+            cropped: cropped,
+            selection: sel,
+            annotations: annotations,
+            style: style,
+            format: format
+        )
+    }
+
+    static func renderCropped(
+        cropped: CGImage,
+        selection: ScreenshotRect,
+        annotations: [ScreenshotAnnotation],
+        style: ScreenshotStyle,
+        format: ImageExportFormat
+    ) -> Data? {
+        let sel = selection.standardized
         let mosaicSample: CGImage?
         if annotations.contains(where: { $0.kind == .mosaic }) {
             guard let sample = makeMosaicSample(
@@ -106,6 +165,113 @@ enum ScreenshotRenderer {
             return nil
         }
         return source.cropping(to: cropRect.integral)
+    }
+
+    static func crop(
+        sources: [DisplaySource],
+        selection: ScreenshotRect
+    ) -> CGImage? {
+        let sel = selection.standardized
+        guard sel.width > 0, sel.height > 0, !sources.isEmpty else {
+            return nil
+        }
+        let descriptors = sources.map {
+            ScreenshotDisplayDescriptor(
+                displayID: $0.displayID,
+                frame: ScreenshotRect(
+                    x: Double($0.frame.minX),
+                    y: Double($0.frame.minY),
+                    width: Double($0.frame.width),
+                    height: Double($0.frame.height)
+                ),
+                backingScaleFactor: $0.backingScaleFactor,
+                pixelWidth: $0.cgImage.width,
+                pixelHeight: $0.cgImage.height
+            )
+        }
+        guard let plan = ScreenshotMultiDisplayGeometry.plan(selection: sel, displays: descriptors) else {
+            return nil
+        }
+        if plan.isSingleDisplay,
+           let slice = plan.slices.first,
+           let single = sources.first(where: { $0.displayID == slice.displayID }) {
+            // Single-display fast path: zero extra composite allocation.
+            return crop(source: single.cgImage, screenFrame: single.frame, selection: sel)
+        }
+        return cropMultiDisplay(sources: sources, selection: sel, plan: plan)
+    }
+
+    static func cropMultiDisplay(
+        sources: [DisplaySource],
+        selection: ScreenshotRect,
+        plan explicitPlan: ScreenshotMultiDisplayPlan? = nil
+    ) -> CGImage? {
+        let sel = selection.standardized
+        guard sel.width > 0, sel.height > 0 else { return nil }
+        let plan: ScreenshotMultiDisplayPlan
+        if let explicitPlan {
+            plan = explicitPlan
+        } else {
+            let descriptors = sources.map {
+                ScreenshotDisplayDescriptor(
+                    displayID: $0.displayID,
+                    frame: ScreenshotRect(
+                        x: Double($0.frame.minX),
+                        y: Double($0.frame.minY),
+                        width: Double($0.frame.width),
+                        height: Double($0.frame.height)
+                    ),
+                    backingScaleFactor: $0.backingScaleFactor,
+                    pixelWidth: $0.cgImage.width,
+                    pixelHeight: $0.cgImage.height
+                )
+            }
+            guard let computed = ScreenshotMultiDisplayGeometry.plan(selection: sel, displays: descriptors) else {
+                return nil
+            }
+            plan = computed
+        }
+
+        let width = plan.canvasPixelWidth
+        let height = plan.canvasPixelHeight
+        guard width > 0, height > 0 else { return nil }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cg = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        cg.interpolationQuality = .high
+        cg.clear(CGRect(x: 0, y: 0, width: width, height: height))
+
+        for slice in plan.slices {
+            guard let source = sources.first(where: { $0.displayID == slice.displayID }) else { continue }
+            let bounds = CGRect(x: 0, y: 0, width: source.cgImage.width, height: source.cgImage.height)
+            let srcRect = CGRect(
+                x: slice.sourceCropPixelRect.minX,
+                y: slice.sourceCropPixelRect.minY,
+                width: slice.sourceCropPixelRect.width,
+                height: slice.sourceCropPixelRect.height
+            ).intersection(bounds).integral
+            guard srcRect.width >= 1, srcRect.height >= 1,
+                  let croppedSlice = source.cgImage.cropping(to: srcRect) else {
+                continue
+            }
+            let dstRect = CGRect(
+                x: slice.destinationPixelRect.minX,
+                y: slice.destinationPixelRect.minY,
+                width: slice.destinationPixelRect.width,
+                height: slice.destinationPixelRect.height
+            )
+            cg.draw(croppedSlice, in: dstRect)
+        }
+        return cg.makeImage()
     }
 
     static func compose(

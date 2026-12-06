@@ -11,6 +11,7 @@ final class HotKeyManager {
         case collage = 3
         case screenshot = 4
         case ocrScreenshot = 5
+        case pinClickThroughToggle = 6
 
         var diagnosticName: String {
             switch self {
@@ -19,6 +20,7 @@ final class HotKeyManager {
             case .collage: "collage"
             case .screenshot: "screenshot"
             case .ocrScreenshot: "ocrScreenshot"
+            case .pinClickThroughToggle: "pinClickThroughToggle"
             }
         }
     }
@@ -32,6 +34,7 @@ final class HotKeyManager {
     private let onOCRScreenshot: () -> Void
     private let onQuickAction: (QuickActionBinding) -> Void
     private let onScreenshotPreset: (ScreenshotQuickPreset) -> Void
+    private let onPinClickThroughToggle: () -> Void
     /// Carbon 动态 ID 对应规则，避免逐个增加固定枚举。
     private var quickActionIDs: [UInt32: UUID] = [:]
     /// Carbon 动态 ID 对应截图预设。
@@ -52,7 +55,8 @@ final class HotKeyManager {
         onScreenshot: @escaping () -> Void,
         onOCRScreenshot: @escaping () -> Void,
         onQuickAction: @escaping (QuickActionBinding) -> Void,
-        onScreenshotPreset: @escaping (ScreenshotQuickPreset) -> Void = { _ in }
+        onScreenshotPreset: @escaping (ScreenshotQuickPreset) -> Void = { _ in },
+        onPinClickThroughToggle: @escaping () -> Void = {}
     ) {
         self.assignments = assignments
         self.onHistory = onHistory
@@ -62,6 +66,7 @@ final class HotKeyManager {
         self.onOCRScreenshot = onOCRScreenshot
         self.onQuickAction = onQuickAction
         self.onScreenshotPreset = onScreenshotPreset
+        self.onPinClickThroughToggle = onPinClickThroughToggle
     }
 
     @discardableResult
@@ -77,7 +82,8 @@ final class HotKeyManager {
     @discardableResult
     func update(_ assignments: HotKeyAssignmentSet) -> Bool {
         let globalKeys = [assignments.history, assignments.todo, assignments.collage,
-                          assignments.screenshot, assignments.ocrScreenshot]
+                          assignments.screenshot, assignments.ocrScreenshot,
+                          assignments.pinClickThroughToggle]
             + assignments.quickActions.map(\.hotKey)
             + assignments.screenshotQuickPresets.map(\.assignedHotKey)
         guard HotKeyConflictPolicy.areDistinct(globalKeys),
@@ -191,6 +197,8 @@ final class HotKeyManager {
             onScreenshot()
         case .ocrScreenshot:
             onOCRScreenshot()
+        case .pinClickThroughToggle:
+            onPinClickThroughToggle()
         case nil:
             if let bindingID = quickActionIDs[id],
                let binding = assignments.quickActions.first(where: { $0.id == bindingID }) {
@@ -216,7 +224,8 @@ final class HotKeyManager {
             (assignments.todo, HotKeyID.todo.rawValue, L("待办", "Todos")),
             (assignments.collage, HotKeyID.collage.rawValue, L("拼图", "Collage")),
             (assignments.screenshot, HotKeyID.screenshot.rawValue, L("截图", "Screenshot")),
-            (assignments.ocrScreenshot, HotKeyID.ocrScreenshot.rawValue, L("截图 OCR", "Screenshot OCR"))
+            (assignments.ocrScreenshot, HotKeyID.ocrScreenshot.rawValue, L("截图 OCR", "Screenshot OCR")),
+            (assignments.pinClickThroughToggle, HotKeyID.pinClickThroughToggle.rawValue, L("切换贴图穿透", "Toggle Pin Click-Through"))
         ]
         let quickActions = assignments.quickActions.map { binding in
             let id = nextQuickActionID

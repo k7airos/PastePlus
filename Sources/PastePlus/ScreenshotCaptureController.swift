@@ -17,9 +17,20 @@ enum CaptureInteractionState {
     case exporting
 }
 
+private struct ScreenshotDisplaySnapshot: @unchecked Sendable {
+    let displayID: CGDirectDisplayID
+    let displayUUID: String?
+    let frame: CGRect
+    let backingScaleFactor: CGFloat
+    let cgImage: CGImage
+    let previewImage: NSImage
+    var mosaicPreviewImage: NSImage?
+}
+
 private struct ScreenshotRenderSnapshot: @unchecked Sendable {
     let source: CGImage
     let screenFrame: CGRect
+    let displaySources: [ScreenshotRenderer.DisplaySource]
     let selection: ScreenshotRect
     let annotations: [ScreenshotAnnotation]
     let style: ScreenshotStyle
@@ -27,6 +38,11 @@ private struct ScreenshotRenderSnapshot: @unchecked Sendable {
 
 private struct ScreenshotStoredImage: @unchecked Sendable {
     let image: CGImage?
+}
+
+private struct PinRenderResult: @unchecked Sendable {
+    let data: Data
+    let baseImage: CGImage
 }
 
 private struct ScreenshotWindowCandidate: Sendable {
@@ -339,6 +355,11 @@ final class ScreenshotCaptureController: ObservableObject {
 
     /// After a successful long-capture, the session source is a stitched image (not a live screen freeze).
     @Published private(set) var isLongImageSession = false
+    /// When re-editing an existing pin's vector annotations.
+    @Published private(set) var isEditingPin = false
+    @Published private(set) var editingBasePreviewImage: NSImage?
+    private var editingPinID: UUID?
+    private var editingBaseCGImage: CGImage?
     @Published private(set) var scrollStripCount = 0
     @Published private(set) var scrollEstimatedHeight = 0
     @Published private(set) var scrollStatusHint: String?
@@ -347,9 +368,11 @@ final class ScreenshotCaptureController: ObservableObject {
 
     private(set) var screenImage: CGImage?
     private(set) var screenFrame: CGRect = .zero
+    private var displaySnapshots: [ScreenshotDisplaySnapshot] = []
     private(set) var windows: [ScreenshotRect] = []
     private var baselineScreenImage: CGImage?
     private var baselineScreenFrame: CGRect = .zero
+    private var baselineDisplaySnapshots: [ScreenshotDisplaySnapshot] = []
     private var baselineDisplayUUID: String?
     private var currentDisplayUUID: String?
     /// 当前截图屏幕的分辨率键，粗细与字号按此分别记住。
@@ -555,6 +578,7 @@ final class ScreenshotCaptureController: ObservableObject {
 
     private weak var appState: AppState?
     private var panel: ScreenshotOverlayPanel?
+    private var overlayPanels: [ScreenshotOverlayPanel] = []
     /// 保存对话框独占交互，阻止快捷键重开截图或修改待保存选区。
     private var activeSavePanel: NSSavePanel?
     private var dragSession: DragSession? {
@@ -630,19 +654,99 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
+    private struct SendableSCDisplay: @unchecked Sendable {
+        let display: SCDisplay
+    }
+
+    private struct CaptureDisplayRequest: @unchecked Sendable {
+        let displayID: CGDirectDisplayID
+        let displayUUID: String?
+        let frame: CGRect
+        let backingScaleFactor: CGFloat
+        let hdrInput: ScreenshotHDRCapture.ScreenCaptureInput?
+        let fallbackColorSpace: CGColorSpace?
+        let isPrimaryPointerScreen: Bool
+    }
+
     private func beginCapture(autoOpenOCR: Bool, preset: ScreenshotQuickPreset?, startID: UUID) async {
         let mouse = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+        let allScreens = NSScreen.screens
+        guard let pointerScreen = allScreens.first(where: { $0.frame.contains(mouse) })
                 ?? NSScreen.main
-                ?? NSScreen.screens.first else {
+                ?? allScreens.first else {
             statusMessage = L("无法确定当前屏幕。", "Unable to determine the current display.")
             DiagnosticLogger.error(.screenshot, "capture failed=noScreen")
             return
         }
 
-        let capturedImage = await captureDisplay(screen: screen)
+        let hdrToneMappingEnabled = appState?.settings.screenshotStyle.hdrToneMappingEnabled ?? true
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        let requests: [CaptureDisplayRequest] = allScreens.compactMap { scr in
+            guard let displayID = scr.deviceDescription[key] as? CGDirectDisplayID else { return nil }
+            let colorSpace = scr.colorSpace?.cgColorSpace
+                ?? scr.colorSpace?.iccProfileData.flatMap { CGColorSpace(iccData: $0 as CFData) }
+            return CaptureDisplayRequest(
+                displayID: displayID,
+                displayUUID: displayUUID(for: scr),
+                frame: scr.frame,
+                backingScaleFactor: max(1, scr.backingScaleFactor),
+                hdrInput: ScreenshotHDRCapture.ScreenCaptureInput(
+                    screen: scr,
+                    hdrToneMappingEnabled: hdrToneMappingEnabled
+                ),
+                fallbackColorSpace: colorSpace,
+                isPrimaryPointerScreen: scr === pointerScreen
+            )
+        }
+
+        let scDisplaysByID: [CGDirectDisplayID: SendableSCDisplay]
+        if requests.contains(where: { $0.hdrInput?.isHDREnabled == true }),
+           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+            scDisplaysByID = Dictionary(uniqueKeysWithValues: content.displays.map { ($0.displayID, SendableSCDisplay(display: $0)) })
+        } else {
+            scDisplaysByID = [:]
+        }
         guard startID == captureStartID else { return }
-        guard let cgImage = capturedImage else {
+
+        let capturedByIndex: [(Int, CGImage)] = await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for (idx, req) in requests.enumerated() {
+                let scDisplay = scDisplaysByID[req.displayID]
+                group.addTask(priority: .userInitiated) {
+                    let img = await Self.captureDisplayStatic(request: req, scDisplay: scDisplay?.display)
+                    return (idx, img)
+                }
+            }
+            var pairs: [(Int, CGImage)] = []
+            pairs.reserveCapacity(requests.count)
+            for await (idx, maybeImage) in group {
+                if let maybeImage {
+                    pairs.append((idx, maybeImage))
+                }
+            }
+            return pairs.sorted { $0.0 < $1.0 }
+        }
+        guard startID == captureStartID else { return }
+
+        var snapshots: [ScreenshotDisplaySnapshot] = []
+        snapshots.reserveCapacity(capturedByIndex.count)
+        for (idx, cgImage) in capturedByIndex {
+            let req = requests[idx]
+            snapshots.append(
+                ScreenshotDisplaySnapshot(
+                    displayID: req.displayID,
+                    displayUUID: req.displayUUID,
+                    frame: req.frame,
+                    backingScaleFactor: req.backingScaleFactor,
+                    cgImage: cgImage,
+                    previewImage: nsImage(from: cgImage, screenFrame: req.frame),
+                    mosaicPreviewImage: nil
+                )
+            )
+        }
+
+        let primaryID = requests.first(where: { $0.isPrimaryPointerScreen })?.displayID
+        guard let primarySnapshot = snapshots.first(where: { $0.displayID == primaryID })
+                ?? snapshots.first else {
             statusMessage = L("截取屏幕失败，请检查屏幕录制权限。", "Screen capture failed. Check Screen Recording permission.")
             DiagnosticLogger.error(.screenshot, "capture failed=noImage")
             onPermissionNeeded?()
@@ -650,7 +754,7 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         DiagnosticLogger.info(
             .screenshot,
-            "capture began ocr=\(autoOpenOCR) size=\(cgImage.width)x\(cgImage.height)"
+            "capture began ocr=\(autoOpenOCR) displays=\(snapshots.count) primarySize=\(primarySnapshot.cgImage.width)x\(primarySnapshot.cgImage.height)"
         )
 
         // Preserve the current overlay in the captured frame before closing its session.
@@ -661,20 +765,39 @@ final class ScreenshotCaptureController: ObservableObject {
         shouldOpenOCRAfterSelection = autoOpenOCR
         activeQuickPreset = preset
 
-        screenImage = cgImage
-        baselineScreenImage = cgImage
+        displaySnapshots = snapshots
+        baselineDisplaySnapshots = snapshots
+        let unionRect = ScreenshotMultiDisplayGeometry.unionBounds(
+            of: snapshots.map {
+                ScreenshotRect(
+                    x: Double($0.frame.minX),
+                    y: Double($0.frame.minY),
+                    width: Double($0.frame.width),
+                    height: Double($0.frame.height)
+                )
+            }
+        )
+        let unifiedFrame = CGRect(
+            x: unionRect.minX,
+            y: unionRect.minY,
+            width: unionRect.width,
+            height: unionRect.height
+        )
+
+        screenImage = primarySnapshot.cgImage
+        baselineScreenImage = primarySnapshot.cgImage
         mosaicPreviewImage = nil
         captureSessionID = UUID()
         imageRenderTask?.cancel()
         imageRenderTask = nil
         invalidateOCRCache()
-        screenFrame = screen.frame
-        baselineScreenFrame = screen.frame
-        baselineDisplayUUID = displayUUID(for: screen)
-        currentDisplayUUID = baselineDisplayUUID
-        toolSizeDisplayKey = Self.toolSizeDisplayKey(for: screen)
-        screenPreviewImage = nsImage(from: cgImage, screenFrame: screen.frame)
-        windowCandidates = collectWindowCandidates(on: screen)
+        screenFrame = unifiedFrame
+        baselineScreenFrame = unifiedFrame
+        baselineDisplayUUID = primarySnapshot.displayUUID
+        currentDisplayUUID = primarySnapshot.displayUUID
+        toolSizeDisplayKey = Self.toolSizeDisplayKey(for: pointerScreen)
+        screenPreviewImage = snapshots.count == 1 ? primarySnapshot.previewImage : nil
+        windowCandidates = collectWindowCandidates(on: allScreens)
         windows = windowCandidates.map(\.rect)
         spatialIndex.reset(
             windows: windowCandidates.map {
@@ -740,15 +863,30 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollStatusHint = nil
         clearPreScrollSnapshot()
 
-        let panel = ScreenshotOverlayPanel(screen: screen)
-        self.panel = panel
-        panel.setContent(
-            ScreenshotOverlayView(
-                controller: self,
-                previewImage: screenPreviewImage ?? nsImage(from: cgImage, screenFrame: screen.frame)
+        var createdPanels: [ScreenshotOverlayPanel] = []
+        var primaryPanel: ScreenshotOverlayPanel?
+        for snap in snapshots {
+            guard let targetScreen = allScreens.first(where: {
+                ($0.deviceDescription[key] as? CGDirectDisplayID) == snap.displayID
+            }) else { continue }
+            let overlay = ScreenshotOverlayPanel(screen: targetScreen)
+            overlay.setContent(
+                ScreenshotOverlayView(
+                    controller: self,
+                    displayID: snap.displayID,
+                    displayFrame: snap.frame,
+                    previewImage: snap.previewImage
+                )
             )
-        )
-        panel.show()
+            overlay.alphaValue = 1
+            overlay.orderFrontRegardless()
+            createdPanels.append(overlay)
+            if snap.displayID == primarySnapshot.displayID {
+                primaryPanel = overlay
+            }
+        }
+        self.overlayPanels = createdPanels
+        self.panel = primaryPanel ?? createdPanels.first
         installMonitors()
         // Always start initial element detection at t=0 with zero dwell.
         scheduleUIElementDetection(
@@ -757,11 +895,13 @@ final class ScreenshotCaptureController: ObservableObject {
             delayNanoseconds: 0
         )
         // Prefer key focus without a full app-activation flash when possible.
-        if NSApp.isActive {
-            panel.makeKey()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            panel.makeKeyAndOrderFront(nil)
+        if let keyPanel = self.panel {
+            if NSApp.isActive {
+                keyPanel.makeKey()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+                keyPanel.makeKeyAndOrderFront(nil)
+            }
         }
     }
 
@@ -866,10 +1006,11 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         let capturedScreenFrame = screenFrame
         let anchor = NSPoint(x: selection.midX, y: selection.midY)
-        let targetScreen = panel?.screen
+        let targetScreen = activeScreen(for: selection)
             ?? NSScreen.screens.first(where: { $0.frame.contains(anchor) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
+        let capturedDisplaySources = makeDisplaySources()
         let baseStyle = currentSessionStyle
         let effectiveStyle = plan.applyStyle
             ? baseStyle
@@ -887,6 +1028,7 @@ final class ScreenshotCaptureController: ObservableObject {
         let snapshot = ScreenshotRenderSnapshot(
             source: source,
             screenFrame: capturedScreenFrame,
+            displaySources: capturedDisplaySources,
             selection: selection,
             annotations: [],
             style: effectiveStyle
@@ -900,13 +1042,7 @@ final class ScreenshotCaptureController: ObservableObject {
             case .copy:
                 let data = await Task.detached(priority: .userInitiated) {
                     autoreleasepool {
-                        ScreenshotRenderer.renderPNG(
-                            source: snapshot.source,
-                            screenFrame: snapshot.screenFrame,
-                            selection: snapshot.selection,
-                            annotations: [],
-                            style: snapshot.style
-                        )
+                        Self.renderPNGData(snapshot: snapshot)
                     }
                 }.value
                 guard let data else {
@@ -927,21 +1063,27 @@ final class ScreenshotCaptureController: ObservableObject {
                 var pinStyle = snapshot.style
                 pinStyle.contentPadding = 0
                 pinStyle.shadowEnabled = false
-                let data = await Task.detached(priority: .userInitiated) {
+                let renderPinStyle = pinStyle
+                let pinResult: PinRenderResult? = await Task.detached(priority: .userInitiated) {
                     autoreleasepool {
-                        ScreenshotRenderer.renderPNG(
-                            source: snapshot.source,
-                            screenFrame: snapshot.screenFrame,
-                            selection: snapshot.selection,
-                            annotations: [],
-                            style: pinStyle
-                        )
+                        guard let baseImage = Self.cropImage(snapshot: snapshot),
+                              let data = ScreenshotRenderer.renderCropped(
+                                  cropped: baseImage,
+                                  selection: snapshot.selection,
+                                  annotations: snapshot.annotations,
+                                  style: renderPinStyle,
+                                  format: .png
+                              ) else {
+                            return nil
+                        }
+                        return PinRenderResult(data: data, baseImage: baseImage)
                     }
                 }.value
-                guard let data, let image = NSImage(data: data) else {
+                guard let pinResult, let image = NSImage(data: pinResult.data) else {
                     self?.showDirectFeedbackHUD(L("创建贴图失败", "Failed to create pin"), on: targetScreen)
                     return
                 }
+                let data = pinResult.data
                 let displaySize = NSSize(width: selection.width, height: selection.height)
                 guard ScreenshotPinBoard.shared.canPin(
                     image: image,
@@ -962,6 +1104,12 @@ final class ScreenshotCaptureController: ObservableObject {
                 } else {
                     persistedRecord = nil
                 }
+                let editablePayload = PinEditablePayload(
+                    baseCGImage: pinResult.baseImage,
+                    selectionWidthPoints: selection.width,
+                    annotations: [],
+                    style: pinStyle
+                )
                 guard ScreenshotPinBoard.shared.pin(
                     image: image,
                     displaySize: displaySize,
@@ -969,7 +1117,8 @@ final class ScreenshotCaptureController: ObservableObject {
                     preferredScreen: targetScreen,
                     recordID: persistedRecord?.id,
                     isImageContent: true,
-                    fallbackPNGData: persistedRecord == nil ? data : nil
+                    fallbackPNGData: persistedRecord == nil ? data : nil,
+                    editablePayload: editablePayload
                 ) else {
                     self?.showDirectFeedbackHUD(L("贴图数量或内存预算已达上限", "Pin limit reached"), on: targetScreen)
                     return
@@ -980,14 +1129,7 @@ final class ScreenshotCaptureController: ObservableObject {
             case .save:
                 let saveResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
                     autoreleasepool {
-                        guard let data = ScreenshotRenderer.render(
-                            source: snapshot.source,
-                            screenFrame: snapshot.screenFrame,
-                            selection: snapshot.selection,
-                            annotations: [],
-                            style: snapshot.style,
-                            format: exportFormat
-                        ) else {
+                        guard let data = Self.renderData(snapshot: snapshot, format: exportFormat) else {
                             return .failure(CocoaError(.fileWriteUnknown))
                         }
                         let defaultDir = ClipboardRecordExport.resolvedDirectory(configuredPath: defaultExportDir)
@@ -1020,11 +1162,7 @@ final class ScreenshotCaptureController: ObservableObject {
             case .ocr:
                 let cropped = await Task.detached(priority: .userInitiated) {
                     autoreleasepool {
-                        ScreenshotRenderer.crop(
-                            source: snapshot.source,
-                            screenFrame: snapshot.screenFrame,
-                            selection: snapshot.selection
-                        )
+                        Self.cropImage(snapshot: snapshot)
                     }
                 }.value
                 guard let cropped else {
@@ -1121,6 +1259,10 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     func copyAndClose() {
+        if isEditingPin {
+            saveEditedPinAndClose()
+            return
+        }
         guard commitTextDraft() else { return }
         guard let snapshot = currentRenderSnapshot() else {
             statusMessage = L("导出图片失败。", "Failed to export image.")
@@ -1133,13 +1275,7 @@ final class ScreenshotCaptureController: ObservableObject {
         imageRenderTask = Task { @MainActor [weak self] in
             let work = Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    ScreenshotRenderer.renderPNG(
-                        source: snapshot.source,
-                        screenFrame: snapshot.screenFrame,
-                        selection: snapshot.selection,
-                        annotations: snapshot.annotations,
-                        style: snapshot.style
-                    )
+                    Self.renderPNGData(snapshot: snapshot)
                 }
             }
             let data = await withTaskCancellationHandler {
@@ -1170,10 +1306,11 @@ final class ScreenshotCaptureController: ObservableObject {
     /// 双击已有文字进入编辑；空白双击完成截图，组词和已有草稿优先。
     func handleAnnotatingDoubleClick(at location: NSPoint) -> Bool {
         guard phase == .annotating else { return false }
+        let routingWindow = activeOverlayPanel
         guard !isPickingColor, !isOCRPresented,
               textDraft?.annotationID == nil,
               textDraft?.text.isEmpty != false,
-              !PanelEventRouting.hasMarkedText(in: panel) else { return false }
+              !PanelEventRouting.hasMarkedText(in: routingWindow) else { return false }
         let x = Double(location.x)
         let y = Double(location.y)
         if isPointerOverAnnotationChrome(x: x, y: y) { return false }
@@ -1192,6 +1329,10 @@ final class ScreenshotCaptureController: ObservableObject {
 
     /// Pin the rendered screenshot above other windows (including fullscreen apps).
     func pinToScreen() {
+        if isEditingPin {
+            saveEditedPinAndClose()
+            return
+        }
         guard commitTextDraft() else { return }
         guard let selection else {
             statusMessage = L("导出图片失败。", "Failed to export image.")
@@ -1210,18 +1351,22 @@ final class ScreenshotCaptureController: ObservableObject {
         statusMessage = L("正在生成贴图…", "Creating pin…")
         imageRenderTask?.cancel()
         imageRenderTask = Task { @MainActor [weak self] in
-            let work = Task.detached(priority: .userInitiated) {
+            let work = Task.detached(priority: .userInitiated) { () -> PinRenderResult? in
                 autoreleasepool {
-                    ScreenshotRenderer.renderPNG(
-                        source: snapshot.source,
-                        screenFrame: snapshot.screenFrame,
-                        selection: snapshot.selection,
-                        annotations: snapshot.annotations,
-                        style: snapshot.style
-                    )
+                    guard let baseImage = Self.cropImage(snapshot: snapshot),
+                          let data = ScreenshotRenderer.renderCropped(
+                              cropped: baseImage,
+                              selection: snapshot.selection,
+                              annotations: snapshot.annotations,
+                              style: snapshot.style,
+                              format: .png
+                          ) else {
+                        return nil
+                    }
+                    return PinRenderResult(data: data, baseImage: baseImage)
                 }
             }
-            let data = await withTaskCancellationHandler {
+            let pinResult = await withTaskCancellationHandler {
                 await work.value
             } onCancel: {
                 work.cancel()
@@ -1230,15 +1375,17 @@ final class ScreenshotCaptureController: ObservableObject {
                   !Task.isCancelled,
                   self.captureSessionID == sessionID else { return }
             self.imageRenderTask = nil
-            guard let data, let image = NSImage(data: data) else {
+            guard let pinResult, let image = NSImage(data: pinResult.data) else {
                 self.phase = .annotating
                 self.statusMessage = L("导出图片失败。", "Failed to export image.")
                 return
             }
+            let data = pinResult.data
             self.persistSessionStyle()
             let displaySize = NSSize(width: selection.width, height: selection.height)
             let anchor = NSPoint(x: selection.midX, y: selection.midY)
-            let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) })
+            let screen = self.activeScreen(for: selection)
+                ?? NSScreen.screens.first(where: { $0.frame.contains(anchor) })
                 ?? NSScreen.screens.first(where: {
                     NSPointInRect(NSEvent.mouseLocation, $0.frame)
                 })
@@ -1270,6 +1417,12 @@ final class ScreenshotCaptureController: ObservableObject {
             guard !Task.isCancelled,
                   self.captureSessionID == sessionID else { return }
 
+            let editablePayload = PinEditablePayload(
+                baseCGImage: pinResult.baseImage,
+                selectionWidthPoints: selection.width,
+                annotations: snapshot.annotations,
+                style: pinStyle
+            )
             guard ScreenshotPinBoard.shared.pin(
                 image: image,
                 displaySize: displaySize,
@@ -1277,7 +1430,8 @@ final class ScreenshotCaptureController: ObservableObject {
                 preferredScreen: screen,
                 recordID: persistedRecord?.id,
                 isImageContent: true,
-                fallbackPNGData: persistedRecord == nil ? data : nil
+                fallbackPNGData: persistedRecord == nil ? data : nil,
+                editablePayload: editablePayload
             ) else {
                 self.phase = .annotating
                 self.statusMessage = L("贴图数量或内存预算已达上限，请先关闭旧贴图。", "Pin count or memory limit reached. Close an older pin first.")
@@ -1286,6 +1440,211 @@ final class ScreenshotCaptureController: ObservableObject {
             SoundFeedbackManager.shared.play(.screenshotComplete)
             self.tearDownSession()
         }
+    }
+
+    func startPinEdit(
+        pinID: UUID,
+        payload: PinEditablePayload,
+        pinFrame: NSRect,
+        screen: NSScreen?
+    ) {
+        guard activeSavePanel == nil else { return }
+        switch phase {
+        case .countdown, .recording, .exporting, .scrollingCapture:
+            return
+        case .idle, .selecting, .annotating:
+            break
+        }
+        if phase == .selecting || phase == .annotating {
+            cancel()
+        }
+
+        let targetScreen = screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: pinFrame.midX, y: pinFrame.midY)) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        guard let targetScreen else { return }
+
+        ScreenshotPinBoard.shared.setPinHiddenForEdit(pinID, hidden: true)
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        let displayID = (targetScreen.deviceDescription[key] as? CGDirectDisplayID) ?? CGMainDisplayID()
+        let bgImage: CGImage? = CGDisplayCreateImage(displayID) ?? Self.makeFallbackPinEditBackdrop(for: targetScreen)
+        guard let bgImage else {
+            ScreenshotPinBoard.shared.setPinHiddenForEdit(pinID, hidden: false)
+            return
+        }
+
+        let targetBounds = ScreenshotRect(
+            x: Double(targetScreen.frame.minX),
+            y: Double(targetScreen.frame.minY),
+            width: Double(targetScreen.frame.width),
+            height: Double(targetScreen.frame.height)
+        )
+        let rawSel = ScreenshotRect(
+            x: Double(pinFrame.minX),
+            y: Double(pinFrame.minY),
+            width: max(40, Double(pinFrame.width)),
+            height: max(40, Double(pinFrame.height))
+        )
+        let clampedSelection = ScreenshotSelectionPolicy.clamp(rawSel, to: targetBounds)
+
+        let bgPreview = nsImage(from: bgImage, screenFrame: targetScreen.frame)
+        let snap = ScreenshotDisplaySnapshot(
+            displayID: displayID,
+            displayUUID: displayUUID(for: targetScreen),
+            frame: targetScreen.frame,
+            backingScaleFactor: max(1, targetScreen.backingScaleFactor),
+            cgImage: bgImage,
+            previewImage: bgPreview,
+            mosaicPreviewImage: nil
+        )
+        displaySnapshots = [snap]
+        baselineDisplaySnapshots = [snap]
+        screenImage = bgImage
+        baselineScreenImage = bgImage
+        screenFrame = targetScreen.frame
+        baselineScreenFrame = targetScreen.frame
+        screenPreviewImage = bgPreview
+        editingPinID = pinID
+        isEditingPin = true
+        editingBaseCGImage = payload.baseCGImage
+        editingBasePreviewImage = NSImage(
+            cgImage: payload.baseCGImage,
+            size: NSSize(width: clampedSelection.width, height: clampedSelection.height)
+        )
+        captureSessionID = UUID()
+        imageRenderTask?.cancel()
+        imageRenderTask = nil
+        invalidateOCRCache()
+        windowCandidates = []
+        windows = []
+        spatialIndex.reset()
+        axSessionContext = .empty
+        toolSizeDisplayKey = Self.toolSizeDisplayKey(for: targetScreen)
+        applySessionStyle(payload.style)
+        selection = clampedSelection
+        draftSelection = nil
+        annotations = payload.annotations
+        undoStack = []
+        redoStack = []
+        draftAnnotation = nil
+        textDraft = nil
+        hoverTarget = .none
+        isDraggingMove = false
+        dragSession = nil
+        isPickingColor = false
+        pickedPreview = nil
+        pickLoupePixels = []
+        mosaicPreviewImage = nil
+        isLongImageSession = false
+        phase = .annotating
+        restoreAnnotationTool()
+
+        let overlay = ScreenshotOverlayPanel(screen: targetScreen)
+        overlay.setContent(
+            ScreenshotOverlayView(
+                controller: self,
+                displayID: displayID,
+                displayFrame: targetScreen.frame,
+                previewImage: bgPreview
+            )
+        )
+        overlay.alphaValue = 1
+        overlay.orderFrontRegardless()
+        overlayPanels = [overlay]
+        panel = overlay
+        installMonitors()
+        if NSApp.isActive {
+            overlay.makeKey()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            overlay.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func saveEditedPinAndClose() {
+        guard commitTextDraft() else { return }
+        guard let pinID = editingPinID,
+              let baseImage = editingBaseCGImage,
+              let selection else {
+            tearDownSession()
+            return
+        }
+        var pinStyle = currentSessionStyle
+        pinStyle.contentPadding = 0
+        pinStyle.shadowEnabled = false
+        let renderPinStyle = pinStyle
+        let wrappedBase = ScreenshotStoredImage(image: baseImage)
+        let updatedAnnotations = annotations + (draftAnnotation.map { [$0] } ?? [])
+        let selectionWidth = selection.width
+        let logicalSelection = ScreenshotRect(
+            x: 0,
+            y: 0,
+            width: selectionWidth,
+            height: selection.height
+        )
+        let sessionID = captureSessionID
+        phase = .exporting
+        statusMessage = L("正在更新贴图…", "Updating pin…")
+        imageRenderTask?.cancel()
+        imageRenderTask = Task { @MainActor [weak self] in
+            let pngData = await Task.detached(priority: .userInitiated) {
+                autoreleasepool {
+                    guard let img = wrappedBase.image else { return nil as Data? }
+                    return ScreenshotRenderer.renderCropped(
+                        cropped: img,
+                        selection: logicalSelection,
+                        annotations: updatedAnnotations,
+                        style: renderPinStyle,
+                        format: .png
+                    )
+                }
+            }.value
+            guard let self,
+                  !Task.isCancelled,
+                  self.captureSessionID == sessionID else { return }
+            self.imageRenderTask = nil
+            guard let pngData, let image = NSImage(data: pngData) else {
+                self.phase = .annotating
+                self.statusMessage = L("更新贴图失败。", "Failed to update pin.")
+                return
+            }
+            let payload = PinEditablePayload(
+                baseCGImage: baseImage,
+                selectionWidthPoints: selectionWidth,
+                annotations: updatedAnnotations,
+                style: pinStyle
+            )
+            self.editingPinID = nil
+            ScreenshotPinBoard.shared.updateEditedPin(
+                id: pinID,
+                image: image,
+                payload: payload,
+                fallbackPNGData: pngData
+            )
+            SoundFeedbackManager.shared.play(.screenshotComplete)
+            self.tearDownSession()
+        }
+    }
+
+    private static func makeFallbackPinEditBackdrop(for screen: NSScreen) -> CGImage? {
+        let width = max(1, Int(screen.frame.width.rounded()))
+        let height = max(1, Int(screen.frame.height.rounded()))
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cg = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        cg.setFillColor(NSColor.black.cgColor)
+        cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return cg.makeImage()
     }
 
     func download() {
@@ -1297,8 +1656,8 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         let exportFormat = appState?.settings.imageExportFormat ?? .png
         let sessionID = captureSessionID
-        let previousLevel = panel?.level
-        panel?.level = .normal
+        let previousLevel = activeOverlayPanel?.level
+        setAllOverlayPanelsLevel(.normal)
         let savePanel = NSSavePanel()
         activeSavePanel = savePanel
         savePanel.allowedContentTypes = [exportFormat.contentType]
@@ -1320,8 +1679,7 @@ final class ScreenshotCaptureController: ObservableObject {
             self.activeSavePanel = nil
             guard self.captureSessionID == sessionID else { return }
             if let previousLevel {
-                self.panel?.level = previousLevel
-                self.panel?.orderFrontRegardless()
+                self.restoreAllOverlayPanelsLevel(previousLevel)
             }
             guard response == .OK, let url = savePanel.url else { return }
             self.phase = .exporting
@@ -1332,14 +1690,7 @@ final class ScreenshotCaptureController: ObservableObject {
                     let work = Task.detached(priority: .userInitiated) {
                         try Task.checkCancellation()
                         guard let data = autoreleasepool(invoking: {
-                            ScreenshotRenderer.render(
-                                source: snapshot.source,
-                                screenFrame: snapshot.screenFrame,
-                                selection: snapshot.selection,
-                                annotations: snapshot.annotations,
-                                style: snapshot.style,
-                                format: exportFormat
-                            )
+                            Self.renderData(snapshot: snapshot, format: exportFormat)
                         }) else {
                             throw CocoaError(.fileWriteUnknown)
                         }
@@ -1479,9 +1830,9 @@ final class ScreenshotCaptureController: ObservableObject {
 
     func setPreparingTranslationLanguages(_ preparing: Bool) {
         if preparing {
-            guard translationPreviousPanelLevel == nil, let panel else { return }
+            guard translationPreviousPanelLevel == nil, let panel = activeOverlayPanel else { return }
             translationPreviousPanelLevel = panel.level
-            panel.level = .normal
+            setAllOverlayPanelsLevel(.normal)
         } else {
             restoreTranslationPanelLevel()
         }
@@ -1511,15 +1862,8 @@ final class ScreenshotCaptureController: ObservableObject {
         translationRequest = nil
         translationResult = nil
         translationState = .idle
-        guard let source = screenImage, let selection else {
-            ocrState = .failed(L("无法读取当前截图选区。", "Unable to read the current screenshot selection."))
-            return
-        }
-        guard let cropped = ScreenshotRenderer.crop(
-            source: source,
-            screenFrame: screenFrame,
-            selection: selection
-        ) else {
+        guard let snapshot = currentRenderSnapshot(),
+              let cropped = Self.cropImage(snapshot: snapshot) else {
             ocrState = .failed(L("无法读取当前截图选区。", "Unable to read the current screenshot selection."))
             return
         }
@@ -1582,8 +1926,7 @@ final class ScreenshotCaptureController: ObservableObject {
     private func restoreTranslationPanelLevel() {
         guard let previousLevel = translationPreviousPanelLevel else { return }
         translationPreviousPanelLevel = nil
-        panel?.level = previousLevel
-        panel?.orderFrontRegardless()
+        restoreAllOverlayPanelsLevel(previousLevel)
     }
 
     func updateSessionCornerRadius(_ value: Double) {
@@ -1688,12 +2031,11 @@ final class ScreenshotCaptureController: ObservableObject {
             max(value, Self.mosaicBlockSizeRange.lowerBound),
             Self.mosaicBlockSizeRange.upperBound
         )
-        guard let preview = makeMosaicPreview(blockSize: clamped) else {
+        guard rebuildMosaicPreviews(blockSize: clamped) else {
             statusMessage = L("无法生成马赛克预览。", "Unable to generate mosaic preview.")
             return
         }
         mosaicBlockSize = clamped
-        mosaicPreviewImage = preview
         persistSessionStyle()
     }
 
@@ -1703,11 +2045,10 @@ final class ScreenshotCaptureController: ObservableObject {
             closeOCR()
         }
         if kind == .mosaic, mosaicPreviewImage == nil {
-            guard let preview = makeMosaicPreview(blockSize: mosaicBlockSize) else {
+            guard rebuildMosaicPreviews(blockSize: mosaicBlockSize) else {
                 statusMessage = L("无法生成马赛克预览。", "Unable to generate mosaic preview.")
                 return
             }
-            mosaicPreviewImage = preview
         }
         annotationTool = kind
         if rememberedAnnotationTool != kind {
@@ -1832,7 +2173,7 @@ final class ScreenshotCaptureController: ObservableObject {
             NSSound.beep()
             return true
         }
-        if let editor = panel?.firstResponder as? NSTextView {
+        if let editor = activeOverlayPanel?.firstResponder as? NSTextView {
             editor.insertText(raw, replacementRange: editor.selectedRange())
         } else {
             updateTextDraft((textDraft?.text ?? "") + raw)
@@ -1850,7 +2191,7 @@ final class ScreenshotCaptureController: ObservableObject {
     @discardableResult
     func commitTextDraft() -> Bool {
         guard let draft = textDraft else { return true }
-        guard !PanelEventRouting.hasMarkedText(in: panel) else { return false }
+        guard !PanelEventRouting.hasMarkedText(in: activeOverlayPanel) else { return false }
         guard phase == .annotating, let selection else {
             textDraft = nil
             return true
@@ -2019,8 +2360,8 @@ final class ScreenshotCaptureController: ObservableObject {
             guard commitTextDraft() else { return }
             guard let selection else { return }
             selectedAnnotationID = nil
-            // Long-image fit rect is fixed (not resizable/movable).
-            if !isLongImageSession,
+            // Long-image / pin-edit fit rect is fixed (not resizable/movable).
+            if !isLongImageSession, !isEditingPin,
                let handle = ScreenshotSelectionResize.handle(atX: x, y: y, in: selection) {
                 invalidateOCRCache()
                 dragSession = .resizingSelection(
@@ -2064,7 +2405,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 applyCursor(for: hoverTarget, dragging: true)
                 return
             }
-            if !isLongImageSession, isSelectionMoveZone(x: x, y: y, selection: selection) {
+            if !isLongImageSession, !isEditingPin, isSelectionMoveZone(x: x, y: y, selection: selection) {
                 invalidateOCRCache()
                 dragSession = .movingSelection(origin: selection, start: (x, y))
                 hoverTarget = .selection
@@ -2591,8 +2932,10 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             if settings.screenshotRecordHotKey.matches(event) {
                 guard !event.isARepeat else { return true }
-                if isLongImageSession {
-                    statusMessage = L("当前已是长图，暂不支持区域录屏。", "Region recording is unavailable for long screenshots.")
+                if isLongImageSession || isEditingPin {
+                    statusMessage = isEditingPin
+                        ? L("编辑贴图时暂不支持区域录屏。", "Region recording is unavailable while editing a pin.")
+                        : L("当前已是长图，暂不支持区域录屏。", "Region recording is unavailable for long screenshots.")
                     return true
                 }
                 openRecordPopover()
@@ -2702,12 +3045,12 @@ final class ScreenshotCaptureController: ObservableObject {
 
     private func presentRecordSettingsPanel() {
         hideRecordSettingsPanel()
-        guard let parent = panel, let selection else { return }
+        guard let parent = activeOverlayPanel, let selection else { return }
         let size = recordSettingsPanelSize
         let frame = Self.recordSettingsPanelFrame(
             selection: selection,
             size: size,
-            screenFrame: screenFrame
+            screenFrame: activeScreen(for: selection)?.frame ?? screenFrame
         )
         let settingsPanel = RecordHUDPanel(
             contentRect: frame,
@@ -2796,16 +3139,15 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         // 权限弹窗的层级低于截图遮罩，询问期间先把遮罩降下来。
-        let overlayLevel = panel?.level
+        let overlayLevel = activeOverlayPanel?.level
         let popoverLevel = recordSettingsPanel?.level
-        panel?.level = .normal
+        setAllOverlayPanelsLevel(.normal)
         recordSettingsPanel?.level = .normal
         Task { @MainActor [weak self] in
             let granted = await ScreenRecordMicrophoneCapture.requestAccess()
             guard let self else { return }
-            if let overlayLevel { self.panel?.level = overlayLevel }
+            if let overlayLevel { self.restoreAllOverlayPanelsLevel(overlayLevel) }
             if let popoverLevel { self.recordSettingsPanel?.level = popoverLevel }
-            self.panel?.orderFrontRegardless()
             self.recordSettingsPanel?.orderFrontRegardless()
             self.applyRecordMicrophone(granted)
             if !granted {
@@ -2851,7 +3193,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func hideRecordSettingsPanel() {
-        if let parent = panel, let child = recordSettingsPanel {
+        if let child = recordSettingsPanel, let parent = child.parent {
             parent.removeChildWindow(child)
         }
         recordSettingsPanel?.orderOut(nil)
@@ -2934,11 +3276,10 @@ final class ScreenshotCaptureController: ObservableObject {
         preScrollPreviewImage = screenPreviewImage
         preScrollIsLongImageSession = isLongImageSession
 
+        let targetScreen = activeScreen(for: selection)
+        let targetFrame = targetScreen?.frame ?? screenFrame
         let key = NSDeviceDescriptionKey("NSScreenNumber")
-        let displayID = (NSScreen.screens.first(where: { $0.frame == screenFrame })
-            ?? NSScreen.screens.first(where: { $0.frame.intersects(screenFrame) })
-            ?? NSScreen.main)?
-            .deviceDescription[key] as? CGDirectDisplayID
+        let displayID = targetScreen?.deviceDescription[key] as? CGDirectDisplayID
             ?? CGMainDisplayID()
 
         let sessionID = UUID()
@@ -2952,7 +3293,7 @@ final class ScreenshotCaptureController: ObservableObject {
             do {
                 try await session.start(
                     selection: selection,
-                    screenFrame: self.screenFrame,
+                    screenFrame: targetFrame,
                     displayID: displayID,
                     onStrip: { [weak self] count, height, compose in
                         guard let self, self.scrollingSessionID == sessionID else { return }
@@ -3152,9 +3493,11 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func enterClickThroughScrollingChrome(selection: ScreenshotRect) {
-        panel?.ignoresMouseEvents = true
-        panel?.alphaValue = 0
-        panel?.orderOut(nil)
+        for overlay in allOverlayPanels {
+            overlay.ignoresMouseEvents = true
+            overlay.alphaValue = 0
+            overlay.orderOut(nil)
+        }
 
         showRecordRegionFrame(selection: selection)
         showScrollingHUDPanel()
@@ -3172,15 +3515,19 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDHostingView = nil
         hideScrollPreviewPanel()
 
-        if restoreAnnotating, let panel {
-            panel.alphaValue = 1
-            panel.ignoresMouseEvents = false
-            panel.orderFrontRegardless()
-            if NSApp.isActive {
-                panel.makeKey()
-            } else {
-                NSApp.activate(ignoringOtherApps: true)
-                panel.makeKeyAndOrderFront(nil)
+        if restoreAnnotating {
+            for overlay in allOverlayPanels {
+                overlay.alphaValue = 1
+                overlay.ignoresMouseEvents = false
+                overlay.orderFrontRegardless()
+            }
+            if let keyPanel = activeOverlayPanel {
+                if NSApp.isActive {
+                    keyPanel.makeKey()
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                    keyPanel.makeKeyAndOrderFront(nil)
+                }
             }
         }
     }
@@ -3190,9 +3537,7 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDPanel?.close()
 
         let hudSize = NSSize(width: 360, height: 84)
-        let screen = NSScreen.screens.first(where: { $0.frame == screenFrame })
-            ?? NSScreen.screens.first(where: { $0.frame.intersects(screenFrame) })
-            ?? NSScreen.main
+        let screen = activeScreen(for: selection) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let origin = NSPoint(
             x: visible.midX - hudSize.width / 2,
@@ -3292,12 +3637,31 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func refreshOverlayContent() {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        if !isLongImageSession, !displaySnapshots.isEmpty, overlayPanels.count == displaySnapshots.count {
+            for overlay in overlayPanels {
+                guard let did = overlay.screen?.deviceDescription[key] as? CGDirectDisplayID,
+                      let snap = displaySnapshots.first(where: { $0.displayID == did }) else { continue }
+                overlay.setContent(
+                    ScreenshotOverlayView(
+                        controller: self,
+                        displayID: snap.displayID,
+                        displayFrame: snap.frame,
+                        previewImage: snap.previewImage
+                    )
+                )
+            }
+            return
+        }
         guard let panel,
               let preview = screenPreviewImage ?? screenImage.map({ nsImage(from: $0, screenFrame: screenFrame) })
         else { return }
+        let fallbackID = (panel.screen?.deviceDescription[key] as? CGDirectDisplayID) ?? CGMainDisplayID()
         panel.setContent(
             ScreenshotOverlayView(
                 controller: self,
+                displayID: fallbackID,
+                displayFrame: screenFrame,
                 previewImage: preview
             )
         )
@@ -3314,11 +3678,10 @@ final class ScreenshotCaptureController: ObservableObject {
         let settings = recordDraft
         appState?.updateSettings { $0.screenRecordSettings = settings }
 
+        let targetScreen = activeScreen(for: selection) ?? NSScreen.main
+        let targetScreenFrame = targetScreen?.frame ?? screenFrame
         let key = NSDeviceDescriptionKey("NSScreenNumber")
-        let displayID = (NSScreen.screens.first(where: { $0.frame == screenFrame })
-            ?? NSScreen.screens.first(where: { $0.frame.intersects(screenFrame) })
-            ?? NSScreen.main)?
-            .deviceDescription[key] as? CGDirectDisplayID
+        let displayID = targetScreen?.deviceDescription[key] as? CGDirectDisplayID
             ?? CGMainDisplayID()
 
         recordElapsed = 0
@@ -3381,7 +3744,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 self.recordSession = session
                 let result = try await session.start(
                     selection: selection,
-                    screenFrame: self.screenFrame,
+                    screenFrame: targetScreenFrame,
                     displayID: displayID,
                     excludedWindowIDs: self.recordChromeWindowIDs,
                     settings: settings,
@@ -3485,9 +3848,11 @@ final class ScreenshotCaptureController: ObservableObject {
 
     /// Hide full-screen overlay; show region frame + HUD (+ countdown digit).
     private func enterClickThroughRecordingChrome(selection: ScreenshotRect) {
-        panel?.ignoresMouseEvents = true
-        panel?.alphaValue = 0
-        panel?.orderOut(nil)
+        for overlay in allOverlayPanels {
+            overlay.ignoresMouseEvents = true
+            overlay.alphaValue = 0
+            overlay.orderOut(nil)
+        }
 
         showRecordRegionFrame(selection: selection)
         showRecordHUDPanel()
@@ -3533,9 +3898,7 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDPanel?.close()
 
         let hudSize = NSSize(width: 400, height: 76)
-        let screen = NSScreen.screens.first(where: { $0.frame == screenFrame })
-            ?? NSScreen.screens.first(where: { $0.frame.intersects(screenFrame) })
-            ?? NSScreen.main
+        let screen = activeScreen(for: selection) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let origin = NSPoint(
             x: visible.midX - hudSize.width / 2,
@@ -3629,15 +3992,19 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDPanel = nil
         recordHUDHostingView = nil
 
-        if restoreAnnotating, let panel {
-            panel.alphaValue = 1
-            panel.ignoresMouseEvents = false
-            panel.orderFrontRegardless()
-            if NSApp.isActive {
-                panel.makeKey()
-            } else {
-                NSApp.activate(ignoringOtherApps: true)
-                panel.makeKeyAndOrderFront(nil)
+        if restoreAnnotating {
+            for overlay in allOverlayPanels {
+                overlay.alphaValue = 1
+                overlay.ignoresMouseEvents = false
+                overlay.orderFrontRegardless()
+            }
+            if let keyPanel = activeOverlayPanel {
+                if NSApp.isActive {
+                    keyPanel.makeKey()
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                    keyPanel.makeKeyAndOrderFront(nil)
+                }
             }
         }
     }
@@ -5096,14 +5463,36 @@ final class ScreenshotCaptureController: ObservableObject {
         }
 
         invalidateOCRCache()
+        for overlay in overlayPanels where overlay !== panel {
+            overlay.orderOut(nil)
+            overlay.close()
+        }
+        if let panel {
+            overlayPanels = [panel]
+        }
         panel?.setFrame(targetScreen.frame, display: true)
         screenImage = image
         screenFrame = targetScreen.frame
         currentDisplayUUID = self.displayUUID(for: targetScreen)
         toolSizeDisplayKey = Self.toolSizeDisplayKey(for: targetScreen)
         applyToolSizes(for: toolSizeDisplayKey)
-        screenPreviewImage = nsImage(from: image, screenFrame: targetScreen.frame)
+        let preview = nsImage(from: image, screenFrame: targetScreen.frame)
+        screenPreviewImage = preview
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        let did = (targetScreen.deviceDescription[key] as? CGDirectDisplayID) ?? CGMainDisplayID()
+        displaySnapshots = [
+            ScreenshotDisplaySnapshot(
+                displayID: did,
+                displayUUID: currentDisplayUUID,
+                frame: targetScreen.frame,
+                backingScaleFactor: max(1, targetScreen.backingScaleFactor),
+                cgImage: image,
+                previewImage: preview,
+                mosaicPreviewImage: nil
+            )
+        ]
         mosaicPreviewImage = nil
+        refreshOverlayContent()
         windowCandidates = []
         windows = []
         spatialIndex.reset()
@@ -5133,16 +5522,26 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func updatePickedPreview(at location: NSPoint) {
-        guard let image = screenImage else {
+        let sampledImage: CGImage?
+        let sampleFrame: CGRect
+        if isEditingPin, let base = editingBaseCGImage {
+            sampledImage = base
+            sampleFrame = selection.map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) } ?? screenFrame
+        } else if isLongImageSession {
+            sampledImage = screenImage
+            sampleFrame = selection.map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) } ?? screenFrame
+        } else if let snap = displaySnapshots.first(where: { $0.frame.contains(location) }) {
+            sampledImage = snap.cgImage
+            sampleFrame = snap.frame
+        } else {
+            sampledImage = screenImage
+            sampleFrame = screenFrame
+        }
+        guard let image = sampledImage else {
             pickedPreview = nil
             pickLoupePixels = []
             return
         }
-        // 长截图在屏幕上按 selection 的适配矩形显示，不能拿整屏 frame
-        // 映射，否则会把指针位置换算到错误的源像素。
-        let sampleFrame = isLongImageSession
-            ? (selection.map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) } ?? screenFrame)
-            : screenFrame
         guard let pixel = PickedColorSampling.pixelCoordinate(
             imageWidth: image.width,
             imageHeight: image.height,
@@ -5309,7 +5708,7 @@ final class ScreenshotCaptureController: ObservableObject {
             hoverTarget = .none
             return
         }
-        if !isLongImageSession,
+        if !isLongImageSession, !isEditingPin,
            let handle = ScreenshotSelectionResize.handle(atX: x, y: y, in: selection) {
             hoverTarget = .resize(handle)
             return
@@ -5321,6 +5720,7 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         if annotationTool != .eraser,
            !isLongImageSession,
+           !isEditingPin,
            isSelectionMoveZone(x: x, y: y, selection: selection) {
             hoverTarget = .selection
             return
@@ -5419,6 +5819,18 @@ final class ScreenshotCaptureController: ObservableObject {
             return nil
         }
         let allAnnotations = annotations + (draftAnnotation.map { [$0] } ?? [])
+        if isEditingPin, let baseImage = editingBaseCGImage {
+            let w = selection.width
+            let h = selection.height
+            return ScreenshotRenderSnapshot(
+                source: baseImage,
+                screenFrame: CGRect(x: 0, y: 0, width: w, height: h),
+                displaySources: [],
+                selection: ScreenshotRect(x: 0, y: 0, width: w, height: h),
+                annotations: allAnnotations,
+                style: style ?? currentSessionStyle
+            )
+        }
         // Long-image sessions display a fitted rect on screen, but export must use the full bitmap.
         if isLongImageSession {
             let w = Double(source.width)
@@ -5426,6 +5838,7 @@ final class ScreenshotCaptureController: ObservableObject {
             return ScreenshotRenderSnapshot(
                 source: source,
                 screenFrame: CGRect(x: 0, y: 0, width: w, height: h),
+                displaySources: [],
                 selection: ScreenshotRect(x: 0, y: 0, width: w, height: h),
                 annotations: allAnnotations,
                 style: style ?? currentSessionStyle
@@ -5435,9 +5848,76 @@ final class ScreenshotCaptureController: ObservableObject {
         return ScreenshotRenderSnapshot(
             source: source,
             screenFrame: screenFrame,
+            displaySources: makeDisplaySources(),
             selection: selection,
             annotations: allAnnotations,
             style: style ?? currentSessionStyle
+        )
+    }
+
+    private func makeDisplaySources() -> [ScreenshotRenderer.DisplaySource] {
+        displaySnapshots.map {
+            ScreenshotRenderer.DisplaySource(
+                displayID: $0.displayID,
+                frame: $0.frame,
+                backingScaleFactor: Double($0.backingScaleFactor),
+                cgImage: $0.cgImage
+            )
+        }
+    }
+
+    private nonisolated static func cropImage(snapshot: ScreenshotRenderSnapshot) -> CGImage? {
+        if snapshot.displaySources.count > 1 {
+            return ScreenshotRenderer.crop(sources: snapshot.displaySources, selection: snapshot.selection)
+        }
+        if let single = snapshot.displaySources.first {
+            return ScreenshotRenderer.crop(
+                source: single.cgImage,
+                screenFrame: single.frame,
+                selection: snapshot.selection
+            )
+        }
+        return ScreenshotRenderer.crop(
+            source: snapshot.source,
+            screenFrame: snapshot.screenFrame,
+            selection: snapshot.selection
+        )
+    }
+
+    private nonisolated static func renderPNGData(snapshot: ScreenshotRenderSnapshot) -> Data? {
+        renderData(snapshot: snapshot, format: .png)
+    }
+
+    private nonisolated static func renderData(
+        snapshot: ScreenshotRenderSnapshot,
+        format: ImageExportFormat
+    ) -> Data? {
+        if snapshot.displaySources.count > 1 {
+            return ScreenshotRenderer.render(
+                sources: snapshot.displaySources,
+                selection: snapshot.selection,
+                annotations: snapshot.annotations,
+                style: snapshot.style,
+                format: format
+            )
+        }
+        if let single = snapshot.displaySources.first {
+            return ScreenshotRenderer.render(
+                source: single.cgImage,
+                screenFrame: single.frame,
+                selection: snapshot.selection,
+                annotations: snapshot.annotations,
+                style: snapshot.style,
+                format: format
+            )
+        }
+        return ScreenshotRenderer.render(
+            source: snapshot.source,
+            screenFrame: snapshot.screenFrame,
+            selection: snapshot.selection,
+            annotations: snapshot.annotations,
+            style: snapshot.style,
+            format: format
         )
     }
 
@@ -5467,7 +5947,8 @@ final class ScreenshotCaptureController: ObservableObject {
             postSelectionAction: appState?.settings.screenshotStyle.postSelectionAction ?? .annotate,
             highlighterStyle: highlighterStyle,
             highlighterOpacity: highlighterOpacity,
-            eraserMode: eraserMode
+            eraserMode: eraserMode,
+            hdrToneMappingEnabled: appState?.settings.screenshotStyle.hdrToneMappingEnabled ?? true
         )
     }
 
@@ -5491,6 +5972,155 @@ final class ScreenshotCaptureController: ObservableObject {
         let sizes = style.toolSizes(forDisplay: toolSizeDisplayKey)
         strokeWidthNormalized = sizes.strokeWidthNormalized
         textFontNormalized = sizes.textFontNormalized
+    }
+
+    @discardableResult
+    private func rebuildMosaicPreviews(blockSize: Double) -> Bool {
+        if isEditingPin, let baseImage = editingBaseCGImage, let selection {
+            let logical = CGRect(x: 0, y: 0, width: selection.width, height: selection.height)
+            guard let tile = ScreenshotRenderer.mosaicPreviewImage(
+                source: baseImage,
+                screenFrame: logical,
+                blockSizePoints: blockSize
+            ) else { return false }
+            let panelSize = screenFrame.size
+            let canvas = NSImage(size: panelSize)
+            canvas.lockFocus()
+            NSColor.clear.setFill()
+            NSRect(origin: .zero, size: panelSize).fill()
+            let origin = CGPoint(x: screenFrame.minX, y: screenFrame.minY)
+            let local = NSRect(
+                x: selection.minX - Double(origin.x),
+                y: Double(panelSize.height) - (selection.maxY - Double(origin.y)),
+                width: selection.width,
+                height: selection.height
+            )
+            let drawRect = NSRect(
+                x: local.minX,
+                y: Double(panelSize.height) - local.maxY,
+                width: local.width,
+                height: local.height
+            )
+            tile.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
+            canvas.unlockFocus()
+            mosaicPreviewImage = canvas
+            return true
+        }
+        if isLongImageSession || displaySnapshots.isEmpty {
+            guard let preview = makeMosaicPreview(blockSize: blockSize) else { return false }
+            mosaicPreviewImage = preview
+            return true
+        }
+        var updated: [ScreenshotDisplaySnapshot] = []
+        updated.reserveCapacity(displaySnapshots.count)
+        for var snap in displaySnapshots {
+            guard let preview = ScreenshotRenderer.mosaicPreviewImage(
+                source: snap.cgImage,
+                screenFrame: snap.frame,
+                blockSizePoints: blockSize
+            ) else {
+                return false
+            }
+            snap.mosaicPreviewImage = preview
+            updated.append(snap)
+        }
+        displaySnapshots = updated
+        mosaicPreviewImage = updated.first?.mosaicPreviewImage
+        return true
+    }
+
+    func previewImage(for displayID: CGDirectDisplayID) -> NSImage? {
+        if isLongImageSession {
+            return screenPreviewImage
+        }
+        return displaySnapshots.first(where: { $0.displayID == displayID })?.previewImage
+            ?? screenPreviewImage
+    }
+
+    func mosaicPreviewImage(for displayID: CGDirectDisplayID) -> NSImage? {
+        if isLongImageSession || isEditingPin {
+            return mosaicPreviewImage
+        }
+        return displaySnapshots.first(where: { $0.displayID == displayID })?.mosaicPreviewImage
+            ?? mosaicPreviewImage
+    }
+
+    private func displayDescriptors() -> [ScreenshotDisplayDescriptor] {
+        displaySnapshots.map {
+            ScreenshotDisplayDescriptor(
+                displayID: $0.displayID,
+                frame: ScreenshotRect(
+                    x: Double($0.frame.minX),
+                    y: Double($0.frame.minY),
+                    width: Double($0.frame.width),
+                    height: Double($0.frame.height)
+                ),
+                backingScaleFactor: Double($0.backingScaleFactor),
+                pixelWidth: $0.cgImage.width,
+                pixelHeight: $0.cgImage.height
+            )
+        }
+    }
+
+    private func primaryDisplayID(for rect: ScreenshotRect?) -> CGDirectDisplayID? {
+        guard !displaySnapshots.isEmpty else { return nil }
+        guard let rect else { return displaySnapshots.first?.displayID }
+        let mouse = NSEvent.mouseLocation
+        return ScreenshotMultiDisplayGeometry.primaryDisplayID(
+            for: rect,
+            in: displayDescriptors(),
+            pointer: (Double(mouse.x), Double(mouse.y))
+        ) ?? displaySnapshots.first?.displayID
+    }
+
+    private func activeScreen(for rect: ScreenshotRect?) -> NSScreen? {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        if let targetID = primaryDisplayID(for: rect),
+           let matched = NSScreen.screens.first(where: { ($0.deviceDescription[key] as? CGDirectDisplayID) == targetID }) {
+            return matched
+        }
+        if let rect {
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            if let matched = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+                return matched
+            }
+        }
+        return panel?.screen ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    func shouldRenderToolbar(on displayID: CGDirectDisplayID) -> Bool {
+        guard let selection else { return false }
+        guard displaySnapshots.count > 1 else { return true }
+        return primaryDisplayID(for: selection) == displayID
+    }
+
+    func shouldRenderColorPickHUD(on displayID: CGDirectDisplayID) -> Bool {
+        guard displaySnapshots.count > 1 else { return true }
+        if let snap = displaySnapshots.first(where: { $0.frame.contains(pickPointerLocation) }) {
+            return snap.displayID == displayID
+        }
+        return displaySnapshots.first?.displayID == displayID
+    }
+
+    func shouldRenderHoverHint(on displayID: CGDirectDisplayID, rect: ScreenshotRect) -> Bool {
+        guard displaySnapshots.count > 1 else { return true }
+        let pt = NSPoint(x: rect.midX, y: rect.midY)
+        if let snap = displaySnapshots.first(where: { $0.frame.contains(pt) }) {
+            return snap.displayID == displayID
+        }
+        return displaySnapshots.first?.displayID == displayID
+    }
+
+    func shouldRenderStatusMessage(on displayID: CGDirectDisplayID) -> Bool {
+        guard displaySnapshots.count > 1 else { return true }
+        if let selection {
+            return primaryDisplayID(for: selection) == displayID
+        }
+        let mouse = NSEvent.mouseLocation
+        if let snap = displaySnapshots.first(where: { $0.frame.contains(mouse) }) {
+            return snap.displayID == displayID
+        }
+        return displaySnapshots.first?.displayID == displayID
     }
 
     private func makeMosaicPreview(blockSize: Double) -> NSImage? {
@@ -5668,30 +6298,54 @@ final class ScreenshotCaptureController: ObservableObject {
         appState?.updateSettings { $0.screenshotStyle = currentSessionStyle }
     }
 
-    private func captureDisplay(screen: NSScreen) async -> CGImage? {
-        // 静态截图优先使用 Quartz 原生显示缓冲区，确保 Retina 输出保持真实像素尺寸。
-        if let image = captureDisplayLegacy(screen: screen) {
+    private nonisolated static func captureDisplayStatic(
+        request: CaptureDisplayRequest,
+        scDisplay: SCDisplay?
+    ) async -> CGImage? {
+        // Active EDR/HDR displays: capture high-bit-depth frame and tone-map to sRGB off MainActor.
+        if let hdrInput = request.hdrInput, hdrInput.isHDREnabled {
+            if let hdrMapped = await ScreenshotHDRCapture.captureAndToneMapHDR(
+                input: hdrInput,
+                display: scDisplay
+            ) {
+                DiagnosticLogger.info(
+                    .screenshot,
+                    "capture hdr size=\(hdrMapped.width)x\(hdrMapped.height) maxEDR=\(String(format: "%.2f", hdrInput.maximumEDR))"
+                )
+                return hdrMapped
+            }
+        }
+        // SDR fast path: Quartz native display buffer (zero float buffers, zero tone mapping).
+        if let image = CGDisplayCreateImage(request.displayID) {
             DiagnosticLogger.info(
                 .screenshot,
-                "capture quartz size=\(image.width)x\(image.height) scale=\(screen.backingScaleFactor)"
+                "capture quartz size=\(image.width)x\(image.height) scale=\(request.backingScaleFactor)"
             )
-            return imageWithDisplayColorSpace(image, for: screen)
+            return imageWithFallbackColorSpace(image, fallback: request.fallbackColorSpace)
         }
-        // Quartz 不可用时再退回 SCK；它在部分缩放模式下可能只返回逻辑尺寸。
-        if let image = await captureDisplayWithScreenCaptureKit(screen: screen) {
-            return imageWithDisplayColorSpace(image, for: screen)
+        // Fallback to ScreenCaptureKit 32BGRA if Quartz returns nil.
+        if let image = await captureDisplayWithScreenCaptureKitStatic(request: request, scDisplay: scDisplay) {
+            return imageWithFallbackColorSpace(image, fallback: request.fallbackColorSpace)
         }
         return nil
     }
 
     /// SCK 或长截图桥接可能省略 ICC；只替换元数据，不改动原始像素。
     private func imageWithDisplayColorSpace(_ image: CGImage, for screen: NSScreen) -> CGImage {
+        let colorSpace = screen.colorSpace?.cgColorSpace
+            ?? screen.colorSpace?.iccProfileData.flatMap({ CGColorSpace(iccData: $0 as CFData) })
+        return Self.imageWithFallbackColorSpace(image, fallback: colorSpace)
+    }
+
+    private nonisolated static func imageWithFallbackColorSpace(
+        _ image: CGImage,
+        fallback colorSpace: CGColorSpace?
+    ) -> CGImage {
         let imageHasICC = image.colorSpace.map {
             $0.copyICCData() != nil
         } ?? false
         guard !imageHasICC,
-              let colorSpace = screen.colorSpace?.cgColorSpace
-                ?? screen.colorSpace?.iccProfileData.flatMap({ CGColorSpace(iccData: $0 as CFData) }),
+              let colorSpace,
               colorSpace.model == .rgb,
               let provider = image.dataProvider else {
             return image
@@ -5713,26 +6367,29 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     /// 原生像素、以显示器为参考的静态截图；取样器读取原始像素后再转 sRGB。
-    private func captureDisplayWithScreenCaptureKit(screen: NSScreen) async -> CGImage? {
-        let key = NSDeviceDescriptionKey("NSScreenNumber")
-        guard let displayID = screen.deviceDescription[key] as? CGDirectDisplayID else {
-            return nil
-        }
+    private nonisolated static func captureDisplayWithScreenCaptureKitStatic(
+        request: CaptureDisplayRequest,
+        scDisplay: SCDisplay?
+    ) async -> CGImage? {
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(
-                false,
-                onScreenWindowsOnly: true
-            )
-            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-                return nil
+            let display: SCDisplay
+            if let scDisplay, scDisplay.displayID == request.displayID {
+                display = scDisplay
+            } else {
+                let content = try await SCShareableContent.excludingDesktopWindows(
+                    false,
+                    onScreenWindowsOnly: true
+                )
+                guard let found = content.displays.first(where: { $0.displayID == request.displayID }) else {
+                    return nil
+                }
+                display = found
             }
             let filter = SCContentFilter(display: display, excludingWindows: [])
-            let scale = Double(screen.backingScaleFactor)
-            // CGDisplayPixelsWide/High 在缩放后的 Retina 屏幕上可能返回逻辑尺寸；
-            // 用 backing scale 推导输出像素，避免 SCK 生成半分辨率截图。
+            let scale = Double(request.backingScaleFactor)
             let pixels = ScreenCaptureGeometry.nativePixelSize(
-                pointWidth: Double(screen.frame.width),
-                pointHeight: Double(screen.frame.height),
+                pointWidth: Double(request.frame.width),
+                pointHeight: Double(request.frame.height),
                 backingScale: scale
             )
             let config = SCStreamConfiguration()
@@ -5740,8 +6397,6 @@ final class ScreenshotCaptureController: ObservableObject {
             config.height = pixels.height
             config.showsCursor = false
             config.pixelFormat = kCVPixelFormatType_32BGRA
-            // 不强制 colorSpaceName=sRGB，避免 GPU LUT 把编码 (0,0,0) 抬成 (1,1,1)。
-            // 取样器会在读取原始通道后完成色彩转换。
             if #available(macOS 14.0, *) {
                 config.captureResolution = .best
             }
@@ -5763,14 +6418,6 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
-    private func captureDisplayLegacy(screen: NSScreen) -> CGImage? {
-        let key = NSDeviceDescriptionKey("NSScreenNumber")
-        guard let displayID = screen.deviceDescription[key] as? CGDirectDisplayID else {
-            return nil
-        }
-        return CGDisplayCreateImage(displayID)
-    }
-
     private func displayUUID(for screen: NSScreen) -> String? {
         let key = NSDeviceDescriptionKey("NSScreenNumber")
         guard let displayID = screen.deviceDescription[key] as? CGDirectDisplayID,
@@ -5786,19 +6433,22 @@ final class ScreenshotCaptureController: ObservableObject {
         return NSScreen.screens.first { self.displayUUID(for: $0) == displayUUID }
     }
 
-    private func collectWindowCandidates(on screen: NSScreen) -> [ScreenshotWindowCandidate] {
+    private func collectWindowCandidates(on screens: [NSScreen]) -> [ScreenshotWindowCandidate] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
               let primaryTop = NSScreen.screens.first?.frame.maxY else {
             return []
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let screenRect = ScreenshotRect(
-            x: Double(screen.frame.minX),
-            y: Double(screen.frame.minY),
-            width: Double(screen.frame.width),
-            height: Double(screen.frame.height)
-        )
+        let screenRects = screens.map {
+            ScreenshotRect(
+                x: Double($0.frame.minX),
+                y: Double($0.frame.minY),
+                width: Double($0.frame.width),
+                height: Double($0.frame.height)
+            )
+        }
+        let unionRect = ScreenshotMultiDisplayGeometry.unionBounds(of: screenRects)
 
         var result: [ScreenshotWindowCandidate] = []
         for window in info {
@@ -5822,7 +6472,8 @@ final class ScreenshotCaptureController: ObservableObject {
                 width: Double(quartzFrame.width),
                 height: Double(quartzFrame.height)
             )
-            guard let clipped = appKitFrame.intersection(with: screenRect),
+            guard screenRects.contains(where: { ($0.intersection(with: appKitFrame)?.area ?? 0) >= 40 * 40 }),
+                  let clipped = appKitFrame.intersection(with: unionRect),
                   clipped.area >= 40 * 40 else {
                 continue
             }
@@ -5842,6 +6493,43 @@ final class ScreenshotCaptureController: ObservableObject {
         NSImage(cgImage: cgImage, size: screenFrame.size)
     }
 
+    private var allOverlayPanels: [ScreenshotOverlayPanel] {
+        if !overlayPanels.isEmpty {
+            return overlayPanels
+        }
+        return panel.map { [$0] } ?? []
+    }
+
+    private var activeOverlayPanel: ScreenshotOverlayPanel? {
+        allOverlayPanels.first(where: { $0 === NSApp.keyWindow }) ?? panel ?? overlayPanels.first
+    }
+
+    private func setAllOverlayPanelsLevel(_ level: NSWindow.Level) {
+        for overlay in allOverlayPanels {
+            overlay.level = level
+        }
+    }
+
+    private func restoreAllOverlayPanelsLevel(_ level: NSWindow.Level) {
+        for overlay in allOverlayPanels {
+            overlay.level = level
+            overlay.orderFrontRegardless()
+        }
+    }
+
+    private func closeAllOverlayWindows() {
+        for overlay in overlayPanels {
+            overlay.orderOut(nil)
+            overlay.close()
+        }
+        if let panel, !overlayPanels.contains(where: { $0 === panel }) {
+            panel.orderOut(nil)
+            panel.close()
+        }
+        overlayPanels.removeAll()
+        panel = nil
+    }
+
     /// 每个阶段只接受当前交互窗口的按键，所有监听入口共用这一归属判断。
     private var keyboardEventWindow: NSWindow? {
         if showRecordPopover { return recordSettingsPanel }
@@ -5853,7 +6541,7 @@ final class ScreenshotCaptureController: ObservableObject {
         case .exporting where scrollingSession != nil || preScrollScreenImage != nil:
             return recordHUDPanel
         case .selecting, .annotating, .exporting:
-            return panel
+            return activeOverlayPanel
         }
     }
 
@@ -5870,14 +6558,18 @@ final class ScreenshotCaptureController: ObservableObject {
 
     /// 在转换坐标前校验事件归属，避免其他窗口的点击落入截图选区。
     private func handleMouse(_ event: NSEvent) -> NSEvent? {
-        guard let panel,
+        let targetPanel = allOverlayPanels.first(where: { $0 === event.window }) ?? activeOverlayPanel
+        guard let targetPanel,
               activeSavePanel == nil,
               !showRecordPopover,
-              !panel.ignoresMouseEvents,
-              PanelEventRouting.accepts(event, in: panel) else { return event }
+              !targetPanel.ignoresMouseEvents,
+              PanelEventRouting.accepts(event, in: targetPanel) else { return event }
+        if event.type == .leftMouseDown, !targetPanel.isKeyWindow {
+            targetPanel.makeKey()
+        }
         let location = event.locationInWindow
         // Convert to screen coordinates.
-        let screenPoint = panel.convertToScreen(NSRect(origin: location, size: .zero)).origin
+        let screenPoint = targetPanel.convertToScreen(NSRect(origin: location, size: .zero)).origin
         // No text inputs exist during `.selecting`; skip full view-tree hitTest on 120 Hz mouse moves.
         let isOverTextInput = phase == .selecting ? false : PanelEventRouting.isOverTextInput(event)
         // 空的文字标注框允许双击完成，其余文本操作仍交给原生控件。
@@ -5969,8 +6661,14 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollStatusHint = nil
         scrollComposePreviewImage = nil
         hideScrollPreviewPanel()
-        panel?.close()
-        panel = nil
+        closeAllOverlayWindows()
+        if let abandonedPinID = editingPinID {
+            ScreenshotPinBoard.shared.setPinHiddenForEdit(abandonedPinID, hidden: false)
+        }
+        editingPinID = nil
+        isEditingPin = false
+        editingBaseCGImage = nil
+        editingBasePreviewImage = nil
         annotationToolbarFrame = .zero
         shouldOpenOCRAfterSelection = false
         activeQuickPreset = nil
@@ -5979,6 +6677,8 @@ final class ScreenshotCaptureController: ObservableObject {
         isRestoringSnapshot = false
         screenImage = nil
         screenPreviewImage = nil
+        displaySnapshots = []
+        baselineDisplaySnapshots = []
         baselineScreenImage = nil
         baselineScreenFrame = .zero
         baselineDisplayUUID = nil
@@ -6439,8 +7139,9 @@ final class ScreenshotOverlayPanel: NSPanel {
 extension ScreenshotCaptureController {
     func debugWindowSnapshots() -> [(key: String, windowNumber: Int, level: Int, frame: NSRect)] {
         var list: [(key: String, windowNumber: Int, level: Int, frame: NSRect)] = []
-        if let p = panel, p.isVisible {
-            list.append(("screenshot-overlay", p.windowNumber, p.level.rawValue, p.frame))
+        for (idx, p) in allOverlayPanels.enumerated() where p.isVisible {
+            let suffix = idx == 0 ? "" : "-\(idx + 1)"
+            list.append(("screenshot-overlay\(suffix)", p.windowNumber, p.level.rawValue, p.frame))
         }
         if let p = recordSettingsPanel, p.isVisible {
             list.append(("record-settings", p.windowNumber, p.level.rawValue, p.frame))
@@ -6482,7 +7183,22 @@ extension ScreenshotCaptureController {
         baselineDisplayUUID = displayUUID(for: screen)
         currentDisplayUUID = baselineDisplayUUID
         toolSizeDisplayKey = Self.toolSizeDisplayKey(for: screen)
-        screenPreviewImage = nsImage(from: cgImage, screenFrame: screen.frame)
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        let did = (screen.deviceDescription[key] as? CGDirectDisplayID) ?? CGMainDisplayID()
+        let preview = nsImage(from: cgImage, screenFrame: screen.frame)
+        screenPreviewImage = preview
+        displaySnapshots = [
+            ScreenshotDisplaySnapshot(
+                displayID: did,
+                displayUUID: baselineDisplayUUID,
+                frame: screen.frame,
+                backingScaleFactor: max(1, scale),
+                cgImage: cgImage,
+                previewImage: preview,
+                mosaicPreviewImage: nil
+            )
+        ]
+        baselineDisplaySnapshots = displaySnapshots
         windowCandidates = []
         windows = []
         spatialIndex.reset()
@@ -6541,9 +7257,12 @@ extension ScreenshotCaptureController {
 
         let overlay = ScreenshotOverlayPanel(screen: screen)
         self.panel = overlay
+        self.overlayPanels = [overlay]
         overlay.setContent(
             ScreenshotOverlayView(
                 controller: self,
+                displayID: did,
+                displayFrame: screen.frame,
                 previewImage: screenPreviewImage ?? nsImage(from: cgImage, screenFrame: screen.frame)
             )
         )
