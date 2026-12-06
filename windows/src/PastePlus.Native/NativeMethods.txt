@@ -151,6 +151,7 @@ CreateDXGIFactory1
 IDXGIFactory1
 IDXGIAdapter1
 IDXGIOutput1
+IDXGIOutput5
 IDXGIOutputDuplication
 IDXGIResource
 ID3D11Texture2D
@@ -160,7 +161,20 @@ DXGI_ERROR_ACCESS_LOST
 DXGI_ERROR_NOT_FOUND
 D3D11_SDK_VERSION
 MonitorFromPoint
+MonitorFromRect
+GetMonitorInfo
+MONITORINFOEXW
 GetDpiForMonitor
+
+// 显示器 HDR 与 SDR 白电平查询（DisplayConfig）
+GetDisplayConfigBufferSizes
+QueryDisplayConfig
+DisplayConfigGetDeviceInfo
+QUERY_DISPLAY_CONFIG_FLAGS
+DISPLAYCONFIG_DEVICE_INFO_TYPE
+DISPLAYCONFIG_SOURCE_DEVICE_NAME
+DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
+DISPLAYCONFIG_SDR_WHITE_LEVEL
 
 // 录屏：帧缓冲、光标与按键文字（GDI）
 CreateDIBSection

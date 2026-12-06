@@ -824,6 +824,7 @@ final class AppState: ObservableObject {
         settings.previousScreenshotRegionHotKey = set.previousScreenshotRegion
         settings.nextScreenshotRegionHotKey = set.nextScreenshotRegion
         settings.quickActions = set.quickActions
+        settings.screenshotQuickPresets = set.screenshotQuickPresets
         settings.favoriteHotKey = set.favorite
     }
 
@@ -839,6 +840,7 @@ final class AppState: ObservableObject {
         updateSettings { settings in
             settings.historyHotKey = sanitized.set.history
             settings.quickActions = sanitized.set.quickActions
+            settings.screenshotQuickPresets = sanitized.set.screenshotQuickPresets
             settings.favoriteHotKey = sanitized.set.favorite
             settings.todoHotKey = sanitized.set.todo
             settings.collageHotKey = sanitized.set.collage

@@ -31,8 +31,11 @@ final class HotKeyManager {
     private let onScreenshot: () -> Void
     private let onOCRScreenshot: () -> Void
     private let onQuickAction: (QuickActionBinding) -> Void
+    private let onScreenshotPreset: (ScreenshotQuickPreset) -> Void
     /// Carbon 动态 ID 对应规则，避免逐个增加固定枚举。
     private var quickActionIDs: [UInt32: UUID] = [:]
+    /// Carbon 动态 ID 对应截图预设。
+    private var screenshotPresetIDs: [UInt32: UUID] = [:]
     /// 每批使用新 ID，已排队的旧事件不会误触发删除后移位的规则。
     private var nextQuickActionID: UInt32 = 100
     /// 录制结束后重新注册失败时，通知设置界面。
@@ -48,7 +51,8 @@ final class HotKeyManager {
         onCollage: @escaping () -> Void,
         onScreenshot: @escaping () -> Void,
         onOCRScreenshot: @escaping () -> Void,
-        onQuickAction: @escaping (QuickActionBinding) -> Void
+        onQuickAction: @escaping (QuickActionBinding) -> Void,
+        onScreenshotPreset: @escaping (ScreenshotQuickPreset) -> Void = { _ in }
     ) {
         self.assignments = assignments
         self.onHistory = onHistory
@@ -57,6 +61,7 @@ final class HotKeyManager {
         self.onScreenshot = onScreenshot
         self.onOCRScreenshot = onOCRScreenshot
         self.onQuickAction = onQuickAction
+        self.onScreenshotPreset = onScreenshotPreset
     }
 
     @discardableResult
@@ -74,9 +79,11 @@ final class HotKeyManager {
         let globalKeys = [assignments.history, assignments.todo, assignments.collage,
                           assignments.screenshot, assignments.ocrScreenshot]
             + assignments.quickActions.map(\.hotKey)
+            + assignments.screenshotQuickPresets.map(\.assignedHotKey)
         guard HotKeyConflictPolicy.areDistinct(globalKeys),
               assignments.quickActions.allSatisfy({ (1...5).contains($0.position) }),
-              Set(assignments.quickActions.map(\.id)).count == assignments.quickActions.count else { return false }
+              Set(assignments.quickActions.map(\.id)).count == assignments.quickActions.count,
+              Set(assignments.screenshotQuickPresets.map(\.id)).count == assignments.screenshotQuickPresets.count else { return false }
         let previous = self.assignments
         self.assignments = assignments
         unregisterAll()
@@ -85,6 +92,7 @@ final class HotKeyManager {
             for ref in registrations.refs { UnregisterEventHotKey(ref) }
             self.assignments = previous
             quickActionIDs.removeAll()
+            screenshotPresetIDs.removeAll()
             if !isSuspended { registeredHotKeys = registerAvailable().refs }
             DiagnosticLogger.error(.hotkey, "update rolled back after register failure")
             return false
@@ -93,6 +101,7 @@ final class HotKeyManager {
         if isSuspended {
             for ref in registrations.refs { UnregisterEventHotKey(ref) }
             quickActionIDs.removeAll()
+            screenshotPresetIDs.removeAll()
             return true
         }
         registeredHotKeys = registrations.refs
@@ -160,14 +169,14 @@ final class HotKeyManager {
     private func endModalSessionIfNeeded(forHotKey id: UInt32) {
         guard let modalWindow = NSApp.modalWindow,
               !ShortcutRecordingState.shared.suppressesGlobalActions,
-              HotKeyID(rawValue: id) != nil || quickActionIDs[id] != nil else { return }
-        let name = HotKeyID(rawValue: id)?.diagnosticName ?? "quickAction-\(id)"
+              HotKeyID(rawValue: id) != nil || quickActionIDs[id] != nil || screenshotPresetIDs[id] != nil else { return }
+        let name = HotKeyID(rawValue: id)?.diagnosticName ?? (screenshotPresetIDs[id] != nil ? "screenshotPreset-\(id)" : "quickAction-\(id)")
         DiagnosticLogger.info(.hotkey, "abort modal for id=\(name) window=\(type(of: modalWindow))")
         NSApp.abortModal()
     }
 
     private func handleHotKey(id: UInt32) {
-        let name = HotKeyID(rawValue: id)?.diagnosticName ?? "quickAction-\(id)"
+        let name = HotKeyID(rawValue: id)?.diagnosticName ?? (screenshotPresetIDs[id] != nil ? "screenshotPreset-\(id)" : "quickAction-\(id)")
         let suppressed = ShortcutRecordingState.shared.suppressesGlobalActions
         DiagnosticLogger.info(.hotkey, "pressed id=\(name) suppressed=\(suppressed)")
         guard !suppressed else { return }
@@ -186,6 +195,9 @@ final class HotKeyManager {
             if let bindingID = quickActionIDs[id],
                let binding = assignments.quickActions.first(where: { $0.id == bindingID }) {
                 onQuickAction(binding)
+            } else if let presetID = screenshotPresetIDs[id],
+                      let preset = assignments.screenshotQuickPresets.first(where: { $0.id == presetID }) {
+                onScreenshotPreset(preset)
             }
         }
     }
@@ -198,6 +210,7 @@ final class HotKeyManager {
     /// 启动时独立注册每项；应用配置时由调用方整体回滚失败批次。
     private func registerAvailable() -> RegistrationBatch {
         quickActionIDs.removeAll()
+        screenshotPresetIDs.removeAll()
         let primaries: [(HotKey, UInt32, String)] = [
             (assignments.history, HotKeyID.history.rawValue, L("历史", "History")),
             (assignments.todo, HotKeyID.todo.rawValue, L("待办", "Todos")),
@@ -211,9 +224,15 @@ final class HotKeyManager {
             quickActionIDs[id] = binding.id
             return (binding.hotKey, id, binding.title)
         }
+        let screenshotPresets = assignments.screenshotQuickPresets.map { preset in
+            let id = nextQuickActionID
+            nextQuickActionID += 1
+            screenshotPresetIDs[id] = preset.id
+            return (preset.assignedHotKey, id, preset.displayTitle)
+        }
         var refs: [EventHotKeyRef] = []
         var failures: [String] = []
-        for (hotKey, id, title) in primaries + quickActions where hotKey.isAssigned {
+        for (hotKey, id, title) in primaries + quickActions + screenshotPresets where hotKey.isAssigned {
             if let ref = register(hotKey: hotKey, id: id, name: title) {
                 refs.append(ref)
             } else {
@@ -253,6 +272,7 @@ final class HotKeyManager {
         }
         registeredHotKeys.removeAll()
         quickActionIDs.removeAll()
+        screenshotPresetIDs.removeAll()
     }
 
     private func carbonModifiers(from flags: UInt32) -> UInt32 {

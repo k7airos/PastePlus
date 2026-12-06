@@ -132,6 +132,10 @@ internal sealed class CaptureChrome
     public CaptureButton ToolButton(string glyph, string title, Action action) =>
         new(this, Glyph(glyph, 15, LabelColor), title, action, square: true);
 
+    /// <summary>文字/符号工具按钮：28×28，支持主题/选中反色。</summary>
+    public CaptureButton TextToolButton(string text, string title, Action action, double size = 14) =>
+        new(this, Text(text, size, LabelColor), title, action, square: true);
+
     /// <summary>带文字的胶囊按钮（“取消”“开始录制”“停止”）。</summary>
     public CaptureButton TextButton(string text, string title, Action action, string? glyph = null)
     {

@@ -192,4 +192,149 @@ public class CaptureDocumentTests
         Assert.Equal(new CaptureRegion(0, 0, 100, 80), region.Moved(-500, -500, 200, 150));
         Assert.Equal(region, region.Moved(0, 0, 200, 150));
     }
+
+    [Fact]
+    public void StepStampSupportsPlacementHitTestingRecolorAndRenumbering()
+    {
+        var document = new CaptureDocument();
+        var s1 = new CaptureAnnotation(CaptureTool.StepStamp, new(0.25, 0.5), new(0.25, 0.5), 0xFF3B30, 4.8, SequenceNumber: document.NextNumber);
+        Assert.True(s1.IsValid);
+        Assert.False((s1 with { SequenceNumber = null }).IsValid);
+
+        document.Add(s1);
+        var s2 = new CaptureAnnotation(CaptureTool.StepStamp, new(0.75, 0.5), new(0.75, 0.5), 0x337AFF, 4.8, SequenceNumber: document.NextNumber);
+        document.Add(s2);
+        Assert.Equal(3, document.NextNumber);
+
+        // Hit inside and near badge radius, miss far away.
+        Assert.True(s1.Hits(new(0.25, 0.5), 400, 200, 2));
+        Assert.True(s1.Hits(new(0.27, 0.5), 400, 200, 2));
+        Assert.False(s1.Hits(new(0.45, 0.5), 400, 200, 2));
+
+        // Recolor works on StepStamp.
+        Assert.True(document.Recolor(s1.Id, 0x33C759));
+        Assert.Equal(0x33C759u, document.Annotations[0].Color);
+
+        // Delete first stamp and verify renumbering.
+        document.Delete(s1.Id, renumber: true);
+        Assert.Equal(1, Assert.Single(document.Annotations).SequenceNumber);
+        Assert.Equal(2, document.NextNumber);
+
+        document.Undo();
+        Assert.Equal(new int?[] { 1, 2 }, document.Annotations.Select(a => a.SequenceNumber));
+    }
+
+    [Fact]
+    public void EllipseHitsPerimeterAndSupportsSequenceBadges()
+    {
+        // 400x200 canvas; ellipse bbox [0.2..0.8] x [0.2..0.8] -> rx=120px, ry=60px, center=(200, 100)
+        var ellipse = new CaptureAnnotation(CaptureTool.Ellipse, new(0.2, 0.2), new(0.8, 0.8), 0xFF3B30, 3, SequenceNumber: 1);
+        Assert.True(ellipse.IsValid);
+        Assert.True(CaptureAnnotation.SupportsSequenceNumber(CaptureTool.Ellipse));
+
+        // Top, bottom, left, right perimeter points hit.
+        Assert.True(ellipse.Hits(new(0.5, 0.2), 400, 200, 3));
+        Assert.True(ellipse.Hits(new(0.5, 0.8), 400, 200, 3));
+        Assert.True(ellipse.Hits(new(0.2, 0.5), 400, 200, 3));
+        Assert.True(ellipse.Hits(new(0.8, 0.5), 400, 200, 3));
+
+        // Diagonal point on ellipse: x = 200 + 120*cos(pi/4) = 284.85 -> 0.7121, y = 100 + 60*sin(pi/4) = 142.43 -> 0.7121
+        Assert.True(ellipse.Hits(new(0.712, 0.712), 400, 200, 3));
+
+        // Bounding-box corner (0.2, 0.2) is far outside an ellipse! Must NOT hit!
+        Assert.False(ellipse.Hits(new(0.2, 0.2), 400, 200, 3));
+
+        // Center (0.5, 0.5) is far inside the perimeter -> must NOT hit.
+        Assert.False(ellipse.Hits(new(0.5, 0.5), 400, 200, 3));
+
+        // Sequence badge hits.
+        var badge = CaptureSequenceBadge.For(ellipse, 400, 200);
+        Assert.True(ellipse.Hits(new(badge.CenterX / 400, badge.CenterY / 200), 400, 200, 2));
+    }
+
+    [Fact]
+    public void HighlighterSupportsFreehandShiftSnapOpacityClampAndRectHit()
+    {
+        Assert.Equal(0.2, CaptureAnnotation.ClampHighlighterOpacity(0.05));
+        Assert.Equal(0.7, CaptureAnnotation.ClampHighlighterOpacity(0.95));
+        Assert.Equal(0.38, CaptureAnnotation.ClampHighlighterOpacity(double.NaN));
+
+        // Point coalescing skips sub-threshold jitter.
+        var points = new List<CapturePoint>();
+        CaptureAnnotation.AppendCoalescedPoint(points, new(0.1, 0.5), 400, 200, 2.0);
+        CaptureAnnotation.AppendCoalescedPoint(points, new(0.101, 0.501), 400, 200, 2.0); // ~0.45px -> skipped
+        CaptureAnnotation.AppendCoalescedPoint(points, new(0.5, 0.5), 400, 200, 2.0);
+        Assert.Equal(2, points.Count);
+
+        // Shift snap snaps to dominant axis in physical pixels.
+        var horiz = CaptureAnnotation.SnapHighlighterLineEnd(new(0.1, 0.5), new(0.6, 0.55), 400, 200);
+        Assert.Equal(new CapturePoint(0.6, 0.5), horiz);
+        var vert = CaptureAnnotation.SnapHighlighterLineEnd(new(0.5, 0.1), new(0.52, 0.8), 400, 200);
+        Assert.Equal(new CapturePoint(0.5, 0.8), vert);
+
+        var freehand = new CaptureAnnotation(CaptureTool.Highlighter, new(0.1, 0.5), new(0.5, 0.5), 0xFFD60A, 18)
+        {
+            HighlighterStyle = HighlighterStyle.Freehand,
+            Opacity = 0.38,
+            Points = [.. points],
+        };
+        Assert.True(freehand.IsValid);
+        Assert.True(freehand.Hits(new(0.3, 0.5), 400, 200, 2));
+        Assert.False(freehand.Hits(new(0.3, 0.8), 400, 200, 2));
+
+        var rect = new CaptureAnnotation(CaptureTool.Highlighter, new(0.2, 0.2), new(0.6, 0.6), 0xFFD60A, 18)
+        {
+            HighlighterStyle = HighlighterStyle.Rectangle,
+            Opacity = 0.45,
+        };
+        Assert.True(rect.IsValid);
+        Assert.True(rect.Hits(new(0.4, 0.4), 400, 200, 2)); // interior hits
+        Assert.False(rect.Hits(new(0.8, 0.8), 400, 200, 2));
+    }
+
+    [Fact]
+    public void VectorEraserDeleteBatchProducesSingleUndoAndRestoreMaskPreservesOrder()
+    {
+        var document = new CaptureDocument();
+        var s1 = new CaptureAnnotation(CaptureTool.StepStamp, new(0.1, 0.5), new(0.1, 0.5), 0xFF3B30, 4.8, SequenceNumber: document.NextNumber);
+        document.Add(s1);
+        var s2 = new CaptureAnnotation(CaptureTool.StepStamp, new(0.3, 0.5), new(0.3, 0.5), 0xFF3B30, 4.8, SequenceNumber: document.NextNumber);
+        document.Add(s2);
+        var s3 = new CaptureAnnotation(CaptureTool.StepStamp, new(0.5, 0.5), new(0.5, 0.5), 0xFF3B30, 4.8, SequenceNumber: document.NextNumber);
+        document.Add(s3);
+        var mask = new CaptureAnnotation(CaptureTool.Eraser, new(0.2, 0.5), new(0.4, 0.5), 0, 20)
+        {
+            EraserMode = EraserMode.RestoreMask,
+            Points = [new(0.2, 0.5), new(0.4, 0.5)],
+        };
+        Assert.True(mask.IsValid);
+        Assert.False(mask.Hits(new(0.3, 0.5), 400, 200, 5));
+
+        document.Add(mask);
+        Assert.False(document.Recolor(mask.Id, 0x337AFF));
+
+        // Rebase transforms restore mask points too.
+        document.Rebase(new(0, 0, 200, 200), new(0, 0, 400, 400));
+        Assert.Equal(new CapturePoint(0.1, 0.25), document.Annotations[3].Points[0]);
+
+        // Batch delete removes s1 & s3 in ONE undo step and renumbers s2 -> 1.
+        var removed = document.DeleteBatch([s1.Id, s3.Id], renumber: true);
+        Assert.Equal(2, removed);
+        Assert.Equal(2, document.Annotations.Count);
+        Assert.Equal(1, document.Annotations[0].SequenceNumber);
+        Assert.Equal(mask.Id, document.Annotations[1].Id);
+
+        // No-op DeleteBatch preserves redo.
+        document.Undo();
+        Assert.True(document.CanRedo);
+        Assert.Equal(0, document.DeleteBatch([Guid.NewGuid()], renumber: true));
+        Assert.True(document.CanRedo);
+
+        // Redo reapplies batch delete; single Undo restores all 3 stamps + original numbers.
+        document.Redo();
+        Assert.Equal(2, document.Annotations.Count);
+        document.Undo();
+        Assert.Equal(4, document.Annotations.Count);
+        Assert.Equal(new int?[] { 1, 2, 3, null }, document.Annotations.Select(a => a.SequenceNumber));
+    }
 }

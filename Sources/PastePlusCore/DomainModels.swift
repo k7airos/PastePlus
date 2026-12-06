@@ -326,6 +326,8 @@ public struct AppSettings: Equatable, Sendable {
     public var lastCollageTemplateID: String
     /// Corner radius / shadow applied when copying or exporting screenshots.
     public var screenshotStyle: ScreenshotStyle
+    /// 快速截图预设列表（绑定独立快捷键，选区后直接复制/贴图/保存/OCR）。
+    public var screenshotQuickPresets: [ScreenshotQuickPreset]
     /// Default directory for exported images and downloads (empty = system Downloads).
     public var exportDirectoryPath: String
     /// Preferred file format for saved/downloaded images (does not affect clipboard writes).
@@ -401,6 +403,7 @@ public struct AppSettings: Equatable, Sendable {
         collageExportScale: CollageExportScale = .x2,
         lastCollageTemplateID: String = CollageTemplateCatalog.default.id,
         screenshotStyle: ScreenshotStyle = .default,
+        screenshotQuickPresets: [ScreenshotQuickPreset] = [],
         exportDirectoryPath: String = "",
         imageExportFormat: ImageExportFormat = .png,
         markdownExportDirectoryPath: String = "",
@@ -448,6 +451,7 @@ public struct AppSettings: Equatable, Sendable {
         self.collageExportScale = collageExportScale
         self.lastCollageTemplateID = lastCollageTemplateID
         self.screenshotStyle = screenshotStyle
+        self.screenshotQuickPresets = screenshotQuickPresets
         self.exportDirectoryPath = exportDirectoryPath
         self.imageExportFormat = imageExportFormat
         self.markdownExportDirectoryPath = markdownExportDirectoryPath
@@ -528,6 +532,7 @@ public struct AppSettingsChange: Equatable, Sendable {
             || previous.collageHotKey != next.collageHotKey
             || previous.screenshotHotKey != next.screenshotHotKey
             || previous.ocrScreenshotHotKey != next.ocrScreenshotHotKey
+            || previous.screenshotQuickPresets != next.screenshotQuickPresets
             || previous.pinHotKey != next.pinHotKey
             || previous.copyHotKey != next.copyHotKey
             || previous.screenshotSaveHotKey != next.screenshotSaveHotKey
@@ -1236,6 +1241,7 @@ public enum HotKeySlot: Equatable, Sendable {
     case previousScreenshotRegion
     case nextScreenshotRegion
     case quickAction(UUID)
+    case screenshotQuickPreset(UUID)
     case favorite
     case screenshotSave
     case screenshotLongCapture
@@ -1258,6 +1264,7 @@ public enum HotKeySlot: Equatable, Sendable {
         case .previousScreenshotRegion: L("上一截图区域", "Prev Region")
         case .nextScreenshotRegion: L("下一截图区域", "Next Region")
         case .quickAction: L("快速操作", "Quick Action")
+        case .screenshotQuickPreset: L("截图预设", "Screenshot Preset")
         case .favorite: L("收藏／取消收藏", "Favorite")
         case .screenshotSave: L("保存图片", "Save Screenshot")
         case .screenshotLongCapture: L("长截图", "Long Screenshot")
@@ -1280,6 +1287,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
     public var nextScreenshotRegion: HotKey
     /// 动态快速操作槽位使用规则 ID 定位。
     public var quickActions: [QuickActionBinding]
+    /// 快速截图预设槽位使用预设 ID 定位。
+    public var screenshotQuickPresets: [ScreenshotQuickPreset]
     public var favorite: HotKey
     public var screenshotSave: HotKey
     public var screenshotLongCapture: HotKey
@@ -1298,6 +1307,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         previousScreenshotRegion: HotKey,
         nextScreenshotRegion: HotKey,
         quickActions: [QuickActionBinding],
+        screenshotQuickPresets: [ScreenshotQuickPreset] = [],
         favorite: HotKey = .favoriteDefault,
         screenshotSave: HotKey = .screenshotSaveDefault,
         screenshotLongCapture: HotKey = .screenshotLongCaptureDefault,
@@ -1315,6 +1325,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         self.previousScreenshotRegion = previousScreenshotRegion
         self.nextScreenshotRegion = nextScreenshotRegion
         self.quickActions = quickActions
+        self.screenshotQuickPresets = screenshotQuickPresets
         self.favorite = favorite
         self.screenshotSave = screenshotSave
         self.screenshotLongCapture = screenshotLongCapture
@@ -1335,6 +1346,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             previousScreenshotRegion: settings.previousScreenshotRegionHotKey,
             nextScreenshotRegion: settings.nextScreenshotRegionHotKey,
             quickActions: settings.quickActions,
+            screenshotQuickPresets: settings.screenshotQuickPresets,
             favorite: settings.favoriteHotKey,
             screenshotSave: settings.screenshotSaveHotKey,
             screenshotLongCapture: settings.screenshotLongCaptureHotKey,
@@ -1348,7 +1360,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         [
             .screenshot, .ocrScreenshot, .history, .todo, .collage,
             .pin, .copy, .previousScreenshotRegion, .nextScreenshotRegion
-        ] + quickActions.map { .quickAction($0.id) } + [
+        ] + quickActions.map { .quickAction($0.id) }
+            + screenshotQuickPresets.map { .screenshotQuickPreset($0.id) } + [
             .favorite,
             .screenshotSave, .screenshotLongCapture, .screenshotOCR,
             .screenshotRecord, .screenshotColorPicker
@@ -1368,6 +1381,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .nextScreenshotRegion: return nextScreenshotRegion
         case .quickAction(let id):
             return quickActions.first { $0.id == id }?.hotKey ?? .unset
+        case .screenshotQuickPreset(let id):
+            return screenshotQuickPresets.first { $0.id == id }?.assignedHotKey ?? .unset
         case .favorite: return favorite
         case .screenshotSave: return screenshotSave
         case .screenshotLongCapture: return screenshotLongCapture
@@ -1392,6 +1407,10 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             if let index = quickActions.firstIndex(where: { $0.id == id }) {
                 quickActions[index].hotKey = hotKey
             }
+        case .screenshotQuickPreset(let id):
+            if let index = screenshotQuickPresets.firstIndex(where: { $0.id == id }) {
+                screenshotQuickPresets[index].hotKey = hotKey.isAssigned ? hotKey : nil
+            }
         case .favorite: favorite = hotKey
         case .screenshotSave: screenshotSave = hotKey
         case .screenshotLongCapture: screenshotLongCapture = hotKey
@@ -1405,6 +1424,9 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
     public func settingsTitle(for slot: HotKeySlot) -> String {
         if case .quickAction(let id) = slot {
             return quickActions.first { $0.id == id }?.title ?? slot.settingsTitle
+        }
+        if case .screenshotQuickPreset(let id) = slot {
+            return screenshotQuickPresets.first { $0.id == id }?.displayTitle ?? slot.settingsTitle
         }
         return slot.settingsTitle
     }

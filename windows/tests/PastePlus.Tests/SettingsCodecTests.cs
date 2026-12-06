@@ -254,4 +254,103 @@ public class SettingsCodecTests
         var encodedMp4 = SettingsCodec.Parse(SettingsCodec.Encode(new AppSettings { Recording = new() { Gif = false, Duration = 0 } }));
         Assert.Equal(0, encodedMp4["screenRecordSettings"]!["durationSeconds"]!.GetValue<int>());
     }
+
+    [Fact]
+    public void PostSelectionActionQuickPresetsAndM2StyleRoundTripSafely()
+    {
+        // 旧版配置缺失新字段时保持安全默认值，零破坏升级。
+        var legacy = SettingsCodec.Decode(SettingsCodec.Parse("""{"screenshotStyle":{"numberedTextEnabled":true}}"""u8.ToArray()));
+        Assert.Equal(ScreenshotPostSelectionAction.Annotate, legacy.ScreenshotPostSelectionAction);
+        Assert.Empty(legacy.ScreenshotQuickPresets);
+        Assert.Equal(PastePlus.Core.Presentation.CaptureTool.Rectangle, legacy.ScreenshotLastAnnotationTool);
+        Assert.True(legacy.ScreenshotRememberLastAnnotationTool);
+        Assert.Equal(PastePlus.Core.Presentation.CaptureTool.Rectangle, legacy.ScreenshotDefaultAnnotationTool);
+        Assert.Equal(PastePlus.Core.Presentation.HighlighterStyle.Freehand, legacy.ScreenshotHighlighterStyle);
+        Assert.Equal(0.38, legacy.ScreenshotHighlighterOpacity, 6);
+        Assert.Equal(PastePlus.Core.Presentation.EraserMode.Vector, legacy.ScreenshotEraserMode);
+
+        // 未知工具名、非法动作与越界透明度均安全回落/夹紧。
+        var malformed = SettingsCodec.Decode(SettingsCodec.Parse("""
+        {
+          "screenshotStyle": {
+            "postSelectionAction": "unknown",
+            "lastAnnotationTool": "laser",
+            "defaultAnnotationTool": "select",
+            "highlighterStyle": "glow",
+            "highlighterOpacity": 0.99,
+            "eraserMode": "magic",
+            "futureToolPref": "keep"
+          },
+          "screenshotQuickPresets": [
+            null,
+            {"id": "not-a-guid", "action": "copy"},
+            {"id": "11111111-1111-1111-1111-111111111111", "action": "annotate"},
+            {"id": "22222222-2222-2222-2222-222222222222", "name": "Pin Clean", "action": "pin", "applyStyle": false}
+          ]
+        }
+        """u8.ToArray()));
+        Assert.Equal(ScreenshotPostSelectionAction.Annotate, malformed.ScreenshotPostSelectionAction);
+        Assert.Equal(PastePlus.Core.Presentation.CaptureTool.Rectangle, malformed.ScreenshotLastAnnotationTool);
+        Assert.Equal(PastePlus.Core.Presentation.CaptureTool.Rectangle, malformed.ScreenshotDefaultAnnotationTool);
+        Assert.Equal(PastePlus.Core.Presentation.HighlighterStyle.Freehand, malformed.ScreenshotHighlighterStyle);
+        Assert.Equal(0.7, malformed.ScreenshotHighlighterOpacity, 6);
+        Assert.Equal(PastePlus.Core.Presentation.EraserMode.Vector, malformed.ScreenshotEraserMode);
+        var validPreset = Assert.Single(malformed.ScreenshotQuickPresets);
+        Assert.Equal("Pin Clean", validPreset.Name);
+        Assert.Equal(ScreenshotPostSelectionAction.Pin, validPreset.Action);
+        Assert.False(validPreset.ApplyStyle);
+        Assert.Null(validPreset.HotKey);
+
+        // 完整往返并保留未知键与 schemaVersion = 1。
+        var presetId = Guid.NewGuid();
+        var original = SettingsCodec.Parse("""{"futureTop":"yes","screenshotStyle":{"futureStyle":"keep"}}"""u8.ToArray());
+        var configured = new AppSettings
+        {
+            ScreenshotPostSelectionAction = ScreenshotPostSelectionAction.Save,
+            ScreenshotLastAnnotationTool = PastePlus.Core.Presentation.CaptureTool.StepStamp,
+            ScreenshotRememberLastAnnotationTool = false,
+            ScreenshotDefaultAnnotationTool = PastePlus.Core.Presentation.CaptureTool.Highlighter,
+            ScreenshotHighlighterStyle = PastePlus.Core.Presentation.HighlighterStyle.Rectangle,
+            ScreenshotHighlighterOpacity = 0.52,
+            ScreenshotEraserMode = PastePlus.Core.Presentation.EraserMode.RestoreMask,
+            ScreenshotQuickPresets =
+            [
+                new ScreenshotQuickPreset
+                {
+                    Id = presetId,
+                    Name = "Save Raw",
+                    Action = ScreenshotPostSelectionAction.Save,
+                    ApplyStyle = false,
+                    SaveDirectoryPath = @"D:\Captures",
+                    HotKey = new HotKey(0x31, HotKey.ModControl | HotKey.ModAlt),
+                },
+            ],
+        };
+        var encoded = SettingsCodec.Parse(SettingsCodec.Encode(configured, original));
+        Assert.Equal(1, encoded["schemaVersion"]!.GetValue<int>());
+        Assert.Equal("yes", encoded["futureTop"]!.GetValue<string>());
+        Assert.Equal("keep", encoded["screenshotStyle"]!["futureStyle"]!.GetValue<string>());
+        Assert.Equal("save", encoded["screenshotStyle"]!["postSelectionAction"]!.GetValue<string>());
+        Assert.Equal("stepStamp", encoded["screenshotStyle"]!["lastAnnotationTool"]!.GetValue<string>());
+        Assert.Equal("highlighter", encoded["screenshotStyle"]!["defaultAnnotationTool"]!.GetValue<string>());
+        Assert.Equal("rectangle", encoded["screenshotStyle"]!["highlighterStyle"]!.GetValue<string>());
+        Assert.Equal(0.52, encoded["screenshotStyle"]!["highlighterOpacity"]!.GetValue<double>(), 6);
+        Assert.Equal("restoreMask", encoded["screenshotStyle"]!["eraserMode"]!.GetValue<string>());
+
+        var decoded = SettingsCodec.Decode(encoded);
+        Assert.Equal(ScreenshotPostSelectionAction.Save, decoded.ScreenshotPostSelectionAction);
+        Assert.Equal(PastePlus.Core.Presentation.CaptureTool.StepStamp, decoded.ScreenshotLastAnnotationTool);
+        Assert.False(decoded.ScreenshotRememberLastAnnotationTool);
+        Assert.Equal(PastePlus.Core.Presentation.CaptureTool.Highlighter, decoded.ScreenshotDefaultAnnotationTool);
+        Assert.Equal(PastePlus.Core.Presentation.HighlighterStyle.Rectangle, decoded.ScreenshotHighlighterStyle);
+        Assert.Equal(0.52, decoded.ScreenshotHighlighterOpacity, 6);
+        Assert.Equal(PastePlus.Core.Presentation.EraserMode.RestoreMask, decoded.ScreenshotEraserMode);
+        var decodedPreset = Assert.Single(decoded.ScreenshotQuickPresets);
+        Assert.Equal(presetId, decodedPreset.Id);
+        Assert.Equal("Save Raw", decodedPreset.Name);
+        Assert.Equal(ScreenshotPostSelectionAction.Save, decodedPreset.Action);
+        Assert.False(decodedPreset.ApplyStyle);
+        Assert.Equal(@"D:\Captures", decodedPreset.SaveDirectoryPath);
+        Assert.Equal(new HotKey(0x31, HotKey.ModControl | HotKey.ModAlt), decodedPreset.HotKey);
+    }
 }

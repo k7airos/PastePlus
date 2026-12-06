@@ -5,9 +5,13 @@ enum ScreenshotToolbarTooltipID: Hashable {
     case line
     case pen
     case rectangle
+    case ellipse
     case arrow
+    case highlighter
     case mosaic
     case text
+    case stepStamp
+    case eraser
     case colorPicker
     case undo
     case redo
@@ -60,11 +64,23 @@ struct ScreenshotToolbarTooltipContent: Equatable {
                 detail: L("框选高亮区域，支持圆角与序号", "Highlight areas with corner radius and numbers"),
                 shortcut: nil
             )
+        case .ellipse:
+            return ScreenshotToolbarTooltipContent(
+                title: L("椭圆标注", "Ellipse"),
+                detail: L("绘制椭圆或正圆框选，支持线型与序号", "Draw ellipses or circles; hold ⇧ for circle"),
+                shortcut: L("⇧ 正圆", "⇧ Circle")
+            )
         case .arrow:
             return ScreenshotToolbarTooltipContent(
                 title: L("箭头标注", "Arrow"),
                 detail: L("绘制指向箭头，支持直线或弧形", "Point out details with straight or curved arrows"),
                 shortcut: nil
+            )
+        case .highlighter:
+            return ScreenshotToolbarTooltipContent(
+                title: L("荧光笔", "Highlighter"),
+                detail: L("半透明高亮涂抹或框选，保持文字清晰", "Translucent highlight stroke or box behind ink"),
+                shortcut: L("⇧ 直线", "⇧ Straight")
             )
         case .mosaic:
             return ScreenshotToolbarTooltipContent(
@@ -76,6 +92,18 @@ struct ScreenshotToolbarTooltipContent: Equatable {
             return ScreenshotToolbarTooltipContent(
                 title: L("文字标注", "Text"),
                 detail: L("在选区添加多行文字说明，支持序号", "Add multi-line text notes with optional numbering"),
+                shortcut: nil
+            )
+        case .stepStamp:
+            return ScreenshotToolbarTooltipContent(
+                title: L("步骤序号", "Step Stamp"),
+                detail: L("单击放置高对比度序号圆章，删除自动重排", "Click to place numbered step badges; auto-renumbers"),
+                shortcut: nil
+            )
+        case .eraser:
+            return ScreenshotToolbarTooltipContent(
+                title: L("橡皮擦", "Eraser"),
+                detail: L("整条擦除标注，或涂抹还原选区原始画面", "Erase annotations or restore original crop pixels"),
                 shortcut: nil
             )
         case .colorPicker:

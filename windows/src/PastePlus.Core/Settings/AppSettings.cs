@@ -53,6 +53,39 @@ public enum ImageExportFormat
     Jpeg,
 }
 
+/// <summary>截图选区完成后的默认动作（按住 Alt 松开鼠标可临时进入完整标注）。</summary>
+public enum ScreenshotPostSelectionAction
+{
+    Annotate,
+    Copy,
+    Pin,
+    Save,
+    Ocr,
+}
+
+/// <summary>带有独立全局快捷键与输出偏好的快速截图预设。</summary>
+public sealed record ScreenshotQuickPreset
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public string Name { get; init; } = "";
+    public ScreenshotPostSelectionAction Action { get; init; } = ScreenshotPostSelectionAction.Copy;
+    public bool ApplyStyle { get; init; } = true;
+    public string? SaveDirectoryPath { get; init; }
+    public HotKey? HotKey { get; init; }
+
+    public HotKey EffectiveHotKey => HotKey is { IsAssigned: true } key ? key : Settings.HotKey.Unset;
+
+    public string DisplayTitle => string.IsNullOrWhiteSpace(Name)
+        ? Action switch
+        {
+            ScreenshotPostSelectionAction.Pin => L("快速钉图", "Quick Pin"),
+            ScreenshotPostSelectionAction.Save => L("快速保存", "Quick Save"),
+            ScreenshotPostSelectionAction.Ocr => L("快速识字", "Quick OCR"),
+            _ => L("快速复制", "Quick Copy"),
+        }
+        : Name.Trim();
+}
+
 /// <summary>
 /// 0.1.0 用到的设置。后续版本新增功能时只往这里加属性，并在 <see cref="SettingsCodec"/> 里读写，
 /// 旧数据缺字段就取默认值，不需要数据迁移。
@@ -102,6 +135,14 @@ public sealed record AppSettings
     public bool ScreenshotMemory { get; init; } = true;
     public bool ScreenshotRenumber { get; init; } = true;
     public int ScreenshotElementSnapDelayMs { get; init; } = Presentation.CaptureElementPolicy.DefaultSnapDelayMs;
+    public ScreenshotPostSelectionAction ScreenshotPostSelectionAction { get; init; } = ScreenshotPostSelectionAction.Annotate;
+    public IReadOnlyList<ScreenshotQuickPreset> ScreenshotQuickPresets { get; init; } = Array.Empty<ScreenshotQuickPreset>();
+    public Presentation.CaptureTool ScreenshotLastAnnotationTool { get; init; } = Presentation.CaptureTool.Rectangle;
+    public bool ScreenshotRememberLastAnnotationTool { get; init; } = true;
+    public Presentation.CaptureTool ScreenshotDefaultAnnotationTool { get; init; } = Presentation.CaptureTool.Rectangle;
+    public Presentation.HighlighterStyle ScreenshotHighlighterStyle { get; init; } = Presentation.HighlighterStyle.Freehand;
+    public double ScreenshotHighlighterOpacity { get; init; } = Presentation.CaptureAnnotation.DefaultHighlighterOpacity;
+    public Presentation.EraserMode ScreenshotEraserMode { get; init; } = Presentation.EraserMode.Vector;
     public uint ScreenshotBackground { get; init; }
     public double ScreenshotStrokeSize { get; init; } = 4.8;
     public double ScreenshotTextSize { get; init; } = 18;

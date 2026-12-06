@@ -32,10 +32,33 @@ public sealed record ScreenFrame(int X, int Y, int Width, int Height, byte[] Pix
 
 public static partial class ScreenCapture
 {
-    /// <summary>后台读取桌面像素；任一步失败都释放 GDI 资源并报告错误。</summary>
-    public static ScreenFrame Freeze(int x, int y, int width, int height, bool cursor = false, string? keyLabel = null)
+    /// <summary>后台读取桌面像素；开启 HDR 时先尝试单帧 scRGB 抓取与色调映射，SDR 显示器或失败时直接走 GDI（零额外开销）。</summary>
+    public static ScreenFrame Freeze(
+        int x,
+        int y,
+        int width,
+        int height,
+        bool cursor = false,
+        string? keyLabel = null,
+        bool enableHdrToneMapping = true)
     {
         if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+
+        if (enableHdrToneMapping)
+        {
+            var colorInfo = DisplayColorInfo.QueryForRect(x, y, width, height);
+            if (colorInfo.IsHdrEnabled)
+            {
+                var hdrPixels = HdrScreenCapture.TryCapture(x, y, width, height, colorInfo);
+                if (hdrPixels is not null)
+                {
+                    if (cursor || !string.IsNullOrEmpty(keyLabel))
+                        OverlayCursorAndKeyLabel(hdrPixels, x, y, width, height, cursor, keyLabel);
+                    return new ScreenFrame(x, y, width, height, hdrPixels);
+                }
+            }
+        }
+
         var pixels = new byte[checked(width * height * 4)];
         var desktop = GetDC(0);
         if (desktop == 0) throw new Win32Exception();
@@ -51,26 +74,71 @@ public static partial class ScreenCapture
             previous = SelectObject(memory, bitmap);
             if (previous == 0 || previous == -1) throw new Win32Exception();
             if (!BitBlt(memory, 0, 0, width, height, desktop, x, y, 0x40CC0020)) throw new Win32Exception();
-            if (cursor)
-            {
-                var cursorInfo = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
-                if (GetCursorInfo(ref cursorInfo) && cursorInfo.Flags == 1 && GetIconInfo(cursorInfo.Cursor, out var icon))
-                {
-                    try { DrawIconEx(memory, cursorInfo.X - x - (int)icon.HotspotX, cursorInfo.Y - y - (int)icon.HotspotY, cursorInfo.Cursor, 0, 0, 0, 0, 3); }
-                    finally { if (icon.Mask != 0) DeleteObject(icon.Mask); if (icon.Color != 0) DeleteObject(icon.Color); }
-                }
-            }
-            if (!string.IsNullOrEmpty(keyLabel))
-            {
-                var bounds = new TextRect { Left = Math.Max(0, width / 2 - 160), Top = Math.Max(0, height - 64), Right = Math.Min(width, width / 2 + 160), Bottom = height - 12 };
-                SetBkMode(memory, 2); SetBkColor(memory, 0x00221712); SetTextColor(memory, 0x00F8F2EE);
-                DrawText(memory, keyLabel, keyLabel.Length, ref bounds, 0x0001 | 0x0004 | 0x0020);
-            }
+            DrawOverlays(memory, x, y, width, height, cursor, keyLabel);
             SelectObject(memory, previous);
             previous = 0;
-            var info = new BitmapInfo { Size = 40, Width = width, Height = -height, Planes = 1, BitCount = 32 };
+            var info = CreateBgraBitmapInfo(width, height);
             if (GetDIBits(memory, bitmap, 0, (uint)height, pixels, ref info, 0) != height) throw new Win32Exception();
             return new ScreenFrame(x, y, width, height, pixels);
+        }
+        finally
+        {
+            if (previous != 0 && previous != -1) SelectObject(memory, previous);
+            if (bitmap != 0) DeleteObject(bitmap);
+            if (memory != 0) DeleteDC(memory);
+            ReleaseDC(0, desktop);
+        }
+    }
+
+    private static BitmapInfo CreateBgraBitmapInfo(int width, int height) => new()
+    {
+        Size = 40,
+        Width = width,
+        Height = -height,
+        Planes = 1,
+        BitCount = 32,
+    };
+
+    private static void DrawOverlays(nint memory, int x, int y, int width, int height, bool cursor, string? keyLabel)
+    {
+        if (cursor)
+        {
+            var cursorInfo = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+            if (GetCursorInfo(ref cursorInfo) && cursorInfo.Flags == 1 && GetIconInfo(cursorInfo.Cursor, out var icon))
+            {
+                try { DrawIconEx(memory, cursorInfo.X - x - (int)icon.HotspotX, cursorInfo.Y - y - (int)icon.HotspotY, cursorInfo.Cursor, 0, 0, 0, 0, 3); }
+                finally { if (icon.Mask != 0) DeleteObject(icon.Mask); if (icon.Color != 0) DeleteObject(icon.Color); }
+            }
+        }
+        if (!string.IsNullOrEmpty(keyLabel))
+        {
+            var bounds = new TextRect { Left = Math.Max(0, width / 2 - 160), Top = Math.Max(0, height - 64), Right = Math.Min(width, width / 2 + 160), Bottom = height - 12 };
+            SetBkMode(memory, 2); SetBkColor(memory, 0x00221712); SetTextColor(memory, 0x00F8F2EE);
+            DrawText(memory, keyLabel, keyLabel.Length, ref bounds, 0x0001 | 0x0004 | 0x0020);
+        }
+    }
+
+    private static void OverlayCursorAndKeyLabel(byte[] pixels, int x, int y, int width, int height, bool cursor, string? keyLabel)
+    {
+        var desktop = GetDC(0);
+        if (desktop == 0) return;
+        nint memory = 0;
+        nint bitmap = 0;
+        nint previous = 0;
+        try
+        {
+            memory = CreateCompatibleDC(desktop);
+            if (memory == 0) return;
+            bitmap = CreateCompatibleBitmap(desktop, width, height);
+            if (bitmap == 0) return;
+            var info = CreateBgraBitmapInfo(width, height);
+            if (SetDIBits(memory, bitmap, 0, (uint)height, pixels, ref info, 0) != height) return;
+            previous = SelectObject(memory, bitmap);
+            if (previous == 0 || previous == -1) return;
+            DrawOverlays(memory, x, y, width, height, cursor, keyLabel);
+            SelectObject(memory, previous);
+            previous = 0;
+            GetDIBits(memory, bitmap, 0, (uint)height, pixels, ref info, 0);
         }
         finally
         {
@@ -111,6 +179,7 @@ public static partial class ScreenCapture
     [LibraryImport("gdi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool BitBlt(nint target, int x, int y, int width, int height, nint source, int sourceX, int sourceY, uint operation);
     [LibraryImport("gdi32.dll", SetLastError = true)] private static partial int GetDIBits(nint context, nint bitmap, uint start, uint lines, [Out] byte[] pixels, ref BitmapInfo info, uint usage);
+    [LibraryImport("gdi32.dll", SetLastError = true)] private static partial int SetDIBits(nint context, nint bitmap, uint start, uint lines, [In] byte[] pixels, ref BitmapInfo info, uint usage);
     [LibraryImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool DeleteObject(nint item);
     [LibraryImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool DeleteDC(nint context);
 }

@@ -1,3 +1,4 @@
+import AppKit
 import PastePlusCore
 import SwiftUI
 
@@ -7,6 +8,29 @@ extension SettingsPanelView {
             appState.settings.screenshotStyle.elementSnapDelayMilliseconds
         )
         return VStack(alignment: .leading, spacing: 20) {
+            SettingsGroup(
+                title: L("截图流程", "Capture Action"),
+                help: L(
+                    "选择框选或点击窗口后的默认行为；非「进入标注」时按住 ⌥ 松开可临时进入完整标注。",
+                    "Default action after selecting a region; hold ⌥ on release to temporarily enter full annotation."
+                )
+            ) {
+                SettingsRow(title: L("选区后动作", "After Selection")) {
+                    Picker(L("选区后动作", "After Selection"), selection: postSelectionActionBinding) {
+                        ForEach(ScreenshotPostSelectionAction.allCases) { action in
+                            Text(action.title).tag(action)
+                        }
+                    }
+                    .settingsMenuPicker()
+                }
+            }
+
+            screenshotQuickPresetsSection
+
+            if let hotKeyMessage = appState.hotKeyMessage {
+                shortcutFeedbackBanner(hotKeyMessage)
+            }
+
             SettingsGroup(
                 title: L("输出样式", "Output Style"),
                 help: L("用于复制和导出截图；贴图仅保留圆角，不保留间距。", "Applies when copying or exporting; pins keep corner radius without padding.")
@@ -106,9 +130,199 @@ extension SettingsPanelView {
                     ) {
                         SettingsToggle(isOn: screenshotRenumberBinding)
                     }
+
+                    SettingsDivider()
+
+                    SettingsRow(title: L("荧光笔默认模式", "Highlighter Mode")) {
+                        Picker(L("荧光笔默认模式", "Highlighter Mode"), selection: screenshotHighlighterStyleBinding) {
+                            ForEach(ScreenshotHighlighterStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+                        .settingsMenuPicker()
+                    }
+
+                    SettingsDivider()
+
+                    SettingsRow(title: L("橡皮擦默认模式", "Eraser Mode")) {
+                        Picker(L("橡皮擦默认模式", "Eraser Mode"), selection: screenshotEraserModeBinding) {
+                            ForEach(ScreenshotEraserMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .settingsMenuPicker()
+                    }
                 }
             }
         }
+    }
+
+    private var screenshotQuickPresetsSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SettingsGroupHeader(
+                title: L("快速截图预设", "Quick Capture Presets"),
+                help: L(
+                    "为常用动作绑定独立全局快捷键，框选后跳过标注直接输出；按住 ⌥ 松开可回退标注。",
+                    "Bind global shortcuts to skip annotation and run actions directly; hold ⌥ on release to annotate."
+                )
+            ) {
+                Button {
+                    var next = draftAssignmentSet
+                    let nextNumber = next.screenshotQuickPresets.count + 1
+                    next.screenshotQuickPresets.append(
+                        ScreenshotQuickPreset(
+                            name: L("快速预设 \(nextNumber)", "Preset \(nextNumber)"),
+                            action: .copy,
+                            applyStyle: true
+                        )
+                    )
+                    applyDraftHotKeys(next)
+                } label: {
+                    Label(L("添加预设", "Add Preset"), appSymbol: "plus")
+                }
+                .buttonStyle(CapsuleActionButtonStyle())
+            }
+
+            SettingsGroup {
+                if screenshotQuickPresets.isEmpty {
+                    Text(L("暂无预设，点击右上角添加。", "No presets yet. Click Add Preset to create one."))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    ForEach(Array(screenshotQuickPresets.enumerated()), id: \.element.id) { index, preset in
+                        if index > 0 {
+                            SettingsDivider()
+                        }
+                        screenshotQuickPresetRow(preset)
+                    }
+                }
+            }
+        }
+    }
+
+    private func screenshotQuickPresetRow(_ preset: ScreenshotQuickPreset) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField(
+                    L("预设名称", "Preset Name"),
+                    text: presetNameBinding(for: preset.id)
+                )
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 100, maxWidth: 160)
+
+                Picker("", selection: presetActionBinding(for: preset.id)) {
+                    ForEach(ScreenshotQuickPresetAction.allCases) { action in
+                        Text(action.title).tag(action)
+                    }
+                }
+                .labelsHidden()
+                .settingsMenuPicker()
+
+                Toggle(isOn: presetApplyStyleBinding(for: preset.id)) {
+                    Text(L("样式", "Style"))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textSecondary)
+                }
+                .toggleStyle(.checkbox)
+                .help(L("应用圆角、间距和阴影样式（贴图仅圆角）", "Apply corner radius, padding, and shadow style"))
+
+                Spacer(minLength: 4)
+
+                ShortcutRecorderView(hotKey: assignmentBinding(for: .screenshotQuickPreset(preset.id)))
+                    .frame(width: 140, height: 28)
+
+                Button {
+                    var next = draftAssignmentSet
+                    next.screenshotQuickPresets.removeAll { $0.id == preset.id }
+                    applyDraftHotKeys(next)
+                } label: {
+                    Image(appSymbol: "trash")
+                }
+                .buttonStyle(IconOnlyButtonStyle())
+                .help(L("删除预设", "Delete Preset"))
+                .accessibilityLabel(L("删除预设：\(preset.displayTitle)", "Delete Preset: \(preset.displayTitle)"))
+            }
+
+            if preset.action == .save {
+                HStack(spacing: 8) {
+                    Text(L("保存目录：", "Folder:"))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                    Text(
+                        preset.saveDirectoryPath?.isEmpty == false
+                            ? preset.saveDirectoryPath!
+                            : L("跟随默认导出目录", "Default export directory")
+                    )
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if preset.saveDirectoryPath?.isEmpty == false {
+                        Button(L("恢复默认", "Reset")) {
+                            updatePreset(id: preset.id) { $0.saveDirectoryPath = nil }
+                        }
+                        .buttonStyle(CapsuleActionButtonStyle())
+                    }
+                    Button {
+                        choosePresetSaveDirectory(for: preset.id, currentPath: preset.saveDirectoryPath)
+                    } label: {
+                        Label(L("选择…", "Choose…"), appSymbol: "folder")
+                    }
+                    .buttonStyle(CapsuleActionButtonStyle())
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private func presetNameBinding(for id: UUID) -> Binding<String> {
+        Binding {
+            screenshotQuickPresets.first { $0.id == id }?.name ?? ""
+        } set: { value in
+            updatePreset(id: id) { $0.name = value }
+        }
+    }
+
+    private func presetActionBinding(for id: UUID) -> Binding<ScreenshotQuickPresetAction> {
+        Binding {
+            screenshotQuickPresets.first { $0.id == id }?.action ?? .copy
+        } set: { value in
+            updatePreset(id: id) { $0.action = value }
+        }
+    }
+
+    private func presetApplyStyleBinding(for id: UUID) -> Binding<Bool> {
+        Binding {
+            screenshotQuickPresets.first { $0.id == id }?.applyStyle ?? true
+        } set: { value in
+            updatePreset(id: id) { $0.applyStyle = value }
+        }
+    }
+
+    private func updatePreset(id: UUID, _ mutate: (inout ScreenshotQuickPreset) -> Void) {
+        var next = draftAssignmentSet
+        guard let index = next.screenshotQuickPresets.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&next.screenshotQuickPresets[index])
+        applyDraftHotKeys(next)
+    }
+
+    private func choosePresetSaveDirectory(for id: UUID, currentPath: String?) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = L("选择", "Choose")
+        panel.message = L("选择该预设截图的默认保存目录", "Choose save directory for this screenshot preset")
+        panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
+            configuredPath: currentPath ?? appState.settings.exportDirectoryPath
+        )
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        updatePreset(id: id) { $0.saveDirectoryPath = url.path }
     }
 
     private func screenshotAdvancedCustomizedCount(elementSnapDelayMs: Int) -> Int {
@@ -117,7 +331,39 @@ extension SettingsPanelView {
         if elementSnapDelayMs != ScreenshotStyle.defaultElementSnapDelayMilliseconds { count += 1 }
         if !style.rememberLastAnnotationTool { count += 1 }
         if !style.renumberNumberedTextOnDelete { count += 1 }
+        if style.highlighterStyle != .freehand { count += 1 }
+        if style.eraserMode != .vector { count += 1 }
         return count
+    }
+
+    private var postSelectionActionBinding: Binding<ScreenshotPostSelectionAction> {
+        Binding {
+            appState.settings.screenshotStyle.postSelectionAction
+        } set: { value in
+            appState.updateSettings {
+                $0.screenshotStyle.postSelectionAction = value
+            }
+        }
+    }
+
+    private var screenshotHighlighterStyleBinding: Binding<ScreenshotHighlighterStyle> {
+        Binding {
+            appState.settings.screenshotStyle.highlighterStyle
+        } set: { value in
+            appState.updateSettings {
+                $0.screenshotStyle.highlighterStyle = value
+            }
+        }
+    }
+
+    private var screenshotEraserModeBinding: Binding<ScreenshotEraserMode> {
+        Binding {
+            appState.settings.screenshotStyle.eraserMode
+        } set: { value in
+            appState.updateSettings {
+                $0.screenshotStyle.eraserMode = value
+            }
+        }
     }
 
     private var screenshotCornerBinding: Binding<Int> {

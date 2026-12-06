@@ -1,6 +1,8 @@
 using PastePlus.Core.Models;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Records;
 using PastePlus.Core.Search;
+using PastePlus.Core.Settings;
 
 namespace PastePlus.Tests;
 
@@ -76,5 +78,42 @@ public class MacParityTests
         var preview = ClipboardRecordFactory.Prefix(text, 240);
         Assert.Equal(247, preview.Length);
         Assert.EndsWith("👨‍👩‍👧", preview);
+    }
+
+    [Theory]
+    [InlineData("stepStamp", CaptureTool.StepStamp)]
+    [InlineData("ellipse", CaptureTool.Ellipse)]
+    [InlineData("highlighter", CaptureTool.Highlighter)]
+    [InlineData("eraser", CaptureTool.Eraser)]
+    [InlineData("unknownTool", CaptureTool.Rectangle)]
+    public void ScreenshotAnnotationToolWireNamesMatchMacContract(string raw, CaptureTool expected)
+    {
+        var json = System.Text.Encoding.UTF8.GetBytes($$"""{"screenshotStyle":{"lastAnnotationTool":"{{raw}}","defaultAnnotationTool":"{{raw}}"} }""");
+        var decoded = SettingsCodec.Decode(SettingsCodec.Parse(json));
+        Assert.Equal(expected, decoded.ScreenshotLastAnnotationTool);
+        Assert.Equal(expected, decoded.ScreenshotDefaultAnnotationTool);
+    }
+
+    [Fact]
+    public void ScreenshotM1M2JsonSchemaMatchesFrozenMacContract()
+    {
+        var json = SettingsCodec.Parse(SettingsCodec.Encode(new AppSettings
+        {
+            ScreenshotPostSelectionAction = ScreenshotPostSelectionAction.Ocr,
+            ScreenshotLastAnnotationTool = CaptureTool.Ellipse,
+            ScreenshotDefaultAnnotationTool = CaptureTool.Eraser,
+            ScreenshotHighlighterStyle = HighlighterStyle.Rectangle,
+            ScreenshotHighlighterOpacity = 0.2,
+            ScreenshotEraserMode = EraserMode.RestoreMask,
+        }));
+        Assert.Equal(1, json["schemaVersion"]!.GetValue<int>());
+        var style = json["screenshotStyle"]!;
+        Assert.Equal("ocr", style["postSelectionAction"]!.GetValue<string>());
+        Assert.Equal("ellipse", style["lastAnnotationTool"]!.GetValue<string>());
+        Assert.Equal("eraser", style["defaultAnnotationTool"]!.GetValue<string>());
+        Assert.Equal("rectangle", style["highlighterStyle"]!.GetValue<string>());
+        Assert.Equal(0.2, style["highlighterOpacity"]!.GetValue<double>(), 6);
+        Assert.Equal("restoreMask", style["eraserMode"]!.GetValue<string>());
+        Assert.Empty(json["screenshotQuickPresets"]!.AsArray());
     }
 }

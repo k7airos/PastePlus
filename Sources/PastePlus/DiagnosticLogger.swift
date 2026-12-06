@@ -75,6 +75,9 @@ enum DiagnosticLogger {
             ("ocrScreenshot", settings.ocrScreenshotHotKey)
         ] + settings.quickActions.map { binding in
             (binding.title, binding.hotKey)
+        } + settings.screenshotQuickPresets.compactMap { preset in
+            guard preset.assignedHotKey.isAssigned else { return nil }
+            return ("preset:\(preset.displayTitle)", preset.assignedHotKey)
         }
         return DiagnosticExportSnapshot(
             version: version,

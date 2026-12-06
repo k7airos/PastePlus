@@ -112,6 +112,7 @@ struct ScreenshotOverlayView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 选中时只让标注自身轻微呼吸一次，不保留额外选框。
     @State private var selectionPulseOpacity: Double = 1
+    @State private var measuredToolsRowWidth: CGFloat = 0
     @State private var measuredOptionsRowWidth: CGFloat = 0
     @StateObject private var tooltipState = ScreenshotToolbarTooltipState()
 
@@ -154,15 +155,6 @@ struct ScreenshotOverlayView: View {
                     )
                 }
 
-                if controller.phase == .annotating, let selection = controller.selection {
-                    mosaicLayer(
-                        in: geo.size,
-                        selection: selection,
-                        origin: origin,
-                        screenHeight: screenHeight
-                    )
-                }
-
                 if let rect = activeSelection {
                     selectionChrome(
                         rect,
@@ -174,7 +166,12 @@ struct ScreenshotOverlayView: View {
                 }
 
                 if controller.phase == .annotating, let selection = controller.selection {
-                    annotationLayer(selection: selection, origin: origin, screenHeight: screenHeight)
+                    annotationLayer(
+                        in: geo.size,
+                        selection: selection,
+                        origin: origin,
+                        screenHeight: screenHeight
+                    )
                     if controller.isOCRPresented, let result = controller.ocrResult {
                         liveTextOverlay(
                             result,
@@ -253,6 +250,7 @@ struct ScreenshotOverlayView: View {
         .onChange(of: controller.phase) { _, phase in
             tooltipState.dismissImmediately()
             if phase != .annotating {
+                measuredToolsRowWidth = 0
                 measuredOptionsRowWidth = 0
             }
         }
@@ -272,6 +270,7 @@ struct ScreenshotOverlayView: View {
         }
         .onDisappear {
             tooltipState.dismissImmediately()
+            measuredToolsRowWidth = 0
             measuredOptionsRowWidth = 0
             controller.hoverState.reset()
         }
@@ -513,32 +512,31 @@ struct ScreenshotOverlayView: View {
     }
 
     @ViewBuilder
-    private func mosaicLayer(
-        in size: CGSize,
-        selection: ScreenshotRect,
-        origin: CGPoint,
-        screenHeight: Double
+    private func mosaicSegmentOverlay(
+        _ mosaics: [ScreenshotAnnotation],
+        preview: NSImage,
+        canvasSize: CGSize,
+        local: CGRect
     ) -> some View {
-        let all = controller.annotations + (controller.draftAnnotation.map { [$0] } ?? [])
-        let mosaics = all.filter { $0.kind == .mosaic }
-        if let preview = controller.mosaicPreviewImage, !mosaics.isEmpty {
-            let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-            let radius = previewCornerRadius(style: controller.exportStyle, content: local)
+        if !mosaics.isEmpty {
             Image(nsImage: preview)
                 .resizable()
                 .interpolation(.none)
-                .frame(width: size.width, height: size.height)
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .position(
+                    x: canvasSize.width / 2 - local.minX,
+                    y: canvasSize.height / 2 - local.minY
+                )
                 .mask(
                     Canvas { context, _ in
-                        context.clip(to: Path(roundedRect: local, cornerRadius: radius, style: .continuous))
                         for annotation in mosaics {
                             let start = CGPoint(
-                                x: local.minX + annotation.startX * local.width,
-                                y: local.minY + annotation.startY * local.height
+                                x: annotation.startX * local.width,
+                                y: annotation.startY * local.height
                             )
                             let end = CGPoint(
-                                x: local.minX + annotation.endX * local.width,
-                                y: local.minY + annotation.endY * local.height
+                                x: annotation.endX * local.width,
+                                y: annotation.endY * local.height
                             )
                             let rect = CGRect(
                                 x: min(start.x, end.x),
@@ -555,6 +553,7 @@ struct ScreenshotOverlayView: View {
     }
 
     private func annotationLayer(
+        in canvasSize: CGSize,
         selection: ScreenshotRect,
         origin: CGPoint,
         screenHeight: Double
@@ -564,34 +563,86 @@ struct ScreenshotOverlayView: View {
         // 编辑时由输入框显示文字，避免与原标注重叠。
         let all = controller.annotations.filter { $0.id != controller.textDraft?.annotationID }
             + (controller.draftAnnotation.map { [$0] } ?? [])
+        let segments = ScreenshotAnnotationLayering.segments(from: all)
         let hoveredID: UUID? = {
             if case let .annotation(id) = controller.hoverTarget { return id }
             return nil
         }()
+        let restoreSource = controller.screenPreviewImage ?? previewImage
         return ZStack {
-            ForEach(all) { annotation in
-                let selected = annotation.id == controller.selectedAnnotationID
-                Canvas { context, _ in
-                    drawAnnotation(
-                        annotation,
-                        in: CGRect(origin: .zero, size: local.size),
-                        context: &context,
-                        highlighted: !selected && annotation.id == hoveredID
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                if let mosaicPreview = controller.mosaicPreviewImage, !segment.mosaics.isEmpty {
+                    mosaicSegmentOverlay(
+                        segment.mosaics,
+                        preview: mosaicPreview,
+                        canvasSize: canvasSize,
+                        local: local
                     )
                 }
-                .opacity(selected ? selectionPulseOpacity : 1)
-                .overlay {
-                    if selected && annotation.kind == .mosaic {
-                        Canvas { context, _ in
+
+                Canvas { context, _ in
+                    let localBounds = CGRect(origin: .zero, size: local.size)
+
+                    for annotation in segment.mosaics {
+                        let selected = annotation.id == controller.selectedAnnotationID
+                        let highlighted = !selected && annotation.id == hoveredID
+                        if selected || highlighted {
                             let bounds = CGRect(
                                 x: min(annotation.startX, annotation.endX) * local.width,
                                 y: min(annotation.startY, annotation.endY) * local.height,
                                 width: abs(annotation.endX - annotation.startX) * local.width,
                                 height: abs(annotation.endY - annotation.startY) * local.height
                             )
-                            context.fill(Path(bounds), with: .color(.white.opacity(0.3)))
+                            if highlighted {
+                                context.stroke(Path(bounds), with: .color(PanelDesign.accent), lineWidth: 2)
+                            }
+                            if selected {
+                                context.fill(
+                                    Path(bounds),
+                                    with: .color(.white.opacity(0.3 * (1 - selectionPulseOpacity)))
+                                )
+                            }
                         }
-                        .opacity(1 - selectionPulseOpacity)
+                    }
+
+                    for annotation in segment.highlighters {
+                        let selected = annotation.id == controller.selectedAnnotationID
+                        context.drawLayer { layerCtx in
+                            if selected {
+                                layerCtx.opacity = selectionPulseOpacity
+                            }
+                            drawAnnotation(
+                                annotation,
+                                in: localBounds,
+                                context: &layerCtx,
+                                highlighted: !selected && annotation.id == hoveredID
+                            )
+                        }
+                    }
+
+                    for annotation in segment.foregrounds {
+                        let selected = annotation.id == controller.selectedAnnotationID
+                        context.drawLayer { layerCtx in
+                            if selected {
+                                layerCtx.opacity = selectionPulseOpacity
+                            }
+                            drawAnnotation(
+                                annotation,
+                                in: localBounds,
+                                context: &layerCtx,
+                                highlighted: !selected && annotation.id == hoveredID
+                            )
+                        }
+                    }
+
+                    if let restoreMask = segment.restoreMask {
+                        drawRestoreMask(
+                            restoreMask,
+                            restoreSource: restoreSource,
+                            local: local,
+                            canvasSize: canvasSize,
+                            context: &context
+                        )
                     }
                 }
             }
@@ -614,6 +665,38 @@ struct ScreenshotOverlayView: View {
             withAnimation(PanelDesign.quickAnimation) {
                 selectionPulseOpacity = 1
             }
+        }
+    }
+
+    private func drawRestoreMask(
+        _ annotation: ScreenshotAnnotation,
+        restoreSource: NSImage,
+        local: CGRect,
+        canvasSize: CGSize,
+        context: inout GraphicsContext
+    ) {
+        let localPoints = annotation.points.map {
+            ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
+        }
+        guard let first = localPoints.first else { return }
+        let shorter = min(local.width, local.height)
+        let lineWidth = max(1, annotation.lineWidthNormalized * shorter)
+        let clipPath: Path
+        if localPoints.count == 1 {
+            let r = lineWidth / 2
+            clipPath = Path(ellipseIn: CGRect(x: first.x - r, y: first.y - r, width: lineWidth, height: lineWidth))
+        } else {
+            let points = ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(lineWidth))
+            var rawPath = Path()
+            rawPath.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
+            clipPath = rawPath.strokedPath(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+        }
+        context.drawLayer { layerCtx in
+            layerCtx.clip(to: clipPath)
+            let imageRect = controller.isLongImageSession
+                ? CGRect(origin: .zero, size: local.size)
+                : CGRect(x: -local.minX, y: -local.minY, width: canvasSize.width, height: canvasSize.height)
+            layerCtx.draw(Image(nsImage: restoreSource), in: imageRect)
         }
     }
 
@@ -684,6 +767,7 @@ struct ScreenshotOverlayView: View {
 
         strokeAnnotation(
             annotation,
+            in: local,
             start: start,
             end: end,
             shorter: shorter,
@@ -771,6 +855,7 @@ struct ScreenshotOverlayView: View {
 
     private func strokeAnnotation(
         _ annotation: ScreenshotAnnotation,
+        in local: CGRect,
         start: CGPoint,
         end: CGPoint,
         shorter: CGFloat,
@@ -780,7 +865,7 @@ struct ScreenshotOverlayView: View {
         context: inout GraphicsContext
     ) {
         switch annotation.kind {
-        case .mosaic, .pen:
+        case .mosaic, .pen, .eraser:
             break
 
         case .line:
@@ -824,6 +909,98 @@ struct ScreenshotOverlayView: View {
                 ? Path(roundedRect: rect, cornerRadius: CGFloat(radius), style: .circular)
                 : Path(rect)
             context.stroke(path, with: .color(color), lineWidth: lineWidth)
+
+        case .ellipse:
+            let rect = CGRect(
+                x: min(start.x, end.x),
+                y: min(start.y, end.y),
+                width: abs(end.x - start.x),
+                height: abs(end.y - start.y)
+            )
+            let path: Path
+            if annotation.lineStyle == .wavy {
+                let cx = Double(rect.midX)
+                let cy = Double(rect.midY)
+                let rx = Double(rect.width) / 2
+                let ry = Double(rect.height) / 2
+                let count = 72
+                let ovalPoints = (0...count).map { step -> ScreenshotPoint in
+                    let angle = (Double(step) / Double(count)) * (2 * .pi)
+                    return ScreenshotPoint(x: cx + rx * cos(angle), y: cy + ry * sin(angle))
+                }
+                let wave = ScreenshotPenGeometry.wavePoints(ovalPoints, lineWidth: Double(geometryWidth))
+                var wavyPath = Path()
+                wavyPath.addLines(wave.map { CGPoint(x: $0.x, y: $0.y) })
+                wavyPath.closeSubpath()
+                path = wavyPath
+            } else {
+                path = Path(ellipseIn: rect)
+            }
+            let dash = annotation.lineStyle == .dashed
+                ? ScreenshotLineGeometry.dashPattern(lineWidth: Double(geometryWidth)).map { CGFloat($0) }
+                : []
+            context.stroke(
+                path,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
+            )
+
+        case .highlighter:
+            let fillOrStrokeColor = color.opacity(annotation.highlighterOpacity)
+            if annotation.highlighterStyle == .rectangle {
+                let rect = CGRect(
+                    x: min(start.x, end.x),
+                    y: min(start.y, end.y),
+                    width: abs(end.x - start.x),
+                    height: abs(end.y - start.y)
+                )
+                context.fill(Path(rect), with: .color(fillOrStrokeColor))
+                if lineWidth > geometryWidth + 0.25 {
+                    context.stroke(Path(rect), with: .color(color.opacity(0.6)), lineWidth: 1.5)
+                }
+            } else {
+                let localPoints = annotation.points.map {
+                    ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
+                }
+                guard let first = localPoints.first else { return }
+                var path = Path()
+                if localPoints.count == 1 {
+                    path.move(to: CGPoint(x: first.x, y: first.y))
+                    path.addLine(to: CGPoint(x: first.x, y: first.y))
+                } else {
+                    let points = ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(geometryWidth))
+                    path.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
+                }
+                context.stroke(
+                    path,
+                    with: .color(fillOrStrokeColor),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+                )
+            }
+
+        case .stepStamp:
+            let stamp = ScreenshotStepStampGeometry.layout(
+                centerX: Double(start.x),
+                centerY: Double(start.y),
+                lineWidth: Double(geometryWidth)
+            )
+            let circle = CGRect(
+                x: stamp.centerX - stamp.radius,
+                y: stamp.centerY - stamp.radius,
+                width: stamp.radius * 2,
+                height: stamp.radius * 2
+            )
+            let usesDark = ScreenshotSequenceBadgeGeometry.usesDarkLabel(on: annotation.color)
+            let ringColor = usesDark ? Color.black.opacity(0.45) : Color.white.opacity(0.92)
+            let ringRect = circle.insetBy(dx: -stamp.ringWidth / 2, dy: -stamp.ringWidth / 2)
+            context.stroke(Path(ellipseIn: ringRect), with: .color(ringColor), lineWidth: stamp.ringWidth)
+            context.fill(Path(ellipseIn: circle), with: .color(color))
+            let label = context.resolve(
+                Text("\(annotation.sequenceNumber ?? 1)")
+                    .font(.system(size: stamp.fontSize, weight: .bold).monospacedDigit())
+                    .foregroundStyle(usesDark ? Color.black : Color.white)
+            )
+            context.draw(label, at: CGPoint(x: stamp.centerX, y: stamp.centerY), anchor: .center)
 
         case .arrow:
             let headLength = max(geometryWidth * 3.5, shorter * 0.03)
@@ -996,9 +1173,10 @@ struct ScreenshotOverlayView: View {
     ) -> some View {
         let local = localRect(selection, origin: origin, screenHeight: screenHeight)
         let pad = previewPadding(style: controller.exportStyle)
-        let baseMinimumWidth: CGFloat = AppLocalization.current == .en ? 764 : ScreenshotToolbarLayout.minimumWidth
+        let baseMinimumWidth: CGFloat = AppLocalization.current == .en ? 780 : ScreenshotToolbarLayout.minimumWidth
         let effectiveMinimumWidth = max(
             baseMinimumWidth,
+            measuredToolsRowWidth > 0 ? ceil(measuredToolsRowWidth) + 20 : 0,
             measuredOptionsRowWidth > 0 ? ceil(measuredOptionsRowWidth) + 20 : 0
         )
         let toolbarWidth = ScreenshotToolbarLayout.width(
@@ -1022,9 +1200,13 @@ struct ScreenshotOverlayView: View {
                 toolButton(.line, icon: .line, title: L("直线标注", "Line"), tooltipID: .line)
                 toolButton(.pen, icon: .pen, title: L("画笔", "Pen"), tooltipID: .pen)
                 toolButton(.rectangle, icon: .rectangle, title: L("矩形标注", "Rectangle"), tooltipID: .rectangle)
+                toolButton(.ellipse, icon: .ellipse, title: L("椭圆标注", "Ellipse"), tooltipID: .ellipse)
                 toolButton(.arrow, icon: .arrow, title: L("箭头标注", "Arrow"), tooltipID: .arrow)
+                toolButton(.highlighter, icon: .highlighter, title: L("荧光笔", "Highlighter"), tooltipID: .highlighter)
                 toolButton(.mosaic, icon: .mosaic, title: L("马赛克", "Mosaic"), tooltipID: .mosaic)
                 toolButton(.text, icon: .text, title: L("文字", "Text"), tooltipID: .text)
+                toolButton(.stepStamp, icon: .stepStamp, title: L("步骤序号", "Step Stamp"), tooltipID: .stepStamp)
+                toolButton(.eraser, icon: .eraser, title: L("橡皮擦", "Eraser"), tooltipID: .eraser)
 
                 toolbarDivider
 
@@ -1139,6 +1321,13 @@ struct ScreenshotOverlayView: View {
                 .screenshotToolbarTooltip(.cancel, state: tooltipState)
             }
             .fixedSize(horizontal: true, vertical: false)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.width
+            } action: { width in
+                if abs(measuredToolsRowWidth - width) > 0.5 {
+                    measuredToolsRowWidth = width
+                }
+            }
 
             HStack(alignment: .center, spacing: 5) {
                 toolSpecificOptions
@@ -1238,99 +1427,210 @@ struct ScreenshotOverlayView: View {
         )
     }
 
-    /// 三种控件共用稳定布局，动画只随工具切换触发。
     @ViewBuilder
     private var toolSpecificOptions: some View {
-        let isText = controller.isTextTool
-        let isMosaic = controller.isMosaicTool
-        ZStack(alignment: .leading) {
-            HStack(alignment: .center, spacing: 5) {
-                sliderChip(title: L("字号", "Size"), icon: .fontSize) {
-                    ScreenshotCompactSlider(
-                        value: Binding(
-                            get: { controller.textDraft?.fontSizeNormalized ?? controller.textFontNormalized },
-                            set: { controller.updateTextFontSize($0) }
-                        ),
-                        range: ScreenshotCaptureController.textFontRange,
-                        width: 48
-                    )
-                }
-                colorPickerChip
-                numberedTextChip
-            }
-            .opacity(isText ? 1 : 0)
-            .offset(y: isText || reduceMotion ? 0 : 4)
-            .allowsHitTesting(isText)
-            .accessibilityHidden(!isText)
-
-            HStack(alignment: .center, spacing: 5) {
-                sliderChip(title: L("颗粒", "Block"), icon: .particle) {
-                    ScreenshotCompactSlider(
-                        value: Binding(
-                            get: { controller.mosaicBlockSize },
-                            set: { controller.updateMosaicBlockSize($0) }
-                        ),
-                        range: ScreenshotCaptureController.mosaicBlockSizeRange,
-                        width: 48
-                    )
-                }
-            }
-            .opacity(isMosaic ? 1 : 0)
-            .offset(y: isMosaic || reduceMotion ? 0 : 4)
-            .allowsHitTesting(isMosaic)
-            .accessibilityHidden(!isMosaic)
-
-            HStack(alignment: .center, spacing: 5) {
-                sliderChip(
-                    title: L("粗细", "Width"),
-                    icon: .stroke,
-                    value: "\(Int((controller.strokeWidthNormalized * ScreenshotStyle.strokeReferenceSide).rounded()))"
-                ) {
-                    ScreenshotCompactSlider(
-                        value: Binding(
-                            get: { controller.strokeWidthNormalized },
-                            set: { controller.updateStrokeWidth($0) }
-                        ),
-                        range: ScreenshotCaptureController.strokeWidthRange,
-                        width: 48
-                    )
-                }
-                if controller.annotationTool == .line || controller.annotationTool == .pen {
-                    lineStyleChip
-                }
-                if controller.annotationTool == .arrow {
-                    arrowCurveChip
-                }
-                if controller.annotationTool.supportsSequenceNumber {
+        Group {
+            if controller.isTextTool {
+                HStack(alignment: .center, spacing: 5) {
+                    sliderChip(title: L("字号", "Size"), icon: .fontSize) {
+                        ScreenshotCompactSlider(
+                            value: Binding(
+                                get: { controller.textDraft?.fontSizeNormalized ?? controller.textFontNormalized },
+                                set: { controller.updateTextFontSize($0) }
+                            ),
+                            range: ScreenshotCaptureController.textFontRange,
+                            width: 48
+                        )
+                    }
+                    colorPickerChip
                     numberedTextChip
                 }
-                if controller.annotationTool == .rectangle {
+            } else if controller.isMosaicTool {
+                HStack(alignment: .center, spacing: 5) {
+                    sliderChip(title: L("颗粒", "Block"), icon: .particle) {
+                        ScreenshotCompactSlider(
+                            value: Binding(
+                                get: { controller.mosaicBlockSize },
+                                set: { controller.updateMosaicBlockSize($0) }
+                            ),
+                            range: ScreenshotCaptureController.mosaicBlockSizeRange,
+                            width: 48
+                        )
+                    }
+                }
+            } else if controller.isHighlighterTool {
+                HStack(alignment: .center, spacing: 5) {
                     sliderChip(
-                        title: L("圆角", "Radius"),
-                        icon: .rectangleCorner,
-                        value: "\(Int(controller.rectangleCornerRadius.rounded()))"
+                        title: L("粗细", "Width"),
+                        icon: .stroke,
+                        value: "\(Int((controller.strokeWidthNormalized * ScreenshotStyle.strokeReferenceSide).rounded()))"
                     ) {
                         ScreenshotCompactSlider(
                             value: Binding(
-                                get: { controller.rectangleCornerRadius },
-                                set: { controller.updateRectangleCornerRadius($0) }
+                                get: { controller.strokeWidthNormalized },
+                                set: { controller.updateStrokeWidth($0) }
                             ),
-                            range: ScreenshotCaptureController.rectangleCornerRadiusRange,
+                            range: ScreenshotCaptureController.strokeWidthRange,
+                            width: 44
+                        )
+                    }
+                    highlighterStyleChip
+                    sliderChip(
+                        title: L("透明", "Alpha"),
+                        icon: .opacity,
+                        value: "\(Int((controller.highlighterOpacity * 100).rounded()))%"
+                    ) {
+                        ScreenshotCompactSlider(
+                            value: Binding(
+                                get: { controller.highlighterOpacity },
+                                set: { controller.updateHighlighterOpacity($0) }
+                            ),
+                            range: ScreenshotCaptureController.highlighterOpacityRange,
                             width: 42
                         )
                     }
-                    .help(L("矩形圆角", "Rectangle corner radius"))
+                    colorPickerChip
                 }
-                colorPickerChip
+            } else if controller.isEraserTool {
+                HStack(alignment: .center, spacing: 5) {
+                    eraserModeChip
+                    if controller.eraserMode == .restoreMask {
+                        sliderChip(
+                            title: L("粗细", "Width"),
+                            icon: .stroke,
+                            value: "\(Int((controller.strokeWidthNormalized * ScreenshotStyle.strokeReferenceSide).rounded()))"
+                        ) {
+                            ScreenshotCompactSlider(
+                                value: Binding(
+                                    get: { controller.strokeWidthNormalized },
+                                    set: { controller.updateStrokeWidth($0) }
+                                ),
+                                range: ScreenshotCaptureController.strokeWidthRange,
+                                width: 48
+                            )
+                        }
+                    }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 5) {
+                    sliderChip(
+                        title: controller.isStepStampTool ? L("大小", "Size") : L("粗细", "Width"),
+                        icon: .stroke,
+                        value: "\(Int((controller.strokeWidthNormalized * ScreenshotStyle.strokeReferenceSide).rounded()))"
+                    ) {
+                        ScreenshotCompactSlider(
+                            value: Binding(
+                                get: { controller.strokeWidthNormalized },
+                                set: { controller.updateStrokeWidth($0) }
+                            ),
+                            range: ScreenshotCaptureController.strokeWidthRange,
+                            width: 48
+                        )
+                    }
+                    if controller.annotationTool == .line
+                        || controller.annotationTool == .pen
+                        || controller.annotationTool == .ellipse {
+                        lineStyleChip
+                    }
+                    if controller.annotationTool == .arrow {
+                        arrowCurveChip
+                    }
+                    if controller.annotationTool.drawsSequenceBadge {
+                        numberedTextChip
+                    }
+                    if controller.annotationTool == .rectangle {
+                        sliderChip(
+                            title: L("圆角", "Radius"),
+                            icon: .rectangleCorner,
+                            value: "\(Int(controller.rectangleCornerRadius.rounded()))"
+                        ) {
+                            ScreenshotCompactSlider(
+                                value: Binding(
+                                    get: { controller.rectangleCornerRadius },
+                                    set: { controller.updateRectangleCornerRadius($0) }
+                                ),
+                                range: ScreenshotCaptureController.rectangleCornerRadiusRange,
+                                width: 42
+                            )
+                        }
+                        .help(L("矩形圆角", "Rectangle corner radius"))
+                    }
+                    colorPickerChip
+                }
             }
-            .opacity(!isText && !isMosaic ? 1 : 0)
-            .offset(y: !isText && !isMosaic || reduceMotion ? 0 : 4)
-            .allowsHitTesting(!isText && !isMosaic)
-            .accessibilityHidden(isText || isMosaic)
         }
         .frame(height: 24, alignment: .leading)
-        .clipped()
         .animation(reduceMotion ? nil : PanelDesign.panelAnimation, value: controller.annotationTool)
+    }
+
+    private var highlighterStyleChip: some View {
+        HStack(spacing: 3) {
+            Text(L("模式", "Mode"))
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(ScreenshotToolbarChrome.label)
+                .lineLimit(1)
+            ForEach(ScreenshotHighlighterStyle.allCases) { style in
+                let isSelected = controller.highlighterStyle == style
+                Button {
+                    controller.updateHighlighterStyle(style)
+                } label: {
+                    Text(style.title)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(
+                            isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
+                        )
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            PanelChromeShape(role: .capsule, corner: 4)
+                                .fill(isSelected ? PanelDesign.accent : Color.clear)
+                        )
+                }
+                .buttonStyle(ScreenshotPlainButtonStyle())
+                .help(style.title)
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .screenshotChipSurface()
+    }
+
+    private var eraserModeChip: some View {
+        HStack(spacing: 3) {
+            Text(L("模式", "Mode"))
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(ScreenshotToolbarChrome.label)
+                .lineLimit(1)
+            ForEach(ScreenshotEraserMode.allCases) { mode in
+                let isSelected = controller.eraserMode == mode
+                Button {
+                    controller.updateEraserMode(mode)
+                } label: {
+                    Text(mode.title)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(
+                            isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
+                        )
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            PanelChromeShape(role: .capsule, corner: 4)
+                                .fill(isSelected ? PanelDesign.accent : Color.clear)
+                        )
+                }
+                .buttonStyle(ScreenshotPlainButtonStyle())
+                .help(
+                    mode == .vector
+                        ? L("点击或划过整条擦除标注", "Click or sweep to erase annotations")
+                        : L("涂抹还原选区原始未标注画面", "Brush to restore original unannotated pixels")
+                )
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .screenshotChipSurface()
     }
 
     private var arrowCurveChip: some View {
@@ -2021,9 +2321,13 @@ private enum ScreenshotToolbarIcon {
     case line
     case pen
     case rectangle
+    case ellipse
     case arrow
+    case highlighter
     case mosaic
     case text
+    case stepStamp
+    case eraser
     case eyedropper
     case undo
     case redo
@@ -2037,6 +2341,7 @@ private enum ScreenshotToolbarIcon {
     case fontSize
     case particle
     case stroke
+    case opacity
     case corner
     case rectangleCorner
     case padding
@@ -2051,9 +2356,13 @@ private enum ScreenshotToolbarIcon {
         case .line, .stroke: "minus"
         case .pen: "pencil"
         case .rectangle: "rectangle"
+        case .ellipse: "circle"
         case .arrow: "arrow.up.right"
+        case .highlighter: "highlighter"
         case .mosaic, .particle: "square.grid.3x3.fill"
         case .text, .fontSize: "textformat"
+        case .stepStamp: "1.circle"
+        case .eraser: "eraser"
         case .eyedropper: "eyedropper"
         case .undo: "arrow.uturn.backward"
         case .redo: "arrow.uturn.forward"
@@ -2064,6 +2373,7 @@ private enum ScreenshotToolbarIcon {
         case .pin: "pin.fill"
         case .copy: "doc.on.clipboard"
         case .cancel: "xmark"
+        case .opacity: "circle.lefthalf.filled"
         case .corner: "button.roundedtop.horizontal"
         case .rectangleCorner: "square.roundedcorner"
         case .padding: "arrow.left.and.right"

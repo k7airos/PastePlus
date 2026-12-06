@@ -157,6 +157,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var collageExportScale: CollageExportScale
     public var lastCollageTemplateID: String
     public var screenshotStyle: ScreenshotStyle
+    /// 快速截图预设列表；旧版本配置缺失时为空数组。
+    public var screenshotQuickPresets: [ScreenshotQuickPreset]
     /// Default directory for exported images and downloads; empty falls back to system Downloads.
     public var exportDirectoryPath: String
     /// Preferred file format when saving or downloading images; missing or unknown falls back to `.png`.
@@ -224,6 +226,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         case collageExportScale
         case lastCollageTemplateID
         case screenshotStyle
+        case screenshotQuickPresets
         case exportDirectoryPath
         case imageExportFormat
         case markdownExportDirectoryPath
@@ -280,6 +283,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         collageExportScale = settings.collageExportScale
         lastCollageTemplateID = settings.lastCollageTemplateID
         screenshotStyle = settings.screenshotStyle
+        screenshotQuickPresets = settings.screenshotQuickPresets
         exportDirectoryPath = settings.exportDirectoryPath
         imageExportFormat = settings.imageExportFormat
         markdownExportDirectoryPath = settings.markdownExportDirectoryPath
@@ -371,6 +375,9 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         lastCollageTemplateID = try container.decodeIfPresent(String.self, forKey: .lastCollageTemplateID)
             ?? CollageTemplateCatalog.default.id
         screenshotStyle = try container.decodeIfPresent(ScreenshotStyle.self, forKey: .screenshotStyle) ?? .default
+        let decodedPresets = (try? container.decodeIfPresent([ScreenshotQuickPreset].self, forKey: .screenshotQuickPresets)) ?? []
+        var seenPresetIDs: Set<UUID> = []
+        screenshotQuickPresets = decodedPresets.filter { seenPresetIDs.insert($0.id).inserted }
         exportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .exportDirectoryPath) ?? ""
         imageExportFormat = (try? container.decodeIfPresent(ImageExportFormat.self, forKey: .imageExportFormat)) ?? .png
         markdownExportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .markdownExportDirectoryPath) ?? ""
@@ -435,6 +442,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             collageExportScale: collageExportScale,
             lastCollageTemplateID: lastCollageTemplateID,
             screenshotStyle: screenshotStyle,
+            screenshotQuickPresets: screenshotQuickPresets,
             exportDirectoryPath: exportDirectoryPath,
             imageExportFormat: imageExportFormat,
             markdownExportDirectoryPath: markdownExportDirectoryPath,

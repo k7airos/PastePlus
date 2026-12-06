@@ -203,6 +203,8 @@ struct PastePlusCoreBehaviorTests {
         try imageExportFormatDecodingAndPersistence()
         try nativeImageExportEncoderAndRecordExport()
         try settingsGuidanceReconciliationAutoDismissAndPersistence()
+        try screenshotM1LegacyCompatibilityAndQuickPresets()
+        try screenshotM2StepStampEllipseHighlighterAndEraser()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -8747,5 +8749,272 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(AppLinks.userGuideURL(for: .en).absoluteString, "https://pasteplus.akang.store/en")
         expectEqual(AppLinks.changelogURL(for: .zhHans).absoluteString, "https://pasteplus.akang.store/changelog")
         expectEqual(AppLinks.changelogURL(for: .en).absoluteString, "https://pasteplus.akang.store/en/changelog")
+    }
+
+    private static func screenshotM1LegacyCompatibilityAndQuickPresets() throws {
+        // 1. Existing v0.21.2 config JSON decodes identically with safe defaults and schemaVersion = 1.
+        let v0212JSON = Data("""
+        {
+            "schemaVersion": 1,
+            "screenshotStyle": {
+                "cornerRadius": 12,
+                "shadowEnabled": true,
+                "contentPadding": 16,
+                "lastAnnotationTool": "futureUnknownTool",
+                "defaultAnnotationTool": "anotherUnknownTool"
+            }
+        }
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PersistentSettings.self, from: v0212JSON)
+        expectEqual(decodedLegacy.schemaVersion, 1)
+        let legacyDomain = decodedLegacy.domainSettings
+        expectEqual(legacyDomain.screenshotStyle.cornerRadius, 12)
+        expectEqual(legacyDomain.screenshotStyle.shadowEnabled, true)
+        expectEqual(legacyDomain.screenshotStyle.contentPadding, 16)
+        expectEqual(legacyDomain.screenshotStyle.postSelectionAction, .annotate)
+        expectEqual(legacyDomain.screenshotStyle.highlighterStyle, .freehand)
+        expectEqual(legacyDomain.screenshotStyle.highlighterOpacity, ScreenshotStyle.defaultHighlighterOpacity)
+        expectEqual(legacyDomain.screenshotStyle.eraserMode, .vector)
+        expectEqual(legacyDomain.screenshotStyle.lastAnnotationTool, .rectangle, "Unknown lastAnnotationTool must fall back to .rectangle")
+        expectEqual(legacyDomain.screenshotStyle.defaultAnnotationTool, .rectangle, "Unknown defaultAnnotationTool must fall back to .rectangle")
+        expectEqual(legacyDomain.screenshotQuickPresets, [])
+
+        // 2. Unknown postSelectionAction / highlighterStyle / eraserMode and out-of-range highlighterOpacity clamp safely.
+        let futureStyleJSON = Data("""
+        {
+            "postSelectionAction": "uploadToSpace",
+            "highlighterStyle": "radialGlow",
+            "highlighterOpacity": 0.95,
+            "eraserMode": "quantum",
+            "lastAnnotationTool": "stepStamp",
+            "defaultAnnotationTool": "highlighter"
+        }
+        """.utf8)
+        let decodedFutureStyle = try JSONDecoder().decode(ScreenshotStyle.self, from: futureStyleJSON)
+        expectEqual(decodedFutureStyle.postSelectionAction, .annotate)
+        expectEqual(decodedFutureStyle.highlighterStyle, .freehand)
+        expectEqual(decodedFutureStyle.highlighterOpacity, ScreenshotStyle.highlighterOpacityRange.upperBound)
+        expectEqual(decodedFutureStyle.eraserMode, .vector)
+        expectEqual(decodedFutureStyle.lastAnnotationTool, .stepStamp)
+        expectEqual(decodedFutureStyle.defaultAnnotationTool, .highlighter)
+        expectEqual(ScreenshotStyle(highlighterOpacity: 0.05).highlighterOpacity, ScreenshotStyle.highlighterOpacityRange.lowerBound)
+        expectEqual(ScreenshotStyle(highlighterOpacity: .nan).highlighterOpacity, ScreenshotStyle.defaultHighlighterOpacity)
+
+        // 3. ScreenshotQuickPreset round-trip & AppSettingsChange tracking.
+        let hkSave = HotKey(keyCode: 19, modifierFlags: 0x0010_0000 | 0x0008_0000)
+        let hkCopy = HotKey(keyCode: 20, modifierFlags: 0x0010_0000 | 0x0008_0000)
+        let presetSave = ScreenshotQuickPreset(
+            name: "Clean Save",
+            action: .save,
+            applyStyle: false,
+            saveDirectoryPath: "/tmp/pasteplus-shots",
+            hotKey: hkSave
+        )
+        let presetCopy = ScreenshotQuickPreset(
+            name: "Styled Copy",
+            action: .copy,
+            applyStyle: true,
+            saveDirectoryPath: "   ",
+            hotKey: .unset
+        )
+        expectNil(presetCopy.saveDirectoryPath)
+        expectNil(presetCopy.hotKey)
+
+        var custom = AppSettings()
+        custom.screenshotStyle.postSelectionAction = .pin
+        custom.screenshotStyle.highlighterStyle = .rectangle
+        custom.screenshotStyle.highlighterOpacity = 0.55
+        custom.screenshotStyle.eraserMode = .restoreMask
+        custom.screenshotQuickPresets = [presetSave, presetCopy]
+
+        let encoded = try JSONEncoder().encode(PersistentSettings(settings: custom))
+        let roundTripped = try JSONDecoder().decode(PersistentSettings.self, from: encoded).domainSettings
+        expectEqual(roundTripped.screenshotStyle, custom.screenshotStyle)
+        expectEqual(roundTripped.screenshotQuickPresets, custom.screenshotQuickPresets)
+
+        let baseline = AppSettings()
+        expectTrue(AppSettingsChange(previous: baseline, next: custom).hotKeysChanged)
+
+        // 4. Quick-preset hotkey conflict detection with protected screenshot shortcut and other slots.
+        var presetSet = HotKeyAssignmentSet.from(settings: custom)
+        let stealScreenshot = HotKeyAssignmentPolicy.assign(
+            presetSet.screenshot,
+            to: .screenshotQuickPreset(presetCopy.id),
+            in: presetSet
+        )
+        expectTrue(stealScreenshot.rejected)
+        expectEqual(stealScreenshot.blockedBy, .screenshot)
+
+        let overrideTodo = HotKeyAssignmentPolicy.assign(
+            presetSet.todo,
+            to: .screenshotQuickPreset(presetCopy.id),
+            in: presetSet
+        )
+        expectFalse(overrideTodo.rejected)
+        expectEqual(overrideTodo.cleared, [.todo])
+        expectEqual(overrideTodo.set.hotKey(for: .screenshotQuickPreset(presetCopy.id)), presetSet.todo)
+        expectEqual(overrideTodo.set.hotKey(for: .todo), .unset)
+
+        // sanitizeLoaded clears duplicate preset hotkeys while keeping the earlier binding.
+        presetSet.screenshotQuickPresets[1].hotKey = hkSave
+        let sanitized = HotKeyAssignmentPolicy.sanitizeLoaded(presetSet)
+        expectEqual(sanitized.cleared, [.screenshotQuickPreset(presetCopy.id)])
+        expectEqual(sanitized.set.hotKey(for: .screenshotQuickPreset(presetSave.id)), hkSave)
+        expectEqual(sanitized.set.hotKey(for: .screenshotQuickPreset(presetCopy.id)), .unset)
+
+        // Verify distinct check recognizes preset hotkeys.
+        expectTrue(HotKeyConflictPolicy.areDistinct([presetSet.screenshot, hkSave, hkCopy]))
+        expectFalse(HotKeyConflictPolicy.areDistinct([presetSet.screenshot, hkSave, hkSave]))
+    }
+
+    private static func screenshotM2StepStampEllipseHighlighterAndEraser() throws {
+        // 1. Sequence-number capabilities across all annotation kinds.
+        expectTrue(ScreenshotAnnotationKind.stepStamp.supportsSequenceNumber)
+        expectFalse(ScreenshotAnnotationKind.stepStamp.drawsSequenceBadge)
+        expectTrue(ScreenshotAnnotationKind.ellipse.supportsSequenceNumber)
+        expectTrue(ScreenshotAnnotationKind.ellipse.drawsSequenceBadge)
+        expectFalse(ScreenshotAnnotationKind.highlighter.supportsSequenceNumber)
+        expectFalse(ScreenshotAnnotationKind.eraser.supportsSequenceNumber)
+
+        // 2. Step Stamp auto-numbering, move, recolor, hit-testing, and renumber-on-delete.
+        let stamp1 = ScreenshotAnnotation(
+            kind: .stepStamp,
+            startX: 0.2,
+            startY: 0.2,
+            endX: 0.2,
+            endY: 0.2,
+            lineWidthNormalized: 0.012,
+            color: .red,
+            sequenceNumber: 1
+        )
+        let ellipse2 = ScreenshotAnnotation(
+            kind: .ellipse,
+            startX: 0.4,
+            startY: 0.2,
+            endX: 0.8,
+            endY: 0.6,
+            lineWidthNormalized: 0.012,
+            color: .blue,
+            sequenceNumber: 2,
+            lineStyle: .dashed
+        )
+        let stamp3 = ScreenshotAnnotation(
+            kind: .stepStamp,
+            startX: 0.5,
+            startY: 0.8,
+            endX: 0.5,
+            endY: 0.8,
+            lineWidthNormalized: 0.012,
+            color: .green,
+            sequenceNumber: 3
+        )
+        expectEqual(ScreenshotAnnotationNumbering.nextNumber(in: [stamp1, ellipse2, stamp3]), 4)
+        expectTrue(ScreenshotAnnotationHitTest.hits(stamp1, x: 0.2, y: 0.2, threshold: 0.02))
+        expectFalse(ScreenshotAnnotationHitTest.hits(stamp1, x: 0.4, y: 0.2, threshold: 0.02))
+        let movedStamp = stamp1.moved(dx: 0.1, dy: 0.15)
+        expectTrue(abs(movedStamp.startX - 0.3) < 0.0001 && abs(movedStamp.startY - 0.35) < 0.0001)
+        expectEqual(
+            ScreenshotAnnotationRecolor.targetIndex(in: [stamp1, ellipse2], selectedID: stamp1.id, color: .yellow),
+            0
+        )
+
+        let deletedWithRenumber = ScreenshotAnnotationBatchDelete.delete(
+            ids: [stamp1.id],
+            from: [stamp1, ellipse2, stamp3],
+            renumber: true
+        )
+        expectEqual(deletedWithRenumber.removedCount, 1)
+        expectTrue(deletedWithRenumber.removedAnyNumbered)
+        expectEqual(deletedWithRenumber.annotations.map(\.sequenceNumber), [1, 2])
+
+        let deletedWithoutRenumber = ScreenshotAnnotationBatchDelete.delete(
+            ids: [stamp1.id],
+            from: [stamp1, ellipse2, stamp3],
+            renumber: false
+        )
+        expectEqual(deletedWithoutRenumber.annotations.map(\.sequenceNumber), [2, 3])
+
+        // 3. Ellipse perimeter hit-testing (perimeter hits, interior & bounding-box corner miss).
+        // ellipse2 spans x: 0.4...0.8 (cx=0.6, rx=0.2), y: 0.2...0.6 (cy=0.4, ry=0.2)
+        expectTrue(ScreenshotAnnotationHitTest.hits(ellipse2, x: 0.8, y: 0.4, threshold: 0.02, selectionAspect: 1), "Right rim hits")
+        expectTrue(ScreenshotAnnotationHitTest.hits(ellipse2, x: 0.6, y: 0.2, threshold: 0.02, selectionAspect: 1), "Top rim hits")
+        expectFalse(ScreenshotAnnotationHitTest.hits(ellipse2, x: 0.6, y: 0.4, threshold: 0.02, selectionAspect: 1), "Center interior misses")
+        expectFalse(ScreenshotAnnotationHitTest.hits(ellipse2, x: 0.4, y: 0.2, threshold: 0.02, selectionAspect: 1), "Bounding-box corner outside ellipse misses")
+
+        // 4. Highlighter freehand & rectangle modes + recolor + round-trip.
+        let freeHighlighter = ScreenshotAnnotation(
+            kind: .highlighter,
+            startX: 0,
+            startY: 0,
+            endX: 0,
+            endY: 0,
+            lineWidthNormalized: 0.03,
+            color: .yellow,
+            points: [ScreenshotPoint(x: 0.1, y: 0.5), ScreenshotPoint(x: 0.5, y: 0.5)],
+            highlighterStyle: .freehand,
+            highlighterOpacity: 0.42
+        )
+        let rectHighlighter = ScreenshotAnnotation(
+            kind: .highlighter,
+            startX: 0.6,
+            startY: 0.6,
+            endX: 0.9,
+            endY: 0.8,
+            lineWidthNormalized: 0.03,
+            color: .purple,
+            highlighterStyle: .rectangle,
+            highlighterOpacity: 0.99
+        )
+        expectEqual(rectHighlighter.highlighterOpacity, ScreenshotStyle.highlighterOpacityRange.upperBound)
+        expectTrue(ScreenshotAnnotationHitTest.hits(freeHighlighter, x: 0.3, y: 0.5, threshold: 0.02))
+        expectFalse(ScreenshotAnnotationHitTest.hits(freeHighlighter, x: 0.3, y: 0.7, threshold: 0.02))
+        expectTrue(ScreenshotAnnotationHitTest.hits(rectHighlighter, x: 0.75, y: 0.7, threshold: 0.02), "Rectangle highlighter hits interior")
+        expectEqual(
+            ScreenshotAnnotationRecolor.targetIndex(in: [freeHighlighter], selectedID: nil, color: .green),
+            0
+        )
+
+        // 5. Eraser restoreMask mode + layering + non-recolorable + non-hittestable + batch vector delete.
+        let mosaic = ScreenshotAnnotation(kind: .mosaic, startX: 0.1, startY: 0.1, endX: 0.3, endY: 0.3)
+        let restoreMask = ScreenshotAnnotation(
+            kind: .eraser,
+            startX: 0,
+            startY: 0,
+            endX: 0,
+            endY: 0,
+            lineWidthNormalized: 0.04,
+            points: [ScreenshotPoint(x: 0.15, y: 0.15), ScreenshotPoint(x: 0.45, y: 0.45)]
+        )
+        expectFalse(ScreenshotAnnotationHitTest.hits(restoreMask, x: 0.25, y: 0.25, threshold: 0.02))
+        expectNil(ScreenshotAnnotationRecolor.targetIndex(in: [stamp1, restoreMask], selectedID: nil, color: .blue))
+
+        let segments = ScreenshotAnnotationLayering.segments(
+            from: [stamp1, mosaic, freeHighlighter, restoreMask, ellipse2, rectHighlighter]
+        )
+        expectEqual(segments.count, 2)
+        expectEqual(segments[0].mosaics.map(\.id), [mosaic.id])
+        expectEqual(segments[0].highlighters.map(\.id), [freeHighlighter.id])
+        expectEqual(segments[0].foregrounds.map(\.id), [stamp1.id])
+        expectEqual(segments[0].restoreMask?.id, restoreMask.id)
+        expectEqual(segments[1].highlighters.map(\.id), [rectHighlighter.id])
+        expectEqual(segments[1].foregrounds.map(\.id), [ellipse2.id])
+        expectNil(segments[1].restoreMask)
+
+        // Batch vector eraser deletes multiple hit annotations in one operation and renumbers remaining steps.
+        let batchResult = ScreenshotAnnotationBatchDelete.delete(
+            ids: [stamp1.id, freeHighlighter.id],
+            from: [stamp1, freeHighlighter, ellipse2, stamp3],
+            renumber: true
+        )
+        expectEqual(batchResult.removedCount, 2)
+        expectEqual(batchResult.annotations.map(\.id), [ellipse2.id, stamp3.id])
+        expectEqual(batchResult.annotations.map(\.sequenceNumber), [1, 2])
+
+        // Annotation Codable round-trip preserves all new fields.
+        for sample in [stamp1, ellipse2, freeHighlighter, rectHighlighter, restoreMask] {
+            let encoded = try JSONEncoder().encode(sample)
+            let decoded = try JSONDecoder().decode(ScreenshotAnnotation.self, from: encoded)
+            expectEqual(decoded, sample)
+        }
     }
 }

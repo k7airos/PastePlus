@@ -158,6 +158,18 @@ final class ScreenshotCaptureController: ObservableObject {
         case drawingAnnotation(start: (x: Double, y: Double))
         /// 画笔笔迹，点存在 `penStroke` 里。
         case drawingPen
+        /// 荧光笔自由手绘笔迹（支持 Shift 吸附为水平/竖直条）。
+        case drawingHighlighterFreehand(start: (x: Double, y: Double))
+        /// 单击放置步骤序号圆章。
+        case placingStepStamp
+        /// 矢量橡皮擦连续拖动：整个过程只产生一次撤销记录。
+        case erasingVector(
+            snapshotBefore: [ScreenshotAnnotation],
+            lastScreenPoint: (x: Double, y: Double),
+            didMutate: Bool
+        )
+        /// 还原涂抹橡皮擦：笔迹作为 `.eraser` 图层存入 `annotations`。
+        case drawingRestoreMask
         case movingSelection(origin: ScreenshotRect, start: (x: Double, y: Double))
         case resizingSelection(
             origin: ScreenshotRect,
@@ -222,6 +234,12 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published var lineStyle: ScreenshotLineStyle = .solid
     /// 新建矩形的圆角（屏幕点），随截图样式持久化。
     @Published var rectangleCornerRadius: Double = 0
+    /// 荧光笔绘制模式（手绘 / 矩形）。
+    @Published var highlighterStyle: ScreenshotHighlighterStyle = .freehand
+    /// 荧光笔不透明度（0.2…0.7）。
+    @Published var highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity
+    /// 橡皮擦模式（整条擦除 / 还原涂抹）。
+    @Published var eraserMode: ScreenshotEraserMode = .vector
     @Published var annotations: [ScreenshotAnnotation] = [] {
         didSet {
             if let selectedAnnotationID, !annotations.contains(where: { $0.id == selectedAnnotationID }) {
@@ -341,6 +359,8 @@ final class ScreenshotCaptureController: ObservableObject {
     private var lastDrawingPoint: NSPoint?
     /// 正在绘制的画笔笔迹（归一化坐标）。
     private var penStroke: [ScreenshotPoint] = []
+    /// 荧光笔手绘原始笔迹（切换 Shift 时可还原自由手绘）。
+    private var highlighterRawPoints: [ScreenshotPoint] = []
     /// 最近一次采进笔迹的屏幕点，用于过滤过密的采样。
     private var lastPenScreenPoint: (x: Double, y: Double)?
     private var windowCandidates: [ScreenshotWindowCandidate] = []
@@ -385,6 +405,9 @@ final class ScreenshotCaptureController: ObservableObject {
     private var ocrRequestID = UUID()
     private var ocrSelection: ScreenshotRect?
     private var shouldOpenOCRAfterSelection = false
+    private var activeQuickPreset: ScreenshotQuickPreset?
+    private var directFeedbackHUDPanel: NSPanel?
+    private var directFeedbackHUDTask: Task<Void, Never>?
     private var translationPreviousPanelLevel: NSWindow.Level?
     /// Session cursor into `recentScreenshotRegions` (`-1` = not applied yet).
     private var regionHistoryIndex: Int = -1
@@ -402,6 +425,13 @@ final class ScreenshotCaptureController: ObservableObject {
     var isEditingText: Bool { textDraft != nil }
     var isTextTool: Bool { annotationTool == .text }
     var isMosaicTool: Bool { annotationTool == .mosaic }
+    var isHighlighterTool: Bool { annotationTool == .highlighter }
+    var isEraserTool: Bool { annotationTool == .eraser }
+    var isStepStampTool: Bool { annotationTool == .stepStamp }
+    var showsStrokeWidthControl: Bool {
+        !isTextTool && !isMosaicTool && !(isEraserTool && eraserMode == .vector)
+    }
+    var showsColorControl: Bool { !isMosaicTool && !isEraserTool }
     var isTranslationAvailable: Bool {
         ScreenshotTranslationProviderResolver.preferredProvider != nil
     }
@@ -486,6 +516,7 @@ final class ScreenshotCaptureController: ObservableObject {
     static let mosaicBlockSizeRange: ClosedRange<Double> = ScreenshotStyle.mosaicBlockSizeRange
     static let cornerRadiusRange: ClosedRange<Double> = 0...120
     static let rectangleCornerRadiusRange: ClosedRange<Double> = ScreenshotStyle.rectangleCornerRadiusRange
+    static let highlighterOpacityRange: ClosedRange<Double> = ScreenshotStyle.highlighterOpacityRange
     static let contentPaddingRange: ClosedRange<Double> = 0...120
     static let defaultTextFontNormalized: Double = ScreenshotStyle.defaultTextFontNormalized
     private var configuredElementSnapDelayMilliseconds: Int {
@@ -569,7 +600,7 @@ final class ScreenshotCaptureController: ObservableObject {
         self.onPermissionNeeded = onPermissionNeeded
     }
 
-    func start(autoOpenOCR: Bool = false) {
+    func start(autoOpenOCR: Bool = false, preset: ScreenshotQuickPreset? = nil) {
         guard activeSavePanel == nil else { return }
         switch phase {
         case .countdown, .recording, .exporting, .scrollingCapture:
@@ -595,11 +626,11 @@ final class ScreenshotCaptureController: ObservableObject {
         let startID = UUID()
         captureStartID = startID
         Task { @MainActor in
-            await beginCapture(autoOpenOCR: autoOpenOCR, startID: startID)
+            await beginCapture(autoOpenOCR: autoOpenOCR, preset: preset, startID: startID)
         }
     }
 
-    private func beginCapture(autoOpenOCR: Bool, startID: UUID) async {
+    private func beginCapture(autoOpenOCR: Bool, preset: ScreenshotQuickPreset?, startID: UUID) async {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
                 ?? NSScreen.main
@@ -628,6 +659,7 @@ final class ScreenshotCaptureController: ObservableObject {
             cancel()
         }
         shouldOpenOCRAfterSelection = autoOpenOCR
+        activeQuickPreset = preset
 
         screenImage = cgImage
         baselineScreenImage = cgImage
@@ -771,10 +803,11 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         invalidateUIElementCandidate(suppress: true)
         invalidateOCRCache()
-        selection = ScreenshotSelectionPolicy.clamp(candidate, to: screenBoundsRect)
+        let clamped = ScreenshotSelectionPolicy.clamp(candidate, to: screenBoundsRect)
+        selection = clamped
         draftSelection = nil
         dragSession = nil
-        enterAnnotating()
+        commitSelectingRegion(clamped)
     }
 
     func selectWindow(_ window: ScreenshotRect) {
@@ -788,7 +821,303 @@ final class ScreenshotCaptureController: ObservableObject {
         selection = clipped
         draftSelection = nil
         dragSession = nil
+        commitSelectingRegion(clipped)
+    }
+
+    private struct DirectOutputPlan: Sendable {
+        let action: ScreenshotPostSelectionAction
+        let applyStyle: Bool
+        let saveDirectoryPath: String?
+    }
+
+    private var resolvedDirectOutputPlan: DirectOutputPlan? {
+        if let preset = activeQuickPreset {
+            return DirectOutputPlan(
+                action: preset.action.postSelectionAction,
+                applyStyle: preset.applyStyle,
+                saveDirectoryPath: preset.saveDirectoryPath
+            )
+        }
+        if shouldOpenOCRAfterSelection {
+            return nil
+        }
+        let configuredAction = appState?.settings.screenshotStyle.postSelectionAction ?? .annotate
+        guard configuredAction != .annotate else { return nil }
+        return DirectOutputPlan(
+            action: configuredAction,
+            applyStyle: true,
+            saveDirectoryPath: nil
+        )
+    }
+
+    private func commitSelectingRegion(_ rect: ScreenshotRect) {
+        if let plan = resolvedDirectOutputPlan,
+           !NSEvent.modifierFlags.contains(.option) {
+            executeDirectOutput(plan, selection: rect)
+            return
+        }
         enterAnnotating()
+    }
+
+    private func executeDirectOutput(_ plan: DirectOutputPlan, selection: ScreenshotRect) {
+        guard let source = screenImage else {
+            tearDownSession()
+            return
+        }
+        let capturedScreenFrame = screenFrame
+        let anchor = NSPoint(x: selection.midX, y: selection.midY)
+        let targetScreen = panel?.screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(anchor) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let baseStyle = currentSessionStyle
+        let effectiveStyle = plan.applyStyle
+            ? baseStyle
+            : ScreenshotStyle(cornerRadius: 0, shadowEnabled: false, contentPadding: 0)
+        let exportFormat = appState?.settings.imageExportFormat ?? .png
+        let defaultExportDir = appState?.settings.exportDirectoryPath ?? ""
+        let presetSaveDir = plan.saveDirectoryPath
+        let capturedAppState = appState
+        let fileNameBase = "PastePlus-\(formattedTimestamp())"
+
+        rememberSelection(selection)
+        // Skip .annotating completely (no toolbar mount, no focus stealing).
+        tearDownSession()
+
+        let snapshot = ScreenshotRenderSnapshot(
+            source: source,
+            screenFrame: capturedScreenFrame,
+            selection: selection,
+            annotations: [],
+            style: effectiveStyle
+        )
+
+        Task { @MainActor [weak self] in
+            switch plan.action {
+            case .annotate:
+                break
+
+            case .copy:
+                let data = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        ScreenshotRenderer.renderPNG(
+                            source: snapshot.source,
+                            screenFrame: snapshot.screenFrame,
+                            selection: snapshot.selection,
+                            annotations: [],
+                            style: snapshot.style
+                        )
+                    }
+                }.value
+                guard let data else {
+                    self?.showDirectFeedbackHUD(L("导出截图失败", "Failed to export screenshot"), on: targetScreen)
+                    return
+                }
+                if ClipboardCoordinator.shared.writePNG(
+                    data,
+                    policy: .ingestOnce(.image(data: data, fileExtension: "png"))
+                ) {
+                    SoundFeedbackManager.shared.play(.screenshotComplete)
+                    self?.showDirectFeedbackHUD(L("已复制截图", "Screenshot Copied"), on: targetScreen)
+                } else {
+                    self?.showDirectFeedbackHUD(L("无法写入系统剪贴板", "Could not write to clipboard"), on: targetScreen)
+                }
+
+            case .pin:
+                var pinStyle = snapshot.style
+                pinStyle.contentPadding = 0
+                pinStyle.shadowEnabled = false
+                let data = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        ScreenshotRenderer.renderPNG(
+                            source: snapshot.source,
+                            screenFrame: snapshot.screenFrame,
+                            selection: snapshot.selection,
+                            annotations: [],
+                            style: pinStyle
+                        )
+                    }
+                }.value
+                guard let data, let image = NSImage(data: data) else {
+                    self?.showDirectFeedbackHUD(L("创建贴图失败", "Failed to create pin"), on: targetScreen)
+                    return
+                }
+                let displaySize = NSSize(width: selection.width, height: selection.height)
+                guard ScreenshotPinBoard.shared.canPin(
+                    image: image,
+                    displaySize: displaySize,
+                    anchorCenter: anchor,
+                    preferredScreen: targetScreen
+                ) else {
+                    self?.showDirectFeedbackHUD(L("贴图数量或内存预算已达上限", "Pin limit reached"), on: targetScreen)
+                    return
+                }
+                let persistedRecord: ClipboardRecord?
+                if let capturedAppState {
+                    persistedRecord = await capturedAppState.insertClipboardPayload(
+                        .image(data: data, fileExtension: "png"),
+                        sourceApplicationName: "PastePlus",
+                        sourceApplicationBundleIdentifier: Bundle.main.bundleIdentifier
+                    )
+                } else {
+                    persistedRecord = nil
+                }
+                guard ScreenshotPinBoard.shared.pin(
+                    image: image,
+                    displaySize: displaySize,
+                    anchorCenter: anchor,
+                    preferredScreen: targetScreen,
+                    recordID: persistedRecord?.id,
+                    isImageContent: true,
+                    fallbackPNGData: persistedRecord == nil ? data : nil
+                ) else {
+                    self?.showDirectFeedbackHUD(L("贴图数量或内存预算已达上限", "Pin limit reached"), on: targetScreen)
+                    return
+                }
+                SoundFeedbackManager.shared.play(.screenshotComplete)
+                self?.showDirectFeedbackHUD(L("已贴图到屏幕", "Pinned to Screen"), on: targetScreen)
+
+            case .save:
+                let saveResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        guard let data = ScreenshotRenderer.render(
+                            source: snapshot.source,
+                            screenFrame: snapshot.screenFrame,
+                            selection: snapshot.selection,
+                            annotations: [],
+                            style: snapshot.style,
+                            format: exportFormat
+                        ) else {
+                            return .failure(CocoaError(.fileWriteUnknown))
+                        }
+                        let defaultDir = ClipboardRecordExport.resolvedDirectory(configuredPath: defaultExportDir)
+                        let configuredDir = (presetSaveDir?.isEmpty == false) ? presetSaveDir! : defaultExportDir
+                        do {
+                            let url = try ClipboardRecordExport.saveImageData(
+                                data,
+                                pathExtension: exportFormat.pathExtension,
+                                baseName: fileNameBase,
+                                configuredPath: configuredDir,
+                                fallbackDirectory: defaultDir
+                            )
+                            return .success(url)
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+                }.value
+                switch saveResult {
+                case .success(let url):
+                    SoundFeedbackManager.shared.play(.screenshotComplete)
+                    self?.showDirectFeedbackHUD(
+                        L("已保存：\(url.lastPathComponent)", "Saved: \(url.lastPathComponent)"),
+                        on: targetScreen
+                    )
+                case .failure:
+                    self?.showDirectFeedbackHUD(L("保存截图失败", "Failed to save screenshot"), on: targetScreen)
+                }
+
+            case .ocr:
+                let cropped = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        ScreenshotRenderer.crop(
+                            source: snapshot.source,
+                            screenFrame: snapshot.screenFrame,
+                            selection: snapshot.selection
+                        )
+                    }
+                }.value
+                guard let cropped else {
+                    self?.showDirectFeedbackHUD(L("文字识别裁剪失败", "Failed to crop for OCR"), on: targetScreen)
+                    return
+                }
+                do {
+                    let result = try await ScreenshotOCRService.recognize(
+                        cropped,
+                        preferredLocales: ScreenshotOCRService.defaultPreferredLocales
+                    )
+                    if result.transcript.isEmpty {
+                        self?.showDirectFeedbackHUD(L("未识别到文字", "No text recognized"), on: targetScreen)
+                    } else if ClipboardCoordinator.shared.writeString(
+                        result.transcript,
+                        policy: .ingestOnce(.text(result.transcript))
+                    ) {
+                        SoundFeedbackManager.shared.play(.screenshotComplete)
+                        self?.showDirectFeedbackHUD(L("已识别并复制文字", "OCR Text Copied"), on: targetScreen)
+                    } else {
+                        self?.showDirectFeedbackHUD(L("无法写入系统剪贴板", "Could not write to clipboard"), on: targetScreen)
+                    }
+                } catch {
+                    self?.showDirectFeedbackHUD(L("文字识别失败", "OCR failed"), on: targetScreen)
+                }
+            }
+        }
+    }
+
+    private func showDirectFeedbackHUD(_ message: String, on screen: NSScreen?) {
+        dismissDirectFeedbackHUD()
+        guard let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+
+        let hudView = Text(message)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(ScreenshotToolbarChrome.label)
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(ScreenshotToolbarChrome.panelFill))
+            .overlay(Capsule().strokeBorder(ScreenshotToolbarChrome.panelStroke, lineWidth: 1))
+            .colorScheme(PanelTheme.preferredColorScheme)
+            .fixedSize()
+
+        let hosting = NSHostingView(rootView: hudView)
+        let fitting = hosting.fittingSize
+        let width = max(120, fitting.width)
+        let height = max(32, fitting.height)
+        let visible = targetScreen.visibleFrame
+        let frame = NSRect(
+            x: visible.midX - width / 2,
+            y: visible.minY + 44,
+            width: width,
+            height: height
+        )
+
+        let hudPanel = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hudPanel.isOpaque = false
+        hudPanel.backgroundColor = .clear
+        hudPanel.hasShadow = true
+        hudPanel.level = .statusBar
+        hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hudPanel.ignoresMouseEvents = true
+        hudPanel.isReleasedWhenClosed = false
+        hudPanel.hidesOnDeactivate = false
+        hudPanel.disableSnapshotRestoration()
+        hosting.frame = NSRect(origin: .zero, size: frame.size)
+        hudPanel.contentView = hosting
+        hudPanel.orderFrontRegardless()
+        directFeedbackHUDPanel = hudPanel
+
+        directFeedbackHUDTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.dismissDirectFeedbackHUD()
+        }
+    }
+
+    private func dismissDirectFeedbackHUD() {
+        directFeedbackHUDTask?.cancel()
+        directFeedbackHUDTask = nil
+        directFeedbackHUDPanel?.orderOut(nil)
+        directFeedbackHUDPanel?.close()
+        directFeedbackHUDPanel = nil
     }
 
     func copyAndClose() {
@@ -1315,6 +1644,21 @@ final class ScreenshotCaptureController: ObservableObject {
         persistSessionStyle()
     }
 
+    func updateHighlighterStyle(_ style: ScreenshotHighlighterStyle) {
+        highlighterStyle = style
+        persistSessionStyle()
+    }
+
+    func updateHighlighterOpacity(_ value: Double) {
+        highlighterOpacity = ScreenshotStyle.clampedHighlighterOpacity(value)
+        persistSessionStyle()
+    }
+
+    func updateEraserMode(_ mode: ScreenshotEraserMode) {
+        eraserMode = mode
+        persistSessionStyle()
+    }
+
 
     private func rememberToolSizes() {
         guard let toolSizeDisplayKey else { return }
@@ -1689,6 +2033,28 @@ final class ScreenshotCaptureController: ObservableObject {
                 applyCursor(for: hoverTarget, dragging: true)
                 return
             }
+            if selection.contains(x: x, y: y) {
+                if annotationTool == .eraser {
+                    if eraserMode == .vector {
+                        let snapshot = annotations
+                        let didErase = eraseAnnotationsAlongSegment(from: (x, y), to: (x, y), in: selection)
+                        dragSession = .erasingVector(
+                            snapshotBefore: snapshot,
+                            lastScreenPoint: (x, y),
+                            didMutate: didErase
+                        )
+                    } else {
+                        dragSession = .drawingRestoreMask
+                        penStroke = [normalizedPoint(x: x, y: y, in: selection)]
+                        lastPenScreenPoint = (x, y)
+                        draftAnnotation = restoreMaskAnnotation(points: penStroke, in: selection)
+                    }
+                    isDraggingMove = false
+                    hoverTarget = .none
+                    applyCursor(for: .none, dragging: true)
+                    return
+                }
+            }
             if let hit = hitAnnotation(atScreenX: x, y: y, selection: selection) {
                 selectedAnnotationID = hit.id
                 annotationSelectionFeedbackID = UUID()
@@ -1714,11 +2080,37 @@ final class ScreenshotCaptureController: ObservableObject {
                     applyCursor(for: .none, dragging: false)
                     return
                 }
+                if annotationTool == .stepStamp {
+                    dragSession = .placingStepStamp
+                    draftAnnotation = annotation(
+                        kind: .stepStamp,
+                        from: (x, y),
+                        to: (x, y),
+                        in: selection
+                    )
+                    isDraggingMove = false
+                    hoverTarget = .none
+                    applyCursor(for: .none, dragging: false)
+                    return
+                }
                 if annotationTool == .pen {
                     dragSession = .drawingPen
                     penStroke = [normalizedPoint(x: x, y: y, in: selection)]
                     lastPenScreenPoint = (x, y)
                     draftAnnotation = penAnnotation(points: penStroke, in: selection)
+                    isDraggingMove = false
+                    hoverTarget = .none
+                    applyCursor(for: .none, dragging: false)
+                    return
+                }
+                if annotationTool == .highlighter && highlighterStyle == .freehand {
+                    dragSession = .drawingHighlighterFreehand(start: (x, y))
+                    lastDrawingPoint = location
+                    let startNorm = normalizedPoint(x: x, y: y, in: selection)
+                    highlighterRawPoints = [startNorm]
+                    penStroke = [startNorm]
+                    lastPenScreenPoint = (x, y)
+                    draftAnnotation = highlighterFreehandAnnotation(points: penStroke, in: selection)
                     isDraggingMove = false
                     hoverTarget = .none
                     applyCursor(for: .none, dragging: false)
@@ -1770,6 +2162,14 @@ final class ScreenshotCaptureController: ObservableObject {
             var end = (x: x, y: y)
             if annotationTool == .line, NSEvent.modifierFlags.contains(.shift) {
                 end = ScreenshotLineGeometry.axisAligned(from: start, to: end)
+            } else if annotationTool == .ellipse, NSEvent.modifierFlags.contains(.shift) {
+                let dx = end.x - start.x
+                let dy = end.y - start.y
+                let side = max(abs(dx), abs(dy))
+                end = (
+                    x: start.x + (dx >= 0 ? side : -side),
+                    y: start.y + (dy >= 0 ? side : -side)
+                )
             }
             let clampedEnd = (
                 x: min(max(end.x, selection.minX), selection.maxX),
@@ -1781,6 +2181,17 @@ final class ScreenshotCaptureController: ObservableObject {
                 to: clampedEnd,
                 in: selection
             )
+
+        case .placingStepStamp:
+            guard let selection, var draft = draftAnnotation else { return }
+            let clampedX = min(max(x, selection.minX), selection.maxX)
+            let clampedY = min(max(y, selection.minY), selection.maxY)
+            let point = normalizedPoint(x: clampedX, y: clampedY, in: selection)
+            draft.startX = point.x
+            draft.startY = point.y
+            draft.endX = point.x
+            draft.endY = point.y
+            draftAnnotation = draft
 
         case .drawingPen:
             guard let selection else { return }
@@ -1795,6 +2206,56 @@ final class ScreenshotCaptureController: ObservableObject {
             lastPenScreenPoint = clamped
             penStroke.append(normalizedPoint(x: clamped.x, y: clamped.y, in: selection))
             draftAnnotation = penAnnotation(points: penStroke, in: selection)
+
+        case let .drawingHighlighterFreehand(start):
+            guard let selection else { return }
+            lastDrawingPoint = location
+            let clamped = (
+                x: min(max(x, selection.minX), selection.maxX),
+                y: min(max(y, selection.minY), selection.maxY)
+            )
+            if NSEvent.modifierFlags.contains(.shift) {
+                let aligned = ScreenshotLineGeometry.axisAligned(from: start, to: clamped)
+                let clampedAligned = (
+                    x: min(max(aligned.x, selection.minX), selection.maxX),
+                    y: min(max(aligned.y, selection.minY), selection.maxY)
+                )
+                penStroke = [
+                    normalizedPoint(x: start.x, y: start.y, in: selection),
+                    normalizedPoint(x: clampedAligned.x, y: clampedAligned.y, in: selection)
+                ]
+                draftAnnotation = highlighterFreehandAnnotation(points: penStroke, in: selection)
+                return
+            }
+            if let last = lastPenScreenPoint, hypot(clamped.x - last.x, clamped.y - last.y) < 1.5 {
+                return
+            }
+            lastPenScreenPoint = clamped
+            highlighterRawPoints.append(normalizedPoint(x: clamped.x, y: clamped.y, in: selection))
+            penStroke = highlighterRawPoints
+            draftAnnotation = highlighterFreehandAnnotation(points: penStroke, in: selection)
+
+        case let .erasingVector(snapshotBefore, lastPoint, didMutate):
+            guard let selection else { return }
+            let hitAny = eraseAnnotationsAlongSegment(from: lastPoint, to: (x, y), in: selection)
+            dragSession = .erasingVector(
+                snapshotBefore: snapshotBefore,
+                lastScreenPoint: (x, y),
+                didMutate: didMutate || hitAny
+            )
+
+        case .drawingRestoreMask:
+            guard let selection else { return }
+            let clamped = (
+                x: min(max(x, selection.minX), selection.maxX),
+                y: min(max(y, selection.minY), selection.maxY)
+            )
+            if let last = lastPenScreenPoint, hypot(clamped.x - last.x, clamped.y - last.y) < 1.5 {
+                return
+            }
+            lastPenScreenPoint = clamped
+            penStroke.append(normalizedPoint(x: clamped.x, y: clamped.y, in: selection))
+            draftAnnotation = restoreMaskAnnotation(points: penStroke, in: selection)
 
         case let .movingSelection(origin, start):
             selection = ScreenshotSelectionMove.move(
@@ -1882,6 +2343,14 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             draftAnnotation = nil
 
+        case .placingStepStamp:
+            if let draft = draftAnnotation {
+                recordUndoCheckpoint()
+                annotations.append(draft)
+                selectedAnnotationID = draft.id
+            }
+            draftAnnotation = nil
+
         case .drawingPen:
             if let selection, let draft = draftAnnotation, draft.kind == .pen {
                 // 换算成屏幕点再量长度，忽略手滑点出的小点。
@@ -1893,6 +2362,40 @@ final class ScreenshotCaptureController: ObservableObject {
                     annotations.append(draft)
                     selectedAnnotationID = draft.id
                 }
+            }
+            draftAnnotation = nil
+            penStroke = []
+            lastPenScreenPoint = nil
+
+        case .drawingHighlighterFreehand:
+            if let selection, let draft = draftAnnotation, draft.kind == .highlighter {
+                let screenPoints = draft.points.map {
+                    ScreenshotPoint(x: $0.x * selection.width, y: $0.y * selection.height)
+                }
+                if ScreenshotPenGeometry.length(of: screenPoints) > 4 {
+                    recordUndoCheckpoint()
+                    annotations.append(draft)
+                    selectedAnnotationID = draft.id
+                }
+            }
+            draftAnnotation = nil
+            penStroke = []
+            highlighterRawPoints = []
+            lastPenScreenPoint = nil
+
+        case let .erasingVector(snapshotBefore, _, didMutate):
+            if didMutate {
+                undoStack.append(snapshotBefore)
+                if undoStack.count > 50 {
+                    undoStack.removeFirst(undoStack.count - 50)
+                }
+                redoStack.removeAll()
+            }
+
+        case .drawingRestoreMask:
+            if let draft = draftAnnotation, draft.kind == .eraser, !draft.points.isEmpty {
+                recordUndoCheckpoint()
+                annotations.append(draft)
             }
             draftAnnotation = nil
             penStroke = []
@@ -1939,13 +2442,19 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
-        // 绘制直线时按下或松开 Shift，立即刷新水平 / 竖直吸附。
+        // 绘制直线、椭圆或手绘荧光笔时按下或松开 Shift，立即刷新吸附预览。
         if event.type == .flagsChanged,
-           case .drawingAnnotation = dragSession,
-           annotationTool == .line,
            let lastDrawingPoint {
-            pointerDragged(to: lastDrawingPoint)
-            return false
+            switch dragSession {
+            case .drawingAnnotation where annotationTool == .line || annotationTool == .ellipse:
+                pointerDragged(to: lastDrawingPoint)
+                return false
+            case .drawingHighlighterFreehand:
+                pointerDragged(to: lastDrawingPoint)
+                return false
+            default:
+                break
+            }
         }
         guard event.type == .keyDown || (event.type == .flagsChanged && isPickingColor),
               activeSavePanel == nil,
@@ -4309,6 +4818,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func enterAnnotating() {
+        activeQuickPreset = nil
         ScreenshotUIElementDetector.restoreAwakenedProcesses()
         resetUIElementRecognition()
         spatialIndex.reset()
@@ -4676,30 +5186,82 @@ final class ScreenshotCaptureController: ObservableObject {
     /// 删除入口共用同一撤销和编号重排逻辑。
     func deleteAnnotation(id: UUID) {
         guard phase == .annotating, commitTextDraft(),
-              let index = annotations.firstIndex(where: { $0.id == id }) else { return }
+              annotations.contains(where: { $0.id == id }) else { return }
         recordUndoCheckpoint()
-        let removed = annotations.remove(at: index)
-        if removed.sequenceNumber != nil,
-           currentSessionStyle.renumberNumberedTextOnDelete {
-            annotations = ScreenshotAnnotationNumbering.renumber(annotations)
-            if let selection {
-                for index in annotations.indices
-                where annotations[index].kind == .text && annotations[index].sequenceNumber != nil {
-                    let annotation = annotations[index]
-                    let frame = ScreenshotTextLayout.frame(
-                        text: annotation.text, sequenceNumber: annotation.sequenceNumber,
-                        fontSize: max(10, annotation.lineWidthNormalized * min(selection.width, selection.height)),
-                        anchor: CGPoint(x: annotation.startX * selection.width, y: annotation.startY * selection.height),
-                        selectionSize: CGSize(width: selection.width, height: selection.height)
-                    )
-                    annotations[index].startX = frame.minX / selection.width
-                    annotations[index].startY = frame.minY / selection.height
-                    annotations[index].endX = frame.maxX / selection.width
-                    annotations[index].endY = frame.maxY / selection.height
+        let result = ScreenshotAnnotationBatchDelete.delete(
+            ids: [id],
+            from: annotations,
+            renumber: currentSessionStyle.renumberNumberedTextOnDelete
+        )
+        annotations = result.annotations
+        if result.removedAnyNumbered,
+           currentSessionStyle.renumberNumberedTextOnDelete,
+           let selection {
+            recomputeNumberedTextBounds(in: selection)
+        }
+        persistActiveRegionState()
+    }
+
+    private func recomputeNumberedTextBounds(in selection: ScreenshotRect) {
+        for index in annotations.indices
+        where annotations[index].kind == .text && annotations[index].sequenceNumber != nil {
+            let annotation = annotations[index]
+            let frame = ScreenshotTextLayout.frame(
+                text: annotation.text,
+                sequenceNumber: annotation.sequenceNumber,
+                fontSize: max(10, annotation.lineWidthNormalized * min(selection.width, selection.height)),
+                anchor: CGPoint(x: annotation.startX * selection.width, y: annotation.startY * selection.height),
+                selectionSize: CGSize(width: selection.width, height: selection.height)
+            )
+            annotations[index].startX = frame.minX / selection.width
+            annotations[index].startY = frame.minY / selection.height
+            annotations[index].endX = frame.maxX / selection.width
+            annotations[index].endY = frame.maxY / selection.height
+        }
+    }
+
+    private func eraseAnnotationsAlongSegment(
+        from start: (x: Double, y: Double),
+        to end: (x: Double, y: Double),
+        in selection: ScreenshotRect
+    ) -> Bool {
+        let distance = hypot(end.x - start.x, end.y - start.y)
+        let steps = max(1, Int((distance / 4.0).rounded(.up)))
+        let aspect = selection.width / max(selection.height, 1)
+        var hitIDs: Set<UUID> = []
+
+        for step in 0...steps {
+            let t = Double(step) / Double(steps)
+            let sx = start.x + (end.x - start.x) * t
+            let sy = start.y + (end.y - start.y) * t
+            guard selection.contains(x: sx, y: sy) else { continue }
+            let nx = (sx - selection.minX) / max(selection.width, 1)
+            let ny = 1 - (sy - selection.minY) / max(selection.height, 1)
+            for annotation in annotations where !hitIDs.contains(annotation.id) {
+                if ScreenshotAnnotationHitTest.hits(
+                    annotation,
+                    x: nx,
+                    y: ny,
+                    threshold: ScreenshotAnnotationHitTest.defaultNormalizedThreshold,
+                    selectionAspect: aspect
+                ) {
+                    hitIDs.insert(annotation.id)
                 }
             }
         }
-        persistActiveRegionState()
+
+        guard !hitIDs.isEmpty else { return false }
+        let result = ScreenshotAnnotationBatchDelete.delete(
+            ids: hitIDs,
+            from: annotations,
+            renumber: currentSessionStyle.renumberNumberedTextOnDelete
+        )
+        guard result.removedCount > 0 else { return false }
+        annotations = result.annotations
+        if result.removedAnyNumbered, currentSessionStyle.renumberNumberedTextOnDelete {
+            recomputeNumberedTextBounds(in: selection)
+        }
+        return true
     }
 
     /// 从现有最大编号计算草稿前缀，空草稿不会消耗编号。
@@ -4752,11 +5314,14 @@ final class ScreenshotCaptureController: ObservableObject {
             hoverTarget = .resize(handle)
             return
         }
-        if let hit = hitAnnotation(atScreenX: x, y: y, selection: selection) {
+        if annotationTool != .eraser,
+           let hit = hitAnnotation(atScreenX: x, y: y, selection: selection) {
             hoverTarget = .annotation(hit.id)
             return
         }
-        if !isLongImageSession, isSelectionMoveZone(x: x, y: y, selection: selection) {
+        if annotationTool != .eraser,
+           !isLongImageSession,
+           isSelectionMoveZone(x: x, y: y, selection: selection) {
             hoverTarget = .selection
             return
         }
@@ -4838,7 +5403,11 @@ final class ScreenshotCaptureController: ObservableObject {
                     setCursor(.resizeNESW)
                 }
             case .none:
-                setCursor(.arrow)
+                if annotationTool == .eraser || annotationTool == .stepStamp {
+                    setCursor(.crosshair)
+                } else {
+                    setCursor(.arrow)
+                }
             }
         case .idle, .countdown, .recording, .exporting, .scrollingCapture:
             setCursor(.arrow)
@@ -4894,7 +5463,11 @@ final class ScreenshotCaptureController: ObservableObject {
             annotationColor: annotationColor,
             customAnnotationColor: customAnnotationColor,
             elementSnapDelayMilliseconds: appState?.settings.screenshotStyle.elementSnapDelayMilliseconds
-                ?? ScreenshotStyle.defaultElementSnapDelayMilliseconds
+                ?? ScreenshotStyle.defaultElementSnapDelayMilliseconds,
+            postSelectionAction: appState?.settings.screenshotStyle.postSelectionAction ?? .annotate,
+            highlighterStyle: highlighterStyle,
+            highlighterOpacity: highlighterOpacity,
+            eraserMode: eraserMode
         )
     }
 
@@ -4908,6 +5481,9 @@ final class ScreenshotCaptureController: ObservableObject {
         arrowCurved = style.arrowCurved
         lineStyle = style.lineStyle
         rectangleCornerRadius = style.rectangleCornerRadius
+        highlighterStyle = style.highlighterStyle
+        highlighterOpacity = style.highlighterOpacity
+        eraserMode = style.eraserMode
         rememberedAnnotationTool = style.lastAnnotationTool
         toolSizesByDisplay = style.toolSizesByDisplay
         annotationColor = style.annotationColor
@@ -4986,31 +5562,41 @@ final class ScreenshotCaptureController: ObservableObject {
                 endY: endY * h
             )
             : 0
+        let lineWidth = kind == .mosaic
+            ? ScreenshotStyle.defaultStrokeWidthNormalized
+            : ScreenshotStyle.annotationLineWidth(
+                strokeWidth: kind == .highlighter ? strokeWidthNormalized * 2.5 : strokeWidthNormalized,
+                selectionShortSide: min(w, h)
+            )
+        let sequence: Int? = {
+            if kind == .stepStamp {
+                return ScreenshotAnnotationNumbering.nextNumber(in: annotations)
+            }
+            if numberedTextEnabled && kind.drawsSequenceBadge {
+                return ScreenshotAnnotationNumbering.nextNumber(in: annotations)
+            }
+            return nil
+        }()
         return ScreenshotAnnotation(
             kind: kind,
             startX: startX,
             startY: startY,
             endX: endX,
             endY: endY,
-            lineWidthNormalized: kind == .mosaic
-                ? ScreenshotStyle.defaultStrokeWidthNormalized
-                : ScreenshotStyle.annotationLineWidth(
-                    strokeWidth: strokeWidthNormalized,
-                    selectionShortSide: min(w, h)
-                ),
+            lineWidthNormalized: lineWidth,
             color: annotationColor,
             // 拖动中的草稿还没进 annotations，所以每次算出来都是同一个序号。
-            sequenceNumber: numberedTextEnabled && kind.drawsSequenceBadge
-                ? ScreenshotAnnotationNumbering.nextNumber(in: annotations)
-                : nil,
-            lineStyle: kind == .line ? lineStyle : .solid,
+            sequenceNumber: sequence,
+            lineStyle: (kind == .line || kind == .ellipse) ? lineStyle : .solid,
             curvature: curvature,
             cornerRadiusNormalized: kind == .rectangle
                 ? ScreenshotStyle.annotationCornerRadius(
                     radius: rectangleCornerRadius,
                     selectionShortSide: min(w, h)
                 )
-                : 0
+                : 0,
+            highlighterStyle: kind == .highlighter ? highlighterStyle : .freehand,
+            highlighterOpacity: highlighterOpacity
         )
     }
 
@@ -5035,6 +5621,45 @@ final class ScreenshotCaptureController: ObservableObject {
             ),
             color: annotationColor,
             lineStyle: lineStyle,
+            points: points
+        )
+    }
+
+    private func highlighterFreehandAnnotation(
+        points: [ScreenshotPoint],
+        in selection: ScreenshotRect
+    ) -> ScreenshotAnnotation {
+        ScreenshotAnnotation(
+            kind: .highlighter,
+            startX: 0,
+            startY: 0,
+            endX: 0,
+            endY: 0,
+            lineWidthNormalized: ScreenshotStyle.annotationLineWidth(
+                strokeWidth: strokeWidthNormalized * 2.5,
+                selectionShortSide: min(selection.width, selection.height)
+            ),
+            color: annotationColor,
+            points: points,
+            highlighterStyle: .freehand,
+            highlighterOpacity: highlighterOpacity
+        )
+    }
+
+    private func restoreMaskAnnotation(
+        points: [ScreenshotPoint],
+        in selection: ScreenshotRect
+    ) -> ScreenshotAnnotation {
+        ScreenshotAnnotation(
+            kind: .eraser,
+            startX: 0,
+            startY: 0,
+            endX: 0,
+            endY: 0,
+            lineWidthNormalized: ScreenshotStyle.annotationLineWidth(
+                strokeWidth: strokeWidthNormalized * 2.5,
+                selectionShortSide: min(selection.width, selection.height)
+            ),
             points: points
         )
     }
@@ -5348,6 +5973,8 @@ final class ScreenshotCaptureController: ObservableObject {
         panel = nil
         annotationToolbarFrame = .zero
         shouldOpenOCRAfterSelection = false
+        activeQuickPreset = nil
+        highlighterRawPoints = []
         snapshotRestoreID = UUID()
         isRestoringSnapshot = false
         screenImage = nil

@@ -71,4 +71,40 @@ public sealed class HotKeyAssignmentTests
         Assert.True(HotKey.CopyDefault.Matches(0x43, HotKey.ModControl));
         Assert.False(HotKey.CopyDefault.Matches(0x43, HotKey.ModControl | HotKey.ModShift));
     }
+
+    [Fact]
+    public void ScreenshotQuickPresetsShareConflictAndSanitizePolicies()
+    {
+        var preset = new ScreenshotQuickPreset
+        {
+            Name = "Quick OCR",
+            Action = ScreenshotPostSelectionAction.Ocr,
+            HotKey = null,
+        };
+        var settings = new AppSettings { ScreenshotQuickPresets = [preset] };
+        var slot = new HotKeySlot(HotKeySlotKind.ScreenshotQuickPreset, preset.Id);
+
+        // Cannot steal ScreenshotHotKey.
+        var blocked = HotKeyAssignment.Assign(settings, slot, settings.ScreenshotHotKey);
+        Assert.Equal(HotKeySlot.Screenshot, blocked.BlockedBy);
+        Assert.Null(Assert.Single(blocked.Settings.ScreenshotQuickPresets).HotKey);
+
+        // Assigning HistoryHotKey to preset clears HistoryHotKey.
+        var assigned = HotKeyAssignment.Assign(settings, slot, settings.HistoryHotKey);
+        Assert.Null(assigned.BlockedBy);
+        Assert.Equal(settings.HistoryHotKey, Assert.Single(assigned.Settings.ScreenshotQuickPresets).HotKey);
+        Assert.False(assigned.Settings.HistoryHotKey.IsAssigned);
+        Assert.Equal([HotKeySlot.History], assigned.Cleared);
+        Assert.Equal("Quick OCR", HotKeyAssignment.Title(assigned.Settings, slot));
+
+        // Sanitize clears duplicate preset shortcut on load.
+        var duplicate = new AppSettings
+        {
+            ScreenshotQuickPresets = [preset with { HotKey = HotKey.ScreenshotDefault }],
+        };
+        var (clean, cleared) = HotKeyAssignment.Sanitize(duplicate);
+        Assert.Equal(HotKey.ScreenshotDefault, clean.ScreenshotHotKey);
+        Assert.Null(Assert.Single(clean.ScreenshotQuickPresets).HotKey);
+        Assert.Equal([slot], cleared);
+    }
 }
