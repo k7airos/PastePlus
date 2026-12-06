@@ -297,12 +297,7 @@ struct SettingsUpdateMicroBanner: View {
                 size: .xs,
                 style: .badge(PanelDesign.accent)
             )
-            Text(
-                L(
-                    "已更新至 v\(version)：支持图片保存格式选择与 MP4 不限时长录屏",
-                    "Updated to v\(version): image save format & unlimited MP4 recording"
-                )
-            )
+            Text(bannerText)
             .font(PanelDesign.captionFont.weight(.medium))
             .foregroundStyle(PanelDesign.textPrimary)
             .lineLimit(1)
@@ -337,5 +332,20 @@ struct SettingsUpdateMicroBanner: View {
                 calibrationColor: PanelDesign.accentSecondary
             )
         )
+    }
+
+    private var bannerText: String {
+        switch version {
+        case "0.21.2":
+            return L(
+                "已更新至 v\(version)：焕新精简设置界面、高级选项折叠与新功能引导",
+                "Updated to v\(version): streamlined Settings layout, collapsible Advanced options & guidance"
+            )
+        default:
+            return L(
+                "已更新至 v\(version)",
+                "Updated to v\(version)"
+            )
+        }
     }
 }

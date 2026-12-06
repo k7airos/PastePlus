@@ -239,9 +239,13 @@ public sealed partial class SettingsWindow
     private Border BuildUpdateMicroBanner(string currentVersion, Action onDismissed)
     {
         var normalizedVersion = SettingsGuidance.NormalizeVersion(currentVersion);
-        var messageText = L(
-            $"已更新至 v{normalizedVersion}：支持图片导出格式选择与 MP4 不限时长录屏",
-            $"Updated to v{normalizedVersion}: image export format & unlimited MP4 recording");
+        var messageText = normalizedVersion == "0.15.2"
+            ? L(
+                $"已更新至 v{normalizedVersion}：焕新精简设置界面、高级选项折叠与新功能引导",
+                $"Updated to v{normalizedVersion}: streamlined Settings layout, collapsible Advanced options & guidance")
+            : L(
+                $"已更新至 v{normalizedVersion}",
+                $"Updated to v{normalizedVersion}");
 
         var icon = Glyph(Icons.Info, 13, _palette.Accent);
         icon.VerticalAlignment = VerticalAlignment.Center;
