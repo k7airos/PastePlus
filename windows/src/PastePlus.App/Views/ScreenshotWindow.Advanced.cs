@@ -8,8 +8,12 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
+using PastePlus.Core.Records;
 using PastePlus.Core.Services;
+using PastePlus.Core.Settings;
+using PastePlus.Core.Storage;
 using PastePlus.Native.Capture;
+using PastePlus.Native.Clipboard;
 using Windows.Foundation;
 using static PastePlus.App.Views.PanelControls;
 using Path = System.IO.Path;
@@ -25,6 +29,7 @@ internal sealed partial class ScreenshotWindow
     private Rectangle[]? _loupeCells;
     private string DisplayKey => $"{_frame.X},{_frame.Y},{_frame.Width},{_frame.Height}";
     public bool OcrOnSelection { get; init; }
+    public ScreenshotQuickPreset? ActivePreset { get; init; }
     public event EventHandler<Window>? MediaWindowOpened;
 
     private async Task BeginScrollingCaptureAsync()
@@ -203,7 +208,112 @@ internal sealed partial class ScreenshotWindow
         foreach (var annotation in entry.Annotations) _document.Add(annotation);
         _locked = true;
         BuildScene(); ShowSelection();
-        _toolbar.Visibility = Visibility.Visible; PlaceToolbar(); SetTool(CaptureTool.Arrow);
+        _toolbar.Visibility = Visibility.Visible; PlaceToolbar(); SetTool(StartingAnnotationTool());
+    }
+
+    private async Task ExecuteDirectActionAsync(ScreenshotPostSelectionAction action, bool applyStyle, string? saveDirectoryPath)
+    {
+        if (_closing || _saving || !_region.IsValid || _frame.Pixels.Length == 0) return;
+        _saving = true;
+        _locked = true;
+        CancelElementDetection(global: true);
+        StopSnapMorph();
+        _snapMorph.Reset();
+        ResetScrollSnapState();
+
+        var frame = _frame;
+        var region = _region;
+        var scale = Scale;
+        var displayKey = DisplayKey;
+        var settingsSnapshot = _settings.Current;
+        var outputRadius = _outputRadius;
+        var outputPadding = _outputPadding;
+        var outputShadow = _outputShadow;
+        var defaultExportDir = ExportPaths.ResolveExportDirectory(settingsSnapshot);
+        var copy = _copy;
+        var copyText = _copyText;
+        var pin = _pin;
+        var notice = _notice;
+
+        // 跳过工具条与背景解锁，立即隐藏遮罩并释放宿主池；所有裁剪与编解码放后台执行。
+        _finish();
+
+        try
+        {
+            var png = await Task.Run(async () =>
+            {
+                var cropped = await frame.PngAsync(region).ConfigureAwait(false);
+                if (settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0)
+                {
+                    try
+                    {
+                        var fullPng = await frame.PngAsync(new(0, 0, frame.Width, frame.Height)).ConfigureAwait(false);
+                        Services.CaptureMemory.Save(new Services.CaptureSnapshot(displayKey, region, [], ""), fullPng);
+                    }
+                    catch (Exception error) { Log.Error("保存直接截图记忆失败", error); }
+                }
+                return cropped;
+            });
+
+            if (action == ScreenshotPostSelectionAction.Ocr)
+            {
+                var recognized = (await Task.Run(() => PixelImages.RecognizeAsync(png))).Trim();
+                if (recognized.Length == 0)
+                {
+                    notice(L("未识别到文字。", "No text recognized."));
+                    return;
+                }
+                await copyText(recognized);
+                notice(L("已识别并复制文字。", "Text recognized and copied."));
+                return;
+            }
+
+            if (applyStyle)
+            {
+                var forPin = action == ScreenshotPostSelectionAction.Pin;
+                var padding = forPin ? 0 : outputPadding;
+                var shadow = !forPin && outputShadow;
+                var background = forPin ? 0u : settingsSnapshot.ScreenshotBackground;
+                if ((forPin && outputRadius > 0) || (!forPin && (outputRadius > 0 || padding > 0 || shadow || (background >> 24) > 0)))
+                {
+                    png = await Task.Run(async () =>
+                    {
+                        var decoded = await PixelImages.DecodeAsync(png).ConfigureAwait(false);
+                        var styled = new ScreenshotOutput(outputRadius, padding, shadow, background).Apply(decoded.Pixels, decoded.Width, decoded.Height, scale);
+                        return await PixelImages.EncodeAsync(styled.Pixels, styled.Width, styled.Height).ConfigureAwait(false);
+                    });
+                }
+            }
+
+            if (action == ScreenshotPostSelectionAction.Pin)
+            {
+                await pin(png, applyStyle ? outputRadius : 0);
+                return;
+            }
+
+            if (action == ScreenshotPostSelectionAction.Save)
+            {
+                var format = settingsSnapshot.ImageExportFormat;
+                var targetDir = string.IsNullOrWhiteSpace(saveDirectoryPath)
+                    ? defaultExportDir
+                    : ExportDirectory.Resolve(saveDirectoryPath, defaultExportDir);
+                await Task.Run(async () =>
+                {
+                    var encoded = await ImageCodec.EncodeImageAsync(png, format).ConfigureAwait(false);
+                    ClipboardRecordExport.SaveImage(encoded, targetDir, format);
+                });
+                notice(ExportPaths.SavedNotice(targetDir) + L("。", "."));
+                return;
+            }
+
+            await copy(png);
+            notice(L("截图已复制到剪贴板。", "Screenshot copied to clipboard."));
+        }
+        catch (Exception error)
+        {
+            Log.Error("直接输出截图失败", error);
+            notice(error is InvalidOperationException ? error.Message : L("无法完成截图操作，请重试。", "Unable to complete screenshot action. Please try again."));
+        }
     }
 
     private async Task RecognizeAsync()
@@ -261,6 +371,125 @@ internal sealed partial class ScreenshotWindow
             if (spanWidth <= 0) continue;
             for (var py = by0; py < by1; py++)
                 bgraPixels.Slice(py * pixelWidth + bx0, spanWidth).Fill(bgra);
+        }
+
+        var bitmap = new WriteableBitmap(pixelWidth, pixelHeight);
+        using (var stream = bitmap.PixelBuffer.AsStream())
+        {
+            stream.Write(buffer, 0, buffer.Length);
+        }
+        bitmap.Invalidate();
+        var image = new Image
+        {
+            Source = bitmap,
+            Width = pixelWidth / Scale,
+            Height = pixelHeight / Scale,
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+        };
+        Canvas.SetLeft(image, x0 / Scale);
+        Canvas.SetTop(image, y0 / Scale);
+        layer.Children.Add(image);
+    }
+
+    private void DrawRestoreMask(CaptureAnnotation annotation, Canvas layer)
+    {
+        if (_closing || _frame.Pixels.Length == 0 || _frame.Width <= 0 || _frame.Height <= 0 || _region.Width <= 0 || _region.Height <= 0 || annotation.Points.Length == 0)
+            return;
+        var radius = Math.Max(2.0, annotation.Size / 2.0);
+        var expand = radius + 1.5;
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        foreach (var point in annotation.Points)
+        {
+            var px = point.X * _region.Width;
+            var py = point.Y * _region.Height;
+            if (px < minX) minX = px;
+            if (py < minY) minY = py;
+            if (px > maxX) maxX = px;
+            if (py > maxY) maxY = py;
+        }
+        var x0 = Math.Clamp((int)Math.Floor(minX - expand), 0, _region.Width);
+        var y0 = Math.Clamp((int)Math.Floor(minY - expand), 0, _region.Height);
+        var x1 = Math.Clamp((int)Math.Ceiling(maxX + expand), x0, _region.Width);
+        var y1 = Math.Clamp((int)Math.Ceiling(maxY + expand), y0, _region.Height);
+        var pixelWidth = x1 - x0;
+        var pixelHeight = y1 - y0;
+        if (pixelWidth <= 0 || pixelHeight <= 0) return;
+
+        var alphaMask = new byte[checked(pixelWidth * pixelHeight)];
+        void StampSegment(double ax, double ay, double bx, double by)
+        {
+            var sx0 = Math.Clamp((int)Math.Floor(Math.Min(ax, bx) - expand) - x0, 0, pixelWidth - 1);
+            var sx1 = Math.Clamp((int)Math.Ceiling(Math.Max(ax, bx) + expand) - x0, 0, pixelWidth - 1);
+            var sy0 = Math.Clamp((int)Math.Floor(Math.Min(ay, by) - expand) - y0, 0, pixelHeight - 1);
+            var sy1 = Math.Clamp((int)Math.Ceiling(Math.Max(ay, by) + expand) - y0, 0, pixelHeight - 1);
+            var dx = bx - ax;
+            var dy = by - ay;
+            var lenSq = dx * dx + dy * dy;
+            var limit = radius + 0.5;
+            var limitSq = limit * limit;
+            for (var py = sy0; py <= sy1; py++)
+            {
+                var cy = y0 + py + 0.5;
+                var rowBase = py * pixelWidth;
+                for (var px = sx0; px <= sx1; px++)
+                {
+                    var cx = x0 + px + 0.5;
+                    var t = lenSq == 0 ? 0 : Math.Clamp(((cx - ax) * dx + (cy - ay) * dy) / lenSq, 0, 1);
+                    var distX = cx - ax - t * dx;
+                    var distY = cy - ay - t * dy;
+                    var distSq = distX * distX + distY * distY;
+                    if (distSq > limitSq) continue;
+                    var coverage = (byte)Math.Clamp((int)Math.Round((limit - Math.Sqrt(distSq)) * 255.0), 0, 255);
+                    if (coverage > alphaMask[rowBase + px]) alphaMask[rowBase + px] = coverage;
+                }
+            }
+        }
+
+        if (annotation.Points.Length == 1)
+        {
+            var p = annotation.Points[0];
+            StampSegment(p.X * _region.Width, p.Y * _region.Height, p.X * _region.Width, p.Y * _region.Height);
+        }
+        else
+        {
+            for (var index = 1; index < annotation.Points.Length; index++)
+            {
+                var prev = annotation.Points[index - 1];
+                var next = annotation.Points[index];
+                StampSegment(prev.X * _region.Width, prev.Y * _region.Height, next.X * _region.Width, next.Y * _region.Height);
+            }
+        }
+
+        var buffer = new byte[checked(pixelWidth * pixelHeight * 4)];
+        var source = _frame.Pixels;
+        for (var py = 0; py < pixelHeight; py++)
+        {
+            var srcY = Math.Clamp(_region.Y + y0 + py, 0, _frame.Height - 1);
+            var srcRowBase = srcY * _frame.Width;
+            var maskRowBase = py * pixelWidth;
+            for (var px = 0; px < pixelWidth; px++)
+            {
+                var alpha = alphaMask[maskRowBase + px];
+                if (alpha == 0) continue;
+                var srcX = Math.Clamp(_region.X + x0 + px, 0, _frame.Width - 1);
+                var srcOff = (srcRowBase + srcX) * 4;
+                var dstOff = (maskRowBase + px) * 4;
+                if (alpha == 255)
+                {
+                    buffer[dstOff] = source[srcOff];
+                    buffer[dstOff + 1] = source[srcOff + 1];
+                    buffer[dstOff + 2] = source[srcOff + 2];
+                    buffer[dstOff + 3] = 255;
+                }
+                else
+                {
+                    buffer[dstOff] = (byte)(source[srcOff] * alpha / 255);
+                    buffer[dstOff + 1] = (byte)(source[srcOff + 1] * alpha / 255);
+                    buffer[dstOff + 2] = (byte)(source[srcOff + 2] * alpha / 255);
+                    buffer[dstOff + 3] = alpha;
+                }
+            }
         }
 
         var bitmap = new WriteableBitmap(pixelWidth, pixelHeight);

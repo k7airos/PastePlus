@@ -37,8 +37,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private const int OcrHotKeyId = 3;
     private const int CollageHotKeyId = 4;
     private const int TodoHotKeyId = 5;
+    private const int QuickActionHotKeyBaseId = 100;
+    private const int QuickPresetHotKeyBaseId = 10000;
     private static readonly TimeSpan LastHistoryTabSaveDelay = TimeSpan.FromMilliseconds(750);
     private readonly List<int> _quickActionIds = [];
+    private readonly List<int> _quickPresetIds = [];
 
     private static class TrayCommand
     {
@@ -181,8 +184,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 else if (id == OcrHotKeyId) await BeginScreenshotAsync(ocr: true);
                 else if (id == CollageHotKeyId) OpenCollage();
                 else if (id == TodoHotKeyId) HandleTodoHotKey();
-                else if (id >= 100 && id - 100 < _settings.Current.QuickActions.Count)
-                    await RunQuickActionAsync(_settings.Current.QuickActions[id - 100]);
+                else if (id is >= QuickActionHotKeyBaseId and < QuickPresetHotKeyBaseId && id - QuickActionHotKeyBaseId < _settings.Current.QuickActions.Count)
+                    await RunQuickActionAsync(_settings.Current.QuickActions[id - QuickActionHotKeyBaseId]);
+                else if (id >= QuickPresetHotKeyBaseId && id - QuickPresetHotKeyBaseId < _settings.Current.ScreenshotQuickPresets.Count)
+                    await BeginScreenshotAsync(preset: _settings.Current.ScreenshotQuickPresets[id - QuickPresetHotKeyBaseId]);
             }
             catch (Exception error)
             {
@@ -421,10 +426,24 @@ public sealed partial class App : Application, IXamlMetadataProvider
             for (var index = 0; index < settings.QuickActions.Count; index++)
             {
                 var binding = settings.QuickActions[index];
-                var id = 100 + index;
+                var id = QuickActionHotKeyBaseId + index;
                 if (!_hotKeys.Register(id, binding.HotKey))
                     _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L($"{binding.Title} 的 {binding.HotKey} 已被占用，请在设置中更换。", $"{binding.HotKey} for {binding.Title} is already in use. Change it in Settings."));
                 else _quickActionIds.Add(id);
+            }
+        }
+        if (previous is null || !QuickPresetsHotKeysEqual(previous.ScreenshotQuickPresets, settings.ScreenshotQuickPresets))
+        {
+            foreach (var id in _quickPresetIds) _hotKeys.Unregister(id);
+            _quickPresetIds.Clear();
+            for (var index = 0; index < settings.ScreenshotQuickPresets.Count; index++)
+            {
+                var preset = settings.ScreenshotQuickPresets[index];
+                var hotKey = preset.EffectiveHotKey;
+                var id = QuickPresetHotKeyBaseId + index;
+                if (!_hotKeys.Register(id, hotKey))
+                    _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L($"截图预设「{preset.DisplayTitle}」的 {hotKey} 已被占用，请在设置中更换。", $"{hotKey} for preset \"{preset.DisplayTitle}\" is already in use. Change it in Settings."));
+                else if (hotKey.IsAssigned) _quickPresetIds.Add(id);
             }
         }
 
@@ -463,6 +482,17 @@ public sealed partial class App : Application, IXamlMetadataProvider
         for (var index = 0; index < left.Count; index++)
         {
             if (left[index].HotKey != right[index].HotKey) return false;
+        }
+        return true;
+    }
+
+    private static bool QuickPresetsHotKeysEqual(IReadOnlyList<ScreenshotQuickPreset> left, IReadOnlyList<ScreenshotQuickPreset> right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Count != right.Count) return false;
+        for (var index = 0; index < left.Count; index++)
+        {
+            if (left[index].EffectiveHotKey != right[index].EffectiveHotKey) return false;
         }
         return true;
     }
@@ -723,7 +753,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     }
 
     /// <summary>先冻结所有屏幕，再显示遮罩，避免截到截图窗口自身。</summary>
-    private async Task BeginScreenshotAsync(bool ocr = false)
+    private async Task BeginScreenshotAsync(bool ocr = false, ScreenshotQuickPreset? preset = null)
     {
         if (_shuttingDown || _startingCapture || _captureWindows.Count > 0) return;
         _startingCapture = true;
@@ -753,7 +783,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 try
                 {
                     var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, _history.CopyImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
-                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex) { OcrOnSelection = ocr };
+                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex) { OcrOnSelection = ocr, ActivePreset = preset };
                     window.MediaWindowOpened += (_, media) =>
                     {
                         _mediaWindows.Add(media);

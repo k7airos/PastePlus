@@ -17,7 +17,7 @@ namespace PastePlus.App.Views;
 /// </summary>
 internal sealed partial class ScreenshotWindow
 {
-    private const double ToolbarMinimumWidth = 720;
+    private const double ToolbarMinimumWidth = 760;
     private const double ScreenMargin = 12;
 
     private static class CaptureIcons
@@ -25,9 +25,12 @@ internal sealed partial class ScreenshotWindow
         public const string Line = "";
         public const string Pen = "";
         public const string Rectangle = "";
+        public const string Ellipse = "\uEA3A";
         public const string Arrow = ""; // 向右箭头，旋转 -45° 后是 mac 的 arrow.up.right
+        public const string Highlighter = "\uE7E6";
         public const string Mosaic = "";
         public const string Text = "";
+        public const string Eraser = "\uE75C";
         public const string Record = "";
         public const string LongScreenshot = "";
         public const string Ocr = "";
@@ -71,12 +74,18 @@ internal sealed partial class ScreenshotWindow
             (CaptureTool.Line, CaptureIcons.Line, L("直线：绘制直线标注（L）", "Line: draw straight line annotations (L)")),
             (CaptureTool.Pen, CaptureIcons.Pen, L("画笔：自由手绘标注（B）", "Pen: freehand draw annotations (B)")),
             (CaptureTool.Rectangle, CaptureIcons.Rectangle, L("矩形：框选高亮重点区域（R）", "Rectangle: highlight areas with a box (R)")),
+            (CaptureTool.Ellipse, CaptureIcons.Ellipse, L("椭圆：绘制椭圆或圆圈标注（O）", "Ellipse: draw oval or circle annotations (O)")),
             (CaptureTool.Arrow, CaptureIcons.Arrow, L("箭头：用箭头指向重点（A）", "Arrow: point to details with an arrow (A)")),
+            (CaptureTool.Highlighter, CaptureIcons.Highlighter, L("荧光笔：半透明高亮重点内容，按住 Shift 画直线（H）", "Highlighter: translucent highlight; hold Shift for straight line (H)")),
             (CaptureTool.Mosaic, CaptureIcons.Mosaic, L("马赛克：涂抹遮挡敏感信息（M）", "Mosaic: pixelate sensitive content (M)")),
             (CaptureTool.Text, CaptureIcons.Text, L("文字：在截图上添加文字说明（T）", "Text: add text labels to the capture (T)")),
+            (CaptureTool.StepStamp, "①", L("步数图章：单击放置编号圆标（N）", "Step Stamp: click to place numbered badges (N)")),
+            (CaptureTool.Eraser, CaptureIcons.Eraser, L("橡皮擦：擦除已有标注或局部还原原图（E）", "Eraser: remove annotations or restore original pixels (E)")),
         })
         {
-            var button = _chrome.ToolButton(glyph, title, () => SetTool(tool));
+            var button = tool == CaptureTool.StepStamp
+                ? _chrome.TextToolButton(glyph, title, () => SetTool(tool, fromUser: true))
+                : _chrome.ToolButton(glyph, title, () => SetTool(tool, fromUser: true));
             if (tool == CaptureTool.Arrow && button.Element.Child is FontIcon arrow)
             {
                 arrow.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -149,6 +158,46 @@ internal sealed partial class ScreenshotWindow
             case CaptureTool.Mosaic:
                 _options.Children.Add(_chrome.SliderChip(CaptureIcons.Mosaic, L("颗粒", "Block"), 6, 40, _mosaicBlock, 56, value => _mosaicBlock = Math.Round(value)));
                 break;
+            case CaptureTool.StepStamp:
+                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Stroke, L("大小", "Size"), 1, 20, _size, 56, value =>
+                {
+                    _size = Math.Round(value);
+                    _toolSizesDirty = true;
+                    _toolSizesDebouncer.Restart();
+                }, value => $"{Math.Round(value):0}"));
+                _options.Children.Add(ColorChip());
+                break;
+            case CaptureTool.Highlighter:
+                _options.Children.Add(_chrome.Chip(
+                    _chrome.Text(L("形态", "Mode"), 10, _chrome.LabelColor),
+                    _chrome.Choices([L("自由", "Free"), L("矩形", "Box")], _highlighterStyle == HighlighterStyle.Rectangle ? 1 : 0, index =>
+                    {
+                        _highlighterStyle = index == 1 ? HighlighterStyle.Rectangle : HighlighterStyle.Freehand;
+                        SaveAnnotationPreferences();
+                        BuildOptions();
+                    }, horizontalPadding: 7).Element));
+                if (_highlighterStyle == HighlighterStyle.Freehand)
+                    _options.Children.Add(_chrome.SliderChip(CaptureIcons.Highlighter, L("宽度", "Width"), 6, 40, _highlighterSize, 48, value => _highlighterSize = Math.Round(value), value => $"{Math.Round(value):0}"));
+                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Shadow, L("浓度", "Opacity"), 20, 70, _highlighterOpacity * 100, 48, value =>
+                {
+                    _highlighterOpacity = CaptureAnnotation.ClampHighlighterOpacity(value / 100.0);
+                    _annotationPrefsDirty = true;
+                    _annotationPrefsDebouncer.Restart();
+                }, value => $"{Math.Round(value):0}%"));
+                _options.Children.Add(ColorChip());
+                break;
+            case CaptureTool.Eraser:
+                _options.Children.Add(_chrome.Chip(
+                    _chrome.Text(L("模式", "Mode"), 10, _chrome.LabelColor),
+                    _chrome.Choices([L("整条", "Vector"), L("涂抹还原", "Restore")], _eraserMode == EraserMode.RestoreMask ? 1 : 0, index =>
+                    {
+                        _eraserMode = index == 1 ? EraserMode.RestoreMask : EraserMode.Vector;
+                        SaveAnnotationPreferences();
+                        BuildOptions();
+                    }, horizontalPadding: 7).Element));
+                if (_eraserMode == EraserMode.RestoreMask)
+                    _options.Children.Add(_chrome.SliderChip(CaptureIcons.Eraser, L("大小", "Size"), 8, 48, _eraserSize, 56, value => _eraserSize = Math.Round(value), value => $"{Math.Round(value):0}"));
+                break;
             default:
                 _options.Children.Add(_chrome.SliderChip(CaptureIcons.Stroke, L("粗细", "Stroke"), 1, 20, _size, 56, value =>
                 {
@@ -156,10 +205,11 @@ internal sealed partial class ScreenshotWindow
                     _toolSizesDirty = true;
                     _toolSizesDebouncer.Restart();
                 }, value => $"{Math.Round(value):0}"));
-                if (_tool is CaptureTool.Line or CaptureTool.Pen) _options.Children.Add(LineStyleChip());
+                if (_tool is CaptureTool.Line or CaptureTool.Pen or CaptureTool.Ellipse)
+                    _options.Children.Add(LineStyleChip(includeWavy: _tool is CaptureTool.Line or CaptureTool.Pen));
                 if (_tool == CaptureTool.Arrow)
                     _options.Children.Add(_chrome.ToggleChip(_chrome.Text("⤴", 11, _chrome.LabelColor), L("弧度", "Curve"), _curved, value => _curved = value, L("弧形箭头", "Curved arrow")));
-                if (_tool is CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Arrow) _options.Children.Add(NumberChip());
+                if (_tool is CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Arrow) _options.Children.Add(NumberChip());
                 if (_tool == CaptureTool.Rectangle)
                     _options.Children.Add(_chrome.SliderChip(CaptureIcons.Corner, L("圆角", "Radius"), 0, 40, _cornerRadius, 48, value =>
                     {
@@ -339,13 +389,17 @@ internal sealed partial class ScreenshotWindow
         _numbered = value;
         SaveAnnotationPreferences();
         BuildOptions();
-    }, L("标注序号：文字、矩形、直线、箭头共用一串序号，换工具后接着往下排", "Sequence numbers: shared across text, rectangle, line, and arrow"));
+    }, L("标注序号：文字、矩形、椭圆、直线、箭头与步数图章共用一串序号", "Sequence numbers: shared across text, rectangle, ellipse, line, arrow, and step stamp"));
 
-    private Border LineStyleChip()
+    private Border LineStyleChip(bool includeWavy = true)
     {
         var parts = new List<UIElement> { _chrome.Text(L("线型", "Line"), 10, _chrome.LabelColor) };
         var samples = new List<Border>();
-        foreach (var (style, title) in new[] { ("solid", L("实线", "Solid")), ("dashed", L("虚线", "Dashed")), ("wavy", L("波浪线", "Wavy")) })
+        var defs = includeWavy
+            ? new[] { ("solid", L("实线", "Solid")), ("dashed", L("虚线", "Dashed")), ("wavy", L("波浪线", "Wavy")) }
+            : new[] { ("solid", L("实线", "Solid")), ("dashed", L("虚线", "Dashed")) };
+        var activeStyle = !includeWavy && _lineStyle == "wavy" ? "solid" : _lineStyle;
+        foreach (var (style, title) in defs)
         {
             var line = new Polyline { StrokeThickness = 1.5, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
             if (style == "dashed") line.StrokeDashArray = new DoubleCollection { 1.4, 2 };
@@ -357,16 +411,15 @@ internal sealed partial class ScreenshotWindow
             ToolTipService.SetToolTip(sample, title);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(sample, title);
             sample.PointerPressed += (_, args) => args.Handled = true;
-            sample.Tapped += (_, args) => { args.Handled = true; _lineStyle = style; Paint(); };
+            sample.Tapped += (_, args) => { args.Handled = true; _lineStyle = style; activeStyle = style; Paint(); };
             samples.Add(sample);
             parts.Add(sample);
         }
         void Paint()
         {
-            string[] styles = ["solid", "dashed", "wavy"];
             for (var index = 0; index < samples.Count; index++)
             {
-                var selected = styles[index] == _lineStyle;
+                var selected = defs[index].Item1 == activeStyle;
                 samples[index].Background = Palette.Brush(selected ? _palette.Accent : Color.FromArgb(0, 0, 0, 0));
                 ((Polyline)((Canvas)samples[index].Child).Children[0]).Stroke = Palette.Brush(selected ? _palette.AccentForeground : _chrome.LabelColor);
             }

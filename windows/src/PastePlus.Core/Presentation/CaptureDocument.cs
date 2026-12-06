@@ -1,6 +1,10 @@
 namespace PastePlus.Core.Presentation;
 
-public enum CaptureTool { Select, Line, Rectangle, Arrow, Text, Pen, Mosaic }
+public enum CaptureTool { Select, Line, Rectangle, Arrow, Text, Pen, Mosaic, StepStamp, Ellipse, Highlighter, Eraser }
+
+public enum HighlighterStyle { Freehand, Rectangle }
+
+public enum EraserMode { Vector, RestoreMask }
 
 /// <summary>标注坐标相对选区归一化，缩放预览与原始像素导出共用同一份数据。</summary>
 public readonly record struct CapturePoint(double X, double Y)
@@ -11,9 +15,46 @@ public readonly record struct CapturePoint(double X, double Y)
 
 public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, CapturePoint End, uint Color, double Size, string Text = "", int? SequenceNumber = null, double CornerRadius = 0)
 {
+    public const double DefaultHighlighterOpacity = 0.38;
+    public const double MinHighlighterOpacity = 0.2;
+    public const double MaxHighlighterOpacity = 0.7;
+
     public CapturePoint[] Points { get; init; } = [];
     public string LineStyle { get; init; } = "solid";
     public double Curvature { get; init; }
+    public HighlighterStyle HighlighterStyle { get; init; } = HighlighterStyle.Freehand;
+    public double Opacity { get; init; } = DefaultHighlighterOpacity;
+    public EraserMode EraserMode { get; init; } = EraserMode.Vector;
+
+    public static double ClampHighlighterOpacity(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, MinHighlighterOpacity, MaxHighlighterOpacity) : DefaultHighlighterOpacity;
+
+    public static bool SupportsSequenceNumber(CaptureTool tool) => tool is
+        CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Arrow or CaptureTool.Text or CaptureTool.StepStamp;
+
+    public static bool SupportsRecolor(CaptureTool tool) => tool is not (CaptureTool.Mosaic or CaptureTool.Eraser or CaptureTool.Select);
+
+    public double StepStampRadius() => Math.Max(11, Size * 2.5);
+
+    public static void AppendCoalescedPoint(List<CapturePoint> points, CapturePoint next, double width, double height, double minPixelDistance = 2.0)
+    {
+        if (points.Count == 0)
+        {
+            points.Add(next);
+            return;
+        }
+        var last = points[^1];
+        var dx = (next.X - last.X) * width;
+        var dy = (next.Y - last.Y) * height;
+        if (dx * dx + dy * dy >= minPixelDistance * minPixelDistance) points.Add(next);
+    }
+
+    public static CapturePoint SnapHighlighterLineEnd(CapturePoint start, CapturePoint end, double width, double height)
+    {
+        var dx = Math.Abs(end.X - start.X) * width;
+        var dy = Math.Abs(end.Y - start.Y) * height;
+        return dx >= dy ? new CapturePoint(end.X, start.Y) : new CapturePoint(start.X, end.Y);
+    }
 
     public CapturePoint[] CurvePoints(int count = 48) => Enumerable.Range(0, count + 1).Select(index =>
     {
@@ -32,9 +73,13 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
     {
         CaptureTool.Text => !string.IsNullOrWhiteSpace(Text),
         CaptureTool.Select => false,
-        CaptureTool.Rectangle => Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002,
+        CaptureTool.StepStamp => SequenceNumber is >= 1,
+        CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Mosaic => Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002,
         CaptureTool.Pen => Points.Length > 1,
-        CaptureTool.Mosaic => Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002,
+        CaptureTool.Highlighter => HighlighterStyle == HighlighterStyle.Rectangle
+            ? Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002
+            : Points.Length > 1,
+        CaptureTool.Eraser => EraserMode == EraserMode.RestoreMask && Points.Length >= 1,
         _ => Math.Abs(End.X - Start.X) > 0.002 || Math.Abs(End.Y - Start.Y) > 0.002,
     };
 
@@ -61,6 +106,14 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
         var top = Math.Min(Start.Y, End.Y) * height;
         var right = Math.Max(Start.X, End.X) * width;
         var bottom = Math.Max(Start.Y, End.Y) * height;
+        if (Tool == CaptureTool.Eraser) return false;
+        if (Tool == CaptureTool.StepStamp)
+        {
+            var radius = StepStampRadius();
+            var dx = pointX - Start.X * width;
+            var dy = pointY - Start.Y * height;
+            return dx * dx + dy * dy <= (radius + tolerance) * (radius + tolerance);
+        }
         if (Tool == CaptureTool.Text) return pointX >= left - tolerance && pointX <= right + tolerance && pointY >= top - tolerance && pointY <= bottom + tolerance;
         if (SequenceNumber is not null)
         {
@@ -69,6 +122,13 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
         }
         var padding = Math.Max(tolerance, Size * 1.5);
         if (Tool == CaptureTool.Mosaic) return pointX >= left && pointX <= right && pointY >= top && pointY <= bottom;
+        if (Tool == CaptureTool.Highlighter)
+        {
+            if (HighlighterStyle == HighlighterStyle.Rectangle)
+                return pointX >= left - tolerance && pointX <= right + tolerance && pointY >= top - tolerance && pointY <= bottom + tolerance;
+            var strokePadding = Math.Max(tolerance, Size * 0.55 + tolerance);
+            return Points.Zip(Points.Skip(1)).Any(pair => Distance(pair.First.X * width, pair.First.Y * height, pair.Second.X * width, pair.Second.Y * height) <= strokePadding);
+        }
         if (Tool == CaptureTool.Arrow && Curvature != 0) return CurvePoints().Zip(CurvePoints().Skip(1)).Any(pair => Distance(pair.First.X * width, pair.First.Y * height, pair.Second.X * width, pair.Second.Y * height) <= padding);
         if (Tool == CaptureTool.Pen) return Points.Zip(Points.Skip(1)).Any(pair => Distance(pair.First.X * width, pair.First.Y * height, pair.Second.X * width, pair.Second.Y * height) <= padding);
         if (Tool == CaptureTool.Rectangle)
@@ -78,6 +138,43 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
             var distanceY = Math.Abs(pointY - (top + bottom) / 2) - (bottom - top) / 2 + radius;
             var distance = Math.Sqrt(Math.Pow(Math.Max(distanceX, 0), 2) + Math.Pow(Math.Max(distanceY, 0), 2)) + Math.Min(Math.Max(distanceX, distanceY), 0) - radius;
             return Math.Abs(distance) <= padding;
+        }
+        if (Tool == CaptureTool.Ellipse)
+        {
+            var rx = (right - left) / 2;
+            var ry = (bottom - top) / 2;
+            var cx = (left + right) / 2;
+            var cy = (top + bottom) / 2;
+            if (rx < 0.5 || ry < 0.5)
+                return Distance(cx - rx, cy - ry, cx + rx, cy + ry) <= padding;
+            var px = Math.Abs(pointX - cx);
+            var py = Math.Abs(pointY - cy);
+            if (px == 0 && py == 0) return Math.Min(rx, ry) <= padding;
+            // Evolute-based projection converges accurately on any ellipse aspect ratio without getting trapped on axes.
+            var angle = Math.Atan2(Math.Max(py, 1e-6) * rx, Math.Max(px, 1e-6) * ry);
+            var tx = Math.Cos(angle);
+            var ty = Math.Sin(angle);
+            for (var iteration = 0; iteration < 6; iteration++)
+            {
+                var x = rx * tx;
+                var y = ry * ty;
+                var ex = (rx * rx - ry * ry) * (tx * tx * tx) / rx;
+                var ey = (ry * ry - rx * rx) * (ty * ty * ty) / ry;
+                var qx = px - ex;
+                var qy = py - ey;
+                var rx0 = x - ex;
+                var ry0 = y - ey;
+                var rLength = Math.Sqrt(rx0 * rx0 + ry0 * ry0);
+                var qLength = Math.Sqrt(qx * qx + qy * qy);
+                if (qLength < 1e-9) break;
+                tx = Math.Clamp((qx * rLength / qLength + ex) / rx, 0, 1);
+                ty = Math.Clamp((qy * rLength / qLength + ey) / ry, 0, 1);
+                var norm = Math.Sqrt(tx * tx + ty * ty);
+                if (norm > 1e-9) { tx /= norm; ty /= norm; }
+            }
+            var dx = px - rx * tx;
+            var dy = py - ry * ty;
+            return Math.Sqrt(dx * dx + dy * dy) <= padding;
         }
         if (Distance(Start.X * width, Start.Y * height, End.X * width, End.Y * height) <= padding) return true;
         return Tool == CaptureTool.Arrow && ArrowHead(width, height) is { } head &&
@@ -151,19 +248,35 @@ public sealed class CaptureDocument
     public bool Recolor(Guid? selected, uint color)
     {
         var target = selected is { } id ? _annotations.FirstOrDefault(annotation => annotation.Id == id) : _annotations.LastOrDefault();
-        if (target is null || target.Tool == CaptureTool.Mosaic || target.Color == color) return false;
+        if (target is null || !CaptureAnnotation.SupportsRecolor(target.Tool) || target.Color == color) return false;
         Replace(target with { Color = color });
         return true;
     }
 
-    public void Delete(Guid id, bool renumber = true)
+    public void Delete(Guid id, bool renumber = true) => DeleteBatch([id], renumber);
+
+    public int DeleteBatch(IEnumerable<Guid> ids, bool renumber = true)
     {
-        var index = _annotations.FindIndex(annotation => annotation.Id == id);
-        if (index < 0) return;
+        ArgumentNullException.ThrowIfNull(ids);
+        var targets = ids as IReadOnlySet<Guid> ?? new HashSet<Guid>(ids);
+        if (targets.Count == 0) return 0;
+        var anyMatch = false;
+        var anyNumbered = false;
+        foreach (var annotation in _annotations)
+        {
+            if (!targets.Contains(annotation.Id)) continue;
+            anyMatch = true;
+            if (annotation.SequenceNumber is not null) anyNumbered = true;
+        }
+        if (!anyMatch) return 0;
         Checkpoint();
-        var numbered = _annotations[index].SequenceNumber is not null;
-        _annotations.RemoveAt(index);
-        if (!numbered || !renumber) return;
+        var removed = _annotations.RemoveAll(annotation => targets.Contains(annotation.Id));
+        if (anyNumbered && renumber) RenumberSequences();
+        return removed;
+    }
+
+    private void RenumberSequences()
+    {
         var next = 1;
         for (var current = 0; current < _annotations.Count; current++)
             if (_annotations[current].SequenceNumber is not null) _annotations[current] = _annotations[current] with { SequenceNumber = next++ };

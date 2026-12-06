@@ -1,8 +1,8 @@
 namespace PastePlus.Core.Settings;
 
-public enum HotKeySlotKind { History, Todo, Collage, Screenshot, Ocr, Pin, Copy, PreviousRegion, NextRegion, QuickAction, Favorite }
+public enum HotKeySlotKind { History, Todo, Collage, Screenshot, Ocr, Pin, Copy, PreviousRegion, NextRegion, QuickAction, Favorite, ScreenshotQuickPreset }
 
-/// <summary>一个快捷键位置（mac HotKeySlot）；快速操作按规则 ID 区分。</summary>
+/// <summary>一个快捷键位置（mac HotKeySlot）；快速操作与快速截图预设按规则 ID 区分。</summary>
 public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction = default)
 {
     public static readonly HotKeySlot History = new(HotKeySlotKind.History);
@@ -31,6 +31,7 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
         HotKeySlotKind.PreviousRegion => L("上一截图区域", "Prev Region"),
         HotKeySlotKind.NextRegion => L("下一截图区域", "Next Region"),
         HotKeySlotKind.QuickAction => L("快速操作", "Quick Action"),
+        HotKeySlotKind.ScreenshotQuickPreset => L("截图预设", "Quick Preset"),
         _ => L("收藏／取消收藏", "Star"),
     };
 }
@@ -47,7 +48,9 @@ public static class HotKeyAssignment
     public static IEnumerable<HotKeySlot> Slots(AppSettings settings) =>
         [HotKeySlot.Screenshot, HotKeySlot.Ocr, HotKeySlot.History, HotKeySlot.Todo, HotKeySlot.Collage,
          HotKeySlot.Pin, HotKeySlot.Copy, HotKeySlot.PreviousRegion, HotKeySlot.NextRegion,
-         .. settings.QuickActions.Select(binding => new HotKeySlot(HotKeySlotKind.QuickAction, binding.Id)), HotKeySlot.Favorite];
+         .. settings.QuickActions.Select(binding => new HotKeySlot(HotKeySlotKind.QuickAction, binding.Id)),
+         .. settings.ScreenshotQuickPresets.Select(preset => new HotKeySlot(HotKeySlotKind.ScreenshotQuickPreset, preset.Id)),
+         HotKeySlot.Favorite];
 
     public static HotKey Get(AppSettings settings, HotKeySlot slot) => slot.Kind switch
     {
@@ -61,6 +64,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.PreviousRegion => settings.PreviousRegionHotKey,
         HotKeySlotKind.NextRegion => settings.NextRegionHotKey,
         HotKeySlotKind.QuickAction => settings.QuickActions.FirstOrDefault(binding => binding.Id == slot.QuickAction)?.HotKey ?? HotKey.Unset,
+        HotKeySlotKind.ScreenshotQuickPreset => settings.ScreenshotQuickPresets.FirstOrDefault(preset => preset.Id == slot.QuickAction)?.EffectiveHotKey ?? HotKey.Unset,
         _ => settings.FavoriteHotKey,
     };
 
@@ -79,12 +83,20 @@ public static class HotKeyAssignment
         {
             QuickActions = [.. settings.QuickActions.Select(binding => binding.Id == slot.QuickAction ? binding with { HotKey = hotKey } : binding)],
         },
+        HotKeySlotKind.ScreenshotQuickPreset => settings with
+        {
+            ScreenshotQuickPresets = [.. settings.ScreenshotQuickPresets.Select(preset => preset.Id == slot.QuickAction ? preset with { HotKey = hotKey.IsAssigned ? hotKey : null } : preset)],
+        },
         _ => settings with { FavoriteHotKey = hotKey },
     };
 
-    /// <summary>位置标题；快速操作用规则本身的说明（例如“粘贴 · 文本 · 第 1 条”）。</summary>
-    public static string Title(AppSettings settings, HotKeySlot slot) =>
-        slot.Kind == HotKeySlotKind.QuickAction ? settings.QuickActions.FirstOrDefault(binding => binding.Id == slot.QuickAction)?.Title ?? slot.Title : slot.Title;
+    /// <summary>位置标题；快速操作与截图预设用规则本身的说明。</summary>
+    public static string Title(AppSettings settings, HotKeySlot slot) => slot.Kind switch
+    {
+        HotKeySlotKind.QuickAction => settings.QuickActions.FirstOrDefault(binding => binding.Id == slot.QuickAction)?.Title ?? slot.Title,
+        HotKeySlotKind.ScreenshotQuickPreset => settings.ScreenshotQuickPresets.FirstOrDefault(preset => preset.Id == slot.QuickAction)?.DisplayTitle ?? slot.Title,
+        _ => slot.Title,
+    };
 
     public static HotKeyAssignResult Assign(AppSettings settings, HotKeySlot slot, HotKey hotKey)
     {

@@ -1369,6 +1369,16 @@ public sealed partial class SettingsWindow : Window
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
             todoRoutingHint,
             Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage))));
+        if (current.ScreenshotQuickPresets.Count > 0)
+        {
+            var presetRows = current.ScreenshotQuickPresets
+                .Select(preset => (FrameworkElement)Row(preset.DisplayTitle, null, Box(new HotKeySlot(HotKeySlotKind.ScreenshotQuickPreset, preset.Id))))
+                .ToArray();
+            page.Children.Add(Group(L("快速截图预设快捷键", "Quick Capture Preset Shortcuts"), null, presetRows));
+        }
+        page.Children.Add(BuildInlineHintBanner(
+            L("在「截图」页管理快速截图预设的动作、输出样式与保存位置 →", "Manage quick capture preset actions, styling, and save locations in Screenshot →"),
+            onClick: () => ShowSection("screenshot")));
         page.Children.Add(status);
 
         var defaults = new AppSettings();
@@ -1452,6 +1462,17 @@ public sealed partial class SettingsWindow : Window
     private void BuildScreenshot(StackPanel page)
     {
         var current = _settings.Current;
+        page.Children.Add(Group(
+            L("选区后动作", "After Selection"),
+            L("框选完成松开鼠标时直接执行；按住 Alt 键松开可临时进入完整标注。", "Runs automatically on mouse-up after selecting a region; hold Alt on release to enter full annotation mode."),
+            Row(
+                L("默认动作", "Default Action"),
+                null,
+                Segmented(
+                    [L("标注", "Annotate"), L("复制", "Copy"), L("钉图", "Pin"), L("保存", "Save"), "OCR"],
+                    (int)current.ScreenshotPostSelectionAction,
+                    index => _settings.Update(settings => settings with { ScreenshotPostSelectionAction = (ScreenshotPostSelectionAction)index })))));
+
         var radius = Number((long)current.ScreenshotOutputRadius, 0, 200);
         var padding = Number(current.ScreenshotPadding, 0, 120);
         radius.ValueChanged += (_, _) => { if (double.IsFinite(radius.Value)) _settings.Update(settings => settings with { ScreenshotOutputRadius = radius.Value }); };
@@ -1473,6 +1494,8 @@ public sealed partial class SettingsWindow : Window
                 }
             }))));
 
+        BuildQuickPresets(page);
+
         page.Children.Add(Footnote(L(
             "圆角、外边距和阴影也可以在截图工具条里直接调。截图工具条提供取色、文字识别、长截图和录屏；OCR 需要安装 Windows 对应语言组件。翻译由你配置 API 并主动发起。",
             "Corner radius, padding, and shadow can also be adjusted in the screenshot toolbar, alongside color picker, OCR, scrolling capture, and screen recording. OCR uses installed Windows language packs; translation runs only when you configure an API and invoke it.")));
@@ -1480,12 +1503,14 @@ public sealed partial class SettingsWindow : Window
         var defaults = new AppSettings();
         var screenshotCustomizedCount =
             (CaptureElementPolicy.ClampSnapDelayMs(current.ScreenshotElementSnapDelayMs) != defaults.ScreenshotElementSnapDelayMs ? 1 : 0)
+            + (!current.ScreenshotRememberLastAnnotationTool ? 1 : 0)
+            + (current.ScreenshotDefaultAnnotationTool != defaults.ScreenshotDefaultAnnotationTool ? 1 : 0)
             + (current.ScreenshotRenumber != defaults.ScreenshotRenumber ? 1 : 0)
             + (current.ScreenshotNumberedAnnotations != defaults.ScreenshotNumberedAnnotations ? 1 : 0);
 
         page.Children.Add(BuildAdvancedDrawer(
             "screenshot",
-            L("元素吸附延迟与标注序号规则", "Element snap delay and annotation numbering"),
+            L("元素吸附延迟与标注工具习惯", "Element snap delay and annotation behavior"),
             screenshotCustomizedCount,
             () =>
             {
@@ -1543,13 +1568,39 @@ public sealed partial class SettingsWindow : Window
                 advanced.Children.Add(Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
                     Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls)));
 
-                advanced.Children.Add(Group(L("标注", "Annotations"), null,
+                (CaptureTool Tool, string Title)[] toolChoices =
+                [
+                    (CaptureTool.Rectangle, L("矩形", "Rectangle")),
+                    (CaptureTool.Ellipse, L("椭圆", "Ellipse")),
+                    (CaptureTool.Line, L("直线", "Line")),
+                    (CaptureTool.Arrow, L("箭头", "Arrow")),
+                    (CaptureTool.Pen, L("画笔", "Pen")),
+                    (CaptureTool.Highlighter, L("荧光笔", "Highlighter")),
+                    (CaptureTool.Mosaic, L("马赛克", "Mosaic")),
+                    (CaptureTool.Text, L("文字", "Text")),
+                    (CaptureTool.StepStamp, L("步数图章", "Step Stamp")),
+                ];
+                var defaultToolIndex = Math.Max(0, Array.FindIndex(toolChoices, item => item.Tool == latest.ScreenshotDefaultAnnotationTool));
+                var defaultToolRow = Row(L("默认标注工具", "Default Tool"), null, Choice(
+                    toolChoices.Select(item => item.Title).ToArray(),
+                    defaultToolIndex,
+                    index => _settings.Update(settings => settings with { ScreenshotDefaultAnnotationTool = toolChoices[index].Tool })));
+                var annotationsGroup = Group(L("标注习惯", "Annotations"), null,
+                    Row(L("记住上次工具", "Remember Last Tool"), null, Toggle(latest.ScreenshotRememberLastAnnotationTool, value =>
+                    {
+                        _settings.Update(settings => settings with { ScreenshotRememberLastAnnotationTool = value });
+                        ShowSection(_section, focusAdvanced: true);
+                    })),
+                    defaultToolRow,
                     Row(L("编号自动重排", "Auto-Renumber"), L("删除中间的序号后补齐后续编号。", "Renumbers remaining badges when an earlier one is deleted."), Toggle(latest.ScreenshotRenumber, value => _settings.Update(settings => settings with { ScreenshotRenumber = value }))),
-                    Row(L("标注序号", "Sequence Numbers"), L("文字和图形共用连续编号。", "Share sequential numbering across text and shapes."), Toggle(latest.ScreenshotNumberedAnnotations, value => _settings.Update(settings => settings with { ScreenshotNumberedAnnotations = value })))));
+                    Row(L("标注序号", "Sequence Numbers"), L("文字和图形共用连续编号。", "Share sequential numbering across text and shapes."), Toggle(latest.ScreenshotNumberedAnnotations, value => _settings.Update(settings => settings with { ScreenshotNumberedAnnotations = value }))));
+                SetGroupRowVisibility(annotationsGroup, defaultToolRow, !latest.ScreenshotRememberLastAnnotationTool);
+                advanced.Children.Add(annotationsGroup);
 
                 return advanced;
             },
-            out _));
+            out var expandScreenshotAdvanced));
+        _pendingFocusAdvanced = expandScreenshotAdvanced;
     }
 
     private void BuildDiagnostics(StackPanel page)

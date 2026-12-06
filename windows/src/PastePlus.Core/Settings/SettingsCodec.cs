@@ -88,6 +88,17 @@ public static class SettingsCodec
             ScreenshotMemory = ReadBool(root, "screenshotMemoryEnabled") ?? true,
             ScreenshotRenumber = ReadBool(screenshot ?? new(), "renumberNumberedTextOnDelete") ?? true,
             ScreenshotElementSnapDelayMs = DecodeElementSnapDelayMs(screenshot),
+            ScreenshotPostSelectionAction = DecodePostSelectionAction(screenshot is null ? null : ReadString(screenshot, "postSelectionAction")),
+            ScreenshotQuickPresets = DecodeQuickPresets(root["screenshotQuickPresets"] as JsonArray),
+            ScreenshotLastAnnotationTool = DecodeAnnotationTool(screenshot is null ? null : ReadString(screenshot, "lastAnnotationTool")),
+            ScreenshotRememberLastAnnotationTool = screenshot is null ? true : ReadBool(screenshot, "rememberLastAnnotationTool") ?? true,
+            ScreenshotDefaultAnnotationTool = DecodeAnnotationTool(screenshot is null ? null : ReadString(screenshot, "defaultAnnotationTool")),
+            ScreenshotHighlighterStyle = DecodeHighlighterStyle(screenshot is null ? null : ReadString(screenshot, "highlighterStyle")),
+            ScreenshotHighlighterOpacity = screenshot is null
+                ? Presentation.CaptureAnnotation.DefaultHighlighterOpacity
+                : ReadDoubleFlexible(screenshot, "highlighterOpacity", Presentation.CaptureAnnotation.DefaultHighlighterOpacity,
+                    Presentation.CaptureAnnotation.MinHighlighterOpacity, Presentation.CaptureAnnotation.MaxHighlighterOpacity),
+            ScreenshotEraserMode = DecodeEraserMode(screenshot is null ? null : ReadString(screenshot, "eraserMode")),
             ScreenshotBackground = (uint)Math.Clamp(ReadLong(root, "windowsScreenshotBackground") ?? 0, 0, uint.MaxValue),
             ScreenshotStrokeSize = ReadDouble(root, "windowsScreenshotStrokeSize", 4.8, 1, 20),
             ScreenshotTextSize = ReadDouble(root, "windowsScreenshotTextSize", 18, 10, 72),
@@ -160,6 +171,14 @@ public static class SettingsCodec
         root["screenshotMemoryEnabled"] = settings.ScreenshotMemory;
         screenshot["renumberNumberedTextOnDelete"] = settings.ScreenshotRenumber;
         screenshot["elementSnapDelayMilliseconds"] = Presentation.CaptureElementPolicy.ClampSnapDelayMs(settings.ScreenshotElementSnapDelayMs);
+        screenshot["postSelectionAction"] = EncodePostSelectionAction(settings.ScreenshotPostSelectionAction);
+        screenshot["lastAnnotationTool"] = EncodeAnnotationTool(settings.ScreenshotLastAnnotationTool);
+        screenshot["rememberLastAnnotationTool"] = settings.ScreenshotRememberLastAnnotationTool;
+        screenshot["defaultAnnotationTool"] = EncodeAnnotationTool(settings.ScreenshotDefaultAnnotationTool);
+        screenshot["highlighterStyle"] = EncodeHighlighterStyle(settings.ScreenshotHighlighterStyle);
+        screenshot["highlighterOpacity"] = Presentation.CaptureAnnotation.ClampHighlighterOpacity(settings.ScreenshotHighlighterOpacity);
+        screenshot["eraserMode"] = EncodeEraserMode(settings.ScreenshotEraserMode);
+        root["screenshotQuickPresets"] = EncodeQuickPresets(settings.ScreenshotQuickPresets);
         root["windowsScreenshotBackground"] = settings.ScreenshotBackground;
         root["windowsScreenshotStrokeSize"] = Math.Clamp(FiniteOr(settings.ScreenshotStrokeSize, 4.8), 1, 20);
         root["windowsScreenshotTextSize"] = Math.Clamp(FiniteOr(settings.ScreenshotTextSize, 18), 10, 72);
@@ -266,6 +285,126 @@ public static class SettingsCodec
             });
         }
         return bindings.Count == 0 ? Array.Empty<QuickActionBinding>() : bindings;
+    }
+
+    private static IReadOnlyList<ScreenshotQuickPreset> DecodeQuickPresets(JsonArray? nodes)
+    {
+        if (nodes is null || nodes.Count == 0) return Array.Empty<ScreenshotQuickPreset>();
+        var presets = new List<ScreenshotQuickPreset>();
+        foreach (var node in nodes.OfType<JsonObject>())
+        {
+            if (!Guid.TryParse(ReadString(node, "id"), out var id) || presets.Any(preset => preset.Id == id)) continue;
+            if (TryDecodePresetAction(ReadString(node, "action")) is not { } action) continue;
+            var name = ReadString(node, "name")?.Trim() ?? "";
+            var applyStyle = ReadBool(node, "applyStyle") ?? true;
+            var rawDir = ReadString(node, "saveDirectoryPath")?.Trim();
+            var saveDir = string.IsNullOrEmpty(rawDir) ? null : rawDir;
+            var hotKey = DecodeHotKey(node["hotKey"] as JsonObject);
+            presets.Add(new ScreenshotQuickPreset
+            {
+                Id = id,
+                Name = name,
+                Action = action,
+                ApplyStyle = applyStyle,
+                SaveDirectoryPath = saveDir,
+                HotKey = hotKey is { IsAssigned: true } assigned ? assigned : null,
+            });
+        }
+        return presets.Count == 0 ? Array.Empty<ScreenshotQuickPreset>() : presets;
+    }
+
+    private static JsonArray EncodeQuickPresets(IReadOnlyList<ScreenshotQuickPreset> presets) =>
+        new(presets.Select(preset =>
+        {
+            var item = new JsonObject
+            {
+                ["id"] = preset.Id.ToString("D").ToUpperInvariant(),
+                ["name"] = preset.Name.Trim(),
+                ["action"] = EncodePostSelectionAction(preset.Action == ScreenshotPostSelectionAction.Annotate ? ScreenshotPostSelectionAction.Copy : preset.Action),
+                ["applyStyle"] = preset.ApplyStyle,
+            };
+            var dir = preset.SaveDirectoryPath?.Trim();
+            if (!string.IsNullOrEmpty(dir)) item["saveDirectoryPath"] = dir;
+            if (preset.HotKey is { IsAssigned: true } hotKey) item["hotKey"] = EncodeHotKey(hotKey);
+            return (JsonNode)item;
+        }).ToArray());
+
+    private static ScreenshotPostSelectionAction DecodePostSelectionAction(string? value) => value switch
+    {
+        "copy" => ScreenshotPostSelectionAction.Copy,
+        "pin" => ScreenshotPostSelectionAction.Pin,
+        "save" => ScreenshotPostSelectionAction.Save,
+        "ocr" => ScreenshotPostSelectionAction.Ocr,
+        _ => ScreenshotPostSelectionAction.Annotate,
+    };
+
+    private static ScreenshotPostSelectionAction? TryDecodePresetAction(string? value) => value switch
+    {
+        "copy" => ScreenshotPostSelectionAction.Copy,
+        "pin" => ScreenshotPostSelectionAction.Pin,
+        "save" => ScreenshotPostSelectionAction.Save,
+        "ocr" => ScreenshotPostSelectionAction.Ocr,
+        _ => null,
+    };
+
+    private static string EncodePostSelectionAction(ScreenshotPostSelectionAction action) => action switch
+    {
+        ScreenshotPostSelectionAction.Copy => "copy",
+        ScreenshotPostSelectionAction.Pin => "pin",
+        ScreenshotPostSelectionAction.Save => "save",
+        ScreenshotPostSelectionAction.Ocr => "ocr",
+        _ => "annotate",
+    };
+
+    private static Presentation.CaptureTool DecodeAnnotationTool(string? value) => value switch
+    {
+        "line" => Presentation.CaptureTool.Line,
+        "pen" => Presentation.CaptureTool.Pen,
+        "rectangle" => Presentation.CaptureTool.Rectangle,
+        "ellipse" => Presentation.CaptureTool.Ellipse,
+        "arrow" => Presentation.CaptureTool.Arrow,
+        "mosaic" => Presentation.CaptureTool.Mosaic,
+        "text" => Presentation.CaptureTool.Text,
+        "stepStamp" => Presentation.CaptureTool.StepStamp,
+        "highlighter" => Presentation.CaptureTool.Highlighter,
+        "eraser" => Presentation.CaptureTool.Eraser,
+        _ => Presentation.CaptureTool.Rectangle,
+    };
+
+    private static string EncodeAnnotationTool(Presentation.CaptureTool tool) => tool switch
+    {
+        Presentation.CaptureTool.Line => "line",
+        Presentation.CaptureTool.Pen => "pen",
+        Presentation.CaptureTool.Ellipse => "ellipse",
+        Presentation.CaptureTool.Arrow => "arrow",
+        Presentation.CaptureTool.Mosaic => "mosaic",
+        Presentation.CaptureTool.Text => "text",
+        Presentation.CaptureTool.StepStamp => "stepStamp",
+        Presentation.CaptureTool.Highlighter => "highlighter",
+        Presentation.CaptureTool.Eraser => "eraser",
+        _ => "rectangle",
+    };
+
+    private static Presentation.HighlighterStyle DecodeHighlighterStyle(string? value) =>
+        value == "rectangle" ? Presentation.HighlighterStyle.Rectangle : Presentation.HighlighterStyle.Freehand;
+
+    private static string EncodeHighlighterStyle(Presentation.HighlighterStyle style) =>
+        style == Presentation.HighlighterStyle.Rectangle ? "rectangle" : "freehand";
+
+    private static Presentation.EraserMode DecodeEraserMode(string? value) =>
+        value == "restoreMask" ? Presentation.EraserMode.RestoreMask : Presentation.EraserMode.Vector;
+
+    private static string EncodeEraserMode(Presentation.EraserMode mode) =>
+        mode == Presentation.EraserMode.RestoreMask ? "restoreMask" : "vector";
+
+    private static double ReadDoubleFlexible(JsonObject node, string key, double fallback, double minimum, double maximum)
+    {
+        if (node[key] is not JsonValue value) return fallback;
+        double numeric;
+        if (value.TryGetValue(out double d)) numeric = d;
+        else if (value.TryGetValue(out long l)) numeric = l;
+        else return fallback;
+        return double.IsFinite(numeric) ? Math.Clamp(numeric, minimum, maximum) : fallback;
     }
 
     private static ClipboardHistoryLimits DecodeLimits(JsonObject? node)
