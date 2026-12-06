@@ -202,6 +202,7 @@ struct PastePlusCoreBehaviorTests {
         try combinedSoundFeedbackAndHistoryTabsPersistence()
         try imageExportFormatDecodingAndPersistence()
         try nativeImageExportEncoderAndRecordExport()
+        try settingsGuidanceReconciliationAutoDismissAndPersistence()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -8627,5 +8628,124 @@ extension PastePlusCoreBehaviorTests {
         }
         context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
         return (pixel[0], pixel[1], pixel[2], pixel[3])
+    }
+
+    private static func settingsGuidanceReconciliationAutoDismissAndPersistence() throws {
+        // 1. Fresh install immunity: Quick Start visible, all catalog features pre-seen, no update banner.
+        var fresh = SettingsGuidance()
+        fresh.reconcileOnLaunch(currentVersion: "0.21.1", hasExistingSettings: false)
+        expectFalse(fresh.quickStartDismissed)
+        expectEqual(fresh.lastSeenAppVersion, "0.21.1")
+        expectEqual(fresh.dismissedUpdateBannerVersion, "0.21.1")
+        expectEqual(Set(fresh.seenFeatureIDs), Set(FeatureBadgeCatalog.allIDs))
+        expectFalse(fresh.shouldShowUpdateBanner(currentVersion: "0.21.1"))
+        for section in SettingsGuidanceSection.allCases {
+            expectFalse(fresh.hasUnseenFeatures(in: section))
+        }
+        fresh.dismissQuickStart()
+        expectTrue(fresh.quickStartDismissed)
+        expectFalse(fresh.shouldShowUpdateBanner(currentVersion: "0.21.1"))
+
+        // 2. Existing user upgrading with missing settingsGuidance in persisted JSON.
+        let legacyJSON = Data(#"{"theme":"ink"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PersistentSettings.self, from: legacyJSON)
+        expectEqual(decodedLegacy.schemaVersion, 1)
+        expectFalse(decodedLegacy.hasPersistedSettingsGuidance)
+        var upgradeFromLegacy = decodedLegacy.domainSettings.settingsGuidance
+        upgradeFromLegacy.reconcileOnLaunch(currentVersion: "0.21.1", hasExistingSettings: true)
+        expectTrue(upgradeFromLegacy.quickStartDismissed)
+        expectEqual(upgradeFromLegacy.dismissedUpdateBannerVersion, "")
+        expectEqual(upgradeFromLegacy.lastSeenAppVersion, "0.21.1")
+        expectTrue(upgradeFromLegacy.shouldShowUpdateBanner(currentVersion: "0.21.1"))
+        expectFalse(upgradeFromLegacy.shouldShowUpdateBanner(currentVersion: ""))
+        // 0.21.0 badges are pre-marked seen; 0.21.1 badges remain unseen.
+        expectFalse(upgradeFromLegacy.isFeatureUnseen(FeatureBadgeCatalog.historyTabs))
+        expectFalse(upgradeFromLegacy.isFeatureUnseen(FeatureBadgeCatalog.soundFeedback))
+        expectFalse(upgradeFromLegacy.isFeatureUnseen(FeatureBadgeCatalog.screenshotPanelShortcuts))
+        expectTrue(upgradeFromLegacy.isFeatureUnseen(FeatureBadgeCatalog.imageExportFormat))
+        expectTrue(upgradeFromLegacy.isFeatureUnseen(FeatureBadgeCatalog.recordingUnlimitedMP4))
+        expectFalse(upgradeFromLegacy.hasUnseenFeatures(in: .general, isAdvanced: false))
+        expectTrue(upgradeFromLegacy.hasUnseenFeatures(in: .general, isAdvanced: true))
+        expectTrue(upgradeFromLegacy.hasUnseenFeatures(in: .recording, isAdvanced: false))
+        expectFalse(upgradeFromLegacy.hasUnseenFeatures(in: .shortcuts))
+
+        // 3. Existing user with settingsGuidance where lastSeenAppVersion != currentVersion.
+        var versionUpgrade = SettingsGuidance(
+            quickStartDismissed: false,
+            lastSeenAppVersion: "0.21.0",
+            dismissedUpdateBannerVersion: "0.21.0",
+            seenFeatureIDs: [FeatureBadgeCatalog.soundFeedback]
+        )
+        versionUpgrade.reconcileOnLaunch(currentVersion: "0.21.1", hasExistingSettings: true)
+        expectFalse(versionUpgrade.quickStartDismissed)
+        expectEqual(versionUpgrade.lastSeenAppVersion, "0.21.1")
+        expectFalse(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.soundFeedback))
+        expectTrue(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.historyTabs))
+        expectTrue(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.imageExportFormat))
+        expectTrue(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.recordingUnlimitedMP4))
+
+        // 4. Auto-dismiss ("看过即消") basic vs advanced and update banner dismissal.
+        let basicGeneralChanged = versionUpgrade.markSectionSeen(.general, includeBasic: true, includeAdvanced: false)
+        expectFalse(basicGeneralChanged, "sound_feedback was already seen")
+        expectTrue(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.historyTabs))
+        expectTrue(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.imageExportFormat))
+
+        let advancedGeneralChanged = versionUpgrade.markSectionSeen(.general, includeBasic: true, includeAdvanced: true)
+        expectTrue(advancedGeneralChanged)
+        expectFalse(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.historyTabs))
+        expectFalse(versionUpgrade.isFeatureUnseen(FeatureBadgeCatalog.imageExportFormat))
+        expectFalse(versionUpgrade.hasUnseenFeatures(in: .general))
+
+        expectTrue(upgradeFromLegacy.markSectionSeen(.recording, includeBasic: true, includeAdvanced: false))
+        expectFalse(upgradeFromLegacy.hasUnseenFeatures(in: .recording))
+        upgradeFromLegacy.dismissUpdateBanner(version: "0.21.1")
+        expectFalse(upgradeFromLegacy.shouldShowUpdateBanner(currentVersion: "0.21.1"))
+        expectTrue(upgradeFromLegacy.shouldShowUpdateBanner(currentVersion: "0.21.2"))
+
+        // 5. JSON round-trip (including "settingsGuidance" key) and SQLite persistence.
+        var customSettings = AppSettings()
+        customSettings.settingsGuidance = SettingsGuidance(
+            quickStartDismissed: true,
+            lastSeenAppVersion: "0.21.1",
+            dismissedUpdateBannerVersion: "0.21.1",
+            seenFeatureIDs: [FeatureBadgeCatalog.imageExportFormat, FeatureBadgeCatalog.recordingUnlimitedMP4]
+        )
+        let encodedData = try JSONEncoder().encode(PersistentSettings(settings: customSettings))
+        let jsonObject = try JSONSerialization.jsonObject(with: encodedData) as? [String: Any]
+        expectTrue(jsonObject?["settingsGuidance"] != nil, "PersistentSettings must encode under settingsGuidance key")
+        let decodedCustom = try JSONDecoder().decode(PersistentSettings.self, from: encodedData)
+        expectTrue(decodedCustom.hasPersistedSettingsGuidance)
+        expectEqual(decodedCustom.schemaVersion, 1)
+        expectEqual(decodedCustom.domainSettings.settingsGuidance, customSettings.settingsGuidance)
+
+        let partialGuidanceData = Data(#"{"settingsGuidance":{}}"#.utf8)
+        let decodedPartial = try JSONDecoder().decode(PersistentSettings.self, from: partialGuidanceData)
+        expectTrue(decodedPartial.hasPersistedSettingsGuidance)
+        expectEqual(decodedPartial.domainSettings.settingsGuidance, SettingsGuidance())
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PastePlus-guidance-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SQLiteDatabaseStore(databaseURL: tempDir.appendingPathComponent("db.sqlite3"))
+        try store.open()
+        defer { store.close() }
+
+        let emptyLoad = try store.load()
+        expectFalse(emptyLoad.hasExistingSettings)
+        expectFalse(emptyLoad.hasPersistedSettingsGuidance)
+
+        try store.saveSettings(customSettings)
+        let populatedLoad = try store.load()
+        expectTrue(populatedLoad.hasExistingSettings)
+        expectTrue(populatedLoad.hasPersistedSettingsGuidance)
+        expectEqual(populatedLoad.settings.settingsGuidance, customSettings.settingsGuidance)
+
+        // 6. AppLinks userGuideURL & changelogURL routing.
+        expectEqual(AppLinks.userGuideURL(for: .zhHans).absoluteString, "https://pasteplus.akang.store")
+        expectEqual(AppLinks.userGuideURL(for: .en).absoluteString, "https://pasteplus.akang.store/en")
+        expectEqual(AppLinks.changelogURL(for: .zhHans).absoluteString, "https://pasteplus.akang.store/changelog")
+        expectEqual(AppLinks.changelogURL(for: .en).absoluteString, "https://pasteplus.akang.store/en/changelog")
     }
 }

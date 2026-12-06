@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 
 struct HistoryTabsSettingsView: View {
     @ObservedObject var appState: AppState
+    @Binding var isExpanded: Bool
+    var hasNewBadge: Bool = false
+    var isOpenTodoHighlighted: Bool = false
+    var openTodoRowID: String = "open_todo_in_history"
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -24,44 +28,91 @@ struct HistoryTabsSettingsView: View {
                 "Customize tab visibility and order for Card Bar, Clothesline, and Cursor panels."
             )
         ) {
-            livePreviewBar(visible: visible)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
-            SettingsDivider()
-
-            VStack(spacing: 0) {
-                ForEach(Array(tabs.order.enumerated()), id: \.element) { index, tab in
-                    if index > 0 {
-                        SettingsDivider()
+            SettingsRow(
+                title: L("自定义标签显示与顺序", "Customize Tabs & Order"),
+                detail: L(
+                    "已显示 \(visible.count)/\(HistoryFilter.allCases.count) 项",
+                    "\(visible.count)/\(HistoryFilter.allCases.count) shown"
+                ),
+                isNew: hasNewBadge
+            ) {
+                Button {
+                    withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
+                        isExpanded.toggle()
                     }
-                    tabRow(tab, orderIndex: index, totalCount: tabs.order.count, tabs: tabs, visible: visible)
+                } label: {
+                    Text(isExpanded ? L("收起", "Collapse") : L("展开自定义", "Customize"))
                 }
+                .buttonStyle(CapsuleActionButtonStyle())
             }
 
-            if showTodosAutoDisabledNotice {
+            if isExpanded {
                 SettingsDivider()
-                HStack(alignment: .center, spacing: 6) {
-                    Image(appSymbol: "info.circle.fill", pointSize: 11)
+
+                livePreviewBar(visible: visible)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                SettingsDivider()
+
+                VStack(spacing: 0) {
+                    ForEach(Array(tabs.order.enumerated()), id: \.element) { index, tab in
+                        if index > 0 {
+                            SettingsDivider()
+                        }
+                        tabRow(tab, orderIndex: index, totalCount: tabs.order.count, tabs: tabs, visible: visible)
+                    }
+                }
+
+                if showTodosAutoDisabledNotice {
+                    SettingsDivider()
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(appSymbol: "info.circle.fill", pointSize: 11)
+                            .foregroundStyle(PanelDesign.warning)
+                        Text(
+                            L(
+                                "已因隐藏「待办」标签自动关闭「在历史面板中打开待办」",
+                                "Automatically turned off \"Open Todos in History Panel\" because Todos was hidden."
+                            )
+                        )
+                        .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(PanelDesign.warning.opacity(0.10))
+                    .clipShape(PanelChromeShape(role: .control, corner: 8))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .transition(.opacity)
+                }
+
+                SettingsDivider()
+
+                HStack(alignment: .center, spacing: 12) {
                     Text(
                         L(
-                            "已因隐藏「待办」标签自动关闭「在历史面板中打开待办」",
-                            "Automatically turned off \"Open Todos in History Panel\" because Todos was hidden."
+                            "卡片栏、晾衣架与跟随光标面板共用此配置；重开会保留上次标签。",
+                            "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."
                         )
                     )
                     .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.warning)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+
+                    Spacer(minLength: 8)
+
+                    Button(L("恢复默认", "Reset")) {
+                        resetTabs()
+                    }
+                    .buttonStyle(CapsuleActionButtonStyle())
+                    .disabled(tabs == .default)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(PanelDesign.warning.opacity(0.10))
-                .clipShape(PanelChromeShape(role: .control, corner: 8))
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .transition(.opacity)
+                .padding(.vertical, 10)
             }
 
             SettingsDivider()
@@ -69,36 +120,13 @@ struct HistoryTabsSettingsView: View {
             SettingsRow(
                 title: L("在历史面板中打开待办", "Open Todos in History Panel"),
                 detail: openTodoInHistoryDetail(containsTodos: tabs.containsTodos),
-                isEnabled: tabs.containsTodos
+                isEnabled: tabs.containsTodos,
+                isHighlighted: isOpenTodoHighlighted
             ) {
                 SettingsToggle(isOn: openTodoInHistoryBinding)
                     .disabled(!tabs.containsTodos)
             }
-
-            SettingsDivider()
-
-            HStack(alignment: .center, spacing: 12) {
-                Text(
-                    L(
-                        "卡片栏、晾衣架与跟随光标面板共用此配置；重开会保留上次标签。",
-                        "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."
-                    )
-                )
-                .font(PanelDesign.captionFont)
-                .foregroundStyle(PanelDesign.textMuted)
-                .lineSpacing(1.5)
-                .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 8)
-
-                Button(L("恢复默认", "Reset")) {
-                    resetTabs()
-                }
-                .buttonStyle(CapsuleActionButtonStyle())
-                .disabled(tabs == .default)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .id(openTodoRowID)
         }
         .task(id: draggedTab) {
             guard draggedTab != nil else { return }

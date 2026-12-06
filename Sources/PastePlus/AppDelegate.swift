@@ -155,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         settingsPanel = FloatingPanelController(
             title: L("设置", "Settings"),
-            size: NSSize(width: 668, height: 460),
+            size: NSSize(width: 760, height: 560),
             backgroundStyle: .settings
         )
         collagePanel = FloatingPanelController(

@@ -184,6 +184,10 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var openTodoInHistoryPanel: Bool
     /// 上次历史面板停留的标签页；旧版本缺失或未知值时为 nil。
     public var lastHistoryTab: HistoryFilter?
+    /// 跨端设置引导状态；旧版本配置缺失时由启动对账填充。
+    public var settingsGuidance: SettingsGuidance
+    /// 非持久化标记：记录本次解码的 JSON 是否实际包含 `settingsGuidance` 字段。
+    public var hasPersistedSettingsGuidance: Bool
     /// Retained for rollback compatibility with builds that predate named themes.
     public var appearance: AppAppearance
 
@@ -235,6 +239,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         case historyTabs
         case openTodoInHistoryPanel
         case lastHistoryTab
+        case settingsGuidance
         case appearance
     }
 
@@ -293,6 +298,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         historyTabs = normalizedHistoryTabs
         openTodoInHistoryPanel = normalizedHistoryTabs.containsTodos ? settings.openTodoInHistoryPanel : false
         lastHistoryTab = settings.lastHistoryTab
+        settingsGuidance = settings.settingsGuidance
+        hasPersistedSettingsGuidance = true
         appearance = settings.theme.appearance
     }
 
@@ -387,6 +394,13 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         openTodoInHistoryPanel = historyTabs.containsTodos ? decodedOpenTodoInHistoryPanel : false
         let rawLastHistoryTab = try? container.decodeIfPresent(String.self, forKey: .lastHistoryTab)
         lastHistoryTab = rawLastHistoryTab.flatMap(HistoryFilter.init(rawValue:))
+        if let decodedGuidance = try? container.decodeIfPresent(SettingsGuidance.self, forKey: .settingsGuidance) {
+            settingsGuidance = decodedGuidance
+            hasPersistedSettingsGuidance = true
+        } else {
+            settingsGuidance = SettingsGuidance()
+            hasPersistedSettingsGuidance = false
+        }
         appearance = theme.appearance
     }
 
@@ -434,7 +448,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             soundFeedback: soundFeedback.clamped(),
             historyTabs: historyTabs,
             openTodoInHistoryPanel: openTodoInHistoryPanel,
-            lastHistoryTab: lastHistoryTab
+            lastHistoryTab: lastHistoryTab,
+            settingsGuidance: settingsGuidance
         ).withThemeSurfaceSolidity(themeSurfaceSolidity)
     }
 }

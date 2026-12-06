@@ -12,4 +12,15 @@ public enum AppLinks {
             : "https://pasteplus.akang.store/changelog"
         return URL(string: urlString)!
     }
+
+    public static var userGuideURL: URL {
+        userGuideURL(for: AppLocalization.current)
+    }
+
+    public static func userGuideURL(for language: ResolvedAppLanguage) -> URL {
+        let urlString = language == .en
+            ? "https://pasteplus.akang.store/en"
+            : "https://pasteplus.akang.store"
+        return URL(string: urlString)!
+    }
 }

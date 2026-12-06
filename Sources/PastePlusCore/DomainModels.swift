@@ -356,6 +356,8 @@ public struct AppSettings: Equatable, Sendable {
     public var openTodoInHistoryPanel: Bool = false
     /// 上一次打开历史面板时所在的标签页。
     public var lastHistoryTab: HistoryFilter? = nil
+    /// 跨端同步的设置引导状态（新手卡、版本微横幅、角标已读）。
+    public var settingsGuidance: SettingsGuidance = SettingsGuidance()
 
     /// 当前主题的表面不透明度（0 = 主题原样，1 = 完全不透明）。
     public var surfaceSolidity: Double {
@@ -413,6 +415,7 @@ public struct AppSettings: Equatable, Sendable {
         historyTabs: HistoryTabSettings = .default,
         openTodoInHistoryPanel: Bool = false,
         lastHistoryTab: HistoryFilter? = nil,
+        settingsGuidance: SettingsGuidance = SettingsGuidance(),
         appearance: AppAppearance? = nil
     ) {
         self.historyLimits = historyLimits ?? ClipboardHistoryLimits(
@@ -459,6 +462,7 @@ public struct AppSettings: Equatable, Sendable {
         self.historyTabs = historyTabs
         self.openTodoInHistoryPanel = openTodoInHistoryPanel
         self.lastHistoryTab = lastHistoryTab
+        self.settingsGuidance = settingsGuidance
         normalizeHistoryTabs()
     }
 

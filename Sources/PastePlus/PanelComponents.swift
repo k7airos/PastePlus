@@ -589,24 +589,27 @@ struct SettingsGroup<Content: View>: View {
     var title: String?
     var help: String? = nil
     var footer: String? = nil
+    var isNew: Bool = false
     private let content: Content
 
     init(
         title: String? = nil,
         help: String? = nil,
         footer: String? = nil,
+        isNew: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.help = help
         self.footer = footer
+        self.isNew = isNew
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if let title {
-                SettingsGroupHeader(title: title, help: help)
+                SettingsGroupHeader(title: title, help: help, isNew: isNew)
             }
             VStack(spacing: 0) {
                 content
@@ -637,14 +640,18 @@ struct SettingsGroup<Content: View>: View {
 struct SettingsGroupHeader<Accessory: View>: View {
     var title: String
     var help: String? = nil
+    var isNew: Bool = false
     @ViewBuilder var accessory: () -> Accessory
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            HStack(alignment: .center, spacing: 4) {
+            HStack(alignment: .center, spacing: 5) {
                 Text(title)
                     .font(PanelDesign.labelFont)
                     .foregroundStyle(PanelDesign.textSecondary)
+                if isNew {
+                    SettingsNewBadge()
+                }
                 if let help, !help.isEmpty {
                     SettingsHelpButton(text: help)
                 }
@@ -657,8 +664,8 @@ struct SettingsGroupHeader<Accessory: View>: View {
 }
 
 extension SettingsGroupHeader where Accessory == EmptyView {
-    init(title: String, help: String? = nil) {
-        self.init(title: title, help: help) { EmptyView() }
+    init(title: String, help: String? = nil, isNew: Bool = false) {
+        self.init(title: title, help: help, isNew: isNew) { EmptyView() }
     }
 }
 
@@ -685,6 +692,8 @@ struct SettingsRow<Trailing: View>: View {
     var detail: String? = nil
     var help: String? = nil
     var isEnabled = true
+    var isNew = false
+    var isHighlighted = false
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
@@ -694,6 +703,9 @@ struct SettingsRow<Trailing: View>: View {
                     Text(title)
                         .font(PanelDesign.bodyFont.weight(.medium))
                         .foregroundStyle(PanelDesign.textPrimary)
+                    if isNew {
+                        SettingsNewBadge()
+                    }
                     if let help, !help.isEmpty {
                         SettingsHelpButton(text: help)
                     }
@@ -713,6 +725,16 @@ struct SettingsRow<Trailing: View>: View {
         .padding(.vertical, 9)
         // 统一行高：开关、菜单、数字框混排时不再高低不齐。
         .frame(minHeight: 46)
+        .background(isHighlighted ? PanelDesign.accent.opacity(0.12) : Color.clear)
+        .overlay(
+            PanelChromeBorder(
+                role: .control,
+                color: isHighlighted ? PanelDesign.accent.opacity(0.55) : Color.clear,
+                calibrationColor: PanelDesign.accentSecondary,
+                corner: 6
+            )
+            .padding(2)
+        )
         .opacity(isEnabled ? 1 : 0.56)
     }
 }

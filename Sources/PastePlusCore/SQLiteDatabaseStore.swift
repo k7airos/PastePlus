@@ -32,6 +32,8 @@ public struct SQLiteLoadResult: Sendable {
     public let qrCodes: [QRCodeRecord]
     public let usage: HistoryUsage
     public let changeCount: Int
+    public let hasExistingSettings: Bool
+    public let hasPersistedSettingsGuidance: Bool
 }
 
 public struct SQLiteMigrationReport: Equatable, Sendable {
@@ -148,28 +150,35 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
 
     public func load(page query: HistoryQuery = HistoryQuery()) throws -> SQLiteLoadResult {
         try requireOpen()
-        let settings = try loadSettings()
+        let loadedSettings = try loadPersistentSettings()
         let historyPage = try fetchHistoryPage(query)
         let todos = try fetchTodos()
         let qrCodes = try fetchQRCodes()
         let usage = try fetchUsage()
         let changeCount = try metadataInt(forKey: "change_count") ?? 0
+        let hasExisting = loadedSettings != nil || usage.recordCount > 0 || !todos.isEmpty || !qrCodes.isEmpty
         return SQLiteLoadResult(
-            settings: settings,
+            settings: loadedSettings?.domainSettings ?? AppSettings(),
             historyPage: historyPage,
             todos: todos,
             qrCodes: qrCodes,
             usage: usage,
-            changeCount: changeCount
+            changeCount: changeCount,
+            hasExistingSettings: hasExisting,
+            hasPersistedSettingsGuidance: loadedSettings?.hasPersistedSettingsGuidance ?? false
         )
     }
 
     public func loadSettings() throws -> AppSettings {
         try requireOpen()
+        return try loadPersistentSettings()?.domainSettings ?? AppSettings()
+    }
+
+    private func loadPersistentSettings() throws -> PersistentSettings? {
         guard let data = try querySingleBlob("SELECT payload FROM settings WHERE id = 1") else {
-            return AppSettings()
+            return nil
         }
-        return try decoder.decode(PersistentSettings.self, from: data).domainSettings
+        return try decoder.decode(PersistentSettings.self, from: data)
     }
 
     public func saveSettings(_ settings: AppSettings) throws {

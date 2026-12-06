@@ -126,10 +126,20 @@ final class AppState: ObservableObject {
         todos = snapshot.todos.sorted { $0.createdAt > $1.createdAt }
         qrCodes = snapshot.qrCodes.sorted { $0.createdAt > $1.createdAt }
         settings = snapshot.settings
+        let previousGuidance = settings.settingsGuidance
+        settings.settingsGuidance.reconcileOnLaunch(
+            currentVersion: SettingsGuidance.currentAppVersion(),
+            hasExistingSettings: snapshot.hasExistingSettings,
+            guidanceWasPresent: snapshot.hasPersistedSettingsGuidance
+        )
+        let didReconcileGuidance = settings.settingsGuidance != previousGuidance
         lastHistoryTab = settings.lastHistoryTab
         AppLocalization.setPreference(settings.language)
         PanelThemeController.shared.notifyLanguageChanged()
-        persistResolvedHotKeyConflictsIfNeeded()
+        let didSaveHotKeyConflict = persistResolvedHotKeyConflictsIfNeeded()
+        if didReconcileGuidance && !didSaveHotKeyConflict && persistenceWritesAllowed {
+            _ = save()
+        }
         persistenceMessage = snapshot.backendMessage
         suppressNextBudgetCleanup = snapshot.didMigrateFromJSON
         if snapshot.didMigrateFromJSON,
@@ -778,10 +788,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func persistResolvedHotKeyConflictsIfNeeded() {
+    @discardableResult
+    private func persistResolvedHotKeyConflictsIfNeeded() -> Bool {
         let loaded = HotKeyAssignmentSet.from(settings: settings)
         let sanitized = HotKeyAssignmentPolicy.sanitizeLoaded(loaded)
-        guard sanitized.set != loaded else { return }
+        guard sanitized.set != loaded else { return false }
         applyAssignmentSet(sanitized.set)
         let names = sanitized.cleared.map { loaded.settingsTitle(for: $0) }.joined(separator: L("、", ", "))
         hotKeyMessage = names.isEmpty
@@ -792,8 +803,9 @@ final class AppState: ObservableObject {
             "cleared conflicting slots=\(sanitized.cleared.map { loaded.settingsTitle(for: $0) }.joined(separator: ","))"
         )
         if persistenceWritesAllowed {
-            _ = save()
+            return save()
         }
+        return false
     }
 
     private func applyAssignmentSet(_ set: HotKeyAssignmentSet) {

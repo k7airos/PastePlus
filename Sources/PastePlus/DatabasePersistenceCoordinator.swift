@@ -10,6 +10,8 @@ struct PersistenceSnapshot {
     let loadState: PersistenceLoadState
     let backendMessage: String?
     let didMigrateFromJSON: Bool
+    let hasExistingSettings: Bool
+    let hasPersistedSettingsGuidance: Bool
 
     init(
         settings: AppSettings,
@@ -19,7 +21,9 @@ struct PersistenceSnapshot {
         usage: HistoryUsage,
         loadState: PersistenceLoadState,
         backendMessage: String?,
-        didMigrateFromJSON: Bool = false
+        didMigrateFromJSON: Bool = false,
+        hasExistingSettings: Bool = false,
+        hasPersistedSettingsGuidance: Bool = false
     ) {
         self.settings = settings
         self.records = records
@@ -29,6 +33,8 @@ struct PersistenceSnapshot {
         self.loadState = loadState
         self.backendMessage = backendMessage
         self.didMigrateFromJSON = didMigrateFromJSON
+        self.hasExistingSettings = hasExistingSettings
+        self.hasPersistedSettingsGuidance = hasPersistedSettingsGuidance
     }
 }
 
@@ -690,7 +696,9 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
                     qrCodes: loaded.qrCodes.map(resolveSQLiteQRCodePaths),
                     usage: loaded.usage,
                     loadState: .loaded,
-                    backendMessage: nil
+                    backendMessage: nil,
+                    hasExistingSettings: loaded.hasExistingSettings,
+                    hasPersistedSettingsGuidance: loaded.hasPersistedSettingsGuidance
                 )
             } catch {
                 store.close()
@@ -712,7 +720,9 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
                         qrCodes: loaded.qrCodes.map(resolveSQLiteQRCodePaths),
                         usage: loaded.usage,
                         loadState: .recoveredFromBackup,
-                        backendMessage: L("SQLite 主库异常，已从备份恢复。", "Primary SQLite database was corrupted and restored from backup.")
+                        backendMessage: L("SQLite 主库异常，已从备份恢复。", "Primary SQLite database was corrupted and restored from backup."),
+                        hasExistingSettings: loaded.hasExistingSettings,
+                        hasPersistedSettingsGuidance: loaded.hasPersistedSettingsGuidance
                     )
                 }
                 quarantineSQLiteArtifacts()
@@ -817,7 +827,9 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
             usage: loaded.usage,
             loadState: .loaded,
             backendMessage: L("历史数据已安全迁移到 SQLite，原 JSON 已保留为只读备份。", "History safely migrated to SQLite. The original JSON was kept as a read-only backup."),
-            didMigrateFromJSON: true
+            didMigrateFromJSON: true,
+            hasExistingSettings: jsonResult.state != .missing,
+            hasPersistedSettingsGuidance: database.settings.hasPersistedSettingsGuidance
         )
     }
 
@@ -835,7 +847,17 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
             return qr
         }
         let usage = HistoryUsage(recordCount: records.count, textBytes: records.reduce(0) { $0 + Int64($1.text?.utf8.count ?? 0) }, imageBytes: imageDiskUsage(records), imageRecordCount: records.filter { $0.kind == .image }.count)
-        return PersistenceSnapshot(settings: resolveJSONSettings(database.settings.domainSettings), records: records, todos: database.todos.map(\.domainTodo), qrCodes: qrCodes, usage: usage, loadState: state, backendMessage: message)
+        return PersistenceSnapshot(
+            settings: resolveJSONSettings(database.settings.domainSettings),
+            records: records,
+            todos: database.todos.map(\.domainTodo),
+            qrCodes: qrCodes,
+            usage: usage,
+            loadState: state,
+            backendMessage: message,
+            hasExistingSettings: state != .missing,
+            hasPersistedSettingsGuidance: database.settings.hasPersistedSettingsGuidance
+        )
     }
 
     private func installMigratedSQLite(from temporaryURL: URL) throws {
