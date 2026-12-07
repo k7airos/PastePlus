@@ -50,6 +50,55 @@ public enum HdrToneMapper {
         )
     }
 
+    private struct SrgbQuantizeTables: Sendable {
+        let thresholds: [Float]
+        let lowerBoundLUT: [UInt8]
+    }
+
+    private struct RawBufferPointers: @unchecked Sendable {
+        let srcBase: UnsafeRawPointer
+        let dstBase: UnsafeMutableRawPointer
+    }
+
+    private static let parallelPixelThreshold = 65_536
+    private static let minRowsPerBand = 64
+
+    private static let srgbTables: SrgbQuantizeTables = {
+        var thresholds = [Float](repeating: 1.0, count: 255)
+        for q in 0..<255 {
+            let y = (Float(q) + 0.5) / 255.0
+            var candidate: Float = y <= 0.04045
+                ? (y / 12.92)
+                : powf((y + 0.055) / 1.055, 2.4)
+            candidate = min(max(candidate, 0), 1)
+            let target = UInt8(q + 1)
+            while candidate < 1 && quantizeSrgbExact(candidate) < target {
+                candidate = candidate.nextUp
+            }
+            while candidate > 0 && quantizeSrgbExact(candidate.nextDown) >= target {
+                candidate = candidate.nextDown
+            }
+            thresholds[q] = candidate
+        }
+
+        var lowerBoundLUT = [UInt8](repeating: 0, count: 4096)
+        for idx in 0..<4096 {
+            let x = (Float(idx) / 4095.0).nextDown.nextDown
+            lowerBoundLUT[idx] = quantizeSrgbExact(max(0, x))
+        }
+
+        return SrgbQuantizeTables(thresholds: thresholds, lowerBoundLUT: lowerBoundLUT)
+    }()
+
+    private static let halfToSrgbLUT: [UInt8] = {
+        var table = [UInt8](repeating: 0, count: 65_536)
+        for bits in 0..<65_536 {
+            let linear = sanitizeChannel(floatFromHalfBits(UInt16(bits)))
+            table[bits] = quantizeSrgbExact(linear)
+        }
+        return table
+    }()
+
     /// Converts a strided RGBA16F (IEEE 754 half-float, 8 bytes/pixel) buffer to RGBA8 (4 bytes/pixel, A = 255).
     public static func convertRGBA16FToRGBA8(
         source: UnsafeRawBufferPointer,
@@ -78,33 +127,48 @@ public enum HdrToneMapper {
 
         let invSdrScale = computeInverseSdrScale(sdrHeadroomScale: sdrHeadroomScale)
         let clampedKnee = clampKnee(knee)
+        let useDirectHalfLUT = (invSdrScale == 1.0)
+        var kneeHalfBitsCandidate = halfBitsFromFloat(clampedKnee)
+        while kneeHalfBitsCandidate > 0 && floatFromHalfBits(kneeHalfBitsCandidate) > clampedKnee {
+            kneeHalfBitsCandidate -= 1
+        }
+        let kneeHalfBits = kneeHalfBitsCandidate
+        let pointers = RawBufferPointers(srcBase: srcBase, dstBase: dstBase)
 
-        for row in 0..<height {
-            let srcRow = srcBase.advanced(by: row * sourceBytesPerRow)
-                .assumingMemoryBound(to: UInt16.self)
-            let dstRow = dstBase.advanced(by: row * destinationBytesPerRow)
-                .assumingMemoryBound(to: UInt8.self)
+        let bandCount = parallelBandCount(width: width, height: height)
+        if bandCount <= 1 {
+            convertRGBA16FRows(
+                pointers: pointers,
+                sourceBytesPerRow: sourceBytesPerRow,
+                destinationBytesPerRow: destinationBytesPerRow,
+                width: width,
+                rowStart: 0,
+                rowEnd: height,
+                invSdrScale: invSdrScale,
+                clampedKnee: clampedKnee,
+                useDirectHalfLUT: useDirectHalfLUT,
+                kneeHalfBits: kneeHalfBits
+            )
+            return true
+        }
 
-            var srcIdx = 0
-            var dstIdx = 0
-            for _ in 0..<width {
-                let r = floatFromHalfBits(srcRow[srcIdx])
-                let g = floatFromHalfBits(srcRow[srcIdx + 1])
-                let b = floatFromHalfBits(srcRow[srcIdx + 2])
-                let mapped = toneMapPixelCore(
-                    rawR: r,
-                    rawG: g,
-                    rawB: b,
-                    invSdrScale: invSdrScale,
-                    knee: clampedKnee
-                )
-                dstRow[dstIdx] = mapped.r
-                dstRow[dstIdx + 1] = mapped.g
-                dstRow[dstIdx + 2] = mapped.b
-                dstRow[dstIdx + 3] = 255
-                srcIdx += 4
-                dstIdx += 4
-            }
+        let rowsPerBand = (height + bandCount - 1) / bandCount
+        DispatchQueue.concurrentPerform(iterations: bandCount) { band in
+            let rowStart = band * rowsPerBand
+            let rowEnd = min(height, rowStart + rowsPerBand)
+            guard rowStart < rowEnd else { return }
+            convertRGBA16FRows(
+                pointers: pointers,
+                sourceBytesPerRow: sourceBytesPerRow,
+                destinationBytesPerRow: destinationBytesPerRow,
+                width: width,
+                rowStart: rowStart,
+                rowEnd: rowEnd,
+                invSdrScale: invSdrScale,
+                clampedKnee: clampedKnee,
+                useDirectHalfLUT: useDirectHalfLUT,
+                kneeHalfBits: kneeHalfBits
+            )
         }
         return true
     }
@@ -137,32 +201,169 @@ public enum HdrToneMapper {
 
         let invSdrScale = computeInverseSdrScale(sdrHeadroomScale: sdrHeadroomScale)
         let clampedKnee = clampKnee(knee)
+        let pointers = RawBufferPointers(srcBase: srcBase, dstBase: dstBase)
 
-        for row in 0..<height {
-            let srcRow = srcBase.advanced(by: row * sourceBytesPerRow)
-                .assumingMemoryBound(to: Float.self)
-            let dstRow = dstBase.advanced(by: row * destinationBytesPerRow)
-                .assumingMemoryBound(to: UInt8.self)
+        let bandCount = parallelBandCount(width: width, height: height)
+        if bandCount <= 1 {
+            convertRGBAFloatRows(
+                pointers: pointers,
+                sourceBytesPerRow: sourceBytesPerRow,
+                destinationBytesPerRow: destinationBytesPerRow,
+                width: width,
+                rowStart: 0,
+                rowEnd: height,
+                invSdrScale: invSdrScale,
+                clampedKnee: clampedKnee
+            )
+            return true
+        }
 
-            var srcIdx = 0
-            var dstIdx = 0
-            for _ in 0..<width {
-                let mapped = toneMapPixelCore(
-                    rawR: srcRow[srcIdx],
-                    rawG: srcRow[srcIdx + 1],
-                    rawB: srcRow[srcIdx + 2],
-                    invSdrScale: invSdrScale,
-                    knee: clampedKnee
-                )
-                dstRow[dstIdx] = mapped.r
-                dstRow[dstIdx + 1] = mapped.g
-                dstRow[dstIdx + 2] = mapped.b
-                dstRow[dstIdx + 3] = 255
-                srcIdx += 4
-                dstIdx += 4
-            }
+        let rowsPerBand = (height + bandCount - 1) / bandCount
+        DispatchQueue.concurrentPerform(iterations: bandCount) { band in
+            let rowStart = band * rowsPerBand
+            let rowEnd = min(height, rowStart + rowsPerBand)
+            guard rowStart < rowEnd else { return }
+            convertRGBAFloatRows(
+                pointers: pointers,
+                sourceBytesPerRow: sourceBytesPerRow,
+                destinationBytesPerRow: destinationBytesPerRow,
+                width: width,
+                rowStart: rowStart,
+                rowEnd: rowEnd,
+                invSdrScale: invSdrScale,
+                clampedKnee: clampedKnee
+            )
         }
         return true
+    }
+
+    private static func parallelBandCount(width: Int, height: Int) -> Int {
+        guard width * height >= parallelPixelThreshold, height >= minRowsPerBand else {
+            return 1
+        }
+        let cores = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        return min(cores, max(1, height / minRowsPerBand))
+    }
+
+    private static func convertRGBA16FRows(
+        pointers: RawBufferPointers,
+        sourceBytesPerRow: Int,
+        destinationBytesPerRow: Int,
+        width: Int,
+        rowStart: Int,
+        rowEnd: Int,
+        invSdrScale: Float,
+        clampedKnee: Float,
+        useDirectHalfLUT: Bool,
+        kneeHalfBits: UInt16
+    ) {
+        let tables = srgbTables
+        halfToSrgbLUT.withUnsafeBufferPointer { halfLUT in
+            tables.thresholds.withUnsafeBufferPointer { thresholdsPtr in
+                tables.lowerBoundLUT.withUnsafeBufferPointer { lowerLUTPtr in
+                    guard let halfBase = halfLUT.baseAddress,
+                          let threshBase = thresholdsPtr.baseAddress,
+                          let lowerBase = lowerLUTPtr.baseAddress else {
+                        return
+                    }
+                    for row in rowStart..<rowEnd {
+                        let srcRow = pointers.srcBase.advanced(by: row * sourceBytesPerRow)
+                            .assumingMemoryBound(to: UInt16.self)
+                        let dstRow = pointers.dstBase.advanced(by: row * destinationBytesPerRow)
+                            .assumingMemoryBound(to: UInt8.self)
+
+                        var srcIdx = 0
+                        var dstIdx = 0
+                        for _ in 0..<width {
+                            let rBits = srcRow[srcIdx]
+                            let gBits = srcRow[srcIdx + 1]
+                            let bBits = srcRow[srcIdx + 2]
+                            if useDirectHalfLUT
+                                && rBits <= kneeHalfBits
+                                && gBits <= kneeHalfBits
+                                && bBits <= kneeHalfBits {
+                                dstRow[dstIdx] = halfBase[Int(rBits)]
+                                dstRow[dstIdx + 1] = halfBase[Int(gBits)]
+                                dstRow[dstIdx + 2] = halfBase[Int(bBits)]
+                                dstRow[dstIdx + 3] = 255
+                            } else {
+                                let mapped = toneMapPixelCoreFast(
+                                    rawR: fastFloatFromHalfBits(rBits),
+                                    rawG: fastFloatFromHalfBits(gBits),
+                                    rawB: fastFloatFromHalfBits(bBits),
+                                    invSdrScale: invSdrScale,
+                                    knee: clampedKnee,
+                                    thresholds: threshBase,
+                                    lowerBoundLUT: lowerBase
+                                )
+                                dstRow[dstIdx] = mapped.r
+                                dstRow[dstIdx + 1] = mapped.g
+                                dstRow[dstIdx + 2] = mapped.b
+                                dstRow[dstIdx + 3] = 255
+                            }
+                            srcIdx += 4
+                            dstIdx += 4
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func convertRGBAFloatRows(
+        pointers: RawBufferPointers,
+        sourceBytesPerRow: Int,
+        destinationBytesPerRow: Int,
+        width: Int,
+        rowStart: Int,
+        rowEnd: Int,
+        invSdrScale: Float,
+        clampedKnee: Float
+    ) {
+        let tables = srgbTables
+        tables.thresholds.withUnsafeBufferPointer { thresholdsPtr in
+            tables.lowerBoundLUT.withUnsafeBufferPointer { lowerLUTPtr in
+                guard let threshBase = thresholdsPtr.baseAddress,
+                      let lowerBase = lowerLUTPtr.baseAddress else {
+                    return
+                }
+                for row in rowStart..<rowEnd {
+                    let srcRow = pointers.srcBase.advanced(by: row * sourceBytesPerRow)
+                        .assumingMemoryBound(to: Float.self)
+                    let dstRow = pointers.dstBase.advanced(by: row * destinationBytesPerRow)
+                        .assumingMemoryBound(to: UInt8.self)
+
+                    var srcIdx = 0
+                    var dstIdx = 0
+                    for _ in 0..<width {
+                        let mapped = toneMapPixelCoreFast(
+                            rawR: srcRow[srcIdx],
+                            rawG: srcRow[srcIdx + 1],
+                            rawB: srcRow[srcIdx + 2],
+                            invSdrScale: invSdrScale,
+                            knee: clampedKnee,
+                            thresholds: threshBase,
+                            lowerBoundLUT: lowerBase
+                        )
+                        dstRow[dstIdx] = mapped.r
+                        dstRow[dstIdx + 1] = mapped.g
+                        dstRow[dstIdx + 2] = mapped.b
+                        dstRow[dstIdx + 3] = 255
+                        srcIdx += 4
+                        dstIdx += 4
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func fastFloatFromHalfBits(_ bits: UInt16) -> Float {
+        #if arch(arm64)
+        return Float(Float16(bitPattern: bits))
+        #else
+        return floatFromHalfBits(bits)
+        #endif
     }
 
     /// Portable IEEE-754 binary16 (`UInt16`) -> `Float` decoder (works on both arm64 and x86_64).
@@ -247,7 +448,39 @@ public enum HdrToneMapper {
             b *= scale
         }
 
-        return (quantizeSrgb(r), quantizeSrgb(g), quantizeSrgb(b))
+        return (quantizeSrgbExact(r), quantizeSrgbExact(g), quantizeSrgbExact(b))
+    }
+
+    @inline(__always)
+    private static func toneMapPixelCoreFast(
+        rawR: Float,
+        rawG: Float,
+        rawB: Float,
+        invSdrScale: Float,
+        knee: Float,
+        thresholds: UnsafePointer<Float>,
+        lowerBoundLUT: UnsafePointer<UInt8>
+    ) -> (r: UInt8, g: UInt8, b: UInt8) {
+        var r = sanitizeChannel(rawR) * invSdrScale
+        var g = sanitizeChannel(rawG) * invSdrScale
+        var b = sanitizeChannel(rawB) * invSdrScale
+
+        let peak = max(r, max(g, b))
+        if peak > knee {
+            let headroom = 1.0 - knee
+            let excess = peak - knee
+            let compressedPeak = knee + headroom * (excess / (excess + headroom))
+            let scale = compressedPeak / peak
+            r *= scale
+            g *= scale
+            b *= scale
+        }
+
+        return (
+            quantizeSrgbFast(r, thresholds: thresholds, lowerBoundLUT: lowerBoundLUT),
+            quantizeSrgbFast(g, thresholds: thresholds, lowerBoundLUT: lowerBoundLUT),
+            quantizeSrgbFast(b, thresholds: thresholds, lowerBoundLUT: lowerBoundLUT)
+        )
     }
 
     @inline(__always)
@@ -258,10 +491,33 @@ public enum HdrToneMapper {
     }
 
     @inline(__always)
-    private static func quantizeSrgb(_ linear: Float) -> UInt8 {
+    private static func quantizeSrgbExact(_ linear: Float) -> UInt8 {
         let srgb = linearToSrgb(linear)
         let scaled = Int(srgb * 255.0 + 0.5)
         return UInt8(min(max(scaled, 0), 255))
+    }
+
+    @inline(__always)
+    private static func quantizeSrgbFast(
+        _ linear: Float,
+        thresholds: UnsafePointer<Float>,
+        lowerBoundLUT: UnsafePointer<UInt8>
+    ) -> UInt8 {
+        if linear.isNaN || linear <= 0 { return 0 }
+        if linear >= 1 { return 255 }
+        if linear <= 0.0031308 {
+            let scaled = Int((linear * 12.92) * 255.0 + 0.5)
+            return UInt8(min(max(scaled, 0), 255))
+        }
+        let idx = min(4095, max(0, Int(linear * 4095.0)))
+        var q = Int(lowerBoundLUT[idx])
+        while q < 255 && linear >= thresholds[q] {
+            q += 1
+        }
+        while q > 0 && linear < thresholds[q - 1] {
+            q -= 1
+        }
+        return UInt8(q)
     }
 
     private static func clampKnee(_ knee: Float) -> Float {

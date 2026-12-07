@@ -6,6 +6,7 @@ import ScreenCaptureKit
 
 /// Off-MainActor HDR/EDR display capture and perceptual sRGB tone mapping.
 enum ScreenshotHDRCapture {
+    private static let hdrCaptureTimeoutNanoseconds: UInt64 = 1_500_000_000
     private static let extendedLinearSRGB: CGColorSpace? = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
     private static let standardSRGB: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static let sharedCIContext: CIContext = {
@@ -17,6 +18,123 @@ enum ScreenshotHDRCapture {
         }
         return CIContext(options: [.cacheIntermediates: false])
     }()
+
+    private struct SendableSCDisplay: @unchecked Sendable {
+        let display: SCDisplay
+    }
+
+    private struct RawCapturePayload: @unchecked Sendable {
+        let image: CGImage
+        let lookupMs: Int
+        let sckMs: Int
+    }
+
+    private final class OnceGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !fired else { return false }
+            fired = true
+            return true
+        }
+    }
+
+    private final class CancellationBag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var tasks: [Task<Void, Never>] = []
+
+        func register(_ task: Task<Void, Never>) {
+            lock.lock()
+            let shouldCancel = cancelled
+            if !shouldCancel {
+                tasks.append(task)
+            }
+            lock.unlock()
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
+        func cancelAll() {
+            lock.lock()
+            cancelled = true
+            let toCancel = tasks
+            tasks.removeAll()
+            lock.unlock()
+            for task in toCancel {
+                task.cancel()
+            }
+        }
+    }
+
+    private actor SCDisplayCache {
+        static let shared = SCDisplayCache()
+
+        private static let screenChangeObserverInstalled: Bool = {
+            _ = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: nil
+            ) { _ in
+                Task {
+                    await SCDisplayCache.shared.invalidate()
+                }
+            }
+            return true
+        }()
+
+        private var displaysByID: [CGDirectDisplayID: SendableSCDisplay]?
+        private var inFlightRefresh: Task<[CGDirectDisplayID: SendableSCDisplay], Error>?
+
+        func display(for displayID: CGDirectDisplayID, forceRefresh: Bool = false) async throws -> SendableSCDisplay? {
+            _ = Self.screenChangeObserverInstalled
+            if !forceRefresh, let cached = displaysByID?[displayID] {
+                return cached
+            }
+            if forceRefresh {
+                displaysByID = nil
+            }
+            if let refresh = inFlightRefresh {
+                let map = try await refresh.value
+                return map[displayID]
+            }
+            let refreshTask = Task<[CGDirectDisplayID: SendableSCDisplay], Error> {
+                let content = try await SCShareableContent.excludingDesktopWindows(
+                    true,
+                    onScreenWindowsOnly: true
+                )
+                return Dictionary(
+                    uniqueKeysWithValues: content.displays.map { ($0.displayID, SendableSCDisplay(display: $0)) }
+                )
+            }
+            inFlightRefresh = refreshTask
+            do {
+                let map = try await refreshTask.value
+                displaysByID = map
+                inFlightRefresh = nil
+                return map[displayID]
+            } catch {
+                inFlightRefresh = nil
+                throw error
+            }
+        }
+
+        func invalidate() {
+            displaysByID = nil
+        }
+    }
+
+    static func resolveCachedDisplay(for displayID: CGDirectDisplayID) async throws -> SCDisplay? {
+        try await SCDisplayCache.shared.display(for: displayID)?.display
+    }
+
+    static func invalidateDisplayCache() async {
+        await SCDisplayCache.shared.invalidate()
+    }
 
     struct ScreenCaptureInput: Sendable {
         let displayID: CGDirectDisplayID
@@ -45,6 +163,74 @@ enum ScreenshotHDRCapture {
         }
     }
 
+    private final class TimeoutContinuationBox<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<(value: T?, timedOut: Bool), Never>?
+        private var pendingResult: (value: T?, timedOut: Bool)?
+        private var finished = false
+
+        func setContinuation(_ continuation: CheckedContinuation<(value: T?, timedOut: Bool), Never>) {
+            lock.lock()
+            if let result = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(returning: result)
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func resolve(value: T?, timedOut: Bool) -> Bool {
+            lock.lock()
+            guard !finished else {
+                lock.unlock()
+                return false
+            }
+            finished = true
+            if let cont = continuation {
+                continuation = nil
+                lock.unlock()
+                cont.resume(returning: (value, timedOut))
+                return true
+            }
+            pendingResult = (value, timedOut)
+            lock.unlock()
+            return true
+        }
+    }
+
+    private static func runWithTimeout<T: Sendable>(
+        nanoseconds: UInt64,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> (value: T?, timedOut: Bool) {
+        let box = TimeoutContinuationBox<T>()
+        let bag = CancellationBag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                box.setContinuation(continuation)
+                let opTask = Task.detached(priority: .userInitiated) {
+                    let value = await operation()
+                    if box.resolve(value: value, timedOut: false) {
+                        bag.cancelAll()
+                    }
+                }
+                let timeoutTask = Task.detached(priority: .userInitiated) {
+                    try? await Task.sleep(nanoseconds: nanoseconds)
+                    if box.resolve(value: nil, timedOut: true) {
+                        bag.cancelAll()
+                    }
+                }
+                bag.register(opTask)
+                bag.register(timeoutTask)
+            }
+        } onCancel: {
+            if box.resolve(value: nil, timedOut: false) {
+                bag.cancelAll()
+            }
+        }
+    }
+
     /// Captures an active EDR/HDR display using floating-point ScreenCaptureKit and tone-maps to 8-bit sRGB off MainActor.
     /// Returns `nil` if the display is SDR, HDR tone mapping is disabled, or floating-point capture is unavailable.
     static func captureAndToneMapHDR(
@@ -52,20 +238,32 @@ enum ScreenshotHDRCapture {
         display: SCDisplay? = nil
     ) async -> CGImage? {
         guard input.isHDREnabled else { return nil }
-        do {
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let providedDisplay = display.flatMap { $0.displayID == input.displayID ? SendableSCDisplay(display: $0) : nil }
+
+        let (payload, timedOut) = await runWithTimeout(nanoseconds: hdrCaptureTimeoutNanoseconds) { () async -> RawCapturePayload? in
+            let lookupStart = CFAbsoluteTimeGetCurrent()
+            let usedCache: Bool
             let resolvedDisplay: SCDisplay
-            if let display, display.displayID == input.displayID {
-                resolvedDisplay = display
-            } else {
-                let content = try await SCShareableContent.excludingDesktopWindows(
-                    false,
-                    onScreenWindowsOnly: true
-                )
-                guard let found = content.displays.first(where: { $0.displayID == input.displayID }) else {
-                    return nil
+            do {
+                if let providedDisplay {
+                    resolvedDisplay = providedDisplay.display
+                    usedCache = false
+                } else {
+                    guard let cached = try await SCDisplayCache.shared.display(for: input.displayID) else {
+                        return nil
+                    }
+                    resolvedDisplay = cached.display
+                    usedCache = true
                 }
-                resolvedDisplay = found
+            } catch {
+                if !Task.isCancelled {
+                    DiagnosticLogger.warn(.screenshot, "hdr sck display lookup failed=\(error.localizedDescription)")
+                }
+                return nil
             }
+            let lookupMs = Int((CFAbsoluteTimeGetCurrent() - lookupStart) * 1000)
+            guard !Task.isCancelled else { return nil }
 
             let filter = SCContentFilter(display: resolvedDisplay, excludingWindows: [])
             let pixels = ScreenCaptureGeometry.nativePixelSize(
@@ -88,20 +286,58 @@ enum ScreenshotHDRCapture {
                 config.captureDynamicRange = .hdrCanonicalDisplay
             }
 
-            let rawHDRImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: config
-            )
-
-            return await Task.detached(priority: .userInitiated) {
-                autoreleasepool {
-                    toneMapToSRGB(rawHDRImage)
+            let sckStart = CFAbsoluteTimeGetCurrent()
+            do {
+                let rawHDRImage = try await SCScreenshotManager.captureImage(
+                    contentFilter: filter,
+                    configuration: config
+                )
+                let sckMs = Int((CFAbsoluteTimeGetCurrent() - sckStart) * 1000)
+                return RawCapturePayload(
+                    image: rawHDRImage,
+                    lookupMs: lookupMs,
+                    sckMs: sckMs
+                )
+            } catch {
+                if usedCache {
+                    await SCDisplayCache.shared.invalidate()
                 }
-            }.value
-        } catch {
-            DiagnosticLogger.warn(.screenshot, "hdr sck capture failed=\(error.localizedDescription)")
+                if !Task.isCancelled {
+                    DiagnosticLogger.warn(.screenshot, "hdr sck capture failed=\(error.localizedDescription)")
+                }
+                return nil
+            }
+        }
+
+        if timedOut {
+            let timeoutMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+            DiagnosticLogger.warn(
+                .screenshot,
+                "hdr sck capture timeout=\(timeoutMs)ms display=\(input.displayID) fallback=quartz"
+            )
             return nil
         }
+
+        guard !Task.isCancelled, let payload else {
+            return nil
+        }
+
+        let toneStart = CFAbsoluteTimeGetCurrent()
+        let mapped = await Task.detached(priority: .userInitiated) {
+            autoreleasepool {
+                toneMapToSRGBDetailed(payload.image)
+            }
+        }.value
+        let toneMs = Int((CFAbsoluteTimeGetCurrent() - toneStart) * 1000)
+
+        guard !Task.isCancelled, let mapped else {
+            return nil
+        }
+        DiagnosticLogger.info(
+            .screenshot,
+            "capture hdr size=\(mapped.image.width)x\(mapped.image.height) maxEDR=\(String(format: "%.2f", input.maximumEDR)) lookup=\(payload.lookupMs)ms sck=\(payload.sckMs)ms toneMap=\(toneMs)ms path=\(mapped.path)"
+        )
+        return mapped.image
     }
 
     /// Tone-maps a high-bit-depth or extended-range `CGImage` into an 8-bit sRGB `CGImage` with sRGB ICC profile.
@@ -109,6 +345,13 @@ enum ScreenshotHDRCapture {
         _ image: CGImage,
         sdrHeadroomScale: Double = HdrToneMapper.defaultSdrHeadroomScale
     ) -> CGImage? {
+        toneMapToSRGBDetailed(image, sdrHeadroomScale: sdrHeadroomScale)?.image
+    }
+
+    private static func toneMapToSRGBDetailed(
+        _ image: CGImage,
+        sdrHeadroomScale: Double = HdrToneMapper.defaultSdrHeadroomScale
+    ) -> (image: CGImage, path: String)? {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else { return nil }
@@ -131,7 +374,7 @@ enum ScreenshotHDRCapture {
                 height: height,
                 sdrHeadroomScale: sdrHeadroomScale
             ) {
-                return mapped
+                return (mapped, "direct")
             }
         }
 
@@ -155,13 +398,16 @@ enum ScreenshotHDRCapture {
                 colorSpace: extendedLinear
             )
             let srcBuffer = UnsafeRawBufferPointer(start: base, count: byteCount)
-            return makeSRGBImageFromRGBA16F(
+            guard let mapped = makeSRGBImageFromRGBA16F(
                 source: srcBuffer,
                 sourceBytesPerRow: bytesPerRow,
                 width: width,
                 height: height,
                 sdrHeadroomScale: sdrHeadroomScale
-            )
+            ) else {
+                return nil
+            }
+            return (mapped, "ci")
         }
     }
 

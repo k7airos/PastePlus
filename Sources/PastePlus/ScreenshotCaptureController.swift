@@ -424,8 +424,9 @@ final class ScreenshotCaptureController: ObservableObject {
     private var ocrTask: Task<Void, Never>?
     private var recordingSessionID = UUID()
     private var captureSessionID = UUID()
-    /// Drops a stale screenshot if the hotkey fires again while SCK is still capturing.
-    private var captureStartID = UUID()
+    /// Single-flight state coalescing repeated screenshot triggers while capture is in progress.
+    private var captureFlight = ScreenshotCaptureFlightState()
+    private var captureTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
     private var ocrSelection: ScreenshotRect?
     private var shouldOpenOCRAfterSelection = false
@@ -648,15 +649,21 @@ final class ScreenshotCaptureController: ObservableObject {
 
         // Capture immediately while PastePlus panels (history / todo / settings / collage)
         // stay on-screen so users can document their own UI. The overlay freezes this frame.
-        let startID = UUID()
-        captureStartID = startID
-        Task { @MainActor in
-            await beginCapture(autoOpenOCR: autoOpenOCR, preset: preset, startID: startID)
+        let intent = ScreenshotCaptureIntent(autoOpenOCR: autoOpenOCR, preset: preset)
+        switch captureFlight.requestStart(intent: intent) {
+        case .coalesced:
+            DiagnosticLogger.info(
+                .screenshot,
+                "start coalesced inFlight=true ocr=\(autoOpenOCR) preset=\(preset?.displayTitle ?? "-")"
+            )
+            return
+        case .begin(let startID):
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            captureTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.beginCapture(startID: startID, startedAt: startedAt)
+            }
         }
-    }
-
-    private struct SendableSCDisplay: @unchecked Sendable {
-        let display: SCDisplay
     }
 
     private struct CaptureDisplayRequest: @unchecked Sendable {
@@ -669,7 +676,14 @@ final class ScreenshotCaptureController: ObservableObject {
         let isPrimaryPointerScreen: Bool
     }
 
-    private func beginCapture(autoOpenOCR: Bool, preset: ScreenshotQuickPreset?, startID: UUID) async {
+    private func beginCapture(startID: UUID, startedAt: CFAbsoluteTime) async {
+        defer {
+            if captureFlight.activeToken == startID {
+                captureFlight.finishIfMatching(token: startID)
+                captureTask = nil
+            }
+        }
+
         let mouse = NSEvent.mouseLocation
         let allScreens = NSScreen.screens
         guard let pointerScreen = allScreens.first(where: { $0.frame.contains(mouse) })
@@ -700,20 +714,10 @@ final class ScreenshotCaptureController: ObservableObject {
             )
         }
 
-        let scDisplaysByID: [CGDirectDisplayID: SendableSCDisplay]
-        if requests.contains(where: { $0.hdrInput?.isHDREnabled == true }),
-           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
-            scDisplaysByID = Dictionary(uniqueKeysWithValues: content.displays.map { ($0.displayID, SendableSCDisplay(display: $0)) })
-        } else {
-            scDisplaysByID = [:]
-        }
-        guard startID == captureStartID else { return }
-
         let capturedByIndex: [(Int, CGImage)] = await withTaskGroup(of: (Int, CGImage?).self) { group in
             for (idx, req) in requests.enumerated() {
-                let scDisplay = scDisplaysByID[req.displayID]
                 group.addTask(priority: .userInitiated) {
-                    let img = await Self.captureDisplayStatic(request: req, scDisplay: scDisplay?.display)
+                    let img = await Self.captureDisplayStatic(request: req)
                     return (idx, img)
                 }
             }
@@ -726,7 +730,13 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             return pairs.sorted { $0.0 < $1.0 }
         }
-        guard startID == captureStartID else { return }
+        let captureMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
+        guard !Task.isCancelled, let intent = captureFlight.complete(token: startID) else {
+            return
+        }
+        captureTask = nil
+        let autoOpenOCR = intent.autoOpenOCR
+        let preset = intent.preset
 
         var snapshots: [ScreenshotDisplaySnapshot] = []
         snapshots.reserveCapacity(capturedByIndex.count)
@@ -753,15 +763,11 @@ final class ScreenshotCaptureController: ObservableObject {
             onPermissionNeeded?()
             return
         }
-        DiagnosticLogger.info(
-            .screenshot,
-            "capture began ocr=\(autoOpenOCR) displays=\(snapshots.count) primarySize=\(primarySnapshot.cgImage.width)x\(primarySnapshot.cgImage.height)"
-        )
 
         // Preserve the current overlay in the captured frame before closing its session.
         // This makes repeated screenshots deterministic instead of relying on window-close timing.
         if phase == .selecting || phase == .annotating {
-            cancel()
+            cancel(cancelInFlightCapture: false)
         }
         shouldOpenOCRAfterSelection = autoOpenOCR
         activeQuickPreset = preset
@@ -906,11 +912,24 @@ final class ScreenshotCaptureController: ObservableObject {
                 keyPanel.makeKeyAndOrderFront(nil)
             }
         }
+        let totalMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
+        DiagnosticLogger.info(
+            .screenshot,
+            "capture began ocr=\(autoOpenOCR) displays=\(snapshots.count) primarySize=\(primarySnapshot.cgImage.width)x\(primarySnapshot.cgImage.height) captureMs=\(captureMs) totalMs=\(totalMs)"
+        )
     }
 
     func cancel() {
-        // 取消仍在等待 SCK 返回的截图，避免旧任务稍后重新打开覆盖层。
-        captureStartID = UUID()
+        cancel(cancelInFlightCapture: true)
+    }
+
+    private func cancel(cancelInFlightCapture: Bool) {
+        if cancelInFlightCapture {
+            // 取消仍在等待 SCK 返回的截图，避免旧任务稍后重新打开覆盖层。
+            captureFlight.cancel()
+            captureTask?.cancel()
+            captureTask = nil
+        }
         captureSessionID = UUID()
         imageRenderTask?.cancel()
         imageRenderTask = nil
@@ -6301,32 +6320,26 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private nonisolated static func captureDisplayStatic(
-        request: CaptureDisplayRequest,
-        scDisplay: SCDisplay?
+        request: CaptureDisplayRequest
     ) async -> CGImage? {
         // Active EDR/HDR displays: capture high-bit-depth frame and tone-map to sRGB off MainActor.
         if let hdrInput = request.hdrInput, hdrInput.isHDREnabled {
-            if let hdrMapped = await ScreenshotHDRCapture.captureAndToneMapHDR(
-                input: hdrInput,
-                display: scDisplay
-            ) {
-                DiagnosticLogger.info(
-                    .screenshot,
-                    "capture hdr size=\(hdrMapped.width)x\(hdrMapped.height) maxEDR=\(String(format: "%.2f", hdrInput.maximumEDR))"
-                )
+            if let hdrMapped = await ScreenshotHDRCapture.captureAndToneMapHDR(input: hdrInput) {
                 return hdrMapped
             }
         }
         // SDR fast path: Quartz native display buffer (zero float buffers, zero tone mapping).
+        let quartzStart = CFAbsoluteTimeGetCurrent()
         if let image = CGDisplayCreateImage(request.displayID) {
+            let quartzMs = Int((CFAbsoluteTimeGetCurrent() - quartzStart) * 1000)
             DiagnosticLogger.info(
                 .screenshot,
-                "capture quartz size=\(image.width)x\(image.height) scale=\(request.backingScaleFactor)"
+                "capture quartz size=\(image.width)x\(image.height) scale=\(request.backingScaleFactor) ms=\(quartzMs)"
             )
             return imageWithFallbackColorSpace(image, fallback: request.fallbackColorSpace)
         }
         // Fallback to ScreenCaptureKit 32BGRA if Quartz returns nil.
-        if let image = await captureDisplayWithScreenCaptureKitStatic(request: request, scDisplay: scDisplay) {
+        if let image = await captureDisplayWithScreenCaptureKitStatic(request: request) {
             return imageWithFallbackColorSpace(image, fallback: request.fallbackColorSpace)
         }
         return nil
@@ -6370,22 +6383,11 @@ final class ScreenshotCaptureController: ObservableObject {
 
     /// 原生像素、以显示器为参考的静态截图；取样器读取原始像素后再转 sRGB。
     private nonisolated static func captureDisplayWithScreenCaptureKitStatic(
-        request: CaptureDisplayRequest,
-        scDisplay: SCDisplay?
+        request: CaptureDisplayRequest
     ) async -> CGImage? {
         do {
-            let display: SCDisplay
-            if let scDisplay, scDisplay.displayID == request.displayID {
-                display = scDisplay
-            } else {
-                let content = try await SCShareableContent.excludingDesktopWindows(
-                    false,
-                    onScreenWindowsOnly: true
-                )
-                guard let found = content.displays.first(where: { $0.displayID == request.displayID }) else {
-                    return nil
-                }
-                display = found
+            guard let display = try await ScreenshotHDRCapture.resolveCachedDisplay(for: request.displayID) else {
+                return nil
             }
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let scale = Double(request.backingScaleFactor)
@@ -6521,10 +6523,12 @@ final class ScreenshotCaptureController: ObservableObject {
 
     private func closeAllOverlayWindows() {
         for overlay in overlayPanels {
+            overlay.contentView = nil
             overlay.orderOut(nil)
             overlay.close()
         }
         if let panel, !overlayPanels.contains(where: { $0 === panel }) {
+            panel.contentView = nil
             panel.orderOut(nil)
             panel.close()
         }

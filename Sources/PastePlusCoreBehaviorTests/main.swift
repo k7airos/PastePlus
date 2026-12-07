@@ -206,6 +206,8 @@ struct PastePlusCoreBehaviorTests {
         try screenshotM1LegacyCompatibilityAndQuickPresets()
         try screenshotM2StepStampEllipseHighlighterAndEraser()
         hdrToneMapperPreservesSdrBandCompressesHighlightsAndHandlesEdgeCases()
+        hdrToneMapperOptimizedPathsMatchReferenceBitExact()
+        screenshotCaptureFlightStateCoalescesInFlightAndSupportsCancel()
         multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins()
         try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning()
         try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
@@ -9120,6 +9122,196 @@ extension PastePlusCoreBehaviorTests {
         expectTrue(okFloat)
         let expectedFloat = HdrToneMapper.toneMapPixel(r: 0.25, g: 0.5, b: 0.75)
         expectTrue((rgba8[0], rgba8[1], rgba8[2], rgba8[3]) == (expectedFloat.r, expectedFloat.g, expectedFloat.b, 255))
+    }
+
+    private static func hdrToneMapperOptimizedPathsMatchReferenceBitExact() {
+        // 1. Exhaustive check across all 65,536 IEEE-754 binary16 bit patterns for both scale=1.0 and scale=2.5.
+        let totalHalfPatterns = 65_536
+        var halfSrc = [UInt16](repeating: 0, count: totalHalfPatterns * 4)
+        for bits in 0..<totalHalfPatterns {
+            let u = UInt16(bits)
+            let base = bits * 4
+            halfSrc[base] = u
+            halfSrc[base + 1] = u
+            halfSrc[base + 2] = u
+            halfSrc[base + 3] = 0x3C00
+        }
+        for scale in [1.0, 2.5] {
+            var halfDst = [UInt8](repeating: 0, count: totalHalfPatterns * 4)
+            let ok = halfSrc.withUnsafeBytes { s in
+                halfDst.withUnsafeMutableBytes { d in
+                    HdrToneMapper.convertRGBA16FToRGBA8(
+                        source: s,
+                        sourceBytesPerRow: 256 * 8,
+                        destination: d,
+                        destinationBytesPerRow: 256 * 4,
+                        width: 256,
+                        height: 256,
+                        sdrHeadroomScale: scale
+                    )
+                }
+            }
+            expectTrue(ok)
+            for bits in 0..<totalHalfPatterns {
+                let f = HdrToneMapper.floatFromHalfBits(UInt16(bits))
+                let expected = HdrToneMapper.toneMapPixel(r: f, g: f, b: f, sdrHeadroomScale: scale)
+                let off = bits * 4
+                if halfDst[off] != expected.r || halfDst[off + 1] != expected.g || halfDst[off + 2] != expected.b || halfDst[off + 3] != 255 {
+                    expectTrue(false, "Mismatch at half bits \(bits) (scale=\(scale)): got (\(halfDst[off]), \(halfDst[off + 1]), \(halfDst[off + 2])) expected \(expected)")
+                    break
+                }
+            }
+        }
+
+        // 2. Large padded strided buffer (> parallel threshold) for both RGBA16F and RGBA32F.
+        let width = 512
+        let height = 256
+        let srcHalfStride = width * 8 + 16
+        let dstStride = width * 4 + 12
+        var paddedHalfSrc = [UInt8](repeating: 0, count: (height - 1) * srcHalfStride + width * 8)
+        var paddedHalfDst = [UInt8](repeating: 0, count: (height - 1) * dstStride + width * 4)
+
+        let srcFloatStride = width * 16 + 16
+        var paddedFloatSrc = [UInt8](repeating: 0, count: (height - 1) * srcFloatStride + width * 16)
+        var paddedFloatDst = [UInt8](repeating: 0, count: (height - 1) * dstStride + width * 4)
+
+        let palette: [(Float, Float, Float)] = [
+            (-0.5, 0.0, 0.001),
+            (0.002, 0.0031308, 0.004),
+            (0.18, 0.5, 0.799),
+            (0.80, 0.85, 1.25),
+            (2.4, 1.2, 0.6),
+            (12.0, 6.0, 3.0),
+            (.nan, -.infinity, .infinity)
+        ]
+
+        paddedHalfSrc.withUnsafeMutableBytes { halfRaw in
+            paddedFloatSrc.withUnsafeMutableBytes { floatRaw in
+                guard let halfBase = halfRaw.baseAddress, let floatBase = floatRaw.baseAddress else { return }
+                for row in 0..<height {
+                    let hRow = halfBase.advanced(by: row * srcHalfStride).assumingMemoryBound(to: UInt16.self)
+                    let fRow = floatBase.advanced(by: row * srcFloatStride).assumingMemoryBound(to: Float.self)
+                    for col in 0..<width {
+                        let sample = palette[(row * 7 + col) % palette.count]
+                        let hIdx = col * 4
+                        hRow[hIdx] = HdrToneMapper.halfBitsFromFloat(sample.0)
+                        hRow[hIdx + 1] = HdrToneMapper.halfBitsFromFloat(sample.1)
+                        hRow[hIdx + 2] = HdrToneMapper.halfBitsFromFloat(sample.2)
+                        hRow[hIdx + 3] = HdrToneMapper.halfBitsFromFloat(1.0)
+
+                        fRow[hIdx] = sample.0
+                        fRow[hIdx + 1] = sample.1
+                        fRow[hIdx + 2] = sample.2
+                        fRow[hIdx + 3] = 1.0
+                    }
+                }
+            }
+        }
+
+        let halfOK = paddedHalfSrc.withUnsafeBytes { s in
+            paddedHalfDst.withUnsafeMutableBytes { d in
+                HdrToneMapper.convertRGBA16FToRGBA8(
+                    source: s,
+                    sourceBytesPerRow: srcHalfStride,
+                    destination: d,
+                    destinationBytesPerRow: dstStride,
+                    width: width,
+                    height: height
+                )
+            }
+        }
+        expectTrue(halfOK)
+
+        let floatOK = paddedFloatSrc.withUnsafeBytes { s in
+            paddedFloatDst.withUnsafeMutableBytes { d in
+                HdrToneMapper.convertRGBAFloatToRGBA8(
+                    source: s,
+                    sourceBytesPerRow: srcFloatStride,
+                    destination: d,
+                    destinationBytesPerRow: dstStride,
+                    width: width,
+                    height: height
+                )
+            }
+        }
+        expectTrue(floatOK)
+
+        for row in 0..<height {
+            for col in 0..<width {
+                let sample = palette[(row * 7 + col) % palette.count]
+                let hr = HdrToneMapper.floatFromHalfBits(HdrToneMapper.halfBitsFromFloat(sample.0))
+                let hg = HdrToneMapper.floatFromHalfBits(HdrToneMapper.halfBitsFromFloat(sample.1))
+                let hb = HdrToneMapper.floatFromHalfBits(HdrToneMapper.halfBitsFromFloat(sample.2))
+                let expectedHalf = HdrToneMapper.toneMapPixel(r: hr, g: hg, b: hb)
+                let expectedFloat = HdrToneMapper.toneMapPixel(r: sample.0, g: sample.1, b: sample.2)
+                let dstOff = row * dstStride + col * 4
+                if paddedHalfDst[dstOff] != expectedHalf.r
+                    || paddedHalfDst[dstOff + 1] != expectedHalf.g
+                    || paddedHalfDst[dstOff + 2] != expectedHalf.b
+                    || paddedHalfDst[dstOff + 3] != 255 {
+                    expectTrue(false, "Parallel RGBA16F mismatch at (\(row),\(col))")
+                    return
+                }
+                if paddedFloatDst[dstOff] != expectedFloat.r
+                    || paddedFloatDst[dstOff + 1] != expectedFloat.g
+                    || paddedFloatDst[dstOff + 2] != expectedFloat.b
+                    || paddedFloatDst[dstOff + 3] != 255 {
+                    expectTrue(false, "Parallel RGBA32F mismatch at (\(row),\(col))")
+                    return
+                }
+            }
+        }
+    }
+
+    private static func screenshotCaptureFlightStateCoalescesInFlightAndSupportsCancel() {
+        var flight = ScreenshotCaptureFlightState()
+        expectFalse(flight.isInFlight)
+
+        let firstToken = UUID()
+        let firstDecision = flight.requestStart(
+            intent: ScreenshotCaptureIntent(autoOpenOCR: false, preset: nil),
+            token: firstToken
+        )
+        expectEqual(firstDecision, .begin(token: firstToken))
+        expectTrue(flight.isInFlight)
+
+        let preset = ScreenshotQuickPreset(name: "Copy", action: .copy, applyStyle: false)
+        let secondToken = UUID()
+        let secondDecision = flight.requestStart(
+            intent: ScreenshotCaptureIntent(autoOpenOCR: true, preset: preset),
+            token: secondToken
+        )
+        expectEqual(secondDecision, .coalesced(activeToken: firstToken))
+        expectTrue(flight.isInFlight)
+
+        // Stale token cannot complete or clear the active flight.
+        expectEqual(flight.complete(token: secondToken), nil)
+        expectTrue(flight.isInFlight)
+        flight.finishIfMatching(token: secondToken)
+        expectTrue(flight.isInFlight)
+
+        // Active token completes and receives the latest coalesced intent.
+        let completed = flight.complete(token: firstToken)
+        expectEqual(completed, ScreenshotCaptureIntent(autoOpenOCR: true, preset: preset))
+        expectFalse(flight.isInFlight)
+
+        // Cancel invalidates in-flight token so completion is rejected and a fresh start can begin.
+        let thirdToken = UUID()
+        expectEqual(
+            flight.requestStart(intent: ScreenshotCaptureIntent(autoOpenOCR: false), token: thirdToken),
+            .begin(token: thirdToken)
+        )
+        flight.cancel()
+        expectFalse(flight.isInFlight)
+        expectEqual(flight.complete(token: thirdToken), nil)
+
+        let fourthToken = UUID()
+        expectEqual(
+            flight.requestStart(intent: ScreenshotCaptureIntent(autoOpenOCR: true), token: fourthToken),
+            .begin(token: fourthToken)
+        )
+        flight.finishIfMatching(token: fourthToken)
+        expectFalse(flight.isInFlight)
     }
 
     private static func multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins() {
