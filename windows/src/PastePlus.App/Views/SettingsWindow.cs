@@ -1369,7 +1369,7 @@ public sealed partial class SettingsWindow : Window
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
             todoRoutingHint,
             Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
-            Row(L("切换贴图穿透", "Toggle Pin Click-Through"), L("切换所有已打开贴图的鼠标点击穿透状态（默认未绑定）。", "Toggle mouse click-through for all open pins (unbound by default)."), Box(HotKeySlot.PinClickThroughToggle))));
+            Row(L("切换贴图穿透", "Toggle Pin Click-Through"), L("切换所有已打开贴图的鼠标点击穿透状态（默认 Ctrl+Alt+Shift+P）。", "Toggle mouse click-through for all open pins (default Ctrl+Alt+Shift+P)."), Box(HotKeySlot.PinClickThroughToggle))));
         if (current.ScreenshotQuickPresets.Count > 0)
         {
             var presetRows = current.ScreenshotQuickPresets

@@ -76,7 +76,7 @@ public static class SettingsCodec
             IsMonitoringPaused = ReadBool(root, "isMonitoringPaused") ?? defaults.IsMonitoringPaused,
             AutoHidePanels = ReadBool(root, "autoHidePanels") ?? defaults.AutoHidePanels,
             RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
-            PinClickThroughToggleHotKey = DecodeHotKey(root["pinClickThroughToggleHotKey"] as JsonObject) is { IsAssigned: true } pinClickThroughKey ? pinClickThroughKey : null,
+            PinClickThroughToggleHotKey = DecodeHotKey(root["pinClickThroughToggleHotKey"] as JsonObject) ?? defaults.PinClickThroughToggleHotKey,
             HistoryHotKey = DecodeHotKey(root["historyHotKey"] as JsonObject) ?? defaults.HistoryHotKey,
             ScreenshotHotKey = DecodeHotKey(root["screenshotHotKey"] as JsonObject) ?? defaults.ScreenshotHotKey,
             ScreenshotNumberedAnnotations = screenshot is not null && ReadBool(screenshot, "numberedTextEnabled") == true,
@@ -161,10 +161,7 @@ public static class SettingsCodec
         root["isMonitoringPaused"] = settings.IsMonitoringPaused;
         root["autoHidePanels"] = settings.AutoHidePanels;
         root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;
-        if (settings.PinClickThroughToggleHotKey is { IsAssigned: true } pinClickThroughHotKey)
-            root["pinClickThroughToggleHotKey"] = EncodeHotKey(pinClickThroughHotKey);
-        else
-            root.Remove("pinClickThroughToggleHotKey");
+        root["pinClickThroughToggleHotKey"] = EncodeHotKey(settings.PinClickThroughToggleHotKey);
         root["historyHotKey"] = EncodeHotKey(settings.HistoryHotKey);
         root["screenshotHotKey"] = EncodeHotKey(settings.ScreenshotHotKey);
         var screenshot = root["screenshotStyle"] as JsonObject ?? new JsonObject();

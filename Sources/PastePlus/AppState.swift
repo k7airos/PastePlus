@@ -826,7 +826,7 @@ final class AppState: ObservableObject {
         settings.quickActions = set.quickActions
         settings.screenshotQuickPresets = set.screenshotQuickPresets
         settings.favoriteHotKey = set.favorite
-        settings.pinClickThroughToggleHotKey = set.pinClickThroughToggle.isAssigned ? set.pinClickThroughToggle : nil
+        settings.pinClickThroughToggleHotKey = set.pinClickThroughToggle
     }
 
     /// 快捷键及规则整体应用，注册或保存失败都恢复原配置。
@@ -856,9 +856,7 @@ final class AppState: ObservableObject {
             settings.screenshotColorPickerHotKey = sanitized.set.screenshotColorPicker
             settings.previousScreenshotRegionHotKey = sanitized.set.previousScreenshotRegion
             settings.nextScreenshotRegionHotKey = sanitized.set.nextScreenshotRegion
-            settings.pinClickThroughToggleHotKey = sanitized.set.pinClickThroughToggle.isAssigned
-                ? sanitized.set.pinClickThroughToggle
-                : nil
+            settings.pinClickThroughToggleHotKey = sanitized.set.pinClickThroughToggle
         }
         guard save() else {
             settings = previousSettings

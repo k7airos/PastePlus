@@ -9284,9 +9284,9 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(decodedDB.settings.schemaVersion, 1)
         expectTrue(settings.screenshotStyle.hdrToneMappingEnabled)
         expectTrue(settings.restorePinsOnLaunch)
-        expectNil(settings.pinClickThroughToggleHotKey)
+        expectEqual(settings.pinClickThroughToggleHotKey, .pinClickThroughToggleDefault)
 
-        // 2. Custom values round-trip cleanly.
+        // 2. Custom values and explicit unset round-trip cleanly (clearing stays .unset, does not snap back to default).
         let toggleKey = HotKey(keyCode: 35, modifierFlags: HotKey.screenshotDefault.modifierFlags)
         var customSettings = AppSettings()
         customSettings.screenshotStyle.hdrToneMappingEnabled = false
@@ -9299,9 +9299,15 @@ extension PastePlusCoreBehaviorTests {
         expectFalse(roundTripped.restorePinsOnLaunch)
         expectEqual(roundTripped.pinClickThroughToggleHotKey, toggleKey)
 
-        // 3. Conflict resolution: unbound by default never steals; if conflicting with screenshot, screenshot stays protected.
+        var clearedSettings = AppSettings()
+        clearedSettings.pinClickThroughToggleHotKey = .unset
+        let clearedEncoded = try JSONEncoder().encode(PersistentDatabase(settings: PersistentSettings(settings: clearedSettings)))
+        let clearedRoundTripped = try JSONDecoder().decode(PersistentDatabase.self, from: clearedEncoded).settings.domainSettings
+        expectEqual(clearedRoundTripped.pinClickThroughToggleHotKey, .unset)
+
+        // 3. Conflict resolution: default toggle shortcut never steals an existing slot; screenshot stays protected.
         var set = HotKeyAssignmentSet.from(settings: AppSettings())
-        expectEqual(set.pinClickThroughToggle, .unset)
+        expectEqual(set.pinClickThroughToggle, .pinClickThroughToggleDefault)
         let conflictResult = HotKeyAssignmentPolicy.assign(set.screenshot, to: .pinClickThroughToggle, in: set)
         expectTrue(conflictResult.rejected)
         expectEqual(conflictResult.blockedBy, .screenshot)
@@ -9310,5 +9316,11 @@ extension PastePlusCoreBehaviorTests {
         let sanitized = HotKeyAssignmentPolicy.sanitizeLoaded(set)
         expectEqual(sanitized.set.screenshot, AppSettings().screenshotHotKey)
         expectEqual(sanitized.set.pinClickThroughToggle, .unset)
+
+        var customExisting = AppSettings()
+        customExisting.collageHotKey = .pinClickThroughToggleDefault
+        let sanitizedCustom = HotKeyAssignmentPolicy.sanitizeLoaded(HotKeyAssignmentSet.from(settings: customExisting))
+        expectEqual(sanitizedCustom.set.collage, .pinClickThroughToggleDefault)
+        expectEqual(sanitizedCustom.set.pinClickThroughToggle, .unset)
     }
 }

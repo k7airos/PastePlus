@@ -161,8 +161,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var screenshotQuickPresets: [ScreenshotQuickPreset]
     /// 启动时恢复上次未关闭的屏幕贴图；旧版本配置缺失时默认为 true。
     public var restorePinsOnLaunch: Bool
-    /// 全局切换贴图鼠标穿透快捷键（可选，默认 nil）。
-    public var pinClickThroughToggleHotKey: HotKey?
+    /// 全局切换贴图鼠标穿透快捷键（默认 ⇧⌥⌘P）。
+    public var pinClickThroughToggleHotKey: HotKey
     /// Default directory for exported images and downloads; empty falls back to system Downloads.
     public var exportDirectoryPath: String
     /// Preferred file format when saving or downloading images; missing or unknown falls back to `.png`.
@@ -388,6 +388,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         screenshotQuickPresets = decodedPresets.filter { seenPresetIDs.insert($0.id).inserted }
         restorePinsOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .restorePinsOnLaunch) ?? true
         pinClickThroughToggleHotKey = try container.decodeIfPresent(HotKey.self, forKey: .pinClickThroughToggleHotKey)
+            ?? .pinClickThroughToggleDefault
         exportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .exportDirectoryPath) ?? ""
         imageExportFormat = (try? container.decodeIfPresent(ImageExportFormat.self, forKey: .imageExportFormat)) ?? .png
         markdownExportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .markdownExportDirectoryPath) ?? ""

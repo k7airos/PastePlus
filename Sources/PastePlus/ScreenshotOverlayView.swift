@@ -1180,6 +1180,12 @@ struct ScreenshotOverlayView: View {
     }
 
     private var pinHelpText: String {
+        if controller.isEditingPin {
+            if let key = controller.pinHotKeyDisplay {
+                return L("完成并更新贴图（回车 / 双击选区 / \(key)）", "Done & Update Pin (Return / Double-click / \(key))")
+            }
+            return L("完成并更新贴图（回车 / 双击选区）", "Done & Update Pin (Return / Double-click)")
+        }
         if let key = controller.pinHotKeyDisplay {
             return L("贴图到屏幕（\(key)）", "Pin to screen (\(key))")
         }
@@ -1188,7 +1194,10 @@ struct ScreenshotOverlayView: View {
 
     private var copyHelpText: String {
         if controller.isEditingPin {
-            return L("保存贴图标注（回车 / 双击选区）", "Save pin annotations (Return / Double-click)")
+            if let key = controller.copyHotKeyDisplay {
+                return L("复制标注结果到剪贴板（\(key)）", "Copy edited image to clipboard (\(key))")
+            }
+            return L("复制标注结果到剪贴板", "Copy edited image to clipboard")
         }
         if let key = controller.copyHotKeyDisplay {
             return L("复制到剪贴板（\(key) / 回车 / 双击选区）", "Copy to clipboard (\(key) / Return / Double-click)")
@@ -1325,9 +1334,12 @@ struct ScreenshotOverlayView: View {
                     tooltipState.dismissImmediately()
                     controller.pinToScreen()
                 } label: {
-                    toolbarIcon(.pin, title: L("贴图", "Pin"))
+                    toolbarIcon(
+                        .pin,
+                        title: controller.isEditingPin ? L("更新贴图", "Update Pin") : L("贴图", "Pin")
+                    )
                 }
-                .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
+                .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isEditingPin))
                 .help(pinHelpText)
                 .screenshotToolbarTooltip(.pin, state: tooltipState)
 
@@ -1335,12 +1347,9 @@ struct ScreenshotOverlayView: View {
                     tooltipState.dismissImmediately()
                     controller.copyAndClose()
                 } label: {
-                    toolbarIcon(
-                        controller.isEditingPin ? .pin : .copy,
-                        title: controller.isEditingPin ? L("保存贴图", "Save Pin") : L("复制", "Copy")
-                    )
+                    toolbarIcon(.copy, title: L("复制", "Copy"))
                 }
-                .buttonStyle(ScreenshotToolButtonStyle(isSelected: true))
+                .buttonStyle(ScreenshotToolButtonStyle(isSelected: !controller.isEditingPin))
                 .help(copyHelpText)
                 .screenshotToolbarTooltip(.copy, state: tooltipState)
 

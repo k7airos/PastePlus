@@ -695,6 +695,9 @@ final class PinnedScreenshotWindow: NSPanel {
     private let shadowPad: CGFloat = 10
     private var zoomScale: CGFloat = 1
     private var isDragging = false
+    private var isContextMenuOpen = false
+    private var dragStartedWhileClickThrough = false
+    private var didMoveDuringDrag = false
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
     private var localDragMonitor: Any?
@@ -990,7 +993,19 @@ final class PinnedScreenshotWindow: NSPanel {
         updateMouseInteractivity()
         updateBorderVisualState(hovering: (contentView as? PinnedScreenshotContentView)?.isHovering ?? false)
         if showFeedback {
-            showHUD(enabled ? L("已开启鼠标穿透（按住 ⌥⌘ 可临时操作）", "Click-Through On (Hold ⌥⌘ to interact)") : L("已取消鼠标穿透", "Click-Through Off"))
+            let toggleKey = appState?.settings.pinClickThroughToggleHotKey
+            let enabledHint: String = if let toggleKey, toggleKey.isAssigned {
+                L(
+                    "已开启鼠标穿透（按 \(toggleKey.displayString) 或 ⌥⌘+点击 恢复）",
+                    "Click-Through On (Press \(toggleKey.displayString) or ⌥⌘+Click to restore)"
+                )
+            } else {
+                L(
+                    "已开启鼠标穿透（⌥⌘+点击 或从菜单栏恢复）",
+                    "Click-Through On (⌥⌘+Click or Menu Bar to restore)"
+                )
+            }
+            showHUD(enabled ? enabledHint : L("已取消鼠标穿透", "Click-Through Off"))
         }
         onClickThroughChanged?()
     }
@@ -1003,7 +1018,7 @@ final class PinnedScreenshotWindow: NSPanel {
     }
 
     private func updateMouseInteractivity() {
-        let shouldIgnore = isClickThrough && !isTemporarilyUnlocked && !isDragging
+        let shouldIgnore = isClickThrough && !isTemporarilyUnlocked && !isDragging && !isContextMenuOpen
         ignoresMouseEvents = shouldIgnore
     }
 
@@ -1182,6 +1197,8 @@ final class PinnedScreenshotWindow: NSPanel {
         }
 
         isDragging = true
+        dragStartedWhileClickThrough = isClickThrough
+        didMoveDuringDrag = false
         dragStartMouse = NSEvent.mouseLocation
         dragStartOrigin = frame.origin
         updateBorderVisualState(hovering: true)
@@ -1211,6 +1228,9 @@ final class PinnedScreenshotWindow: NSPanel {
         case .leftMouseDragged:
             guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
             let current = NSEvent.mouseLocation
+            if !didMoveDuringDrag, hypot(current.x - startMouse.x, current.y - startMouse.y) >= 4 {
+                didMoveDuringDrag = true
+            }
             setFrameOrigin(
                 NSPoint(
                     x: startOrigin.x + (current.x - startMouse.x),
@@ -1226,10 +1246,17 @@ final class PinnedScreenshotWindow: NSPanel {
 
     private func endDrag() {
         stopDragMonitors()
+        let shouldRestoreClickThrough = dragStartedWhileClickThrough && !didMoveDuringDrag
+        dragStartedWhileClickThrough = false
+        didMoveDuringDrag = false
         isDragging = false
         dragStartMouse = nil
         dragStartOrigin = nil
-        updateMouseInteractivity()
+        if shouldRestoreClickThrough {
+            setClickThrough(false, showFeedback: true)
+        } else {
+            updateMouseInteractivity()
+        }
         if let content = contentView as? PinnedScreenshotContentView, content.isHovering {
             setHovering(true)
         } else {
@@ -1283,6 +1310,12 @@ final class PinnedScreenshotWindow: NSPanel {
 
     private func showContextMenu(_ event: NSEvent) {
         onActivated?()
+        isContextMenuOpen = true
+        updateMouseInteractivity()
+        defer {
+            isContextMenuOpen = false
+            updateMouseInteractivity()
+        }
         let liveRecord = resolveLiveRecord()
         let entries = buildMenuEntries(liveRecord: liveRecord)
         let menu = NSMenu()

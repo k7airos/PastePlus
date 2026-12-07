@@ -69,7 +69,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("切换贴图穿透", "Toggle Pin Click-Through"),
-                    help: L("一键切换全部屏幕贴图的鼠标穿透状态（默认未绑定）。", "Globally toggle click-through on all screen pins (unbound by default).")
+                    help: L("一键切换全部屏幕贴图的鼠标穿透状态（默认 ⇧⌥⌘P）。", "Globally toggle click-through on all screen pins (default ⇧⌥⌘P).")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pinClickThroughToggle))
                         .frame(width: 170, height: 28)
@@ -554,7 +554,7 @@ extension SettingsPanelView {
             || screenshotColorPickerHotKey != appState.settings.screenshotColorPickerHotKey
             || previousScreenshotRegionHotKey != appState.settings.previousScreenshotRegionHotKey
             || nextScreenshotRegionHotKey != appState.settings.nextScreenshotRegionHotKey
-            || pinClickThroughToggleHotKey != (appState.settings.pinClickThroughToggleHotKey ?? .unset)
+            || pinClickThroughToggleHotKey != appState.settings.pinClickThroughToggleHotKey
     }
 
     var draftAssignmentSet: HotKeyAssignmentSet {

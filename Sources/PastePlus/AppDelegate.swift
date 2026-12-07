@@ -248,8 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildStatusItemRightClickMenu() -> NSMenu {
         let menu = NSMenu()
         if ScreenshotPinBoard.shared.hasClickThroughPins {
+            let toggleKey = appState.settings.pinClickThroughToggleHotKey
+            let title = toggleKey.isAssigned
+                ? L("取消全部贴图穿透（\(toggleKey.displayString)）", "Disable All Pin Click-Through (\(toggleKey.displayString))")
+                : L("取消全部贴图穿透", "Disable All Pin Click-Through")
             menu.addItem(NSMenuItem(
-                title: L("取消全部贴图穿透", "Disable All Pin Click-Through"),
+                title: title,
                 action: #selector(disableAllPinClickThroughAction),
                 keyEquivalent: ""
             ))

@@ -330,8 +330,8 @@ public struct AppSettings: Equatable, Sendable {
     public var screenshotQuickPresets: [ScreenshotQuickPreset]
     /// 应用启动时自动恢复上次未关闭的屏幕贴图。
     public var restorePinsOnLaunch: Bool
-    /// 全局切换全部贴图鼠标穿透状态的快捷键（默认未绑定）。
-    public var pinClickThroughToggleHotKey: HotKey?
+    /// 全局切换全部贴图鼠标穿透状态的快捷键（默认 ⇧⌥⌘P）。
+    public var pinClickThroughToggleHotKey: HotKey
     /// Default directory for exported images and downloads (empty = system Downloads).
     public var exportDirectoryPath: String
     /// Preferred file format for saved/downloaded images (does not affect clipboard writes).
@@ -409,7 +409,7 @@ public struct AppSettings: Equatable, Sendable {
         screenshotStyle: ScreenshotStyle = .default,
         screenshotQuickPresets: [ScreenshotQuickPreset] = [],
         restorePinsOnLaunch: Bool = true,
-        pinClickThroughToggleHotKey: HotKey? = nil,
+        pinClickThroughToggleHotKey: HotKey = .pinClickThroughToggleDefault,
         exportDirectoryPath: String = "",
         imageExportFormat: ImageExportFormat = .png,
         markdownExportDirectoryPath: String = "",
@@ -1177,6 +1177,8 @@ public struct HotKey: Codable, Equatable, Sendable {
     public static let screenshotDefault = HotKey(keyCode: 1, modifierFlags: 0x0000_0800 | 0x0008_0000)
     /// ⌥⌘O — start region screenshot and open OCR after choosing a region.
     public static let ocrScreenshotDefault = HotKey(keyCode: 31, modifierFlags: 0x0000_0800 | 0x0008_0000)
+    /// ⇧⌥⌘P — toggle click-through on all floating screen pins.
+    public static let pinClickThroughToggleDefault = HotKey(keyCode: 35, modifierFlags: 0x0002_0000 | 0x0008_0000 | 0x0010_0000)
     /// ⌘P — pin (screenshot annotate / history). Uses NSEvent.command raw value.
     public static let pinDefault = HotKey(keyCode: 35, modifierFlags: 0x0010_0000)
     /// ⌘C — copy screenshot during annotate.
@@ -1326,7 +1328,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         screenshotOCR: HotKey = .screenshotOCRDefault,
         screenshotRecord: HotKey = .screenshotRecordDefault,
         screenshotColorPicker: HotKey = .screenshotColorPickerDefault,
-        pinClickThroughToggle: HotKey = .unset
+        pinClickThroughToggle: HotKey = .pinClickThroughToggleDefault
     ) {
         self.history = history
         self.todo = todo
@@ -1367,7 +1369,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             screenshotOCR: settings.screenshotOCRHotKey,
             screenshotRecord: settings.screenshotRecordHotKey,
             screenshotColorPicker: settings.screenshotColorPickerHotKey,
-            pinClickThroughToggle: settings.pinClickThroughToggleHotKey ?? .unset
+            pinClickThroughToggle: settings.pinClickThroughToggleHotKey
         )
     }
 

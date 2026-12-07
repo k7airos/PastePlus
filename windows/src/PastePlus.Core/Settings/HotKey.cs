@@ -19,6 +19,8 @@ public readonly record struct HotKey(uint KeyCode, uint Modifiers)
     public static readonly HotKey HistoryDefault = new(0x56, ModControl | ModAlt);
     /// <summary>Ctrl+Alt+S，框选屏幕并复制或保存 PNG。</summary>
     public static readonly HotKey ScreenshotDefault = new(0x53, ModControl | ModAlt);
+    /// <summary>Ctrl+Alt+Shift+P，切换全部屏幕贴图的鼠标点击穿透。</summary>
+    public static readonly HotKey PinClickThroughToggleDefault = new(0x50, ModControl | ModAlt | ModShift);
 
     // 面板内快捷键（mac pinHotKey / copyHotKey / favoriteHotKey / previous·nextScreenshotRegionHotKey），只在历史面板或截图标注里生效。
     public static readonly HotKey PinDefault = new(0x50, ModControl);

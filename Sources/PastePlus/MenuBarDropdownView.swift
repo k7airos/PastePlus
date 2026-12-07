@@ -495,8 +495,12 @@ struct MenuBarDropdownView: View {
                 Button {
                     pinBoard.disableAllClickThrough()
                 } label: {
+                    let toggleKey = appState.settings.pinClickThroughToggleHotKey
+                    let title = toggleKey.isAssigned
+                        ? L("取消全部贴图穿透 (\(toggleKey.displayString))", "Disable All Pin Click-Through (\(toggleKey.displayString))")
+                        : L("取消全部贴图穿透", "Disable All Pin Click-Through")
                     Label(
-                        L("取消全部贴图穿透", "Disable All Pin Click-Through"),
+                        title,
                         appSymbol: "hand.raised.slash"
                     )
                     .font(.system(size: 11, weight: .medium))

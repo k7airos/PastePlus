@@ -112,12 +112,12 @@ public sealed class HotKeyAssignmentTests
     public void PinClickThroughHotKeyFollowsConflictAndSanitizePolicies()
     {
         var settings = new AppSettings();
-        Assert.Null(settings.PinClickThroughToggleHotKey);
+        Assert.Equal(HotKey.PinClickThroughToggleDefault, settings.PinClickThroughToggleHotKey);
 
         // Cannot steal protected ScreenshotHotKey.
         var blocked = HotKeyAssignment.Assign(settings, HotKeySlot.PinClickThroughToggle, settings.ScreenshotHotKey);
         Assert.Equal(HotKeySlot.Screenshot, blocked.BlockedBy);
-        Assert.Null(blocked.Settings.PinClickThroughToggleHotKey);
+        Assert.Equal(HotKey.PinClickThroughToggleDefault, blocked.Settings.PinClickThroughToggleHotKey);
 
         // Assigning an existing non-protected shortcut clears the previous slot.
         var assigned = HotKeyAssignment.Assign(settings, HotKeySlot.PinClickThroughToggle, settings.CollageHotKey);
@@ -126,10 +126,16 @@ public sealed class HotKeyAssignmentTests
         Assert.False(assigned.Settings.CollageHotKey.IsAssigned);
         Assert.Equal([HotKeySlot.Collage], assigned.Cleared);
 
-        // Duplicate on load is sanitized cleanly.
+        // Duplicate on load is sanitized cleanly without stealing existing custom shortcuts.
         var duplicate = new AppSettings { PinClickThroughToggleHotKey = HotKey.ScreenshotDefault };
         var (clean, cleared) = HotKeyAssignment.Sanitize(duplicate);
-        Assert.Null(clean.PinClickThroughToggleHotKey);
+        Assert.Equal(HotKey.Unset, clean.PinClickThroughToggleHotKey);
         Assert.Equal([HotKeySlot.PinClickThroughToggle], cleared);
+
+        var existingCustom = new AppSettings { CollageHotKey = HotKey.PinClickThroughToggleDefault };
+        var (cleanCustom, clearedCustom) = HotKeyAssignment.Sanitize(existingCustom);
+        Assert.Equal(HotKey.PinClickThroughToggleDefault, cleanCustom.CollageHotKey);
+        Assert.Equal(HotKey.Unset, cleanCustom.PinClickThroughToggleHotKey);
+        Assert.Equal([HotKeySlot.PinClickThroughToggle], clearedCustom);
     }
 }

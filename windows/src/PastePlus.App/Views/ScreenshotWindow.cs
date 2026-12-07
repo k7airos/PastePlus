@@ -327,6 +327,7 @@ internal sealed partial class ScreenshotWindow
             if (_saving || !_locked || !CommitText()) return;
             var position = args.GetPosition(_overlay);
             if (Hit(position) is { Tool: CaptureTool.Text } annotation) BeginText(annotation.Start, annotation);
+            else if (_pinEdit is not null && Contains(position) && _tool != CaptureTool.Text && _tool != CaptureTool.Eraser) _ = CompleteAsync("pin");
             else if (!_imageMode && Contains(position) && _tool != CaptureTool.Text && _tool != CaptureTool.Eraser) _ = CompleteAsync("copy"); // mac：双击选区复制
             args.Handled = true;
         };

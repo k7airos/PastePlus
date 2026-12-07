@@ -489,7 +489,13 @@ internal sealed class PinWindow : Window
         _isClickThrough = enabled;
         _clickThroughCue.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (showHud)
-            ShowHud(enabled ? L("已开启穿透", "Click-Through On") : L("已关闭穿透", "Click-Through Off"));
+        {
+            var toggleKey = _services.Settings.Current.PinClickThroughToggleHotKey;
+            var enabledText = toggleKey.IsAssigned
+                ? L($"已开启穿透（按 {toggleKey} 恢复）", $"Click-Through On (Press {toggleKey} to restore)")
+                : L("已开启穿透（从托盘菜单恢复）", "Click-Through On (Restore from tray menu)");
+            ShowHud(enabled ? enabledText : L("已关闭穿透", "Click-Through Off"));
+        }
         if (notify) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

@@ -434,8 +434,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             if (!_hotKeys.Register(TodoHotKeyId, settings.TodoHotKey))
                 _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L("待办快捷键已被占用", "Todos shortcut is already in use."));
         }
-        var currentPinCt = settings.PinClickThroughToggleHotKey is { IsAssigned: true } assignedPinCt ? assignedPinCt : HotKey.Unset;
-        var previousPinCt = previous?.PinClickThroughToggleHotKey is { IsAssigned: true } prevAssignedPinCt ? prevAssignedPinCt : HotKey.Unset;
+        var currentPinCt = settings.PinClickThroughToggleHotKey;
+        var previousPinCt = previous?.PinClickThroughToggleHotKey ?? HotKey.Unset;
         if (previous is null || currentPinCt != previousPinCt)
         {
             if (!_hotKeys.Register(PinClickThroughHotKeyId, currentPinCt))
@@ -717,7 +717,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
             new(TrayCommand.Qr, L("二维码", "QR Codes")),
         };
         if (_pinBoard.HasAnyClickThrough)
-            items.Add(new TrayMenuItem(TrayCommand.DisablePinClickThrough, L("取消全部贴图穿透", "Disable All Pin Click-Through")));
+        {
+            var ctHotKey = _settings.Current.PinClickThroughToggleHotKey;
+            var ctLabel = ctHotKey.IsAssigned
+                ? $"{L("取消全部贴图穿透", "Disable All Pin Click-Through")}\t{ctHotKey}"
+                : L("取消全部贴图穿透", "Disable All Pin Click-Through");
+            items.Add(new TrayMenuItem(TrayCommand.DisablePinClickThrough, ctLabel));
+        }
         if (_pinBoard.HasRecentlyClosedPin)
             items.Add(new TrayMenuItem(TrayCommand.ReopenClosedPin, L("恢复最近关闭的贴图", "Reopen Closed Pin")));
         items.AddRange(

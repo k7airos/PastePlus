@@ -1259,10 +1259,6 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     func copyAndClose() {
-        if isEditingPin {
-            saveEditedPinAndClose()
-            return
-        }
         guard commitTextDraft() else { return }
         guard let snapshot = currentRenderSnapshot() else {
             statusMessage = L("导出图片失败。", "Failed to export image.")
@@ -1323,7 +1319,11 @@ final class ScreenshotCaptureController: ObservableObject {
         draftAnnotation = nil
         textDraft = nil
         isDraggingMove = false
-        copyAndClose()
+        if isEditingPin {
+            saveEditedPinAndClose()
+        } else {
+            copyAndClose()
+        }
         return true
     }
 
@@ -3000,7 +3000,11 @@ final class ScreenshotCaptureController: ObservableObject {
             return true
         case 36, 76: // Return / keypad Enter
             if phase == .annotating {
-                copyAndClose()
+                if isEditingPin {
+                    saveEditedPinAndClose()
+                } else {
+                    copyAndClose()
+                }
                 return true
             }
             if phase == .selecting,

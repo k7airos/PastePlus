@@ -48,11 +48,11 @@ public sealed record HotKeyAssignResult(AppSettings Settings, IReadOnlyList<HotK
 public static class HotKeyAssignment
 {
     public static IEnumerable<HotKeySlot> Slots(AppSettings settings) =>
-        [HotKeySlot.Screenshot, HotKeySlot.Ocr, HotKeySlot.History, HotKeySlot.Todo, HotKeySlot.Collage, HotKeySlot.PinClickThroughToggle,
+        [HotKeySlot.Screenshot, HotKeySlot.Ocr, HotKeySlot.History, HotKeySlot.Todo, HotKeySlot.Collage,
          HotKeySlot.Pin, HotKeySlot.Copy, HotKeySlot.PreviousRegion, HotKeySlot.NextRegion,
          .. settings.QuickActions.Select(binding => new HotKeySlot(HotKeySlotKind.QuickAction, binding.Id)),
          .. settings.ScreenshotQuickPresets.Select(preset => new HotKeySlot(HotKeySlotKind.ScreenshotQuickPreset, preset.Id)),
-         HotKeySlot.Favorite];
+         HotKeySlot.Favorite, HotKeySlot.PinClickThroughToggle];
 
     public static HotKey Get(AppSettings settings, HotKeySlot slot) => slot.Kind switch
     {
@@ -61,7 +61,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.Collage => settings.CollageHotKey,
         HotKeySlotKind.Screenshot => settings.ScreenshotHotKey,
         HotKeySlotKind.Ocr => settings.OcrHotKey,
-        HotKeySlotKind.PinClickThroughToggle => settings.PinClickThroughToggleHotKey is { IsAssigned: true } assigned ? assigned : HotKey.Unset,
+        HotKeySlotKind.PinClickThroughToggle => settings.PinClickThroughToggleHotKey,
         HotKeySlotKind.Pin => settings.PinHotKey,
         HotKeySlotKind.Copy => settings.CopyHotKey,
         HotKeySlotKind.PreviousRegion => settings.PreviousRegionHotKey,
@@ -78,7 +78,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.Collage => settings with { CollageHotKey = hotKey },
         HotKeySlotKind.Screenshot => settings with { ScreenshotHotKey = hotKey },
         HotKeySlotKind.Ocr => settings with { OcrHotKey = hotKey },
-        HotKeySlotKind.PinClickThroughToggle => settings with { PinClickThroughToggleHotKey = hotKey.IsAssigned ? hotKey : null },
+        HotKeySlotKind.PinClickThroughToggle => settings with { PinClickThroughToggleHotKey = hotKey },
         HotKeySlotKind.Pin => settings with { PinHotKey = hotKey },
         HotKeySlotKind.Copy => settings with { CopyHotKey = hotKey },
         HotKeySlotKind.PreviousRegion => settings with { PreviousRegionHotKey = hotKey },

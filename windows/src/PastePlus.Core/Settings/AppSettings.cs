@@ -122,7 +122,7 @@ public sealed record AppSettings
     public bool IsMonitoringPaused { get; init; }
     public bool AutoHidePanels { get; init; } = true;
     public bool RestorePinsOnLaunch { get; init; } = true;
-    public HotKey? PinClickThroughToggleHotKey { get; init; }
+    public HotKey PinClickThroughToggleHotKey { get; init; } = HotKey.PinClickThroughToggleDefault;
     public HotKey HistoryHotKey { get; init; } = HotKey.HistoryDefault;
     public HotKey ScreenshotHotKey { get; init; } = HotKey.ScreenshotDefault;
     public bool ScreenshotNumberedAnnotations { get; init; }

@@ -357,18 +357,18 @@ public class SettingsCodecTests
     [Fact]
     public void M3AndM4SettingsKeysRoundTripWithSafeUpgradeDefaults()
     {
-        // 旧版配置缺失 M3/M4 键时安全取默认值，点击穿透快捷键默认不绑定（null）。
+        // 旧版配置缺失 M3/M4 键时安全取默认值，点击穿透快捷键默认绑定为 Ctrl+Alt+Shift+P。
         var legacy = SettingsCodec.Decode(SettingsCodec.Parse("""{"schemaVersion":1,"screenshotStyle":{"numberedTextEnabled":true}}"""u8.ToArray()));
         Assert.True(legacy.ScreenshotHdrToneMapping);
         Assert.True(legacy.RestorePinsOnLaunch);
-        Assert.Null(legacy.PinClickThroughToggleHotKey);
+        Assert.Equal(HotKey.PinClickThroughToggleDefault, legacy.PinClickThroughToggleHotKey);
 
         // 非法类型回落到默认值，且不破坏已有键。
         var malformed = SettingsCodec.Decode(SettingsCodec.Parse(
             """{"restorePinsOnLaunch":"yes","pinClickThroughToggleHotKey":{"keyCode":-1},"screenshotStyle":{"hdrToneMappingEnabled":123}}"""u8.ToArray()));
         Assert.True(malformed.ScreenshotHdrToneMapping);
         Assert.True(malformed.RestorePinsOnLaunch);
-        Assert.Null(malformed.PinClickThroughToggleHotKey);
+        Assert.Equal(HotKey.PinClickThroughToggleDefault, malformed.PinClickThroughToggleHotKey);
 
         var original = SettingsCodec.Parse("""{"futureRoot":"keep","screenshotStyle":{"futureStyle":"keep"}}"""u8.ToArray());
         var configured = new AppSettings
@@ -390,8 +390,11 @@ public class SettingsCodecTests
         Assert.False(decoded.RestorePinsOnLaunch);
         Assert.Equal(new HotKey(0x50, HotKey.ModControl | HotKey.ModShift), decoded.PinClickThroughToggleHotKey);
 
-        // 清除快捷键时移出顶层键，不写回冗余占位。
-        var cleared = SettingsCodec.Parse(SettingsCodec.Encode(decoded with { PinClickThroughToggleHotKey = null }, encoded));
-        Assert.False(cleared.ContainsKey("pinClickThroughToggleHotKey"));
+        // 显式清空快捷键时写回 Unset 并在下次解码时保留 Unset，不退回默认值。
+        var cleared = SettingsCodec.Parse(SettingsCodec.Encode(decoded with { PinClickThroughToggleHotKey = HotKey.Unset }, encoded));
+        Assert.True(cleared.ContainsKey("pinClickThroughToggleHotKey"));
+        var decodedCleared = SettingsCodec.Decode(cleared);
+        Assert.False(decodedCleared.PinClickThroughToggleHotKey.IsAssigned);
+        Assert.Equal(HotKey.Unset, decodedCleared.PinClickThroughToggleHotKey);
     }
 }
