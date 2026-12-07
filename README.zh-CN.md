@@ -52,23 +52,23 @@
 
 | 平台 | 最新版本 | 直接下载 | 包管理器 |
 | --- | --- | --- | --- |
-| **macOS**（14+ Apple Silicon） | `v0.21.2` | [GitHub Releases（.dmg / .tar.xz）](https://github.com/k7airos/PastePlus/releases/latest) · [官网](https://pasteplus.akang.store) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
-| **Windows**（10/11 x64） | `v0.15.2` | [GitHub Releases（Setup.exe / Portable.zip）](https://github.com/k7airos/PastePlus/releases) · [官网](https://pasteplus.akang.store) | `winget install k7airos.PastePlus` *（公开同步上线）* |
+| **macOS**（14+ Apple Silicon） | `v0.22.0` | [GitHub Releases（.dmg / .tar.xz）](https://github.com/k7airos/PastePlus/releases/latest) · [官网](https://pasteplus.akang.store) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
+| **Windows**（10/11 x64） | `v0.16.0` | [GitHub Releases（Setup.exe / Portable.zip）](https://github.com/k7airos/PastePlus/releases) · [官网](https://pasteplus.akang.store) | `winget install k7airos.PastePlus` *（公开同步上线）* |
 
 - **macOS**：官方包使用 Developer ID 签名并通过 Apple 公证。首次启动请按提示授予**辅助功能**（自动粘贴、按键显示）和**屏幕录制**（截图、长截图、录屏）权限。
 - **Windows**：独立自包含 WinUI 3 Native AOT 构建，无需额外安装 .NET 运行库或 Electron，支持自定义程序/数据目录与便携包。
 
 ## 核心特性与双端对齐
 
-| 模块 | 核心能力 | macOS（`v0.21.2`） | Windows（`v0.15.2`） |
+| 模块 | 核心能力 | macOS（`v0.22.0`） | Windows（`v0.16.0`） |
 | --- | --- | :---: | :---: |
 | **剪贴板历史** | 文本、链接、颜色、图片、文件（仅存路径不读文件正文）、内容与来源应用模糊搜索 | ✅ | ✅ |
 | **三种面板形态** | 透明底可拖拽**晾衣架**、**标准卡片栏**、指针旁**跟随光标**多标签快选 | ✅ | ✅ |
 | **收藏夹与收集** | 8 色收藏夹、开启**收集模式**自动归档新复制记录、多选批量收藏/删除 | ✅ | ✅ |
-| **截图与长截图** | 窗口吸附、弧形箭头、实/虚/波浪画笔、跨工具共享序号、马赛克、圆角/留白/阴影、撤销重做、**滚动长截图拼接** | ✅ | ✅ |
+| **截图与长截图** | 多屏跨边界框选与 HDR 色彩校正、选区直出预设、独立序号章/椭圆/荧光笔/橡皮擦、弧形箭头、马赛克、圆角/阴影、**滚动长截图** | ✅ | ✅ |
 | **OCR 与翻译** | 系统本地 OCR + 可选自定义 OpenAI 兼容 HTTPS 翻译（需主动点击才发送） | ✅ | ✅ |
 | **区域录屏** | MP4 / GIF、系统声音 + 麦克风混轨、光标/点击/按键显示、**自动运镜**（镜头幅度与灵敏度可调） | ✅ | ✅ |
-| **钉图与拼图** | 截图/图片/文字卡片置顶钉图（滚轮缩放）；10 种布局拼图（1x–3x 导出） | ✅ | ✅ |
+| **钉图与拼图** | 置顶钉图支持缩放、不透明度、鼠标穿透（`⇧⌥⌘P` / `Ctrl+Alt+Shift+P`）、再编辑与重启恢复；10 种布局拼图（1x–3x 导出） | ✅ | ✅ |
 | **待办与二维码** | 本地待办分类/优先级/到期日、二维码生成与识别 | ✅ | ✅ |
 | **快速操作** | 全局快捷键直接粘贴、钉图或下载指定分类第 1–5 条记录 | ✅ | ✅ |
 | **多主题与双语** | 默认跟随系统（中/英即时切换）、多套原生主题与表面不透明度 | 7 套主题（流光玻璃、绯樱和纸等）+ 自定义背景图 | 6 套主题 + 不透明度滑块 |
