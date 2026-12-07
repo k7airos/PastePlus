@@ -420,6 +420,7 @@ final class ScreenshotCaptureController: ObservableObject {
     private var recordPrepareTask: Task<Void, Never>?
     private var recordExportTask: Task<Void, Never>?
     private var imageRenderTask: Task<Void, Never>?
+    private var savePrerenderTask: Task<Data?, Never>?
     private var ocrTask: Task<Void, Never>?
     private var recordingSessionID = UUID()
     private var captureSessionID = UUID()
@@ -790,6 +791,8 @@ final class ScreenshotCaptureController: ObservableObject {
         captureSessionID = UUID()
         imageRenderTask?.cancel()
         imageRenderTask = nil
+        savePrerenderTask?.cancel()
+        savePrerenderTask = nil
         invalidateOCRCache()
         screenFrame = unifiedFrame
         baselineScreenFrame = unifiedFrame
@@ -911,6 +914,8 @@ final class ScreenshotCaptureController: ObservableObject {
         captureSessionID = UUID()
         imageRenderTask?.cancel()
         imageRenderTask = nil
+        savePrerenderTask?.cancel()
+        savePrerenderTask = nil
         recordingSessionID = UUID()
         scrollingSessionID = UUID()
         recordExportTask?.cancel()
@@ -1259,43 +1264,31 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     func copyAndClose() {
+        guard phase == .annotating, activeSavePanel == nil else { return }
         guard commitTextDraft() else { return }
         guard let snapshot = currentRenderSnapshot() else {
             statusMessage = L("导出图片失败。", "Failed to export image.")
             return
         }
-        let sessionID = captureSessionID
-        phase = .exporting
-        statusMessage = L("正在生成图片…", "Rendering image…")
-        imageRenderTask?.cancel()
-        imageRenderTask = Task { @MainActor [weak self] in
-            let work = Task.detached(priority: .userInitiated) {
+        let targetScreen = activeScreen(for: selection)
+        persistSessionStyle()
+        tearDownSession()
+
+        Task { @MainActor [weak self] in
+            let data = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
                     Self.renderPNGData(snapshot: snapshot)
                 }
-            }
-            let data = await withTaskCancellationHandler {
-                await work.value
-            } onCancel: {
-                work.cancel()
-            }
-            guard let self,
-                  !Task.isCancelled,
-                  self.captureSessionID == sessionID else { return }
-            self.imageRenderTask = nil
+            }.value
             guard let data else {
-                self.phase = .annotating
-                self.statusMessage = L("导出图片失败。", "Failed to export image.")
+                self?.showDirectFeedbackHUD(L("导出图片失败。", "Failed to export image."), on: targetScreen)
                 return
             }
-            guard self.writePNGToPasteboard(data) else {
-                self.phase = .annotating
-                self.statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
+            guard Self.writePNGToPasteboard(data) else {
+                self?.showDirectFeedbackHUD(L("无法写入系统剪贴板。", "Could not write to system clipboard."), on: targetScreen)
                 return
             }
             SoundFeedbackManager.shared.play(.screenshotComplete)
-            self.persistSessionStyle()
-            self.tearDownSession()
         }
     }
 
@@ -1515,6 +1508,8 @@ final class ScreenshotCaptureController: ObservableObject {
         captureSessionID = UUID()
         imageRenderTask?.cancel()
         imageRenderTask = nil
+        savePrerenderTask?.cancel()
+        savePrerenderTask = nil
         invalidateOCRCache()
         windowCandidates = []
         windows = []
@@ -1654,8 +1649,19 @@ final class ScreenshotCaptureController: ObservableObject {
             statusMessage = L("导出图片失败。", "Failed to export image.")
             return
         }
+        let targetScreen = activeScreen(for: selection)
         let exportFormat = appState?.settings.imageExportFormat ?? .png
         let sessionID = captureSessionID
+
+        savePrerenderTask?.cancel()
+        let prerenderTask = Task.detached(priority: .userInitiated) { () -> Data? in
+            guard !Task.isCancelled else { return nil }
+            return autoreleasepool {
+                Self.renderData(snapshot: snapshot, format: exportFormat)
+            }
+        }
+        savePrerenderTask = prerenderTask
+
         let previousLevel = activeOverlayPanel?.level
         setAllOverlayPanelsLevel(.normal)
         let savePanel = NSSavePanel()
@@ -1675,48 +1681,40 @@ final class ScreenshotCaptureController: ObservableObject {
             configuredPath: appState?.settings.exportDirectoryPath ?? ""
         )
         savePanel.begin { [weak self] response in
-            guard let self, self.activeSavePanel === savePanel else { return }
-            self.activeSavePanel = nil
-            guard self.captureSessionID == sessionID else { return }
-            if let previousLevel {
-                self.restoreAllOverlayPanelsLevel(previousLevel)
+            guard let self, self.activeSavePanel === savePanel else {
+                prerenderTask.cancel()
+                return
             }
-            guard response == .OK, let url = savePanel.url else { return }
-            self.phase = .exporting
-            self.statusMessage = L("正在生成图片…", "Rendering image…")
-            self.imageRenderTask?.cancel()
-            self.imageRenderTask = Task { @MainActor [weak self] in
+            self.activeSavePanel = nil
+            self.savePrerenderTask = nil
+            guard self.captureSessionID == sessionID else {
+                prerenderTask.cancel()
+                return
+            }
+            guard response == .OK, let url = savePanel.url else {
+                prerenderTask.cancel()
+                if let previousLevel {
+                    self.restoreAllOverlayPanelsLevel(previousLevel)
+                }
+                return
+            }
+            self.persistSessionStyle()
+            self.tearDownSession()
+
+            Task { @MainActor [weak self] in
                 do {
-                    let work = Task.detached(priority: .userInitiated) {
-                        try Task.checkCancellation()
-                        guard let data = autoreleasepool(invoking: {
-                            Self.renderData(snapshot: snapshot, format: exportFormat)
-                        }) else {
-                            throw CocoaError(.fileWriteUnknown)
-                        }
-                        try Task.checkCancellation()
+                    guard let data = await prerenderTask.value else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    try await Task.detached(priority: .userInitiated) {
                         try data.write(to: url, options: [.atomic])
-                    }
-                    try await withTaskCancellationHandler {
-                        try await work.value
-                    } onCancel: {
-                        work.cancel()
-                    }
-                    guard let self,
-                          !Task.isCancelled,
-                          self.captureSessionID == sessionID else { return }
-                    self.imageRenderTask = nil
+                    }.value
                     SoundFeedbackManager.shared.play(.screenshotComplete)
-                    self.persistSessionStyle()
-                    self.tearDownSession()
-                } catch is CancellationError {
-                    // 原子写入没有半成品；取消时不能删除用户原有的同名文件。
-                    return
                 } catch {
-                    guard let self, self.captureSessionID == sessionID else { return }
-                    self.imageRenderTask = nil
-                    self.phase = .annotating
-                    self.statusMessage = L("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)")
+                    self?.showDirectFeedbackHUD(
+                        L("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)"),
+                        on: targetScreen
+                    )
                 }
             }
         }
@@ -6168,7 +6166,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     @discardableResult
-    private func writePNGToPasteboard(_ data: Data) -> Bool {
+    private static func writePNGToPasteboard(_ data: Data) -> Bool {
         ClipboardCoordinator.shared.writePNG(
             data,
             policy: .ingestOnce(.image(data: data, fileExtension: "png"))
@@ -6634,6 +6632,8 @@ final class ScreenshotCaptureController: ObservableObject {
         savePanel?.cancel(nil)
         imageRenderTask?.cancel()
         imageRenderTask = nil
+        savePrerenderTask?.cancel()
+        savePrerenderTask = nil
         invalidateOCRCache()
         removeMonitors()
         recordOverlay.stop()

@@ -299,7 +299,44 @@ enum ScreenshotRenderer {
             selectionWidthPoints: selectionWidthPoints
         )
 
-        // 1) Content: image + annotations, clipped to continuous rounded rect (preserves alpha at corners).
+        // 1) Canvas = content + transparent spacing + shadow bleed.
+        let pixelLayout = ScreenshotExportLayout.pixelAlignedCanvas(
+            imageWidth: contentWidth,
+            imageHeight: contentHeight,
+            style: style,
+            selectionWidthPoints: selectionWidthPoints
+        )
+        let blur = ScreenshotExportLayout.scaledShadowBlur(style: style, pointsToPixels: scale)
+        let drawsShadow = style.shadowEnabled && blur > 0.5
+        let croppedHasAlpha = ImageExportEncoder.hasAlpha(cropped)
+
+        // Single-pass fast path when cropped pixels are opaque (or shadow is disabled):
+        // avoids allocating/copying a second full-resolution bitmap and casts shadow from a vector path.
+        if !drawsShadow || !croppedHasAlpha {
+            let contentRect = CGRect(
+                x: pixelLayout.contentOriginX,
+                y: pixelLayout.contentOriginY,
+                width: contentWidth,
+                height: contentHeight
+            )
+            guard let rep = renderCanvasBitmap(
+                cropped: cropped,
+                canvasWidth: pixelLayout.width,
+                canvasHeight: pixelLayout.height,
+                contentRect: contentRect,
+                pointsToPixels: scale,
+                annotations: annotations,
+                cornerRadius: radius,
+                mosaicSample: mosaicSample,
+                shadowBlur: drawsShadow ? blur : nil
+            ) else {
+                return nil
+            }
+            return encode(rep: rep, format: format)
+        }
+
+        // 2) Fallback two-pass path for transparent crops with shadow (e.g. irregular multi-display slices)
+        // so the shadow follows the exact alpha silhouette.
         guard let contentRep = renderContentBitmap(
             cropped: cropped,
             imageWidth: contentWidth,
@@ -310,19 +347,6 @@ enum ScreenshotRenderer {
             mosaicSample: mosaicSample
         ) else {
             return nil
-        }
-
-        // 2) Canvas = content + transparent spacing + shadow bleed.
-        let pixelLayout = ScreenshotExportLayout.pixelAlignedCanvas(
-            imageWidth: contentWidth,
-            imageHeight: contentHeight,
-            style: style,
-            selectionWidthPoints: selectionWidthPoints
-        )
-        let blur = ScreenshotExportLayout.scaledShadowBlur(style: style, pointsToPixels: scale)
-        let drawsShadow = style.shadowEnabled && blur > 0.5
-        if pixelLayout.padding == 0 && !drawsShadow {
-            return encode(rep: contentRep, format: format)
         }
 
         guard pixelLayout.width > 0, pixelLayout.height > 0,
@@ -351,37 +375,35 @@ enum ScreenshotRenderer {
         )
 
         // 3) Shadow last — draw finished rounded content onto pixel-aligned padded canvas.
-        if drawsShadow {
-            cg.saveGState()
-            cg.setShadow(
-                offset: CGSize(width: 0, height: -blur * ScreenshotExportLayout.shadowOffsetPerBlur),
-                blur: CGFloat(blur),
-                color: NSColor.black.withAlphaComponent(0.42).cgColor
-            )
-            cg.draw(contentCGImage, in: contentRect)
-            cg.restoreGState()
-        } else {
-            cg.draw(contentCGImage, in: contentRect)
-        }
+        cg.saveGState()
+        cg.setShadow(
+            offset: CGSize(width: 0, height: -blur * ScreenshotExportLayout.shadowOffsetPerBlur),
+            blur: CGFloat(blur),
+            color: NSColor.black.withAlphaComponent(0.42).cgColor
+        )
+        cg.draw(contentCGImage, in: contentRect)
+        cg.restoreGState()
 
         NSGraphicsContext.restoreGraphicsState()
         return encode(rep: rep, format: format)
     }
 
-    /// Image + annotations clipped to a continuous rounded rect. Corners are transparent alpha.
-    private static func renderContentBitmap(
+    /// Single-pass canvas render: optional vector-cast shadow, rounded clip, cropped image, and annotations.
+    private static func renderCanvasBitmap(
         cropped: CGImage,
-        imageWidth: Int,
-        imageHeight: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        contentRect: CGRect,
         pointsToPixels: Double,
         annotations: [ScreenshotAnnotation],
         cornerRadius: Double,
-        mosaicSample: CGImage?
+        mosaicSample: CGImage?,
+        shadowBlur: Double?
     ) -> NSBitmapImageRep? {
         let containsMosaic = annotations.contains(where: { $0.kind == .mosaic })
         guard !containsMosaic || mosaicSample != nil else { return nil }
-        guard imageWidth > 0, imageHeight > 0,
-              let rep = makeBitmap(width: imageWidth, height: imageHeight) else {
+        guard canvasWidth > 0, canvasHeight > 0,
+              let rep = makeBitmap(width: canvasWidth, height: canvasHeight) else {
             return nil
         }
 
@@ -397,38 +419,81 @@ enum ScreenshotRenderer {
         cg.setAllowsAntialiasing(true)
         cg.setFlatness(0.1)
 
-        let bounds = NSRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
-        cg.clear(bounds)
+        let canvasBounds = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+        cg.clear(canvasBounds)
 
-        // Clip first, then paint — destinationIn on NSBitmapImageRep does not reliably clear corners.
-        cg.saveGState()
-        if cornerRadius > 0.25 {
-            cg.addPath(continuousRoundedPath(in: bounds, radius: cornerRadius))
-            cg.clip()
+        if let shadowBlur {
+            // Slight inset keeps the black shadow caster from peeking through anti-aliased rounded corners.
+            let inset: CGFloat = (cornerRadius > 0.25 && contentRect.width > 2 && contentRect.height > 2) ? 0.75 : 0
+            let casterRect = contentRect.insetBy(dx: inset, dy: inset)
+            let casterRadius = max(0, cornerRadius - Double(inset))
+            cg.saveGState()
+            cg.setShadow(
+                offset: CGSize(width: 0, height: -shadowBlur * ScreenshotExportLayout.shadowOffsetPerBlur),
+                blur: CGFloat(shadowBlur),
+                color: NSColor.black.withAlphaComponent(0.42).cgColor
+            )
+            cg.setFillColor(NSColor.black.cgColor)
+            cg.addPath(continuousRoundedPath(in: casterRect, radius: casterRadius))
+            cg.fillPath()
+            cg.restoreGState()
         }
 
-        cg.draw(cropped, in: bounds)
+        cg.saveGState()
+        if cornerRadius > 0.25 {
+            cg.addPath(continuousRoundedPath(in: contentRect, radius: cornerRadius))
+            cg.clip()
+        } else if contentRect.origin != .zero || Int(contentRect.width) != canvasWidth || Int(contentRect.height) != canvasHeight {
+            cg.clip(to: contentRect)
+        }
 
+        cg.draw(cropped, in: contentRect)
+        drawAnnotationLayers(
+            annotations,
+            cropped: cropped,
+            in: contentRect,
+            imageWidth: Double(cropped.width),
+            imageHeight: Double(cropped.height),
+            pointsToPixels: pointsToPixels,
+            mosaicSample: mosaicSample,
+            context: cg
+        )
+        cg.restoreGState()
+
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
+    private static func drawAnnotationLayers(
+        _ annotations: [ScreenshotAnnotation],
+        cropped: CGImage,
+        in contentRect: NSRect,
+        imageWidth: Double,
+        imageHeight: Double,
+        pointsToPixels: Double,
+        mosaicSample: CGImage?,
+        context cg: CGContext
+    ) {
         let segments = ScreenshotAnnotationLayering.segments(from: annotations)
         for segment in segments {
             if let mosaicSample, !segment.mosaics.isEmpty {
-                drawMosaicAnnotations(segment.mosaics, sample: mosaicSample, in: bounds, context: cg)
+                drawMosaicAnnotations(segment.mosaics, sample: mosaicSample, in: contentRect, context: cg)
             }
             if !segment.highlighters.isEmpty {
                 drawAnnotations(
                     segment.highlighters,
-                    in: bounds,
-                    imageWidth: Double(imageWidth),
-                    imageHeight: Double(imageHeight),
+                    in: contentRect,
+                    imageWidth: imageWidth,
+                    imageHeight: imageHeight,
                     pointsToPixels: pointsToPixels
                 )
             }
             if !segment.foregrounds.isEmpty {
                 drawAnnotations(
                     segment.foregrounds,
-                    in: bounds,
-                    imageWidth: Double(imageWidth),
-                    imageHeight: Double(imageHeight),
+                    in: contentRect,
+                    imageWidth: imageWidth,
+                    imageHeight: imageHeight,
                     pointsToPixels: pointsToPixels
                 )
             }
@@ -436,17 +501,36 @@ enum ScreenshotRenderer {
                 drawRestoreMask(
                     restoreMask,
                     cropped: cropped,
-                    in: bounds,
-                    imageWidth: Double(imageWidth),
-                    imageHeight: Double(imageHeight),
+                    in: contentRect,
+                    imageWidth: imageWidth,
+                    imageHeight: imageHeight,
                     context: cg
                 )
             }
         }
-        cg.restoreGState()
+    }
 
-        NSGraphicsContext.restoreGraphicsState()
-        return rep
+    /// Image + annotations clipped to a continuous rounded rect. Corners are transparent alpha.
+    private static func renderContentBitmap(
+        cropped: CGImage,
+        imageWidth: Int,
+        imageHeight: Int,
+        pointsToPixels: Double,
+        annotations: [ScreenshotAnnotation],
+        cornerRadius: Double,
+        mosaicSample: CGImage?
+    ) -> NSBitmapImageRep? {
+        renderCanvasBitmap(
+            cropped: cropped,
+            canvasWidth: imageWidth,
+            canvasHeight: imageHeight,
+            contentRect: CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight),
+            pointsToPixels: pointsToPixels,
+            annotations: annotations,
+            cornerRadius: cornerRadius,
+            mosaicSample: mosaicSample,
+            shadowBlur: nil
+        )
     }
 
     private static func makeMosaicSample(
