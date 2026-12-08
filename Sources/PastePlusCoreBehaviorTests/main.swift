@@ -212,6 +212,7 @@ struct PastePlusCoreBehaviorTests {
         try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning()
         try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
         testUpdateChannelPolicy()
+        pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -4169,6 +4170,29 @@ struct PastePlusCoreBehaviorTests {
             PickedColor(r: 0, g: 0, b: 0),
             "encoded black in an unnamed RGB still must stay #000000"
         )
+
+        // Batch region sampling must match per-pixel sampling, clamp out-of-bounds, and keep #000000.
+        let regionPixels: [(UInt8, UInt8, UInt8)] = [
+            (0, 0, 0), (12, 34, 56), (200, 40, 20),
+            (10, 220, 30), (0, 0, 0), (10, 20, 240),
+            (255, 255, 255), (120, 120, 120), (0, 0, 0)
+        ]
+        let p3Region = makePixelImage(width: 3, height: 3, colorSpace: p3, pixels: regionPixels)
+        let cornerSample = PickedColorSampling.sampleRegion(from: p3Region, centerX: 0, centerY: 0, radius: 1)
+        expectEqual(cornerSample.center, PickedColorSampling.samplePixel(from: p3Region, x: 0, y: 0))
+        expectEqual(cornerSample.loupe.count, 9)
+        var loupeIdx = 0
+        for dy in -1...1 {
+            for dx in -1...1 {
+                let cx = min(max(0 + dx, 0), 2)
+                let cy = min(max(0 + dy, 0), 2)
+                expectEqual(
+                    cornerSample.loupe[loupeIdx],
+                    PickedColorSampling.samplePixel(from: p3Region, x: cx, y: cy)
+                )
+                loupeIdx += 1
+            }
+        }
     }
 
     private static func makeSolidImage(
@@ -4541,6 +4565,19 @@ struct PastePlusCoreBehaviorTests {
             ScreenshotUIElementPolicy.pickBestCandidate(candidates),
             ScreenshotRect(x: 0, y: 0, width: 10, height: 10)
         )
+
+        var inPlaceCandidates: [ScreenshotUIElementPolicy.Candidate] = []
+        var valueCandidates: [ScreenshotUIElementPolicy.Candidate] = []
+        for index in 0..<(ScreenshotUIElementPolicy.maximumCandidates + 8) {
+            let candidate = ScreenshotUIElementPolicy.Candidate(
+                rect: ScreenshotRect(x: Double(index), y: 20, width: 10, height: 10),
+                role: index == 0 ? "AXButton" : "AXGroup"
+            )
+            ScreenshotUIElementPolicy.appendCandidate(candidate, to: &inPlaceCandidates)
+            valueCandidates = ScreenshotUIElementPolicy.appendingCandidate(valueCandidates, candidate)
+        }
+        expectEqual(inPlaceCandidates.count, ScreenshotUIElementPolicy.maximumCandidates)
+        expectEqual(inPlaceCandidates, valueCandidates)
     }
 
     private static func screenshotUIElementDescentStaysInsideBudgets() {
@@ -4956,6 +4993,21 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(capIndex.elementCount(forWindowID: backWindow.windowID), ScreenshotSpatialIndex.maximumElementsPerWindow)
         // Because cap dropped elements, `exploredPoint` at (1150, 750) must NOT be marked explored.
         expectFalse(capIndex.query(atX: 1150, y: 750)!.hitExploredLeaf)
+
+        // Equal-area tie-breaking: leaf role wins over container role at identical area; smaller perimeter wins same rank.
+        var orderIndex = ScreenshotSpatialIndex(windows: [backWindow])
+        let containerRect = ScreenshotRect(x: 100, y: 100, width: 100, height: 100)
+        let leafRect = ScreenshotRect(x: 100, y: 100, width: 50, height: 200)
+        orderIndex.insert(
+            elements: [
+                .init(rect: containerRect, role: "AXGroup", depth: 1),
+                .init(rect: leafRect, role: "AXButton", depth: 1)
+            ],
+            forWindowID: backWindow.windowID
+        )
+        let orderHit = orderIndex.query(atX: 120, y: 120)!
+        expectEqual(orderHit.candidates.map(\.role), ["AXButton", "AXGroup"])
+        expectEqual(orderHit.preferred, leafRect)
     }
 
     private static func screenshotExportLayoutAddsShadowPadding() {
@@ -9528,5 +9580,48 @@ extension PastePlusCoreBehaviorTests {
         expectTrue(UpdateChannelPolicy.isBetaVersion("0.23.0-beta.1"))
         expectTrue(UpdateChannelPolicy.isBetaVersion("v0.23.0-beta.2"))
         expectTrue(UpdateChannelPolicy.isBetaVersion(" 0.23.0-BETA.1 "))
+    }
+
+    private static func pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe() {
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        let width = 3
+        let height = 3
+        let bytesPerRow = width * 3
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(height * bytesPerRow)
+        for _ in 0..<(width * height) {
+            bytes.append(40)
+            bytes.append(100)
+            bytes.append(200)
+        }
+        let data = Data(bytes) as CFData
+        let provider = CGDataProvider(data: data)!
+        let rgb24 = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 24,
+            bytesPerRow: bytesPerRow,
+            space: srgb,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+
+        let expected = PickedColor(r: 40, g: 100, b: 200)
+        expectEqual(PickedColorSampling.samplePixel(from: rgb24, x: 1, y: 1), expected)
+
+        let centerRegion = PickedColorSampling.sampleRegion(from: rgb24, centerX: 1, centerY: 1, radius: 1)
+        expectEqual(centerRegion.center, expected)
+        expectEqual(centerRegion.loupe.count, 9)
+        expectTrue(centerRegion.loupe.allSatisfy { $0 == expected })
+
+        // Edge sampling clamps out-of-bounds pixels consistently with samplePixel.
+        let cornerRegion = PickedColorSampling.sampleRegion(from: rgb24, centerX: 0, centerY: 0, radius: 1)
+        expectEqual(cornerRegion.center, expected)
+        expectEqual(cornerRegion.loupe.count, 9)
+        expectTrue(cornerRegion.loupe.allSatisfy { $0 == expected })
     }
 }
