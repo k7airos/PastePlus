@@ -9605,6 +9605,69 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(PinZoomPolicy.scaleAfterSmartMagnify(current: 1.0), 1.5)
         expectEqual(PinZoomPolicy.scaleAfterSmartMagnify(current: 1.5), 1.0)
         expectEqual(PinZoomPolicy.scaleAfterSmartMagnify(current: 0.6), 1.0)
+
+        // 6. PinZoomPolicy.zoomedImageOrigin keeps pointer pixel glued across zoom in + zoom out (zero drift).
+        let baseRect = ScreenshotRect(x: 200, y: 120, width: 600, height: 400)
+        let pointerX = 650.0 // u = 0.75
+        let pointerY = 220.0 // v = 0.25
+        let zoomedOrigin = PinZoomPolicy.zoomedImageOrigin(
+            currentImageRect: baseRect,
+            newWidth: baseRect.width * 3.5,
+            newHeight: baseRect.height * 3.5,
+            anchorX: pointerX,
+            anchorY: pointerY
+        )
+        let zoomedRect = ScreenshotRect(
+            x: zoomedOrigin.x,
+            y: zoomedOrigin.y,
+            width: baseRect.width * 3.5,
+            height: baseRect.height * 3.5
+        )
+        expectTrue(abs((pointerX - zoomedRect.minX) / zoomedRect.width - 0.75) < 0.0001)
+        expectTrue(abs((pointerY - zoomedRect.minY) / zoomedRect.height - 0.25) < 0.0001)
+
+        let restoredOrigin = PinZoomPolicy.zoomedImageOrigin(
+            currentImageRect: zoomedRect,
+            newWidth: baseRect.width,
+            newHeight: baseRect.height,
+            anchorX: pointerX,
+            anchorY: pointerY
+        )
+        expectTrue(abs(restoredOrigin.x - baseRect.minX) < 0.0001)
+        expectTrue(abs(restoredOrigin.y - baseRect.minY) < 0.0001)
+
+        // Anchor outside image bounds clamps to [0, 1].
+        let clampedAnchorOrigin = PinZoomPolicy.zoomedImageOrigin(
+            currentImageRect: baseRect,
+            newWidth: 300,
+            newHeight: 200,
+            anchorX: 50,
+            anchorY: 700
+        )
+        expectTrue(abs(clampedAnchorOrigin.x - 50) < 0.0001)
+        expectTrue(abs(clampedAnchorOrigin.y - 500) < 0.0001)
+
+        // 7. PinZoomPolicy.settledImageOrigin settles shrunken/offscreen pins cleanly without moving well-placed pins.
+        let visibleScreen = ScreenshotRect(x: 0, y: 0, width: 1440, height: 875)
+        let insideRect = ScreenshotRect(x: 100, y: 100, width: 500, height: 400)
+        let untouched = PinZoomPolicy.settledImageOrigin(for: insideRect, in: visibleScreen, margin: 8)
+        expectTrue(abs(untouched.x - insideRect.minX) < 0.0001)
+        expectTrue(abs(untouched.y - insideRect.minY) < 0.0001)
+
+        let offEdgeRect = ScreenshotRect(x: -120, y: 600, width: 400, height: 350)
+        let settledEdge = PinZoomPolicy.settledImageOrigin(for: offEdgeRect, in: visibleScreen, margin: 8)
+        expectTrue(abs(settledEdge.x - 8) < 0.0001)
+        expectTrue(abs(settledEdge.y - (875 - 8 - 350)) < 0.0001)
+
+        let oversizedCovering = ScreenshotRect(x: -200, y: -150, width: 1800, height: 1200)
+        let settledOversized = PinZoomPolicy.settledImageOrigin(for: oversizedCovering, in: visibleScreen, margin: 8)
+        expectTrue(abs(settledOversized.x - (-200)) < 0.0001)
+        expectTrue(abs(settledOversized.y - (-150)) < 0.0001)
+
+        let oversizedWithGap = ScreenshotRect(x: 200, y: -100, width: 1800, height: 1200)
+        let settledGap = PinZoomPolicy.settledImageOrigin(for: oversizedWithGap, in: visibleScreen, margin: 8)
+        expectTrue(abs(settledGap.x - 0) < 0.0001)
+        expectTrue(abs(settledGap.y - (-100)) < 0.0001)
     }
 
     private static func m3m4ConfigCompatibilityAndUnboundClickThroughHotKey() throws {

@@ -157,6 +157,64 @@ public enum PinZoomPolicy {
     public static func scaleAfterSmartMagnify(current: Double) -> Double {
         abs(current - 1.0) > 0.01 ? 1.0 : 1.5
     }
+
+    /// 计算在 `(anchorX, anchorY)` 处缩放后的图片原点，使光标指向的像素保持原地不动。
+    public static func zoomedImageOrigin(
+        currentImageRect: ScreenshotRect,
+        newWidth: Double,
+        newHeight: Double,
+        anchorX: Double,
+        anchorY: Double
+    ) -> (x: Double, y: Double) {
+        let u = currentImageRect.width > 0
+            ? min(max((anchorX - currentImageRect.minX) / currentImageRect.width, 0), 1)
+            : 0.5
+        let v = currentImageRect.height > 0
+            ? min(max((anchorY - currentImageRect.minY) / currentImageRect.height, 0), 1)
+            : 0.5
+        return (x: anchorX - u * newWidth, y: anchorY - v * newHeight)
+    }
+
+    /// 缩放结束后柔和校准位置：能放进屏幕可见区时留出安全边距；单轴大于屏幕时避免一侧留白、另一侧却悬空在屏外。
+    public static func settledImageOrigin(
+        for imageRect: ScreenshotRect,
+        in visibleFrame: ScreenshotRect,
+        margin: Double = 8
+    ) -> (x: Double, y: Double) {
+        (
+            x: settleAxis(
+                minVal: imageRect.minX,
+                length: imageRect.width,
+                boundsMin: visibleFrame.minX,
+                boundsMax: visibleFrame.maxX,
+                margin: margin
+            ),
+            y: settleAxis(
+                minVal: imageRect.minY,
+                length: imageRect.height,
+                boundsMin: visibleFrame.minY,
+                boundsMax: visibleFrame.maxY,
+                margin: margin
+            )
+        )
+    }
+
+    private static func settleAxis(
+        minVal: Double,
+        length: Double,
+        boundsMin: Double,
+        boundsMax: Double,
+        margin: Double
+    ) -> Double {
+        let span = boundsMax - boundsMin
+        if length <= span - margin * 2 {
+            return min(max(minVal, boundsMin + margin), boundsMax - margin - length)
+        }
+        if length <= span {
+            return min(max(minVal, boundsMin), boundsMax - length)
+        }
+        return min(max(minVal, boundsMax - length), boundsMin)
+    }
 }
 
 /// Manifest tracking currently open pins and up to `maxRecentlyClosed` closed pins.

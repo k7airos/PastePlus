@@ -742,7 +742,20 @@ final class PinnedScreenshotWindow: NSPanel {
     private var ocrTask: Task<Void, Never>?
     private var hudDismissTask: Task<Void, Never>?
     private var persistenceDebounceTask: Task<Void, Never>?
+    private var zoomSettleTask: Task<Void, Never>?
+    private var zoomAnimationTimer: Timer?
+    private var activeZoomAnimation: ZoomAnimationState?
     private var lastShadowBounds: CGRect = .null
+
+    private struct ZoomAnimationState {
+        let startTime: TimeInterval
+        let duration: TimeInterval
+        let startScale: CGFloat
+        let targetScale: CGFloat
+        let startOrigin: NSPoint
+        let targetOrigin: NSPoint
+        let onComplete: (() -> Void)?
+    }
 
     private let closeSize: CGFloat = 20
     private let closeInset: CGFloat = 4
@@ -982,12 +995,20 @@ final class PinnedScreenshotWindow: NSPanel {
         return isKeyWindow || isHovering || imageScreenFrame.contains(NSEvent.mouseLocation)
     }
 
-    private func applyZoomScale(_ nextScale: CGFloat, showFeedback: Bool) {
+    private func applyZoomScale(_ nextScale: CGFloat, anchor: NSPoint?, showFeedback: Bool) {
+        cancelZoomAnimations()
         let clamped = min(max(nextScale, minZoom), maxZoom)
+        let resolvedAnchor = anchor ?? NSPoint(x: frame.midX, y: frame.midY)
         if abs(clamped - zoomScale) > 0.000_5 {
-            let previousCenter = NSPoint(x: frame.midX, y: frame.midY)
+            let currentRect = currentImageScreenshotRect()
             zoomScale = clamped
-            applyZoomLayout(preservingCenter: previousCenter)
+            let targetOrigin = anchoredWindowOrigin(
+                from: currentRect,
+                targetScale: zoomScale,
+                anchor: resolvedAnchor,
+                referencePoint: resolvedAnchor
+            )
+            applyZoomLayout(origin: targetOrigin)
         }
         if showFeedback {
             let pct = Int((zoomScale * 100).rounded())
@@ -998,15 +1019,16 @@ final class PinnedScreenshotWindow: NSPanel {
     @discardableResult
     func handleMagnify(_ event: NSEvent) -> Bool {
         guard canReceivePointerGesture() else { return false }
+        let pointer = NSEvent.mouseLocation
         let nextScale = CGFloat(
             PinZoomPolicy.scaleAfterMagnification(
                 current: Double(zoomScale),
                 magnification: Double(event.magnification)
             )
         )
-        applyZoomScale(nextScale, showFeedback: true)
+        applyZoomScale(nextScale, anchor: pointer, showFeedback: true)
         if event.phase == .ended || event.phase == .cancelled {
-            flushDebouncedPersistence()
+            settlePositionIntoVisibleScreen(referencePoint: pointer)
         } else {
             scheduleDebouncedPersistence()
         }
@@ -1016,9 +1038,9 @@ final class PinnedScreenshotWindow: NSPanel {
     @discardableResult
     func handleSmartMagnify(_ event: NSEvent) -> Bool {
         guard canReceivePointerGesture() else { return false }
+        let pointer = NSEvent.mouseLocation
         let nextScale = CGFloat(PinZoomPolicy.scaleAfterSmartMagnify(current: Double(zoomScale)))
-        applyZoomScale(nextScale, showFeedback: true)
-        flushDebouncedPersistence()
+        animateZoomToScale(nextScale, anchor: pointer, showFeedback: true)
         return true
     }
 
@@ -1056,14 +1078,32 @@ final class PinnedScreenshotWindow: NSPanel {
         ) else {
             return false
         }
-        applyZoomScale(CGFloat(nextScale), showFeedback: false)
-        scheduleDebouncedPersistence()
+        let pointer = NSEvent.mouseLocation
+        applyZoomScale(CGFloat(nextScale), anchor: pointer, showFeedback: false)
+        scheduleZoomSettle(referencePoint: pointer)
         return true
     }
 
     private func resetZoomToActualSize() {
-        applyZoomScale(1, showFeedback: true)
-        flushDebouncedPersistence()
+        let pointer = NSEvent.mouseLocation
+        let anchor = imageScreenFrame.contains(pointer)
+            ? pointer
+            : NSPoint(x: frame.midX, y: frame.midY)
+        animateZoomToScale(1, anchor: anchor, showFeedback: true)
+    }
+
+    private func animateZoomToScale(_ targetScale: CGFloat, anchor: NSPoint, showFeedback: Bool) {
+        let clamped = min(max(targetScale, minZoom), maxZoom)
+        let currentRect = currentImageScreenshotRect()
+        let anchoredRect = anchoredImageScreenshotRect(from: currentRect, targetScale: clamped, anchor: anchor)
+        let settledOrigin = settledWindowOrigin(forImageRect: anchoredRect, referencePoint: anchor)
+        if showFeedback {
+            let pct = Int((clamped * 100).rounded())
+            showHUD(L("缩放 \(pct)%", "Zoom \(pct)%"))
+        }
+        animateZoom(toScale: clamped, targetOrigin: settledOrigin, duration: 0.22) { [weak self] in
+            self?.flushDebouncedPersistence()
+        }
     }
 
     func setOpacity(_ value: CGFloat, showFeedback: Bool = true) {
@@ -1148,21 +1188,82 @@ final class PinnedScreenshotWindow: NSPanel {
         )
     }
 
-    private func applyZoomLayout(preservingCenter center: NSPoint) {
+    private func currentImageScreenshotRect() -> ScreenshotRect {
+        let rect = imageScreenFrame
+        return ScreenshotRect(
+            x: Double(rect.minX),
+            y: Double(rect.minY),
+            width: Double(rect.width),
+            height: Double(rect.height)
+        )
+    }
+
+    private func anchoredImageScreenshotRect(
+        from currentRect: ScreenshotRect,
+        targetScale: CGFloat,
+        anchor: NSPoint
+    ) -> ScreenshotRect {
+        let newWidth = Double(baseContentSize.width * targetScale)
+        let newHeight = Double(baseContentSize.height * targetScale)
+        let origin = PinZoomPolicy.zoomedImageOrigin(
+            currentImageRect: currentRect,
+            newWidth: newWidth,
+            newHeight: newHeight,
+            anchorX: Double(anchor.x),
+            anchorY: Double(anchor.y)
+        )
+        return ScreenshotRect(x: origin.x, y: origin.y, width: newWidth, height: newHeight)
+    }
+
+    private func anchoredWindowOrigin(
+        from currentRect: ScreenshotRect,
+        targetScale: CGFloat,
+        anchor: NSPoint,
+        referencePoint: NSPoint
+    ) -> NSPoint {
+        let nextImageRect = anchoredImageScreenshotRect(from: currentRect, targetScale: targetScale, anchor: anchor)
+        let outerSize = NSSize(
+            width: nextImageRect.width + shadowPad * 2,
+            height: nextImageRect.height + shadowPad * 2
+        )
+        var origin = NSPoint(
+            x: nextImageRect.minX - Double(shadowPad),
+            y: nextImageRect.minY - Double(shadowPad)
+        )
+        if let visible = resolvedVisibleFrame(for: referencePoint) {
+            origin = clampPinOrigin(origin, size: outerSize, to: visible)
+        }
+        return origin
+    }
+
+    private func resolvedVisibleFrame(for referencePoint: NSPoint) -> NSRect? {
+        (NSScreen.screens.first(where: { $0.frame.contains(referencePoint) })
+            ?? screen
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(frame) })
+            ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func settledWindowOrigin(forImageRect rect: ScreenshotRect, referencePoint: NSPoint) -> NSPoint {
+        let rawOrigin = NSPoint(x: rect.minX - Double(shadowPad), y: rect.minY - Double(shadowPad))
+        guard let visible = resolvedVisibleFrame(for: referencePoint) else {
+            return rawOrigin
+        }
+        let visibleRect = ScreenshotRect(
+            x: Double(visible.minX),
+            y: Double(visible.minY),
+            width: Double(visible.width),
+            height: Double(visible.height)
+        )
+        let settled = PinZoomPolicy.settledImageOrigin(for: rect, in: visibleRect)
+        return NSPoint(x: settled.x - Double(shadowPad), y: settled.y - Double(shadowPad))
+    }
+
+    private func applyZoomLayout(origin: NSPoint) {
         let content = imageContentFrame
         let outerSize = NSSize(
             width: content.width + shadowPad * 2,
             height: content.height + shadowPad * 2
         )
-        var origin = NSPoint(
-            x: center.x - outerSize.width / 2,
-            y: center.y - outerSize.height / 2
-        )
-        if let screen = screen
-            ?? NSScreen.screens.first(where: { $0.frame.contains(center) })
-            ?? NSScreen.main {
-            origin = clampPinOrigin(origin, size: outerSize, to: screen.visibleFrame)
-        }
 
         // Resize window first, then place subviews. Doing it the other way lets autoresizing
         // (or a residual layout pass) move the close button off the image corner.
@@ -1170,6 +1271,113 @@ final class PinnedScreenshotWindow: NSPanel {
         layoutContentViews()
         imageView.layoutSubtreeIfNeeded()
         applyAccentShadow(to: imageView.layer, elevated: !(borderView.isHidden))
+    }
+
+    private func cancelZoomAnimations() {
+        zoomSettleTask?.cancel()
+        zoomSettleTask = nil
+        zoomAnimationTimer?.invalidate()
+        zoomAnimationTimer = nil
+        activeZoomAnimation = nil
+    }
+
+    private func animateZoom(
+        toScale targetScale: CGFloat,
+        targetOrigin: NSPoint,
+        duration: TimeInterval = 0.22,
+        onComplete: (() -> Void)? = nil
+    ) {
+        cancelZoomAnimations()
+        let startScale = zoomScale
+        let startOrigin = frame.origin
+        let scaleChanged = abs(targetScale - startScale) > 0.000_5
+        let originChanged = hypot(targetOrigin.x - startOrigin.x, targetOrigin.y - startOrigin.y) > 0.5
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            || duration <= 0.001
+            || (!scaleChanged && !originChanged) {
+            if scaleChanged {
+                zoomScale = targetScale
+                applyZoomLayout(origin: targetOrigin)
+            } else if originChanged {
+                setFrameOrigin(targetOrigin)
+            }
+            onComplete?()
+            return
+        }
+
+        activeZoomAnimation = ZoomAnimationState(
+            startTime: ProcessInfo.processInfo.systemUptime,
+            duration: duration,
+            startScale: startScale,
+            targetScale: targetScale,
+            startOrigin: startOrigin,
+            targetOrigin: targetOrigin,
+            onComplete: onComplete
+        )
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
+                self?.stepZoomAnimation()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        zoomAnimationTimer = timer
+    }
+
+    private func stepZoomAnimation() {
+        guard let anim = activeZoomAnimation else {
+            cancelZoomAnimations()
+            return
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - anim.startTime
+        let t = min(max(elapsed / anim.duration, 0), 1)
+        let eased = CGFloat(1 - pow(1 - t, 3))
+
+        if t >= 1 {
+            zoomAnimationTimer?.invalidate()
+            zoomAnimationTimer = nil
+            activeZoomAnimation = nil
+            if abs(anim.targetScale - zoomScale) > 0.000_5 {
+                zoomScale = anim.targetScale
+                applyZoomLayout(origin: anim.targetOrigin)
+            } else {
+                setFrameOrigin(anim.targetOrigin)
+            }
+            anim.onComplete?()
+            return
+        }
+
+        let currentOrigin = NSPoint(
+            x: anim.startOrigin.x + (anim.targetOrigin.x - anim.startOrigin.x) * eased,
+            y: anim.startOrigin.y + (anim.targetOrigin.y - anim.startOrigin.y) * eased
+        )
+        if abs(anim.targetScale - anim.startScale) <= 0.000_5 {
+            setFrameOrigin(currentOrigin)
+        } else {
+            zoomScale = anim.startScale + (anim.targetScale - anim.startScale) * eased
+            applyZoomLayout(origin: currentOrigin)
+        }
+    }
+
+    private func settlePositionIntoVisibleScreen(referencePoint: NSPoint) {
+        let targetOrigin = settledWindowOrigin(forImageRect: currentImageScreenshotRect(), referencePoint: referencePoint)
+        if hypot(targetOrigin.x - frame.origin.x, targetOrigin.y - frame.origin.y) > 1.0 {
+            animateZoom(toScale: zoomScale, targetOrigin: targetOrigin, duration: 0.22) { [weak self] in
+                self?.flushDebouncedPersistence()
+            }
+        } else {
+            flushDebouncedPersistence()
+        }
+    }
+
+    private func scheduleZoomSettle(referencePoint: NSPoint) {
+        zoomSettleTask?.cancel()
+        zoomSettleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.zoomSettleTask = nil
+            self.settlePositionIntoVisibleScreen(referencePoint: referencePoint)
+        }
     }
 
     private func clampPinOrigin(_ origin: NSPoint, size: NSSize, to visible: NSRect) -> NSPoint {
@@ -1219,6 +1427,10 @@ final class PinnedScreenshotWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
     func show() {
         orderFrontRegardless()
     }
@@ -1226,6 +1438,7 @@ final class PinnedScreenshotWindow: NSPanel {
     /// Call before destroying the window so drag monitors and async tasks are torn down.
     func prepareForClose() {
         stopDragMonitors()
+        cancelZoomAnimations()
         persistenceDebounceTask?.cancel()
         persistenceDebounceTask = nil
         ocrTask?.cancel()
@@ -1295,6 +1508,7 @@ final class PinnedScreenshotWindow: NSPanel {
     /// content view returns `true` from `acceptsFirstMouse`.
     private func beginDrag(with event: NSEvent) {
         guard !isDragging else { return }
+        cancelZoomAnimations()
         onActivated?()
         // Prefer orderFront so drag starts without waiting for key-window transition;
         // still become key so Esc closes this pin.
