@@ -300,7 +300,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         todoPanel?.setTitle(L("待办", "Todos"))
         settingsPanel?.setTitle(L("设置", "Settings"))
         collagePanel?.setTitle(L("拼图", "Collage"))
-        statusItem?.button?.toolTip = MenuBarPresentation.default.accessibilityDescription
+        let statusDescription = MenuBarPresentation.default.accessibilityDescription
+        statusItem?.button?.toolTip = nil
+        statusItem?.button?.image?.accessibilityDescription = statusDescription
+        statusItem?.button?.setAccessibilityLabel(statusDescription)
         statusItemRightClickMenu = buildStatusItemRightClickMenu()
     }
 
@@ -313,6 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 品牌模板图标由系统着色，自动适应深色与浅色菜单栏。
             image.size = NSSize(width: 18, height: 18)
             image.isTemplate = true
+            image.accessibilityDescription = presentation.accessibilityDescription
             item.button?.image = image
             item.button?.imageScaling = .scaleProportionallyDown
             item.button?.imagePosition = .imageOnly
@@ -329,7 +333,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DiagnosticLogger.warn(.launch, "statusItem image missing, using CT fallback")
             item.button?.title = L("剪", "PP")
         }
-        item.button?.toolTip = presentation.accessibilityDescription
+        // 不设置 NSStatusBarButton.toolTip：macOS 睡眠唤醒或菜单栏重排时，
+        // 系统原生状态栏 tooltip 容易异常触发并黑底白字驻留在屏幕上；
+        // 无障碍朗读由 image.accessibilityDescription 与 button.setAccessibilityLabel 提供。
+        item.button?.toolTip = nil
+        item.button?.setAccessibilityLabel(presentation.accessibilityDescription)
         DiagnosticLogger.info(.launch, "statusItem button exists: \(item.button != nil)")
 
         statusItemRightClickMenu = buildStatusItemRightClickMenu()
