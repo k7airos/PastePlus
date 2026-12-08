@@ -348,14 +348,21 @@ enum ScreenshotUIElementDetector {
             y: accessibilityScreenTop - point.y
         )
 
-        let initialHit = copyElement(
+        var hit = copyElement(
             at: accessibilityPoint,
             application: application,
             processID: axPID,
             timedOut: &timedOut
         )
+        if hit == nil, didWakeThisCall, !timedOut, hasBudget() {
+            hit = copyElement(
+                at: accessibilityPoint,
+                application: application,
+                processID: axPID,
+                timedOut: &timedOut
+            )
+        }
 
-        var hit = initialHit
         var ancestorResult = collectAncestorsIfPossible(
             hit: hit,
             point: point,

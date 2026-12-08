@@ -193,6 +193,43 @@ private struct ScreenshotDimOverlayView: View {
     }
 }
 
+/// Switches between the `.selecting` hover-snap overlay and the active-selection dim cutout
+/// while keeping `ScreenshotOverlayView`'s background `Image` isolated from drag-selection diffs.
+private struct ScreenshotBackdropOverlayView: View {
+    let phase: CaptureInteractionState
+    let selection: ScreenshotRect?
+    let hoverState: ScreenshotHoverState
+    @ObservedObject var selectionDragState: ScreenshotSelectionDragState
+    let displayID: CGDirectDisplayID
+    let showsHintOnDisplay: (ScreenshotRect) -> Bool
+    let size: CGSize
+    let origin: CGPoint
+    let screenHeight: Double
+    let style: ScreenshotStyle
+
+    var body: some View {
+        if phase == .selecting && selection == nil && selectionDragState.draftSelection == nil {
+            ScreenshotSelectingHoverOverlay(
+                hoverState: hoverState,
+                displayID: displayID,
+                showsHintOnDisplay: showsHintOnDisplay,
+                size: size,
+                origin: origin,
+                screenHeight: screenHeight
+            )
+        } else {
+            ScreenshotDimOverlayView(
+                phase: phase,
+                selection: selection,
+                selectionDragState: selectionDragState,
+                origin: origin,
+                screenHeight: screenHeight,
+                style: style
+            )
+        }
+    }
+}
+
 /// Isolated shadow canvas so 60–120 Hz hoverTarget changes never re-run the Gaussian shadow filter.
 private struct ScreenshotSelectionShadowView: View, Equatable {
     let localSize: CGSize
@@ -1435,27 +1472,20 @@ struct ScreenshotOverlayView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                 }
 
-                if controller.phase == .selecting && controller.selection == nil {
-                    ScreenshotSelectingHoverOverlay(
-                        hoverState: controller.hoverState,
-                        displayID: displayID,
-                        showsHintOnDisplay: { rect in
-                            controller.shouldRenderHoverHint(on: displayID, rect: rect)
-                        },
-                        size: geo.size,
-                        origin: origin,
-                        screenHeight: screenHeight
-                    )
-                } else {
-                    ScreenshotDimOverlayView(
-                        phase: controller.phase,
-                        selection: controller.selection,
-                        selectionDragState: controller.selectionDragState,
-                        origin: origin,
-                        screenHeight: screenHeight,
-                        style: style
-                    )
-                }
+                ScreenshotBackdropOverlayView(
+                    phase: controller.phase,
+                    selection: controller.selection,
+                    hoverState: controller.hoverState,
+                    selectionDragState: controller.selectionDragState,
+                    displayID: displayID,
+                    showsHintOnDisplay: { rect in
+                        controller.shouldRenderHoverHint(on: displayID, rect: rect)
+                    },
+                    size: geo.size,
+                    origin: origin,
+                    screenHeight: screenHeight,
+                    style: style
+                )
 
                 ScreenshotSelectionChromeView(
                     phase: controller.phase,
