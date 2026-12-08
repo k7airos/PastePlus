@@ -38,6 +38,7 @@ final class ScreenshotPinBoard: ObservableObject {
     private var pinCosts: [ObjectIdentifier: Int64] = [:]
     private var totalImageCost: Int64 = 0
     private var localKeyMonitor: Any?
+    private var localGestureMonitor: Any?
     private var clickThroughModifierLocalMonitor: Any?
     private var clickThroughModifierGlobalMonitor: Any?
     private var isRestoringLaunchPins = false
@@ -637,17 +638,45 @@ final class ScreenshotPinBoard: ObservableObject {
     }
 
     private func installKeyMonitorIfNeeded() {
-        guard localKeyMonitor == nil else { return }
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self,
-                  event.keyCode == 53,
-                  let active = NSApp.keyWindow as? PinnedScreenshotWindow,
-                  PanelEventRouting.accepts(event, in: active),
-                  self.pins.contains(where: { $0 === active }) else {
-                return event
+        if localKeyMonitor == nil {
+            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self,
+                      event.keyCode == 53,
+                      let active = NSApp.keyWindow as? PinnedScreenshotWindow,
+                      PanelEventRouting.accepts(event, in: active),
+                      self.pins.contains(where: { $0 === active }) else {
+                    return event
+                }
+                self.remove(active)
+                return nil
             }
-            self.remove(active)
-            return nil
+        }
+        if localGestureMonitor == nil {
+            localGestureMonitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify, .smartMagnify]) { [weak self] event in
+                guard let self, let pin = self.pinForGestureEvent(event) else {
+                    return event
+                }
+                let handled: Bool = switch event.type {
+                case .magnify:
+                    pin.handleMagnify(event)
+                case .smartMagnify:
+                    pin.handleSmartMagnify(event)
+                default:
+                    false
+                }
+                return handled ? nil : event
+            }
+        }
+    }
+
+    private func pinForGestureEvent(_ event: NSEvent) -> PinnedScreenshotWindow? {
+        if let target = event.window as? PinnedScreenshotWindow,
+           pins.contains(where: { $0 === target }) {
+            return target
+        }
+        let mouseLocation = NSEvent.mouseLocation
+        return pins.reversed().first { pin in
+            pin.isVisible && !pin.ignoresMouseEvents && pin.imageScreenFrame.contains(mouseLocation)
         }
     }
 
@@ -655,6 +684,10 @@ final class ScreenshotPinBoard: ObservableObject {
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
+        }
+        if let localGestureMonitor {
+            NSEvent.removeMonitor(localGestureMonitor)
+            self.localGestureMonitor = nil
         }
     }
 
@@ -836,6 +869,12 @@ final class PinnedScreenshotWindow: NSPanel {
         container.onScrollWheel = { [weak self] event in
             self?.handleScrollZoom(event) ?? false
         }
+        container.onMagnify = { [weak self] event in
+            self?.handleMagnify(event) ?? false
+        }
+        container.onSmartMagnify = { [weak self] event in
+            self?.handleSmartMagnify(event) ?? false
+        }
 
         // Manual layout during zoom; autoresizing would drift the close button after setFrame.
         imageView.autoresizingMask = []
@@ -937,16 +976,63 @@ final class PinnedScreenshotWindow: NSPanel {
         }
     }
 
-    /// Scroll when this pin is the key (selected) window or hovered with Option (⌥) for opacity.
+    private func canReceivePointerGesture() -> Bool {
+        guard !isDragging, (!isClickThrough || isTemporarilyUnlocked) else { return false }
+        let isHovering = (contentView as? PinnedScreenshotContentView)?.isHovering ?? false
+        return isKeyWindow || isHovering || imageScreenFrame.contains(NSEvent.mouseLocation)
+    }
+
+    private func applyZoomScale(_ nextScale: CGFloat, showFeedback: Bool) {
+        let clamped = min(max(nextScale, minZoom), maxZoom)
+        if abs(clamped - zoomScale) > 0.000_5 {
+            let previousCenter = NSPoint(x: frame.midX, y: frame.midY)
+            zoomScale = clamped
+            applyZoomLayout(preservingCenter: previousCenter)
+        }
+        if showFeedback {
+            let pct = Int((zoomScale * 100).rounded())
+            showHUD(L("缩放 \(pct)%", "Zoom \(pct)%"))
+        }
+    }
+
+    @discardableResult
+    func handleMagnify(_ event: NSEvent) -> Bool {
+        guard canReceivePointerGesture() else { return false }
+        let nextScale = CGFloat(
+            PinZoomPolicy.scaleAfterMagnification(
+                current: Double(zoomScale),
+                magnification: Double(event.magnification)
+            )
+        )
+        applyZoomScale(nextScale, showFeedback: true)
+        if event.phase == .ended || event.phase == .cancelled {
+            flushDebouncedPersistence()
+        } else {
+            scheduleDebouncedPersistence()
+        }
+        return true
+    }
+
+    @discardableResult
+    func handleSmartMagnify(_ event: NSEvent) -> Bool {
+        guard canReceivePointerGesture() else { return false }
+        let nextScale = CGFloat(PinZoomPolicy.scaleAfterSmartMagnify(current: Double(zoomScale)))
+        applyZoomScale(nextScale, showFeedback: true)
+        flushDebouncedPersistence()
+        return true
+    }
+
+    /// Scroll or trackpad two-finger swipe when this pin is focused/hovered; hold Option (⌥) for opacity.
     @discardableResult
     private func handleScrollZoom(_ event: NSEvent) -> Bool {
-        guard !isDragging else { return false }
+        guard canReceivePointerGesture() else { return false }
         let rawDelta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
-        guard abs(rawDelta) > 0.01 else { return false }
 
-        let isHovering = (contentView as? PinnedScreenshotContentView)?.isHovering ?? false
         if event.modifierFlags.contains(.option) {
-            guard isKeyWindow || isHovering else { return false }
+            if event.hasPreciseScrollingDeltas && !event.momentumPhase.isEmpty {
+                return true
+            }
+            guard abs(rawDelta) > 0.01 else { return false }
             let direction: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
             let stepDelta = rawDelta * direction * 0.015
             let clampedDelta = min(max(stepDelta, -0.10), 0.10)
@@ -957,23 +1043,26 @@ final class PinnedScreenshotWindow: NSPanel {
             return true
         }
 
-        guard isKeyWindow else { return false }
-        // Match natural trackpad feel: scroll up / fingers up → zoom in.
-        let direction: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
-        let factor = exp(rawDelta * direction * 0.012)
-        let nextScale = min(max(zoomScale * factor, minZoom), maxZoom)
-        guard abs(nextScale - zoomScale) > 0.000_5 else { return true }
-
-        let previousCenter = NSPoint(x: frame.midX, y: frame.midY)
-        zoomScale = nextScale
-        applyZoomLayout(preservingCenter: previousCenter)
+        if event.hasPreciseScrollingDeltas && !event.momentumPhase.isEmpty {
+            return true
+        }
+        guard let nextScale = PinZoomPolicy.scaleAfterScroll(
+            current: Double(zoomScale),
+            deltaY: Double(rawDelta),
+            deltaX: Double(event.scrollingDeltaX),
+            isDirectionInverted: event.isDirectionInvertedFromDevice,
+            hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+            isMomentum: !event.momentumPhase.isEmpty
+        ) else {
+            return false
+        }
+        applyZoomScale(CGFloat(nextScale), showFeedback: false)
         scheduleDebouncedPersistence()
         return true
     }
 
     private func resetZoomToActualSize() {
-        zoomScale = 1
-        applyZoomLayout(preservingCenter: NSPoint(x: frame.midX, y: frame.midY))
+        applyZoomScale(1, showFeedback: true)
         flushDebouncedPersistence()
     }
 
@@ -2166,6 +2255,10 @@ private final class PinnedScreenshotContentView: NSView {
     var onHoverChanged: ((Bool) -> Void)?
     /// Return `true` when the scroll event was consumed (e.g. zoom).
     var onScrollWheel: ((NSEvent) -> Bool)?
+    /// Return `true` when the pinch/magnify gesture was consumed.
+    var onMagnify: ((NSEvent) -> Bool)?
+    /// Return `true` when the two-finger double-tap smart magnify gesture was consumed.
+    var onSmartMagnify: ((NSEvent) -> Bool)?
     var closeButtonFrameProvider: (() -> NSRect?)?
     /// Image rect inside the padded container (excludes shadow gutter).
     var interactiveBoundsProvider: (() -> NSRect)?
@@ -2227,6 +2320,20 @@ private final class PinnedScreenshotContentView: NSView {
             return
         }
         super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        if onMagnify?(event) == true {
+            return
+        }
+        super.magnify(with: event)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        if onSmartMagnify?(event) == true {
+            return
+        }
+        super.smartMagnify(with: event)
     }
 
     override func mouseEntered(with event: NSEvent) {

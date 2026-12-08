@@ -9552,6 +9552,59 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(popped?.id, closedIDs.last)
         expectEqual(closingManifest.openPins.count, 1)
         expectEqual(closingManifest.recentlyClosedPins.count, 4)
+
+        // 5. PinZoomPolicy handles trackpad pinch, smooth/momentum scroll, horizontal ignore, and smart magnify.
+        expectTrue(PinZoomPolicy.scaleAfterMagnification(current: 1.0, magnification: 0.2) > 1.2)
+        expectTrue(PinZoomPolicy.scaleAfterMagnification(current: 1.0, magnification: -0.2) < 0.85)
+        expectEqual(PinZoomPolicy.scaleAfterMagnification(current: 3.8, magnification: 0.5), 4.0)
+        expectEqual(PinZoomPolicy.scaleAfterMagnification(current: 0.4, magnification: -0.5), 0.35)
+        expectEqual(PinZoomPolicy.scaleAfterMagnification(current: 1.5, magnification: .nan), 1.5)
+
+        expectTrue(
+            (PinZoomPolicy.scaleAfterScroll(
+                current: 1.0,
+                deltaY: 12,
+                deltaX: 0,
+                isDirectionInverted: true,
+                hasPreciseDeltas: true,
+                isMomentum: false
+            ) ?? 0) > 1.0
+        )
+        expectTrue(
+            (PinZoomPolicy.scaleAfterScroll(
+                current: 1.0,
+                deltaY: 5,
+                deltaX: 0,
+                isDirectionInverted: false,
+                hasPreciseDeltas: false,
+                isMomentum: false
+            ) ?? 2.0) < 1.0
+        )
+        expectEqual(
+            PinZoomPolicy.scaleAfterScroll(
+                current: 1.2,
+                deltaY: 10,
+                deltaX: 0,
+                isDirectionInverted: true,
+                hasPreciseDeltas: true,
+                isMomentum: true
+            ),
+            nil
+        )
+        expectEqual(
+            PinZoomPolicy.scaleAfterScroll(
+                current: 1.2,
+                deltaY: 4,
+                deltaX: 12,
+                isDirectionInverted: true,
+                hasPreciseDeltas: true,
+                isMomentum: false
+            ),
+            nil
+        )
+        expectEqual(PinZoomPolicy.scaleAfterSmartMagnify(current: 1.0), 1.5)
+        expectEqual(PinZoomPolicy.scaleAfterSmartMagnify(current: 1.5), 1.0)
+        expectEqual(PinZoomPolicy.scaleAfterSmartMagnify(current: 0.6), 1.0)
     }
 
     private static func m3m4ConfigCompatibilityAndUnboundClickThroughHotKey() throws {

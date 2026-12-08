@@ -123,6 +123,42 @@ public struct PersistedPinRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// 贴图缩放计算策略（覆盖鼠标滚轮、触控板双指捏合、双指顺滑滑动及智能缩放）。
+public enum PinZoomPolicy {
+    public static func scaleAfterMagnification(current: Double, magnification: Double) -> Double {
+        guard magnification.isFinite else { return PersistedPinRecord.clampedZoom(current) }
+        let clampedStep = min(max(magnification, -0.5), 0.5)
+        return PersistedPinRecord.clampedZoom(current * exp(clampedStep))
+    }
+
+    public static func scaleAfterScroll(
+        current: Double,
+        deltaY: Double,
+        deltaX: Double,
+        isDirectionInverted: Bool,
+        hasPreciseDeltas: Bool,
+        isMomentum: Bool
+    ) -> Double? {
+        if hasPreciseDeltas && isMomentum {
+            return nil
+        }
+        if hasPreciseDeltas && abs(deltaX) > abs(deltaY) {
+            return nil
+        }
+        guard deltaY.isFinite, abs(deltaY) > 0.01 else {
+            return nil
+        }
+        let direction = isDirectionInverted ? 1.0 : -1.0
+        let sensitivity = hasPreciseDeltas ? 0.006 : 0.012
+        let step = min(max(deltaY * direction * sensitivity, -0.35), 0.35)
+        return PersistedPinRecord.clampedZoom(current * exp(step))
+    }
+
+    public static func scaleAfterSmartMagnify(current: Double) -> Double {
+        abs(current - 1.0) > 0.01 ? 1.0 : 1.5
+    }
+}
+
 /// Manifest tracking currently open pins and up to `maxRecentlyClosed` closed pins.
 public struct PinManifest: Codable, Equatable, Sendable {
     public static let currentVersion = 1
