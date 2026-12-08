@@ -115,9 +115,10 @@ final class FloatingPanelController: NSObject {
         NotificationCenter.default.addObserver(
             forName: NSMenu.didBeginTrackingNotification,
             object: nil,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
-            Task { @MainActor in
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
                 guard let self, self.panel.isVisible else { return }
                 self.isMenuTracking = true
             }
@@ -125,9 +126,10 @@ final class FloatingPanelController: NSObject {
         NotificationCenter.default.addObserver(
             forName: NSMenu.didEndTrackingNotification,
             object: nil,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
-            Task { @MainActor in
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
                 self?.isMenuTracking = false
             }
         }

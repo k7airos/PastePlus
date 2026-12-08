@@ -41,10 +41,30 @@ final class HotKeyManager {
     private var screenshotPresetIDs: [UInt32: UUID] = [:]
     /// 每批使用新 ID，已排队的旧事件不会误触发删除后移位的规则。
     private var nextQuickActionID: UInt32 = 100
+    private final class WeakMenuBox {
+        weak var menu: NSMenu?
+        init(_ menu: NSMenu) { self.menu = menu }
+    }
+
+    private struct UncheckedMenuTransfer: @unchecked Sendable {
+        let menu: NSMenu?
+        init(_ object: Any?) { self.menu = object as? NSMenu }
+    }
+
+    private nonisolated static let hotKeyEventComparator: EventComparatorUPP = { event, _ in
+        guard let event else { return DarwinBoolean(false) }
+        let matches = GetEventClass(event) == OSType(kEventClassKeyboard)
+            && GetEventKind(event) == UInt32(kEventHotKeyPressed)
+        return DarwinBoolean(matches)
+    }
+
     /// 录制结束后重新注册失败时，通知设置界面。
     var onRegistrationFailure: ((String) -> Void)?
     private var eventHandler: EventHandlerRef?
     private var registeredHotKeys: [EventHotKeyRef] = []
+    private var activeTrackingMenus: [WeakMenuBox] = []
+    private var menuTrackingObservers: [NSObjectProtocol] = []
+    private var menuHotKeyWatchdog: Timer?
     private var isSuspended = false
 
     init(
@@ -71,6 +91,7 @@ final class HotKeyManager {
 
     @discardableResult
     func start() -> Bool {
+        installMenuTrackingObserversIfNeeded()
         guard installHandlerIfNeeded() else { return false }
         let registrations = registerAvailable()
         registeredHotKeys = registrations.refs
@@ -135,7 +156,7 @@ final class HotKeyManager {
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let selfPointer = Unmanaged.passUnretained(self).toOpaque()
-        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
+        let status = InstallEventHandler(GetEventDispatcherTarget(), { _, event, userData in
             guard let event, let userData else {
                 return noErr
             }
@@ -168,17 +189,117 @@ final class HotKeyManager {
         return status == noErr
     }
 
-    /// 应用自己的模态弹窗（清空历史确认、存储/选择文件面板）运行时，主队列不会被处理：
-    /// Carbon 回调照常触发，但派发到主线程的动作要等弹窗关掉才执行，看起来就是快捷键失效，
-    /// 关掉弹窗后又一次性补发。按下快捷键说明用户要去做别的事，所以先按「取消」结束弹窗，
-    /// 排队的动作随后立即执行。更新相关的提示已改成不阻塞的 `NonModalAlert`，不会走到这里。
+    /// 应用自己的模态弹窗（清空历史确认、存储/选择文件面板）或右键菜单运行时，主队列默认模式不会被处理：
+    /// Carbon 回调或原生菜单循环期间派发到主队列的动作要等菜单/弹窗关掉才执行，看起来就是快捷键失效，
+    /// 关掉后又一次性补发。按下全局快捷键说明用户要去做别的事，所以先结束当前菜单追踪或模态弹窗，
+    /// 让排队的动作立即执行。更新相关的提示已改成不阻塞的 `NonModalAlert`，不会走到这里。
     private func endModalSessionIfNeeded(forHotKey id: UInt32) {
-        guard let modalWindow = NSApp.modalWindow,
-              !ShortcutRecordingState.shared.suppressesGlobalActions,
+        guard !ShortcutRecordingState.shared.suppressesGlobalActions,
               HotKeyID(rawValue: id) != nil || quickActionIDs[id] != nil || screenshotPresetIDs[id] != nil else { return }
         let name = HotKeyID(rawValue: id)?.diagnosticName ?? (screenshotPresetIDs[id] != nil ? "screenshotPreset-\(id)" : "quickAction-\(id)")
-        DiagnosticLogger.info(.hotkey, "abort modal for id=\(name) window=\(type(of: modalWindow))")
-        NSApp.abortModal()
+        cancelActiveTrackingMenus(reason: "hotkey=\(name)")
+        if let modalWindow = NSApp.modalWindow {
+            DiagnosticLogger.info(.hotkey, "abort modal for id=\(name) window=\(type(of: modalWindow))")
+            NSApp.abortModal()
+        }
+    }
+
+    private func installMenuTrackingObserversIfNeeded() {
+        guard menuTrackingObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let beginObserver = center.addObserver(
+            forName: NSMenu.didBeginTrackingNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard Thread.isMainThread else { return }
+            let transfer = UncheckedMenuTransfer(notification.object)
+            MainActor.assumeIsolated {
+                guard let self, let menu = transfer.menu else { return }
+                self.noteMenuDidBeginTracking(menu)
+            }
+        }
+        let endObserver = center.addObserver(
+            forName: NSMenu.didEndTrackingNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard Thread.isMainThread else { return }
+            let transfer = UncheckedMenuTransfer(notification.object)
+            MainActor.assumeIsolated {
+                guard let self, let menu = transfer.menu else { return }
+                self.noteMenuDidEndTracking(menu)
+            }
+        }
+        menuTrackingObservers = [beginObserver, endObserver]
+    }
+
+    private func noteMenuDidBeginTracking(_ menu: NSMenu) {
+        activeTrackingMenus.removeAll { $0.menu == nil || $0.menu === menu }
+        activeTrackingMenus.append(WeakMenuBox(menu))
+        startMenuHotKeyWatchdogIfNeeded()
+    }
+
+    private func noteMenuDidEndTracking(_ menu: NSMenu) {
+        activeTrackingMenus.removeAll { $0.menu == nil || $0.menu === menu }
+        if activeTrackingMenus.isEmpty {
+            stopMenuHotKeyWatchdog()
+        }
+    }
+
+    private func startMenuHotKeyWatchdogIfNeeded() {
+        guard menuHotKeyWatchdog == nil else { return }
+        let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
+                self?.pollPendingHotKeyWhileTrackingMenu()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        menuHotKeyWatchdog = timer
+    }
+
+    private func stopMenuHotKeyWatchdog() {
+        menuHotKeyWatchdog?.invalidate()
+        menuHotKeyWatchdog = nil
+    }
+
+    private func pollPendingHotKeyWhileTrackingMenu() {
+        activeTrackingMenus.removeAll { $0.menu == nil }
+        guard !activeTrackingMenus.isEmpty else {
+            stopMenuHotKeyWatchdog()
+            return
+        }
+        guard !ShortcutRecordingState.shared.suppressesGlobalActions else { return }
+        if hasPendingHotKeyEvent() {
+            cancelActiveTrackingMenus(reason: "queued-hotkey")
+        }
+    }
+
+    private func hasPendingHotKeyEvent() -> Bool {
+        if FindSpecificEventInQueue(GetMainEventQueue(), Self.hotKeyEventComparator, nil) != nil {
+            return true
+        }
+        if let systemEvent = NSApp.nextEvent(
+            matching: .systemDefined,
+            until: .distantPast,
+            inMode: .eventTracking,
+            dequeue: false
+        ), systemEvent.subtype.rawValue == 6 {
+            return true
+        }
+        return false
+    }
+
+    private func cancelActiveTrackingMenus(reason: String) {
+        let menus = activeTrackingMenus.compactMap(\.menu)
+        activeTrackingMenus.removeAll()
+        stopMenuHotKeyWatchdog()
+        guard !menus.isEmpty else { return }
+        DiagnosticLogger.info(.hotkey, "cancel menu tracking reason=\(reason) count=\(menus.count)")
+        for menu in menus {
+            menu.cancelTrackingWithoutAnimation()
+        }
     }
 
     private func handleHotKey(id: UInt32) {
@@ -263,7 +384,7 @@ final class HotKeyManager {
             hotKey.keyCode,
             carbonModifiers(from: hotKey.modifierFlags),
             hotKeyID,
-            GetApplicationEventTarget(),
+            GetEventDispatcherTarget(),
             0,
             &ref
         )
