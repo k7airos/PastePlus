@@ -9,7 +9,7 @@ namespace PastePlus.Native.Capture;
 /// <summary>冻结单块屏幕的原始像素；静态截图使用 GDI，后续录屏单独接入增量抓帧。</summary>
 public sealed record ScreenFrame(int X, int Y, int Width, int Height, byte[] Pixels)
 {
-    public async Task<byte[]> PngAsync(CaptureRegion region)
+    public byte[] CropPixels(CaptureRegion region)
     {
         if (!region.IsValid || region.X < 0 || region.Y < 0
             || (long)region.X + region.Width > Width
@@ -18,9 +18,14 @@ public sealed record ScreenFrame(int X, int Y, int Width, int Height, byte[] Pix
         var cropped = new byte[checked(region.Width * region.Height * 4)];
         for (var row = 0; row < region.Height; row++)
             System.Buffer.BlockCopy(Pixels, ((region.Y + row) * Width + region.X) * 4, cropped, row * region.Width * 4, region.Width * 4);
+        return cropped;
+    }
+
+    public static async Task<byte[]> EncodeOpaquePngAsync(byte[] pixels, int width, int height)
+    {
         using var stream = new InMemoryRandomAccessStream();
         var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
-        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)region.Width, (uint)region.Height, 96, 96, cropped);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
         await encoder.FlushAsync();
         using var reader = new DataReader(stream.GetInputStreamAt(0));
         await reader.LoadAsync((uint)stream.Size);
@@ -28,6 +33,9 @@ public sealed record ScreenFrame(int X, int Y, int Width, int Height, byte[] Pix
         reader.ReadBytes(result);
         return result;
     }
+
+    public Task<byte[]> PngAsync(CaptureRegion region) =>
+        EncodeOpaquePngAsync(CropPixels(region), region.Width, region.Height);
 }
 
 public static partial class ScreenCapture

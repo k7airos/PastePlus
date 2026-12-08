@@ -1184,19 +1184,8 @@ internal sealed class CollageWindow : Window
         finally { _working = false; }
     }
 
-    private static async Task<byte[]> RenderCanvasPixelsAsync(FrameworkElement element, int width, int height)
-    {
-        element.UpdateLayout();
-        var bitmap = new RenderTargetBitmap();
-        await bitmap.RenderAsync(element, width, height);
-        if (bitmap.PixelWidth != width || bitmap.PixelHeight != height)
-            throw new InvalidOperationException(L("截图超出当前图形设备可渲染的尺寸", "Image exceeds the maximum render size of this graphics device"));
-        var buffer = await bitmap.GetPixelsAsync();
-        using var reader = Windows.Storage.Streams.DataReader.FromBuffer(buffer);
-        var pixels = new byte[buffer.Length];
-        reader.ReadBytes(pixels);
-        return pixels;
-    }
+    private static async Task<byte[]> RenderCanvasPixelsAsync(FrameworkElement element, int width, int height) =>
+        (await ImageRendering.RenderPixelsAsync(element, width, height)).Pixels;
 
     private static void Unpremultiply(byte[] pixels)
     {

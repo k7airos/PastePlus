@@ -1273,12 +1273,10 @@ internal sealed partial class ScreenshotWindow
         _scene.Width = width;
         _scene.Height = height;
         _scene.Clip = new RectangleGeometry { Rect = new Rect(0, 0, width, height) };
-        var image = new Image { Source = _background, Width = _frame.Width / Scale, Height = _frame.Height / Scale, Stretch = Stretch.Fill };
-        Canvas.SetLeft(image, -_region.X / Scale);
-        Canvas.SetTop(image, -_region.Y / Scale);
-        _scene.Children.Add(image);
         _annotations.Width = width;
         _annotations.Height = height;
+        Canvas.SetLeft(_annotations, 0);
+        Canvas.SetTop(_annotations, 0);
         _scene.Children.Add(_annotations);
         Canvas.SetLeft(_scene, _region.X / Scale);
         Canvas.SetTop(_scene, _region.Y / Scale);
@@ -1723,10 +1721,12 @@ internal sealed partial class ScreenshotWindow
                 visual.StopAnimation("Opacity");
                 visual.Opacity = 1;
             }
-            var basePng = await _frame.PngAsync(_region);
+            var croppedPixels = _frame.CropPixels(_region);
+            var basePng = await ScreenFrame.EncodeOpaquePngAsync(croppedPixels, _region.Width, _region.Height);
+            if (_closing) return;
             var png = _document.Annotations.Count == 0
                 ? basePng
-                : await ImageRendering.PngAsync(_scene, _region.Width, _region.Height);
+                : await RenderAnnotatedPngAsync(croppedPixels);
             if (_closing) return;
             if (!_imageMode && _settings.Current.ScreenshotMemory && _frame.Pixels.Length > 0)
             {
@@ -1770,6 +1770,111 @@ internal sealed partial class ScreenshotWindow
             _saving = false;
             if (!_closing) _toolbar.IsHitTestVisible = true;
         }
+    }
+
+    private async Task<byte[]> RenderAnnotatedPngAsync(byte[] croppedPixels)
+    {
+        var scale = Scale;
+        var padding = CaptureExportLayout.ComputePadding(_document.Annotations, _region.Width, _region.Height);
+        var totalWidth = checked(_region.Width + padding.Left + padding.Right);
+        var totalHeight = checked(_region.Height + padding.Top + padding.Bottom);
+        var croppedSource = await ImageRendering.FromPixelsAsync(croppedPixels, _region.Width, _region.Height, premultipliedAlpha: false);
+        if (_closing)
+        {
+            (croppedSource as IDisposable)?.Dispose();
+            return [];
+        }
+
+        var exportImage = new Image
+        {
+            Source = croppedSource,
+            Width = _region.Width / scale,
+            Height = _region.Height / scale,
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+        };
+        Canvas.SetLeft(exportImage, padding.Left / scale);
+        Canvas.SetTop(exportImage, padding.Top / scale);
+
+        var exportCanvas = new Canvas
+        {
+            Width = totalWidth / scale,
+            Height = totalHeight / scale,
+            IsHitTestVisible = false,
+            UseLayoutRounding = false,
+        };
+        if (padding.HasAny)
+        {
+            // 填充外扩余量底色，保证 RenderTargetBitmap 按完整 padding 边界分配纹理，随后立即裁剪回选区。
+            exportCanvas.Background = Palette.Brush(Windows.UI.Color.FromArgb(255, 0, 0, 0));
+        }
+
+        var exportHost = new Border
+        {
+            Width = totalWidth / scale,
+            Height = totalHeight / scale,
+            Child = exportCanvas,
+            IsHitTestVisible = false,
+            UseLayoutRounding = false,
+        };
+        Canvas.SetLeft(exportHost, (_region.X - padding.Left) / scale);
+        Canvas.SetTop(exportHost, (_region.Y - padding.Top) / scale);
+
+        try
+        {
+            _scene.Children.Remove(_annotations);
+            Canvas.SetLeft(_annotations, padding.Left / scale);
+            Canvas.SetTop(_annotations, padding.Top / scale);
+            exportCanvas.Children.Add(exportImage);
+            exportCanvas.Children.Add(_annotations);
+            _overlay.Children.Insert(0, exportHost);
+            exportHost.UpdateLayout();
+            await WaitForNextFrameAsync();
+            if (_closing) return [];
+
+            var rendered = await ImageRendering.RenderPixelsAsync(exportCanvas, totalWidth, totalHeight);
+            if (_closing) return [];
+
+            var finalPixels = padding.HasAny
+                ? CaptureExportLayout.CropBgraPixels(rendered.Pixels, rendered.Width, rendered.Height, padding.Left, padding.Top, _region.Width, _region.Height)
+                : rendered.Pixels;
+            return await ImageRendering.EncodePremultipliedPngAsync(finalPixels, _region.Width, _region.Height);
+        }
+        finally
+        {
+            _overlay.Children.Remove(exportHost);
+            exportCanvas.Children.Clear();
+            exportHost.Child = null;
+            exportImage.Source = null;
+            (croppedSource as IDisposable)?.Dispose();
+            if (!_closing)
+            {
+                Canvas.SetLeft(_annotations, 0);
+                Canvas.SetTop(_annotations, 0);
+                if (!_scene.Children.Contains(_annotations)) _scene.Children.Add(_annotations);
+            }
+        }
+    }
+
+    private Task WaitForNextFrameAsync()
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fallback = DispatcherQueue.CreateTimer();
+        fallback.Interval = TimeSpan.FromMilliseconds(120);
+        fallback.IsRepeating = false;
+        void Finish()
+        {
+            CompositionTarget.Rendering -= OnRendering;
+            fallback.Stop();
+            fallback.Tick -= OnTick;
+            completion.TrySetResult();
+        }
+        void OnRendering(object? sender, object args) => Finish();
+        void OnTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => Finish();
+        CompositionTarget.Rendering += OnRendering;
+        fallback.Tick += OnTick;
+        fallback.Start();
+        return completion.Task;
     }
 
     private CaptureAnnotation NewAnnotation(CapturePoint start, CapturePoint end)
