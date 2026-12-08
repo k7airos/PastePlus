@@ -12,8 +12,10 @@ import UserNotifications
 final class UpdateManager: NSObject, ObservableObject {
     /// 定时自动检查更新。
     @Published private(set) var automaticallyChecks = false
-    /// 发现新版本后在后台下载并自动安装。
+    /// 定时检查发现新版本后在后台下载并自动安装。
     @Published private(set) var automaticallyInstalls = false
+    /// 是否允许接收测试版更新（Sparkle `beta` channel）；默认关闭。
+    @Published private(set) var receivesBetaUpdates = false
     @Published private(set) var lastCheckDate: Date?
     /// 定时检查发现、尚未处理的新版本号（如 `0.18.7`）。
     @Published private(set) var availableVersion: String?
@@ -43,6 +45,7 @@ final class UpdateManager: NSObject, ObservableObject {
     var isConfigured: Bool { updater != nil }
 
     override init() {
+        receivesBetaUpdates = UserDefaults.standard.bool(forKey: UpdateChannelPolicy.receiveBetaUpdatesDefaultsKey)
         super.init()
         let bundle = Bundle.main
         let feedURL = (bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String)?
@@ -71,6 +74,7 @@ final class UpdateManager: NSObject, ObservableObject {
             .update,
             "updater started autoCheck=\(updater.automaticallyChecksForUpdates)"
                 + " autoInstall=\(updater.automaticallyDownloadsUpdates)"
+                + " receiveBeta=\(receivesBetaUpdates)"
                 + " interval=\(Int(updater.updateCheckInterval))"
                 + " lastCheck=\(updater.lastUpdateCheckDate.map { "\($0)" } ?? "never")"
         )
@@ -143,6 +147,21 @@ final class UpdateManager: NSObject, ObservableObject {
         requestNotificationAuthorization()
         // 刚打开开关时马上查一次，不用等到下一个定时检查。
         if updater.automaticallyChecksForUpdates, !updater.sessionInProgress {
+            updater.checkForUpdatesInBackground()
+        }
+    }
+
+    func setReceivesBetaUpdates(_ enabled: Bool) {
+        guard receivesBetaUpdates != enabled else { return }
+        UserDefaults.standard.set(enabled, forKey: UpdateChannelPolicy.receiveBetaUpdatesDefaultsKey)
+        receivesBetaUpdates = enabled
+        DiagnosticLogger.info(.update, "receiveBeta=\(enabled)")
+        if !enabled, UpdateChannelPolicy.isBetaVersion(availableVersion) {
+            clearUpdateAvailableReminder()
+        }
+        guard let updater else { return }
+        updater.resetUpdateCycleAfterShortDelay()
+        if enabled, !updater.sessionInProgress, immediateInstallHandler == nil {
             updater.checkForUpdatesInBackground()
         }
     }
@@ -242,6 +261,10 @@ final class UpdateManager: NSObject, ObservableObject {
 // MARK: - SPUUpdaterDelegate
 
 extension UpdateManager: SPUUpdaterDelegate {
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> {
+        UpdateChannelPolicy.allowedChannels(receivesBetaUpdates: receivesBetaUpdates)
+    }
+
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         DiagnosticLogger.info(.update, "found update version=\(item.displayVersionString) build=\(item.versionString)")
         // 后台检查且开了自动安装时，Sparkle 接下来会静默下载。

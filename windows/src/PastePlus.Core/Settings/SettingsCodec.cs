@@ -73,6 +73,7 @@ public static class SettingsCodec
             HistoryLimits = limits.IsValid ? limits : ClipboardHistoryLimits.Default,
             AutoCheckUpdates = ReadBool(root, "windowsAutoCheckUpdates") ?? defaults.AutoCheckUpdates,
             AutoInstallUpdates = ReadBool(root, "windowsAutoInstallUpdates") ?? defaults.AutoInstallUpdates,
+            ReceiveBetaUpdates = ReadBool(root, "windowsReceiveBetaUpdates") ?? defaults.ReceiveBetaUpdates,
             IsMonitoringPaused = ReadBool(root, "isMonitoringPaused") ?? defaults.IsMonitoringPaused,
             AutoHidePanels = ReadBool(root, "autoHidePanels") ?? defaults.AutoHidePanels,
             RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
@@ -158,6 +159,7 @@ public static class SettingsCodec
         root["historyLimits"] = EncodeLimits(settings.HistoryLimits);
         root["windowsAutoCheckUpdates"] = settings.AutoCheckUpdates;
         root["windowsAutoInstallUpdates"] = settings.AutoInstallUpdates;
+        root["windowsReceiveBetaUpdates"] = settings.ReceiveBetaUpdates;
         root["isMonitoringPaused"] = settings.IsMonitoringPaused;
         root["autoHidePanels"] = settings.AutoHidePanels;
         root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;

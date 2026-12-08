@@ -484,15 +484,21 @@ public sealed partial class App : Application, IXamlMetadataProvider
             ApplyTheme();
         if (previous is not null && languageChanged)
             ApplyLanguage();
-        if (_updates is { } updates && (previous is null || settings.AutoCheckUpdates != previous.AutoCheckUpdates || settings.AutoInstallUpdates != previous.AutoInstallUpdates))
+        if (_updates is { } updates && (previous is null
+            || settings.AutoCheckUpdates != previous.AutoCheckUpdates
+            || settings.AutoInstallUpdates != previous.AutoInstallUpdates
+            || settings.ReceiveBetaUpdates != previous.ReceiveBetaUpdates))
         {
             var turnedOn = settings.AutoInstallUpdates && !updates.AutomaticInstall;
+            var betaTurnedOn = settings.ReceiveBetaUpdates && !updates.IncludeBeta;
             updates.AutomaticChecks = settings.AutoCheckUpdates;
             updates.AutomaticInstall = settings.AutoInstallUpdates;
+            updates.IncludeBeta = settings.ReceiveBetaUpdates;
             if (!settings.AutoInstallUpdates) { _installTimer?.Stop(); _installTimer = null; }
             // 刚打开“自动下载并安装”：已经下载好的马上进入空闲安装，没下载的马上查一次（mac 同样）。
             if (turnedOn && updates.State.Status == UpdateStatus.ReadyToRestart) InstallWhenIdle();
-            else if (turnedOn && settings.AutoCheckUpdates && !UpdateConfig.IsBackgroundCheckDisabled) _ = updates.CheckAndDownloadAsync();
+            else if ((turnedOn && settings.AutoCheckUpdates || betaTurnedOn) && !UpdateConfig.IsBackgroundCheckDisabled)
+                _ = updates.CheckAndDownloadAsync(download: settings.AutoInstallUpdates);
         }
         _appliedSettings = settings;
     }
@@ -588,12 +594,16 @@ public sealed partial class App : Application, IXamlMetadataProvider
             Log.Warn("未配置更新公钥，不检查更新");
             return null;
         }
-        var source = new SignedFeedSource(UpdateConfig.FeedUrl, UpdateConfig.PublicKey);
+        var source = new SignedFeedSource(UpdateConfig.FeedUrl, UpdateConfig.PublicKey)
+        {
+            IncludeBeta = _settings.Current.ReceiveBetaUpdates,
+        };
         var manager = new UpdateManager(source, null, null);
         var updates = new UpdateService(manager, source)
         {
             AutomaticChecks = _settings.Current.AutoCheckUpdates,
             AutomaticInstall = _settings.Current.AutoInstallUpdates,
+            IncludeBeta = _settings.Current.ReceiveBetaUpdates,
         };
         updates.StateChanged += (_, state) => _dispatcher.TryEnqueue(() => OnUpdateState(state));
         if (UpdateConfig.IsBackgroundCheckDisabled)

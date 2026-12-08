@@ -370,6 +370,23 @@ extension SettingsPanelView {
                 ))
                 .disabled(!updates.isConfigured || !updates.automaticallyChecks)
             }
+
+            SettingsDivider()
+
+            SettingsRow(
+                title: L("接收测试版更新", "Receive Beta Updates"),
+                detail: L(
+                    "提前体验新功能，可能不够稳定；关闭后会在下一个正式版自动切回稳定通道。",
+                    "Try new features early; may be less stable. Turning this off returns to stable on the next official release."
+                ),
+                isEnabled: updates.isConfigured
+            ) {
+                SettingsToggle(isOn: Binding(
+                    get: { updates.receivesBetaUpdates },
+                    set: { updates.setReceivesBetaUpdates($0) }
+                ))
+                .disabled(!updates.isConfigured)
+            }
         }
     }
 
@@ -480,6 +497,7 @@ extension SettingsPanelView {
         if !s.markdownExportDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
         if !s.screenRecordSettings.outputDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
         if !s.screenRecordSettings.askOutputPathEveryTime { count += 1 }
+        if updates.isConfigured && updates.receivesBetaUpdates { count += 1 }
         return count
     }
 

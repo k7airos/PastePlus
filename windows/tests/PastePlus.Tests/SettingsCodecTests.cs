@@ -397,4 +397,16 @@ public class SettingsCodecTests
         Assert.False(decodedCleared.PinClickThroughToggleHotKey.IsAssigned);
         Assert.Equal(HotKey.Unset, decodedCleared.PinClickThroughToggleHotKey);
     }
+
+    [Fact]
+    public void ReceiveBetaUpdatesDefaultsFalseAndRoundTrips()
+    {
+        var legacy = SettingsCodec.Decode(SettingsCodec.Parse("""{"schemaVersion":1}"""u8.ToArray()));
+        Assert.False(legacy.ReceiveBetaUpdates);
+
+        var enabled = new AppSettings { ReceiveBetaUpdates = true };
+        var encoded = SettingsCodec.Parse(SettingsCodec.Encode(enabled));
+        Assert.True(encoded["windowsReceiveBetaUpdates"]!.GetValue<bool>());
+        Assert.True(SettingsCodec.Decode(encoded).ReceiveBetaUpdates);
+    }
 }

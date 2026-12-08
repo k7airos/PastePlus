@@ -104,6 +104,8 @@ public sealed record AppSettings
     /// 默认开着最接近原来的行为，也最省心。
     /// </summary>
     public bool AutoInstallUpdates { get; init; } = true;
+    /// <summary>是否接收测试版更新（win-beta 通道），默认关闭。</summary>
+    public bool ReceiveBetaUpdates { get; init; }
     public int CollageLayout { get; init; } = 7;
     public int CollageAspect { get; init; }
     public int CollageScale { get; init; } = 1;

@@ -36,6 +36,26 @@ public sealed class UpdateReleaseNotesTests
     }
 
     [Fact]
+    public void ComparesPrereleaseSemverAndDetectsBeta()
+    {
+        Assert.True(UpdateAnnouncementPolicy.CompareVersions("0.17.0-beta.1", "0.16.0") > 0);
+        Assert.True(UpdateAnnouncementPolicy.CompareVersions("0.17.0-beta.2", "0.17.0-beta.1") > 0);
+        Assert.True(UpdateAnnouncementPolicy.CompareVersions("0.17.0-beta.10", "0.17.0-beta.2") > 0);
+        Assert.True(UpdateAnnouncementPolicy.CompareVersions("0.17.0", "0.17.0-beta.10") > 0);
+        Assert.Equal(0, UpdateAnnouncementPolicy.CompareVersions("0.17.0-beta.1", "v0.17.0-beta.1"));
+
+        Assert.True(UpdateAnnouncementPolicy.ShouldAnnounceUpdate("0.17.0-beta.1", "0.17.0-beta.2", launchedWithUpdatedFlag: false));
+        Assert.True(UpdateAnnouncementPolicy.ShouldAnnounceUpdate("0.17.0-beta.2", "0.17.0", launchedWithUpdatedFlag: false));
+        Assert.False(UpdateAnnouncementPolicy.ShouldAnnounceUpdate("0.17.0", "0.17.0-beta.2", launchedWithUpdatedFlag: false));
+
+        Assert.False(UpdateAnnouncementPolicy.IsBetaVersion(null));
+        Assert.False(UpdateAnnouncementPolicy.IsBetaVersion("0.16.0"));
+        Assert.False(UpdateAnnouncementPolicy.IsBetaVersion("0.17.0-rc.1"));
+        Assert.True(UpdateAnnouncementPolicy.IsBetaVersion("0.17.0-beta.1"));
+        Assert.True(UpdateAnnouncementPolicy.IsBetaVersion("v0.17.0-BETA.2"));
+    }
+
+    [Fact]
     public void ParsesMultiSectionMarkdownReleaseNotes()
     {
         var md = """

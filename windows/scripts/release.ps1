@@ -15,7 +15,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $version = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim()
-$channel = if ($Arch -eq 'arm64') { 'win-arm64' } else { 'win' }
+$isBeta = $version -match '-beta([.\-]|$)'
+$baseChannel = if ($Arch -eq 'arm64') { 'win-arm64' } else { 'win' }
+$channel = if ($isBeta) { "$baseChannel-beta" } else { $baseChannel }
 $feedUrl = if ($env:PASTEPLUS_UPDATE_URL) { $env:PASTEPLUS_UPDATE_URL } else { 'https://akang.store/pasteplus/updates/windows/' }
 $sshHost = $env:PASTEPLUS_UPDATE_SSH_HOST
 $sshPath = $env:PASTEPLUS_UPDATE_SSH_PATH

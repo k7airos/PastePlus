@@ -306,10 +306,29 @@ struct SettingsPanelView: View {
                 value: FeedbackMailPolicy.recipient,
                 accessibilityName: L("反馈邮箱", "Feedback Email")
             )
-            SettingsCopyableLabel(
-                value: Self.packagedVersionLabel,
-                accessibilityName: L("版本", "Version")
-            )
+            HStack(spacing: 6) {
+                SettingsCopyableLabel(
+                    value: Self.packagedVersionLabel,
+                    accessibilityName: L("版本", "Version")
+                )
+                if Self.isCurrentVersionBeta {
+                    Text("BETA")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.3)
+                        .foregroundStyle(PanelDesign.accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(PanelDesign.accent.opacity(0.14))
+                        .clipShape(PanelChromeShape(role: .capsule))
+                        .overlay(
+                            PanelChromeBorder(
+                                role: .capsule,
+                                color: PanelDesign.accent.opacity(0.35),
+                                calibrationColor: PanelDesign.accentSecondary
+                            )
+                        )
+                }
+            }
         }
     }
 
@@ -319,6 +338,12 @@ struct SettingsPanelView: View {
             return Image(nsImage: image)
         }
         return Image(appSymbol: MenuBarPresentation.default.symbolName)
+    }
+
+    /// 当前运行的 Marketing Version 是否属于 Beta 预发布版。
+    static var isCurrentVersionBeta: Bool {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return UpdateChannelPolicy.isBetaVersion(short)
     }
 
     /// 从当前 App Bundle 的 Info.plist 读取 Marketing Version 和 Build Number。

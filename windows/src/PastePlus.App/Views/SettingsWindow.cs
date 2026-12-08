@@ -297,7 +297,17 @@ public sealed partial class SettingsWindow : Window
         version.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         var footer = new StackPanel { Spacing = 4, Padding = new Thickness(14, 8, 14, 14) };
         footer.Children.Add(Label(L("版本", "Version"), 10, _palette.TextMuted, FontWeights.SemiBold));
-        footer.Children.Add(version);
+        if (AppInfo.IsBeta)
+        {
+            var versionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            versionRow.Children.Add(version);
+            versionRow.Children.Add(NewBadgePill("BETA"));
+            footer.Children.Add(versionRow);
+        }
+        else
+        {
+            footer.Children.Add(version);
+        }
         ToolTipService.SetToolTip(version, L("点击复制版本号", "Click to copy version"));
         _versionTimer?.Dispose();
         _versionTimer = new UiTimer(DispatcherQueue, TimeSpan.FromSeconds(1.5), () => version.Text = AppInfo.VersionLabel);
@@ -682,7 +692,8 @@ public sealed partial class SettingsWindow : Window
             + (current.ImageExportFormat != defaults.ImageExportFormat ? 1 : 0)
             + (!string.IsNullOrWhiteSpace(current.Recording.Directory) ? 1 : 0)
             + (current.Recording.AskOutputPath != defaults.Recording.AskOutputPath ? 1 : 0)
-            + (_updates is not null && current.AutoInstallUpdates != defaults.AutoInstallUpdates ? 1 : 0);
+            + (_updates is not null && current.AutoInstallUpdates != defaults.AutoInstallUpdates ? 1 : 0)
+            + (_updates is not null && current.ReceiveBetaUpdates != defaults.ReceiveBetaUpdates ? 1 : 0);
 
         page.Children.Add(BuildAdvancedDrawer(
             "general",
@@ -753,7 +764,11 @@ public sealed partial class SettingsWindow : Window
                         Toggle(latest.AutoInstallUpdates, on => _settings.Update(s => s with { AutoInstallUpdates = on })));
                     installRow.Opacity = _settings.Current.AutoCheckUpdates ? 1 : 0.56;
                     installRow.IsHitTestVisible = _settings.Current.AutoCheckUpdates;
-                    advanced.Children.Add(Group(L("更新方式", "Update Behavior"), null, installRow));
+                    var betaRow = Row(
+                        L("接收测试版更新", "Receive Beta Updates"),
+                        L("提前体验新功能，可能不够稳定；关闭后会在下一个正式版自动切回稳定通道。", "Try new features early; may be less stable. Turning this off returns to stable on the next official release."),
+                        Toggle(latest.ReceiveBetaUpdates, on => _settings.Update(s => s with { ReceiveBetaUpdates = on })));
+                    advanced.Children.Add(Group(L("更新方式", "Update Behavior"), null, installRow, betaRow));
                 }
 
                 return advanced;

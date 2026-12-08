@@ -5,9 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
+    <VersionPrefix>$([System.Text.RegularExpressions.Regex]::Replace('$(Version)', '-.*$', ''))</VersionPrefix>
     <BuildNumber>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)BUILD_NUMBER').Trim())</BuildNumber>
-    <!-- 设置页显示的“vX.Y.Z (build)”从 FileVersion 读取。 -->
-    <FileVersion>$(Version).$(BuildNumber)</FileVersion>
+    <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
+    <!-- Win32 FileVersion 必须是四段纯数字；完整 SemVer（含 -beta.1）保留在 InformationalVersion / ProductVersion。 -->
+    <FileVersion>$(VersionPrefix).$(BuildNumber)</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Company>PastePlus</Company>
     <Product>PastePlus</Product>
   </PropertyGroup>

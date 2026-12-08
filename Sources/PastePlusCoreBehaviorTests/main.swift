@@ -211,6 +211,7 @@ struct PastePlusCoreBehaviorTests {
         multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins()
         try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning()
         try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
+        testUpdateChannelPolicy()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -9514,5 +9515,18 @@ extension PastePlusCoreBehaviorTests {
         let sanitizedCustom = HotKeyAssignmentPolicy.sanitizeLoaded(HotKeyAssignmentSet.from(settings: customExisting))
         expectEqual(sanitizedCustom.set.collage, .pinClickThroughToggleDefault)
         expectEqual(sanitizedCustom.set.pinClickThroughToggle, .unset)
+    }
+
+    private static func testUpdateChannelPolicy() {
+        expectEqual(UpdateChannelPolicy.allowedChannels(receivesBetaUpdates: false), [])
+        expectEqual(UpdateChannelPolicy.allowedChannels(receivesBetaUpdates: true), ["beta"])
+        expectFalse(UpdateChannelPolicy.isBetaVersion(nil))
+        expectFalse(UpdateChannelPolicy.isBetaVersion(""))
+        expectFalse(UpdateChannelPolicy.isBetaVersion("0.22.1"))
+        expectFalse(UpdateChannelPolicy.isBetaVersion("v0.22.1"))
+        expectFalse(UpdateChannelPolicy.isBetaVersion("0.23.0-rc.1"))
+        expectTrue(UpdateChannelPolicy.isBetaVersion("0.23.0-beta.1"))
+        expectTrue(UpdateChannelPolicy.isBetaVersion("v0.23.0-beta.2"))
+        expectTrue(UpdateChannelPolicy.isBetaVersion(" 0.23.0-BETA.1 "))
     }
 }

@@ -57,23 +57,28 @@ jobs:
           dotnet tool install --global vpk --version 1.2.161
           if ($LASTEXITCODE -ne 0) { throw '安装 vpk 失败' }
           $version = (Get-Content VERSION -Raw).Trim()
+          $isBeta = $version -match '-beta([.\-]|$)'
+          $channel = if ($isBeta) { 'win-beta' } else { 'win' }
+          $outDir = "releases/$channel"
+          "WIN_CHANNEL=$channel" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "WIN_IS_BETA=$($isBeta ? 'true' : 'false')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           # 版本说明写进更新包，客户端检查到新版本时显示（与 GitHub Release 同一份内容）。
           # Python 在 Windows 上默认按 cp1252 输出，PowerShell 也按控制台代码页解码：两边都改成 UTF-8。
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           python -I -X utf8 scripts/release-notes-to-markdown.py "../docs/release-notes/windows/$version.html" | Set-Content notes.md -Encoding utf8
           if ($LASTEXITCODE -ne 0) { throw "缺少版本说明 docs/release-notes/windows/$version.html" }
-          vpk pack --packId PastePlus --packVersion $version --packTitle PastePlus --packDir publish/win-x64 --mainExe PastePlus.exe --icon src/PastePlus.App/Assets/PastePlus.ico --outputDir releases/win --runtime win-x64 --channel win --delta None --releaseNotes notes.md
+          vpk pack --packId PastePlus --packVersion $version --packTitle PastePlus --packDir publish/win-x64 --mainExe PastePlus.exe --icon src/PastePlus.App/Assets/PastePlus.ico --outputDir $outDir --runtime win-x64 --channel $channel --delta None --releaseNotes notes.md
           if ($LASTEXITCODE -ne 0) { throw 'x64 打包失败' }
-          foreach ($name in @('PastePlus-win-Setup.exe', 'PastePlus-win-Portable.zip')) {
-            if (-not (Test-Path "releases/win/$name")) { throw "缺少产物 $name" }
+          foreach ($name in @("PastePlus-$channel-Setup.exe", "PastePlus-$channel-Portable.zip")) {
+            if (-not (Test-Path "$outDir/$name")) { throw "缺少产物 $name" }
           }
           # 可选择安装位置的安装程序：内嵌上面的 Velopack Setup.exe，选好位置后用 --installto 安装。
-          $setup = (Resolve-Path releases/win/PastePlus-win-Setup.exe).Path
+          $setup = (Resolve-Path "$outDir/PastePlus-$channel-Setup.exe").Path
           dotnet publish src/PastePlus.Installer -c Release -r win-x64 "-p:VelopackSetup=$setup" -o installer
           if ($LASTEXITCODE -ne 0) { throw '安装程序编译失败' }
-          Copy-Item installer/PastePlus-Setup.exe releases/win/PastePlus-win-Installer.exe
-          Get-ChildItem releases/win -File | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash )  $($_.Name)" } | Set-Content releases/win/SHA256.txt
-          "Version: $version`nCommit: $env:GITHUB_SHA`nArchitecture: win-x64" | Set-Content releases/win/BUILD.txt
+          Copy-Item installer/PastePlus-Setup.exe "$outDir/PastePlus-$channel-Installer.exe"
+          Get-ChildItem $outDir -File | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash )  $($_.Name)" } | Set-Content "$outDir/SHA256.txt"
+          "Version: $version`nCommit: $env:GITHUB_SHA`nArchitecture: win-x64`nChannel: $channel" | Set-Content "$outDir/BUILD.txt"
       - name: Smoke test install location and first launch
         run: |
           # 静默安装到指定的程序 / 数据位置，再确认 PastePlus 能正常启动（0.9.2 发布后才发现启动即崩溃）。
@@ -81,7 +86,8 @@ jobs:
           $app = Join-Path $root 'App'
           $data = Join-Path $root 'Data'
           # 不用 -Wait：它会连 Velopack 装完后启动的 PastePlus 一起等，永远等不到。
-          $installer = Start-Process releases/win/PastePlus-win-Installer.exe -ArgumentList '--silent', '--installto', $app, '--datadir', $data -PassThru
+          $channel = if ($env:WIN_CHANNEL) { $env:WIN_CHANNEL } else { 'win' }
+          $installer = Start-Process "releases/$channel/PastePlus-$channel-Installer.exe" -ArgumentList '--silent', '--installto', $app, '--datadir', $data -PassThru
           if (-not $installer.WaitForExit(300000)) { throw '安装程序超时' }
           Get-Content (Join-Path ([IO.Path]::GetTempPath()) 'PastePlus-Setup.log') -ErrorAction SilentlyContinue
           if ($installer.ExitCode -ne 0) { throw "安装程序退出代码 $($installer.ExitCode)" }
@@ -136,9 +142,10 @@ jobs:
           $draft = "windows-test-$env:GITHUB_RUN_ID"
           $dist = Join-Path $env:RUNNER_TEMP 'test-package'
           New-Item -ItemType Directory -Force $dist | Out-Null
-          Copy-Item releases/win/PastePlus-win-Installer.exe (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Tab-Test-Setup.exe")
-          Copy-Item releases/win/PastePlus-win-Portable.zip (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Tab-Test-Portable.zip")
-          Copy-Item releases/win/BUILD.txt $dist
+          $channel = if ($env:WIN_CHANNEL) { $env:WIN_CHANNEL } else { 'win' }
+          Copy-Item "releases/$channel/PastePlus-$channel-Installer.exe" (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Tab-Test-Setup.exe")
+          Copy-Item "releases/$channel/PastePlus-$channel-Portable.zip" (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Tab-Test-Portable.zip")
+          Copy-Item "releases/$channel/BUILD.txt" $dist
           $sums = Get-ChildItem $dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
           [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($sums -join "`n") + "`n")
           $files = (Get-ChildItem $dist -File | Sort-Object Name).FullName
@@ -168,20 +175,25 @@ jobs:
             Write-Host "::notice::GitHub Release $env:TAG 已存在，跳过创建（保留已有发布资产）。"
             return
           }
+          $channel = if ($env:WIN_CHANNEL) { $env:WIN_CHANNEL } else { 'win' }
+          $isBeta = ($env:WIN_IS_BETA -eq 'true') -or ($version -match '-beta([.\-]|$)')
           $dist = Join-Path $env:RUNNER_TEMP 'github-release'
           New-Item -ItemType Directory -Force $dist | Out-Null
-          Copy-Item releases/win/PastePlus-win-Installer.exe (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Setup.exe")
-          Copy-Item releases/win/PastePlus-win-Portable.zip (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Portable.zip")
-          foreach ($name in @("PastePlus-$version-full.nupkg", 'releases.win.json', 'BUILD.txt')) {
-            if (-not (Test-Path "releases/win/$name")) { throw "缺少更新源文件 $name" }
-            Copy-Item "releases/win/$name" $dist
+          Copy-Item "releases/$channel/PastePlus-$channel-Installer.exe" (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Setup.exe")
+          Copy-Item "releases/$channel/PastePlus-$channel-Portable.zip" (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Portable.zip")
+          foreach ($name in @("PastePlus-$version-full.nupkg", "releases.$channel.json", 'BUILD.txt')) {
+            if (-not (Test-Path "releases/$channel/$name")) { throw "缺少更新源文件 $name" }
+            Copy-Item "releases/$channel/$name" $dist
           }
           # 与 sha256sum 相同的格式（小写哈希、两个空格、LF 换行），可以直接 sha256sum -c 校验。
           $sums = Get-ChildItem $dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
           [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($sums -join "`n") + "`n")
           Get-Content (Join-Path $dist 'SHA256SUMS.txt')
           $files = (Get-ChildItem $dist -File | Sort-Object Name).FullName
-          gh release create $env:TAG $files --title "PastePlus for Windows $version" --notes-file notes.md --latest=false --verify-tag
+          $releaseTitle = if ($isBeta) { "PastePlus for Windows $version (Beta)" } else { "PastePlus for Windows $version" }
+          $releaseArgs = @('release', 'create', $env:TAG) + $files + @('--title', $releaseTitle, '--notes-file', 'notes.md', '--latest=false', '--verify-tag')
+          if ($isBeta) { $releaseArgs += '--prerelease' }
+          gh @releaseArgs
           if ($LASTEXITCODE -ne 0) { throw '创建 GitHub Release 失败' }
       # 平时的构建把安装包和界面截图作为产物上传，方便下载测试。Actions 产物空间有限（2026-11-20 曾因配额用满上传失败）：
       # 每类只留最近 3 份（旧的留 2 份，加上这次），更早的直接删掉；清理或上传失败都不算构建失败，发版不依赖产物。
@@ -212,6 +224,6 @@ jobs:
         continue-on-error: true
         with:
           name: PastePlus-windows-x64-${{ github.sha }}
-          path: windows/releases/win/
+          path: windows/releases/${{ env.WIN_CHANNEL }}/
           if-no-files-found: error
           retention-days: 14

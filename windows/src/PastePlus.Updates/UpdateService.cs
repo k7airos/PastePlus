@@ -60,6 +60,20 @@ public sealed class UpdateService : IDisposable
     /// <summary>为 false 时定时检查只报告有新版本，不下载（设置 › 通用 › 自动下载并安装）。</summary>
     public bool AutomaticInstall { get => _automaticInstall; set => _automaticInstall = value; }
 
+    /// <summary>为 true 时同时检查 <c>win-beta</c> 更新通道。</summary>
+    public bool IncludeBeta
+    {
+        get => _source?.IncludeBeta ?? false;
+        set
+        {
+            if (_source is not null) _source.IncludeBeta = value;
+            if (!value && State.Status == UpdateStatus.Available && PastePlus.Core.Services.UpdateAnnouncementPolicy.IsBetaVersion(State.Version))
+            {
+                SetState(new UpdateState(UpdateStatus.Idle));
+            }
+        }
+    }
+
     /// <param name="source">传入时用它的字节级进度（已下载 / 总大小 / 速度）代替 Velopack 的百分比。</param>
     public UpdateService(UpdateManager manager, SignedFeedSource? source = null)
     {
