@@ -94,6 +94,8 @@ enum HistoryFeedback: Equatable {
     case favoritedRecords(Int)
     case unfavoritedRecords(Int)
     case pinFailed
+    case recordDownloaded(url: URL)
+    case recordDownloadFailed
     case persistenceFailed
     /// 目标 App 原生接收了拖放的内容。
     case dragAcceptedNatively
@@ -132,6 +134,8 @@ enum HistoryFeedback: Equatable {
         case .favoritedRecords(let count): L("已收藏 \(count) 条记录", "Favorited \(count) items")
         case .unfavoritedRecords(let count): L("已取消收藏 \(count) 条记录", "Unfavorited \(count) items")
         case .pinFailed: L("无法贴图，请选择有效的记录", "Cannot pin; select a valid item")
+        case .recordDownloaded(let url): L("已下载到「\(url.deletingLastPathComponent().lastPathComponent)」", "Saved to \(url.deletingLastPathComponent().lastPathComponent)")
+        case .recordDownloadFailed: L("下载失败，请检查文件或保存目录", "Download failed. Check the file and export folder.")
         case .persistenceFailed: L("数据库保存失败，操作已回滚", "Failed to save database; changes reverted")
         case .dragAcceptedNatively: L("已拖放到目标应用", "Dropped into target app")
         case .dragPastedToTarget: L("已粘贴到目标应用", "Pasted into target app")
@@ -144,6 +148,7 @@ enum HistoryFeedback: Equatable {
     var systemImage: String {
         switch self {
         case .todoCreated, .groupExported: "checkmark.circle.fill"
+        case .recordDownloaded: "arrow.down.circle.fill"
         case .qrCodeCreated, .qrCodeCreatedAndCopied, .qrCodeCopied: "qrcode"
         case .recordDeleted, .historyDeleted, .todoDeleted, .qrCodeDeleted, .groupDeleted: "trash.fill"
         case .groupCreated, .addedToGroup, .removedFromGroup: "folder.fill"
@@ -151,7 +156,7 @@ enum HistoryFeedback: Equatable {
         case .groupExportStarted: "square.and.arrow.up"
         case .groupExportEmpty: "folder"
         case .favoritedRecords, .unfavoritedRecords: "star.fill"
-        case .pinFailed, .persistenceFailed, .groupExportFailed: "exclamationmark.triangle.fill"
+        case .pinFailed, .recordDownloadFailed, .persistenceFailed, .groupExportFailed: "exclamationmark.triangle.fill"
         case .dragAcceptedNatively, .dragPastedToTarget: "arrow.down.doc.fill"
         case .dragCopiedToClipboardOnly: "doc.on.clipboard"
         case .dragCancelled: "xmark.circle"
@@ -161,8 +166,8 @@ enum HistoryFeedback: Equatable {
 
     var tint: Color {
         switch self {
-        case .recordDeleted, .historyDeleted, .todoDeleted, .qrCodeDeleted, .pinFailed, .persistenceFailed, .groupExportFailed: PanelDesign.danger
-        case .todoCreated, .qrCodeCreated, .qrCodeCreatedAndCopied, .qrCodeCopied, .groupExported: PanelDesign.success
+        case .recordDeleted, .historyDeleted, .todoDeleted, .qrCodeDeleted, .pinFailed, .recordDownloadFailed, .persistenceFailed, .groupExportFailed: PanelDesign.danger
+        case .todoCreated, .qrCodeCreated, .qrCodeCreatedAndCopied, .qrCodeCopied, .groupExported, .recordDownloaded: PanelDesign.success
         case .groupCreated, .addedToGroup, .groupCollecting, .groupExportStarted: PanelDesign.accent
         case .removedFromGroup, .groupCollectingStopped, .groupDeleted, .groupExportEmpty: PanelDesign.textMuted
         case .favoritedRecords, .unfavoritedRecords: PanelDesign.warning

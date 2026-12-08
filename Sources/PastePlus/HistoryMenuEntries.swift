@@ -103,6 +103,15 @@ extension HistoryPanelViewModel {
             entries.append(contentsOf: openFolderEntries(for: record, item: item))
         }
         entries += [
+            .action(L("下载", "Download"), symbol: "arrow.down.circle") { [weak self] in
+                self?.downloadRecord(record)
+            },
+            .action(L("另存为…", "Save As…"), symbol: "square.and.arrow.down") { [weak self] in
+                self?.saveRecordAs(record)
+            },
+            .action(L("贴图到屏幕", "Pin to Screen"), symbol: "pin") { [weak self] in
+                self?.pinRecord(record)
+            },
             .action(L("转为待办", "Convert to Todo"), symbol: "checklist") { [weak self] in
                 self?.selectForAction(item)
                 self?.openInspector(.todo)

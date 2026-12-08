@@ -8671,6 +8671,53 @@ extension PastePlusCoreBehaviorTests {
         } else {
             expectTrue(false, "Exported HEIC file should be readable by ImageIO")
         }
+
+        // singleImageFileURL & isImageExportable
+        let txtFile = tempDir.appendingPathComponent("note.txt")
+        try Data("hello".utf8).write(to: txtFile)
+        let subDir = tempDir.appendingPathComponent("subdir", isDirectory: true)
+        try fileManager.createDirectory(at: subDir, withIntermediateDirectories: true)
+
+        let singleImageFileRecord = ClipboardRecord.fixture(kind: .file, preview: pngSource.lastPathComponent, text: pngSource.path, createdAt: .constant)
+        let singleTxtFileRecord = ClipboardRecord.fixture(kind: .file, preview: txtFile.lastPathComponent, text: txtFile.path, createdAt: .constant)
+        let multiFileRecord = ClipboardRecord.fixture(kind: .file, preview: "2 items", text: "\(pngSource.path)\n\(jpgSource.path)", createdAt: .constant)
+        let missingFileRecord = ClipboardRecord.fixture(kind: .file, preview: "missing.png", text: tempDir.appendingPathComponent("missing.png").path, createdAt: .constant)
+        let dirFileRecord = ClipboardRecord.fixture(kind: .file, preview: "subdir", text: subDir.path, createdAt: .constant)
+
+        expectEqual(ClipboardRecordExport.singleImageFileURL(for: singleImageFileRecord)?.path, pngSource.path)
+        expectEqual(ClipboardRecordExport.singleImageFileURL(for: singleTxtFileRecord), nil)
+        expectEqual(ClipboardRecordExport.singleImageFileURL(for: multiFileRecord), nil)
+        expectEqual(ClipboardRecordExport.singleImageFileURL(for: missingFileRecord), nil)
+        expectEqual(ClipboardRecordExport.singleImageFileURL(for: dirFileRecord), nil)
+        expectTrue(ClipboardRecordExport.isImageExportable(pngRecord))
+        expectTrue(ClipboardRecordExport.isImageExportable(singleImageFileRecord))
+        expectTrue(!ClipboardRecordExport.isImageExportable(singleTxtFileRecord))
+        expectTrue(!ClipboardRecordExport.isImageExportable(multiFileRecord))
+
+        // ClipboardRecordExport.save on single-image .file exports image (copy when matching, transcode otherwise)
+        let savedFilePNG = try ClipboardRecordExport.save(singleImageFileRecord, to: downloads, imageFormat: .png)
+        expectEqual(savedFilePNG.pathExtension, "png")
+        expectEqual(try Data(contentsOf: savedFilePNG), pngData)
+        let savedFileJPG = try ClipboardRecordExport.save(singleImageFileRecord, to: downloads, imageFormat: .jpeg)
+        expectEqual(savedFileJPG.pathExtension, "jpeg")
+        expectEqual(Array((try Data(contentsOf: savedFileJPG)).prefix(3)), [0xFF, 0xD8, 0xFF])
+        let savedTxtFallback = try ClipboardRecordExport.save(singleTxtFileRecord, to: downloads, imageFormat: .png)
+        expectEqual(savedTxtFallback.pathExtension, "txt")
+
+        // ClipboardRecordExport.export writes directly to destination and overwrites existing target
+        let customSaveAsImage = tempDir.appendingPathComponent("custom/save-as.png")
+        try Data("stale".utf8).write(to: tempDir.appendingPathComponent("existing.png"))
+        try ClipboardRecordExport.export(pngRecord, to: customSaveAsImage, imageFormat: .png)
+        expectEqual(try Data(contentsOf: customSaveAsImage), pngData)
+
+        let overwriteTarget = tempDir.appendingPathComponent("existing.png")
+        try ClipboardRecordExport.export(singleImageFileRecord, to: overwriteTarget, imageFormat: .jpeg)
+        expectEqual(Array((try Data(contentsOf: overwriteTarget)).prefix(3)), [0xFF, 0xD8, 0xFF])
+
+        let customSaveAsText = tempDir.appendingPathComponent("custom/save-as.txt")
+        let textRecord = ClipboardRecord.fixture(kind: .text, preview: "save-as-body", text: "save-as-body", createdAt: .constant)
+        try ClipboardRecordExport.export(textRecord, to: customSaveAsText, imageFormat: .png)
+        expectEqual(String(data: try Data(contentsOf: customSaveAsText), encoding: .utf8), "save-as-body")
     }
 
     private static func sampleRGBA(_ image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8)? {

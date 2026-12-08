@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import PastePlusCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 历史面板两种形态共用的状态与行为。
 ///
@@ -597,7 +598,10 @@ final class HistoryPanelViewModel: ObservableObject {
     func showFeedback(_ value: HistoryFeedback) {
         feedbackTask?.cancel()
         feedback = value
-        let delay: Duration = if case .groupExported = value { .seconds(6) } else { .seconds(4) }
+        let delay: Duration = switch value {
+        case .groupExported, .recordDownloaded: .seconds(6)
+        default: .seconds(4)
+        }
         feedbackTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, self.feedback == value else { return }
@@ -610,7 +614,7 @@ final class HistoryPanelViewModel: ObservableObject {
         switch feedback {
         case .todoCreated:
             return L("查看待办", "View Todos")
-        case .groupExported:
+        case .groupExported, .recordDownloaded:
             return L("在 Finder 中显示", "Show in Finder")
         default:
             return nil
@@ -625,6 +629,10 @@ final class HistoryPanelViewModel: ObservableObject {
             return {
                 AppState.revealExportedMarkdown(markdownPath: markdownPath, directoryPath: directoryPath)
             }
+        case .recordDownloaded(let url):
+            return {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
         default:
             return nil
         }
@@ -635,10 +643,74 @@ final class HistoryPanelViewModel: ObservableObject {
             showFeedback(.pinFailed)
             return
         }
-        if HistoryPinSupport.pin(selectedRecord) {
+        pinRecord(selectedRecord)
+    }
+
+    func pinRecord(_ record: ClipboardRecord) {
+        if HistoryPinSupport.pin(record) {
             onClose()
         } else {
             showFeedback(.pinFailed)
+        }
+    }
+
+    func downloadRecord(_ record: ClipboardRecord) {
+        let configuredPath = appState.settings.exportDirectoryPath
+        let imageFormat = appState.settings.imageExportFormat
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let destination = try await Task.detached(priority: .userInitiated) {
+                    try ClipboardRecordExport.save(
+                        record,
+                        configuredPath: configuredPath,
+                        imageFormat: imageFormat
+                    )
+                }.value
+                self.showFeedback(.recordDownloaded(url: destination))
+                SoundFeedbackManager.shared.play(.screenshotComplete)
+            } catch {
+                self.showFeedback(.recordDownloadFailed)
+                NSSound.beep()
+            }
+        }
+    }
+
+    func saveRecordAs(_ record: ClipboardRecord) {
+        let isImage = ClipboardRecordExport.isImageExportable(record)
+        let imageFormat = appState.settings.imageExportFormat
+        let ext = isImage ? imageFormat.pathExtension : "txt"
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [isImage ? imageFormat.contentType : .plainText]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = "PastePlus-\(record.id.uuidString.prefix(8)).\(ext)"
+        panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
+            configuredPath: appState.settings.exportDirectoryPath
+        )
+
+        onAutoHideSuspensionChange(true)
+        NSApp.activate(ignoringOtherApps: true)
+        let response = panel.runModal()
+        onAutoHideSuspensionChange(false)
+        guard response == .OK, let destination = panel.url else { return }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try ClipboardRecordExport.export(
+                        record,
+                        to: destination,
+                        imageFormat: imageFormat
+                    )
+                }.value
+                self.showFeedback(.recordDownloaded(url: destination))
+                SoundFeedbackManager.shared.play(.screenshotComplete)
+            } catch {
+                self.showFeedback(.recordDownloadFailed)
+                NSSound.beep()
+            }
         }
     }
 

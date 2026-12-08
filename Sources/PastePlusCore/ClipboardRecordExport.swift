@@ -1,7 +1,41 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// 导出原始历史内容，不覆盖用户已有文件。
 public enum ClipboardRecordExport {
+    /// 若 `.file` 记录仅包含单个已存在的图片文件，返回其 URL；否则返回 nil。
+    public static func singleImageFileURL(
+        for record: ClipboardRecord,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        guard record.kind == .file, let text = record.text else { return nil }
+        let paths = text
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard paths.count == 1 else { return nil }
+        let path = paths[0]
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: path)
+        guard let type = UTType(filenameExtension: url.pathExtension),
+              type.conforms(to: .image) else {
+            return nil
+        }
+        return url
+    }
+
+    /// 记录是否可按图片导出（图片记录本身，或指向单个已存在图片文件的文件记录）。
+    public static func isImageExportable(
+        _ record: ClipboardRecord,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        record.kind == .image || singleImageFileURL(for: record, fileManager: fileManager) != nil
+    }
+
     /// 默认导出目录：系统「下载」文件夹。
     public static func defaultDirectory(fileManager: FileManager = .default) -> URL {
         fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -38,24 +72,12 @@ public enum ClipboardRecordExport {
         let temporary = directory.appendingPathComponent(".PastePlus-\(UUID().uuidString).tmp")
         defer { try? fileManager.removeItem(at: temporary) }
 
-        let pathExtension: String
-        switch record.kind {
-        case .image:
-            guard let path = record.imagePath else { throw CocoaError(.fileNoSuchFile) }
-            let source = URL(fileURLWithPath: path)
-            if imageFormat.matches(fileExtension: source.pathExtension) {
-                pathExtension = source.pathExtension
-                try fileManager.copyItem(at: source, to: temporary)
-            } else {
-                let transcoded = try ImageExportEncoder.transcode(from: source, format: imageFormat)
-                pathExtension = imageFormat.pathExtension
-                try transcoded.write(to: temporary, options: .atomic)
-            }
-        case .text, .link, .file:
-            guard let text = record.text ?? record.urlString else { throw CocoaError(.fileReadCorruptFile) }
-            pathExtension = "txt"
-            try Data(text.utf8).write(to: temporary, options: .atomic)
-        }
+        let pathExtension = try writePayload(
+            of: record,
+            to: temporary,
+            imageFormat: imageFormat,
+            fileManager: fileManager
+        )
 
         return try moveNonOverwriting(
             temporary: temporary,
@@ -64,6 +86,71 @@ public enum ClipboardRecordExport {
             pathExtension: pathExtension,
             fileManager: fileManager
         )
+    }
+
+    /// 导出到用户指定路径（另存为），允许覆盖用户已在保存面板确认的同名文件。
+    public static func export(
+        _ record: ClipboardRecord,
+        to destination: URL,
+        imageFormat: ImageExportFormat = .png,
+        fileManager: FileManager = .default
+    ) throws {
+        let directory = destination.deletingLastPathComponent()
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".PastePlus-\(UUID().uuidString).tmp")
+        defer { try? fileManager.removeItem(at: temporary) }
+
+        _ = try writePayload(
+            of: record,
+            to: temporary,
+            imageFormat: imageFormat,
+            fileManager: fileManager
+        )
+
+        if fileManager.fileExists(atPath: destination.path) {
+            _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
+        } else {
+            try fileManager.moveItem(at: temporary, to: destination)
+        }
+    }
+
+    private static func writePayload(
+        of record: ClipboardRecord,
+        to temporary: URL,
+        imageFormat: ImageExportFormat,
+        fileManager: FileManager
+    ) throws -> String {
+        switch record.kind {
+        case .image:
+            guard let path = record.imagePath else { throw CocoaError(.fileNoSuchFile) }
+            return try writeImageFile(at: URL(fileURLWithPath: path), to: temporary, imageFormat: imageFormat, fileManager: fileManager)
+        case .file:
+            if let imageURL = singleImageFileURL(for: record, fileManager: fileManager) {
+                return try writeImageFile(at: imageURL, to: temporary, imageFormat: imageFormat, fileManager: fileManager)
+            }
+            guard let text = record.text ?? record.urlString else { throw CocoaError(.fileReadCorruptFile) }
+            try Data(text.utf8).write(to: temporary, options: .atomic)
+            return "txt"
+        case .text, .link:
+            guard let text = record.text ?? record.urlString else { throw CocoaError(.fileReadCorruptFile) }
+            try Data(text.utf8).write(to: temporary, options: .atomic)
+            return "txt"
+        }
+    }
+
+    private static func writeImageFile(
+        at source: URL,
+        to temporary: URL,
+        imageFormat: ImageExportFormat,
+        fileManager: FileManager
+    ) throws -> String {
+        if imageFormat.matches(fileExtension: source.pathExtension) {
+            try fileManager.copyItem(at: source, to: temporary)
+            return source.pathExtension
+        }
+        let transcoded = try ImageExportEncoder.transcode(from: source, format: imageFormat)
+        try transcoded.write(to: temporary, options: .atomic)
+        return imageFormat.pathExtension
     }
 
     /// 按配置目录导出历史记录；若自定义目录写入失败则回退到系统「下载」目录。

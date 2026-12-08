@@ -1,6 +1,7 @@
 import AppKit
 import PastePlusCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Compact status-item dropdown: dense lists / media grids, not the full drawer panels.
 /// 也是「跟随光标」历史形态的面板：支持搜索、Tab 切换分类、方向键选择和回车粘贴。
@@ -914,6 +915,13 @@ struct MenuBarDropdownView: View {
                 setMembership([record.id], folderID: folderID, isMember: false)
             })
         }
+        entries.append(contentsOf: [
+            .action(L("下载", "Download"), symbol: "arrow.down.circle") { downloadRecord(record) },
+            .action(L("另存为…", "Save As…"), symbol: "square.and.arrow.down") { saveRecordAs(record) },
+            .action(L("贴图到屏幕", "Pin to Screen"), symbol: "pin") {
+                if HistoryPinSupport.pin(record) { onClose() }
+            }
+        ])
         entries.append(.separator)
         entries.append(.action(L("删除", "Delete"), symbol: "trash", isDestructive: true) {
             appState.deleteRecord(record)
@@ -1505,6 +1513,16 @@ struct MenuBarDropdownView: View {
             }
         }
         Button {
+            downloadRecord(record)
+        } label: {
+            Label(L("下载", "Download"), appSymbol: "arrow.down.circle")
+        }
+        Button {
+            saveRecordAs(record)
+        } label: {
+            Label(L("另存为…", "Save As…"), appSymbol: "square.and.arrow.down")
+        }
+        Button {
             if HistoryPinSupport.pin(record) { onClose() }
         } label: {
             Label(L("贴图到屏幕", "Pin to Screen"), appSymbol: "pin")
@@ -1544,6 +1562,75 @@ struct MenuBarDropdownView: View {
             appState.deleteRecord(record)
         } label: {
             Label(L("删除", "Delete"), appSymbol: "trash")
+        }
+    }
+
+    private func downloadRecord(_ record: ClipboardRecord) {
+        let configuredPath = appState.settings.exportDirectoryPath
+        let imageFormat = appState.settings.imageExportFormat
+        Task { @MainActor in
+            do {
+                let destination = try await Task.detached(priority: .userInitiated) {
+                    try ClipboardRecordExport.save(
+                        record,
+                        configuredPath: configuredPath,
+                        imageFormat: imageFormat
+                    )
+                }.value
+                let folderName = destination.deletingLastPathComponent().lastPathComponent
+                appState.permissionMessage = L(
+                    "已保存到「\(folderName)」：\(destination.lastPathComponent)",
+                    "Saved to \(folderName): \(destination.lastPathComponent)"
+                )
+                SoundFeedbackManager.shared.play(.screenshotComplete)
+            } catch {
+                appState.permissionMessage = L(
+                    "下载失败：\(error.localizedDescription)",
+                    "Download failed: \(error.localizedDescription)"
+                )
+                NSSound.beep()
+            }
+        }
+    }
+
+    private func saveRecordAs(_ record: ClipboardRecord) {
+        let isImage = ClipboardRecordExport.isImageExportable(record)
+        let imageFormat = appState.settings.imageExportFormat
+        let ext = isImage ? imageFormat.pathExtension : "txt"
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [isImage ? imageFormat.contentType : .plainText]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = "PastePlus-\(record.id.uuidString.prefix(8)).\(ext)"
+        panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
+            configuredPath: appState.settings.exportDirectoryPath
+        )
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        Task { @MainActor in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try ClipboardRecordExport.export(
+                        record,
+                        to: destination,
+                        imageFormat: imageFormat
+                    )
+                }.value
+                let folderName = destination.deletingLastPathComponent().lastPathComponent
+                appState.permissionMessage = L(
+                    "已保存到「\(folderName)」：\(destination.lastPathComponent)",
+                    "Saved to \(folderName): \(destination.lastPathComponent)"
+                )
+                SoundFeedbackManager.shared.play(.screenshotComplete)
+            } catch {
+                appState.permissionMessage = L(
+                    "下载失败：\(error.localizedDescription)",
+                    "Download failed: \(error.localizedDescription)"
+                )
+                NSSound.beep()
+            }
         }
     }
 
