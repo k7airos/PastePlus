@@ -119,10 +119,11 @@ fi
 
 rm -f "$DMG_PATH" "$DIST_DIR/$APP_NAME.dmg"
 for attempt in 1 2 3; do
-  # 最低系统要求为 macOS 14.0，使用 macOS 10.15+ 原生支持的 ULMO (LZMA) 显著缩小 DMG 体积。
+  # 最低系统要求为 macOS 14.0，使用 ULMO (LZMA) + HFS+（免去 APFS 容器元数据开销）显著缩小 DMG 体积。
   if hdiutil create \
     -volname "$APP_NAME $VERSION" \
     -srcfolder "$STAGE" \
+    -fs HFS+ \
     -ov \
     -format ULMO \
     "$DMG_PATH" >/dev/null; then
@@ -158,12 +159,18 @@ fi
 
 # Sparkle 2（含全部历史已装版本）原生支持 .tar.xz（SUPipedUnarchiver -> /usr/bin/tar -zxC）；
 # 从已清理扩展属性且保留公证票据（Contents/CodeResources）的 $STAGE 打包，并禁用 AppleDouble 侧车文件。
+# 不启用 xz --arm64/--x86 BCJ 过滤器，避免最低支持的 macOS 14.0 自带 liblzma 版本过低导致老用户解压失败。
 rm -f "$UPDATE_ARCHIVE_PATH" "$DIST_DIR/$APP_NAME.tar.xz"
-COPYFILE_DISABLE=1 /usr/bin/tar \
-  -cJf "$UPDATE_ARCHIVE_PATH" \
-  --options xz:compression-level=9 \
-  -C "$STAGE" \
-  "$APP_NAME.app"
+if command -v xz >/dev/null 2>&1; then
+  COPYFILE_DISABLE=1 /usr/bin/tar -cf - -C "$STAGE" "$APP_NAME.app" \
+    | xz -T0 --lzma2=preset=9e -c > "$UPDATE_ARCHIVE_PATH"
+else
+  COPYFILE_DISABLE=1 /usr/bin/tar \
+    -cJf "$UPDATE_ARCHIVE_PATH" \
+    --options xz:compression-level=9 \
+    -C "$STAGE" \
+    "$APP_NAME.app"
+fi
 ln -sfn "$(basename "$UPDATE_ARCHIVE_PATH")" "$DIST_DIR/$APP_NAME.tar.xz"
 
 echo "$DMG_PATH"

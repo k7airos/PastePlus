@@ -362,10 +362,14 @@ for pixels in Set(iconEntries.map(\.pixels)).sorted() {
     optimizedByPixels[pixels] = optimizePNGLosslessly(raw)
 }
 
+/// `.icns` 内与 `@2x` 槽位（`ic11`/`ic13`/`ic14`）完全同像素同字节的 1x 槽位，省略可无损节省约 112 KB。
+let redundantIcnsTypes: Set<String> = ["icp5", "ic08", "ic09"]
+
 var icnsBody = Data()
 for entry in iconEntries {
     guard let pngData = optimizedByPixels[entry.pixels] else { continue }
     try pngData.write(to: iconsetURL.appendingPathComponent(entry.name), options: .atomic)
+    guard !redundantIcnsTypes.contains(entry.icnsType) else { continue }
     icnsBody.append(contentsOf: entry.icnsType.utf8)
     appendUInt32BE(UInt32(pngData.count + 8), to: &icnsBody)
     icnsBody.append(pngData)

@@ -37,28 +37,21 @@ enum AppSymbols {
         "gearshape": "settings",
         "globe": "globe",
         "hand.raised": "hand",
-        "hand.raised.fill": "hand",
         "hourglass": "hourglass",
-        "inset.filled.rectangle": "panels-top-left",
         "keyboard": "keyboard",
         "line.3.horizontal": "menu",
         "link": "link",
         "magnifyingglass": "search",
         "minus": "minus",
-        "minus.magnifyingglass": "zoom-out",
-        "paintbrush.pointed": "paintbrush",
         "paintpalette": "palette",
         "pencil": "pencil",
         "photo": "image",
         "photo.badge.exclamationmark": "image-off",
-        "photo.badge.minus": "image-minus",
-        "photo.fill": "image",
         "photo.on.rectangle.angled": "images",
         "pin": "pin",
         "pin.fill": "pin",
         "plus": "plus",
         "plus.circle.fill": "circle-plus",
-        "plus.magnifyingglass": "zoom-in",
         "qrcode": "qr-code",
         "questionmark.circle": "circle-question-mark",
         "record.circle": "video",
@@ -66,12 +59,10 @@ enum AppSymbols {
         "rectangle": "square",
         "rectangle.dashed.badge.record": "screen-share",
         "rectangle.grid.2x2": "panels-top-left",
-        "rectangle.roundedtop": "rectangle-horizontal",
         "shadow": "blend",
         "sparkles": "sparkles",
         "square.and.arrow.down": "download",
         "square.and.arrow.up": "upload",
-        "square.dashed": "square-dashed",
         "square.roundedcorner": "square-round-corner",
         "square.grid.3x3.fill": "grid-3x3",
         "star": "star",
@@ -102,29 +93,86 @@ enum AppSymbols {
         "tray.and.arrow.down": "folder-input"
     ]
 
-    /// 缓存已解码的矢量模板图标；`NSCache` 本身线程安全，避免重复读盘。
+    /// 缓存已解码的矢量模板图标；`NSCache` 本身线程安全，避免重复构建 PDF 数据。
     private nonisolated(unsafe) static let iconCache = NSCache<NSString, NSImage>()
 
-    private static let resourceSubdirectory = "LucideIcons"
+    private static let resourceName = "LucideIcons"
+    private static let resourceExtension = "dat"
 
-    /// 发行 `.app` 已将图标目录直接放入 `Contents/Resources/LucideIcons`；
-    /// 命中时不再访问 `Bundle.module`，避免缺图时触发 SwiftPM 生成代码的 `fatalError`。
-    private static let usesMainBundleIcons: Bool = {
-        guard let resourceURL = Bundle.main.resourceURL else { return false }
-        var isDirectory: ObjCBool = false
-        let path = resourceURL.appendingPathComponent(resourceSubdirectory).path
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    /// 一次性解包全部 Lucide PDF 绘图流（18×18 画布），避免 78 个独立 PDF 在 APFS 上的 4 KB 簇浪费。
+    /// 发行 `.app` 优先从 `Bundle.main` 读取；裸 `swift build/run` 走 `Bundle.module`。
+    private static let packedStreams: [String: Data] = {
+        let packURL: URL? = {
+            if let mainURL = Bundle.main.url(forResource: resourceName, withExtension: resourceExtension) {
+                return mainURL
+            }
+            return Bundle.module.url(forResource: resourceName, withExtension: resourceExtension)
+        }()
+        guard let packURL,
+              let compressed = try? Data(contentsOf: packURL),
+              let raw = try? (compressed as NSData).decompressed(using: .zlib) as Data,
+              raw.count >= 2
+        else {
+            return [:]
+        }
+
+        var streams: [String: Data] = [:]
+        var offset = 2
+        let count = Int(raw[0]) | (Int(raw[1]) << 8)
+        streams.reserveCapacity(count)
+
+        for _ in 0..<count {
+            guard offset < raw.count else { break }
+            let nameLen = Int(raw[offset])
+            offset += 1
+            guard offset + nameLen + 2 <= raw.count else { break }
+            let name = String(decoding: raw[offset..<(offset + nameLen)], as: UTF8.self)
+            offset += nameLen
+            let streamLen = Int(raw[offset]) | (Int(raw[offset + 1]) << 8)
+            offset += 2
+            guard offset + streamLen <= raw.count else { break }
+            streams[name] = raw.subdata(in: offset..<(offset + streamLen))
+            offset += streamLen
+        }
+        return streams
     }()
 
-    /// 发行 `.app` 直接从 `Contents/Resources/LucideIcons` 读取；裸 `swift build/run` 走 `Bundle.module`。
+    /// 将单条 18×18 Lucide PDF 绘图流拼装为最小有效 PDF 并交由 CoreGraphics 矢量栅格化。
+    private static func makeMinimalPDF(contentStream: Data) -> Data {
+        var pdf = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        offsets.reserveCapacity(4)
+
+        func appendObj(_ data: Data) {
+            offsets.append(pdf.count)
+            pdf.append(data)
+        }
+
+        appendObj(Data("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n".utf8))
+        appendObj(Data("2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n".utf8))
+        appendObj(Data("3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 18 18]/Resources<</ExtGState<</a0<</CA 1/ca 1>>>>>>/Contents 4 0 R>>endobj\n".utf8))
+
+        var obj4 = Data("4 0 obj<</Length \(contentStream.count)>>stream\n".utf8)
+        obj4.append(contentStream)
+        obj4.append(Data("\nendstream\nendobj\n".utf8))
+        appendObj(obj4)
+
+        let xrefOffset = pdf.count
+        pdf.append(Data("xref\n0 5\n0000000000 65535 f \n".utf8))
+        for off in offsets {
+            pdf.append(Data(String(format: "%010d 00000 n \n", off).utf8))
+        }
+        pdf.append(Data("trailer<</Size 5/Root 1 0 R>>\nstartxref\n\(xrefOffset)\n%%EOF\n".utf8))
+        return pdf
+    }
+
     private static func loadVendoredIcon(named name: String) -> NSImage? {
         let key = name as NSString
         if let cached = iconCache.object(forKey: key) {
             return cached
         }
-        let bundle = usesMainBundleIcons ? Bundle.main : Bundle.module
-        guard let url = bundle.url(forResource: name, withExtension: "pdf", subdirectory: resourceSubdirectory),
-              let image = NSImage(contentsOf: url)
+        guard let stream = packedStreams[name],
+              let image = NSImage(data: makeMinimalPDF(contentStream: stream))
         else {
             return nil
         }

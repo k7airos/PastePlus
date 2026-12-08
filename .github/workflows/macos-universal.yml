@@ -80,7 +80,7 @@ jobs:
           cp -R "$APP" "$STAGE/"
           ln -s /Applications "$STAGE/Applications"
           OUT="dist/PastePlus-${VERSION}-${BUILD}-universal.dmg"
-          hdiutil create -volname "PastePlus" -srcfolder "$STAGE" -ov -format UDZO "$OUT"
+          hdiutil create -volname "PastePlus" -srcfolder "$STAGE" -fs HFS+ -ov -format ULMO "$OUT"
           shasum -a 256 "$OUT" | tee "${OUT}.sha256"
           echo "DMG=${OUT}" >> "$GITHUB_ENV"
 

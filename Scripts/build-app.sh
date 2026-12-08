@@ -150,6 +150,7 @@ else
 fi
 
 cd "$ROOT_DIR"
+swift "$ROOT_DIR/Scripts/pack-lucide-icons.swift" >/dev/null
 swift build "${SWIFT_BUILD_ARGS[@]}" --product "$PRODUCT_NAME"
 BIN_PATH="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 swift "$ROOT_DIR/Scripts/generate-app-icon.swift"
@@ -224,32 +225,21 @@ rm -rf \
     "$SPARKLE_DEST/PrivateHeaders" "$SPARKLE_DEST/Versions/B/PrivateHeaders" \
     "$SPARKLE_DEST/Modules" "$SPARKLE_DEST/Versions/B/Modules" \
     "$SPARKLE_DEST/XPCServices" "$SPARKLE_DEST/Versions/B/XPCServices"
-# 仅保留应用声明支持的语言资源（Base / en / zh_CN / zh-Hans）。
+# 仅保留应用声明支持的语言资源（Base / en / zh_CN / zh-Hans），并移除 macOS < 11 的旧版 Sparkle nib（App 最低要求 macOS 14）。
 while IFS= read -r lproj_dir; do
     case "$(basename "$lproj_dir")" in
         Base.lproj|en.lproj|zh_CN.lproj|zh-Hans.lproj) ;;
         *) rm -rf "$lproj_dir" ;;
     esac
 done < <(find "$SPARKLE_DEST" -type d -name '*.lproj')
-# 只把 AppIcon.swift 映射到的自托管 Lucide 矢量 PDF 打进发行包，并校验无缺失。
-LUCIDE_SOURCE_DIR="$ROOT_DIR/Sources/PastePlus/Resources/LucideIcons"
-if [[ ! -d "$LUCIDE_SOURCE_DIR" ]]; then
-    echo "Missing vendored Lucide icons directory: $LUCIDE_SOURCE_DIR" >&2
+rm -f "$SPARKLE_DEST/Versions/B/Resources/SUUpdatePermissionPrompt.nib/keyedobjects-101300.nib"
+# 打包并校验全部自托管 Lucide 图标至单一压缩资源 LucideIcons.dat，避免 78 个小文件在 APFS 上的簇浪费。
+LUCIDE_PACK="$ROOT_DIR/Sources/PastePlus/Resources/LucideIcons.dat"
+if [[ ! -f "$LUCIDE_PACK" ]]; then
+    echo "Missing packed Lucide icons file: $LUCIDE_PACK" >&2
     exit 1
 fi
-mkdir -p "$RESOURCES_DIR/LucideIcons"
-while IFS= read -r icon_name; do
-    icon_source="$LUCIDE_SOURCE_DIR/$icon_name.pdf"
-    if [[ ! -f "$icon_source" ]]; then
-        echo "Missing mapped Lucide icon: $icon_name ($icon_source)" >&2
-        exit 1
-    fi
-    install -m 644 "$icon_source" "$RESOURCES_DIR/LucideIcons/$icon_name.pdf"
-done < <(
-    sed -n '/static let lucideNames/,/^    ]/p' "$ROOT_DIR/Sources/PastePlus/AppIcon.swift" \
-        | sed -n 's/.*: "\([^"]*\)".*/\1/p' \
-        | sort -u
-)
+install -m 644 "$LUCIDE_PACK" "$RESOURCES_DIR/LucideIcons.dat"
 install -m 644 "$SOURCE_RESOURCES_DIR/Lucide-LICENSE" "$RESOURCES_DIR/Lucide-LICENSE"
 if [[ -f "$SOURCE_RESOURCES_DIR/MenuBarIconTemplate.png" ]]; then
     cp "$SOURCE_RESOURCES_DIR/MenuBarIconTemplate.png" "$RESOURCES_DIR/MenuBarIconTemplate.png"

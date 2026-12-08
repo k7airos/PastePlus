@@ -35,8 +35,11 @@ let package = Package(
                 "PastePlusCore",
                 .product(name: "Sparkle", package: "Sparkle")
             ],
+            exclude: [
+                "Resources/LucideIcons"
+            ],
             resources: [
-                .copy("Resources/LucideIcons")
+                .copy("Resources/LucideIcons.dat")
             ],
             swiftSettings: debugToolsSettings,
             linkerSettings: [
