@@ -74,10 +74,10 @@
     - `AppSettings.ReceiveBetaUpdates`（`windowsReceiveBetaUpdates`，默认 `false`）在「设置 › 通用 › 高级设置 › 更新方式」提供「接收测试版更新」开关；`SignedFeedSource` 在开启时合并拉取并 Ed25519 验签 `releases.win.json` 与 `releases.win-beta.json`（404 静默回退稳定源，验签失败严格拦截），关闭或从 `win-beta` 包恢复时自动归一化回 `win` 稳定通道。
     - `Directory.Build.props` 剥离预发布后缀至 `VersionPrefix` 供 `AssemblyVersion`/`FileVersion` 使用，`AppInfo` 读取 `ProductVersion` 保留完整 SemVer 并在运行 `-beta` 版本时于设置页侧栏展示 `BETA` 标签；`UpdateAnnouncementPolicy.CompareVersions` 补全 SemVer 2.0 预发布比较；`windows-x64-package.yml` 与 `release.ps1` 自动识别 `-beta` 切换 `win-beta` 通道与 `--prerelease`。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 449/449，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）。
-16. **截图标注导出缩放与偏移修复（GitHub Issue #9，待发布 `windows-v0.16.2` / build 32）**：
+16. **截图标注导出缩放与偏移修复（GitHub Issue #9，准备发布 `windows-v0.16.2` / build 32）**：
     - 定位原因：`ScreenshotWindow.BuildScene()` 在选区尺寸的 `_scene`（`Canvas`）里以负坐标（`-_region.X / Scale, -_region.Y / Scale`）放置了整屏尺寸 `Image` 并依赖 `Clip` 裁切；`RenderTargetBitmap.RenderAsync(_scene, _region.Width, _region.Height)` 在 WinUI 3 中按未裁切子树整屏包围盒计算原图再缩放到目标宽高，导致带标注导出被缩小并偏移，且偶发 1px 舍入触发「截图超出当前图形设备可渲染的尺寸」。
     - 修复方案：移除 `_scene` 内冗余整屏底图；带标注导出改为按 `_region` 精确裁剪像素生成仅含选区像素的 `exportCanvas`（由 `CaptureExportLayout.ComputePadding` 为贴边图章/序号/弯箭头/荧光笔/波浪线自动扩出外边距并在渲染后用 `CropBgraPixels` 裁回选区），在临时宿主内经一帧布局稳定后渲染，同时在 `ImageRendering.RenderPixelsAsync` 容忍 ±2px 舍入并裁剪/补齐。
-    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过；Windows x64 打包与实机截图标注双击复制 / 保存 / 贴图验收待完成。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 454/454，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）；Windows x64 打包与实机截图标注双击复制 / 保存 / 贴图验收待完成。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
