@@ -2,6 +2,24 @@ import AppKit
 import PastePlusCore
 import SwiftUI
 
+private enum ScreenshotOverlayGeometry {
+    static func localRect(_ rect: ScreenshotRect, origin: CGPoint, screenHeight: Double) -> CGRect {
+        let x = rect.minX - Double(origin.x)
+        let yFromBottom = rect.minY - Double(origin.y)
+        let y = screenHeight - yFromBottom - rect.height
+        return CGRect(x: x, y: y, width: rect.width, height: rect.height)
+    }
+
+    static func previewCornerRadius(style: ScreenshotStyle, content: CGRect) -> CGFloat {
+        let maxR = min(content.width, content.height) / 2
+        return CGFloat(min(max(style.cornerRadius, 0), Double(maxR)))
+    }
+
+    static func previewPadding(style: ScreenshotStyle) -> CGFloat {
+        CGFloat(max(0, style.contentPadding))
+    }
+}
+
 /// Isolated `.selecting` hover layer observing only `ScreenshotHoverState`,
 /// keeping the full-screen frozen screenshot `Image` out of 60–120 Hz hover diffs.
 private struct ScreenshotSelectingHoverOverlay: View {
@@ -31,7 +49,7 @@ private struct ScreenshotSelectingHoverOverlay: View {
                 Canvas { context, canvasSize in
                     var maskPath = Path(CGRect(origin: .zero, size: canvasSize))
                     if let sample {
-                        let local = localRect(sample.rect)
+                        let local = ScreenshotOverlayGeometry.localRect(sample.rect, origin: origin, screenHeight: screenHeight)
                         let radius = CGFloat(max(0, sample.cornerRadius))
                         if radius > 0.01 {
                             maskPath.addRoundedRect(
@@ -50,7 +68,7 @@ private struct ScreenshotSelectingHoverOverlay: View {
                     )
 
                     if let sample {
-                        let local = localRect(sample.rect)
+                        let local = ScreenshotOverlayGeometry.localRect(sample.rect, origin: origin, screenHeight: screenHeight)
                         let lineWidth: CGFloat = 2
                         let insetRect = local.width > lineWidth && local.height > lineWidth
                             ? local.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
@@ -65,7 +83,7 @@ private struct ScreenshotSelectingHoverOverlay: View {
                 .allowsHitTesting(false)
 
                 if let sample, let hint = hoverState.snapLevelHint, showsHintOnDisplay(sample.rect) {
-                    let local = localRect(sample.rect)
+                    let local = ScreenshotOverlayGeometry.localRect(sample.rect, origin: origin, screenHeight: screenHeight)
                     let clampedX = min(max(local.midX, 90), max(90, size.width - 90))
                     Text(hint)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -98,231 +116,33 @@ private struct ScreenshotSelectingHoverOverlay: View {
             hoverState.setReduceMotion(value)
         }
     }
-
-    private func localRect(_ rect: ScreenshotRect) -> CGRect {
-        let x = rect.minX - Double(origin.x)
-        let yFromBottom = rect.minY - Double(origin.y)
-        let y = screenHeight - yFromBottom - rect.height
-        return CGRect(x: x, y: y, width: rect.width, height: rect.height)
-    }
 }
 
-struct ScreenshotOverlayView: View {
-    @ObservedObject var controller: ScreenshotCaptureController
-    let displayID: CGDirectDisplayID
-    let displayFrame: CGRect
-    let previewImage: NSImage
-    @ObservedObject private var themeController = PanelThemeController.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 选中时只让标注自身轻微呼吸一次，不保留额外选框。
-    @State private var selectionPulseOpacity: Double = 1
-    @State private var measuredToolsRowWidth: CGFloat = 0
-    @State private var measuredOptionsRowWidth: CGFloat = 0
-    @StateObject private var tooltipState = ScreenshotToolbarTooltipState()
-
-    var body: some View {
-        let _ = themeController.revision
-        GeometryReader { geo in
-            let origin = CGPoint(x: displayFrame.minX, y: displayFrame.minY)
-            let screenHeight = Double(displayFrame.height)
-            let style = controller.exportStyle
-            ZStack(alignment: .topLeading) {
-                if controller.isEditingPin, let selection = controller.selection {
-                    Image(nsImage: controller.previewImage(for: displayID) ?? previewImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                    let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-                    if let editPreview = controller.editingBasePreviewImage {
-                        Image(nsImage: editPreview)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: max(local.width, 1), height: max(local.height, 1))
-                            .position(x: local.midX, y: local.midY)
-                    }
-                } else if controller.isLongImageSession, let selection = controller.selection {
-                    Color.black
-                        .frame(width: geo.size.width, height: geo.size.height)
-                    let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-                    Image(nsImage: controller.screenPreviewImage ?? previewImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: max(local.width, 1), height: max(local.height, 1))
-                        .position(x: local.midX, y: local.midY)
-                } else {
-                    Image(nsImage: controller.previewImage(for: displayID) ?? previewImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                }
-
-                if controller.phase == .selecting && activeSelection == nil {
-                    ScreenshotSelectingHoverOverlay(
-                        hoverState: controller.hoverState,
-                        displayID: displayID,
-                        showsHintOnDisplay: { rect in
-                            controller.shouldRenderHoverHint(on: displayID, rect: rect)
-                        },
-                        size: geo.size,
-                        origin: origin,
-                        screenHeight: screenHeight
-                    )
-                } else {
-                    dimOverlay(
-                        size: geo.size,
-                        origin: origin,
-                        screenHeight: screenHeight,
-                        style: style
-                    )
-                }
-
-                if let rect = activeSelection {
-                    selectionChrome(
-                        rect,
-                        origin: origin,
-                        screenHeight: screenHeight,
-                        canvas: geo.size,
-                        style: style
-                    )
-                }
-
-                if controller.phase == .annotating, let selection = controller.selection {
-                    annotationLayer(
-                        in: geo.size,
-                        selection: selection,
-                        origin: origin,
-                        screenHeight: screenHeight
-                    )
-                    if controller.isOCRPresented, let result = controller.ocrResult {
-                        liveTextOverlay(
-                            result,
-                            selection: selection,
-                            origin: origin,
-                            screenHeight: screenHeight
-                        )
-                    }
-                    if case .selection = controller.hoverTarget,
-                       controller.shouldRenderToolbar(on: displayID) {
-                        selectionMoveBadge(selection, origin: origin, screenHeight: screenHeight)
-                    }
-                    if let draft = controller.textDraft {
-                        textDraftField(
-                            draft,
-                            selection: selection,
-                            origin: origin,
-                            screenHeight: screenHeight
-                        )
-                    }
-                    if controller.shouldRenderToolbar(on: displayID) {
-                        toolbar(in: geo.size, selection: selection, origin: origin, screenHeight: screenHeight)
-                        if let tooltipID = tooltipState.presentedID,
-                           let buttonFrame = tooltipState.buttonFrames[tooltipID] {
-                            ScreenshotToolbarTooltipView(
-                                content: ScreenshotToolbarTooltipContent.content(
-                                    for: tooltipID,
-                                    isPickingColor: controller.isPickingColor,
-                                    isOCRPresented: controller.isOCRPresented,
-                                    hotKeys: ScreenshotToolbarHotKeys(
-                                        pin: controller.pinHotKeyDisplay,
-                                        copy: controller.copyHotKeyDisplay,
-                                        save: controller.saveHotKeyDisplay,
-                                        longScreenshot: controller.longCaptureHotKeyDisplay,
-                                        ocr: controller.ocrHotKeyDisplay,
-                                        record: controller.recordHotKeyDisplay,
-                                        colorPicker: controller.colorPickerHotKeyDisplay
-                                    )
-                                ),
-                                buttonFrame: buttonFrame,
-                                toolbarFrame: tooltipState.toolbarFrame,
-                                canvasSize: geo.size
-                            )
-                        }
-                        if controller.isOCRPresented {
-                            ocrPopover(
-                                in: geo.size,
-                                selection: selection,
-                                origin: origin,
-                                screenHeight: screenHeight
-                            )
-                        }
-                    }
-                    if controller.isPickingColor,
-                       controller.shouldRenderColorPickHUD(on: displayID) {
-                        colorPickHUD(in: geo.size, origin: origin, screenHeight: screenHeight)
-                    }
-                }
-
-                // Recording HUD lives in a separate floating panel so the full-screen
-                // overlay can be hidden and not block desktop interaction.
-
-                if let message = controller.statusMessage,
-                   controller.shouldRenderStatusMessage(on: displayID) {
-                    Text(message)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color.black.opacity(0.72), in: Capsule())
-                        .position(x: geo.size.width / 2, y: geo.size.height - 40)
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .coordinateSpace(name: "screenshotOverlay")
-            .contentShape(Rectangle())
-            .transaction { $0.animation = nil }
-        }
-        .ignoresSafeArea()
-        .transaction { $0.animation = nil }
-        .onChange(of: controller.phase) { _, phase in
-            tooltipState.dismissImmediately()
-            if phase != .annotating {
-                measuredToolsRowWidth = 0
-                measuredOptionsRowWidth = 0
-            }
-        }
-        .onChange(of: controller.isDragging) { _, dragging in
-            if dragging {
-                tooltipState.dismissImmediately()
-            }
-        }
-        .onChange(of: controller.showRecordPopover) { _, _ in
-            tooltipState.dismissImmediately()
-        }
-        .onChange(of: controller.isOCRPresented) { _, _ in
-            tooltipState.dismissImmediately()
-        }
-        .onChange(of: controller.isPickingColor) { _, _ in
-            tooltipState.dismissImmediately()
-        }
-        .onDisappear {
-            tooltipState.dismissImmediately()
-            measuredToolsRowWidth = 0
-            measuredOptionsRowWidth = 0
-            controller.hoverState.reset()
-        }
-    }
+/// Isolated dim-mask overlay observing `ScreenshotSelectionDragState` during `.selecting` drag.
+private struct ScreenshotDimOverlayView: View {
+    let phase: CaptureInteractionState
+    let selection: ScreenshotRect?
+    @ObservedObject var selectionDragState: ScreenshotSelectionDragState
+    let origin: CGPoint
+    let screenHeight: Double
+    let style: ScreenshotStyle
 
     private var activeSelection: ScreenshotRect? {
-        switch controller.phase {
+        switch phase {
         case .annotating, .countdown, .recording, .exporting, .scrollingCapture:
-            return controller.selection
+            return selection
         case .selecting, .idle:
-            return controller.draftSelection ?? controller.selection
+            return selectionDragState.draftSelection ?? selection
         }
     }
 
-    private func dimOverlay(
-        size: CGSize,
-        origin: CGPoint,
-        screenHeight: Double,
-        style: ScreenshotStyle
-    ) -> some View {
+    var body: some View {
         Canvas { context, canvasSize in
             let fullBounds = CGRect(origin: .zero, size: canvasSize)
             if let rect = activeSelection {
-                let content = localRect(rect, origin: origin, screenHeight: screenHeight)
-                let radius = previewCornerRadius(style: style, content: content)
-                let padding = previewPadding(style: style)
+                let content = ScreenshotOverlayGeometry.localRect(rect, origin: origin, screenHeight: screenHeight)
+                let radius = ScreenshotOverlayGeometry.previewCornerRadius(style: style, content: content)
+                let padding = ScreenshotOverlayGeometry.previewPadding(style: style)
 
                 if padding > 0.5 {
                     let outer = content.insetBy(dx: -padding, dy: -padding)
@@ -371,103 +191,143 @@ struct ScreenshotOverlayView: View {
         }
         .allowsHitTesting(false)
     }
+}
 
-    private func selectionChrome(
-        _ rect: ScreenshotRect,
-        origin: CGPoint,
-        screenHeight: Double,
-        canvas: CGSize,
-        style: ScreenshotStyle
-    ) -> some View {
-        let local = localRect(rect, origin: origin, screenHeight: screenHeight)
-        let radius = previewCornerRadius(style: style, content: local)
-        let padding = previewPadding(style: style)
-        let activeBorder: Bool = {
-            switch controller.hoverTarget {
-            case .selection, .resize:
-                return true
-            case .none, .annotation:
-                return false
+/// Isolated shadow canvas so 60–120 Hz hoverTarget changes never re-run the Gaussian shadow filter.
+private struct ScreenshotSelectionShadowView: View, Equatable {
+    let localSize: CGSize
+    let outerSize: CGSize
+    let outerMid: CGPoint
+    let padding: CGFloat
+    let radius: CGFloat
+    let blur: CGFloat
+
+    var body: some View {
+        let content = Path(
+            roundedRect: CGRect(x: padding, y: padding, width: localSize.width, height: localSize.height),
+            cornerRadius: radius,
+            style: .continuous
+        )
+        Canvas { context, _ in
+            context.drawLayer { layer in
+                // SwiftUI 的阴影半径约为 Core Graphics 模糊值的一半。
+                layer.addFilter(.shadow(
+                    color: .black.opacity(0.42),
+                    radius: blur / 2,
+                    y: blur * ScreenshotExportLayout.shadowOffsetPerBlur
+                ))
+                layer.fill(content, with: .color(.black))
             }
-        }()
-        let borderWidth: CGFloat = activeBorder ? 2.5 : 1.5
-
-        return ZStack {
-            if padding > 0.5 {
-                let outer = local.insetBy(dx: -padding, dy: -padding)
-                RoundedRectangle(cornerRadius: radius + padding * 0.15, style: .continuous)
-                    .strokeBorder(
-                        Color.white.opacity(0.35),
-                        style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                    )
-                    .frame(width: max(outer.width, 1), height: max(outer.height, 1))
-                    .position(x: outer.midX, y: outer.midY)
-            }
-
-            if style.shadowEnabled, controller.phase == .annotating, padding > 0.5 {
-                // 与导出一致：阴影只画在间距里，超出画布边缘的部分被裁掉；选区本身挖空，露出截图。
-                let outer = local.insetBy(dx: -padding, dy: -padding)
-                let blur = ScreenshotExportLayout.shadowBlurPoints(style: style)
-                let content = Path(
-                    roundedRect: CGRect(x: padding, y: padding, width: local.width, height: local.height),
-                    cornerRadius: radius,
-                    style: .continuous
-                )
-                Canvas { context, _ in
-                    context.drawLayer { layer in
-                        // SwiftUI 的阴影半径约为 Core Graphics 模糊值的一半。
-                        layer.addFilter(.shadow(
-                            color: .black.opacity(0.42),
-                            radius: blur / 2,
-                            y: blur * ScreenshotExportLayout.shadowOffsetPerBlur
-                        ))
-                        layer.fill(content, with: .color(.black))
-                    }
-                    context.blendMode = .destinationOut
-                    context.fill(content, with: .color(.black))
-                }
-                .frame(width: max(outer.width, 1), height: max(outer.height, 1))
-                .position(x: outer.midX, y: outer.midY)
-                .allowsHitTesting(false)
-            }
-
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(PanelDesign.accent, lineWidth: borderWidth)
-                .frame(width: max(local.width, 1), height: max(local.height, 1))
-                .position(x: local.midX, y: local.midY)
-
-            if controller.phase == .annotating, !controller.isLongImageSession, !controller.isEditingPin {
-                ForEach(ScreenshotResizeHandle.allCases, id: \.self) { handle in
-                    resizeHandle(handle, selection: local)
-                }
-            }
-
-            Text("\(Int(rect.width.rounded())) × \(Int(rect.height.rounded()))")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(ScreenshotToolbarChrome.label)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    PanelChromeShape(role: .capsule, corner: 5)
-                        .fill(ScreenshotToolbarChrome.panelFill.opacity(0.92))
-                )
-                .overlay(
-                    PanelChromeBorder(
-                        role: .capsule,
-                        color: ScreenshotToolbarChrome.usesStructuredChrome
-                            ? ScreenshotToolbarChrome.panelStroke
-                            : Color.clear,
-                        calibrationColor: PanelDesign.accent,
-                        corner: 5
-                    )
-                )
-                .position(
-                    x: local.midX,
-                    y: max(14, local.minY - padding - 16)
-                )
+            context.blendMode = .destinationOut
+            context.fill(content, with: .color(.black))
         }
-        .frame(width: canvas.width, height: canvas.height)
+        .frame(width: max(outerSize.width, 1), height: max(outerSize.height, 1))
+        .position(x: outerMid.x, y: outerMid.y)
         .allowsHitTesting(false)
+    }
+}
+
+/// Isolated selection chrome observing `ScreenshotSelectionDragState` & `ScreenshotAnnotationInteractionState`.
+private struct ScreenshotSelectionChromeView: View {
+    let phase: CaptureInteractionState
+    let selection: ScreenshotRect?
+    @ObservedObject var selectionDragState: ScreenshotSelectionDragState
+    @ObservedObject var interactionState: ScreenshotAnnotationInteractionState
+    let isLongImageSession: Bool
+    let isEditingPin: Bool
+    let origin: CGPoint
+    let screenHeight: Double
+    let canvas: CGSize
+    let style: ScreenshotStyle
+
+    private var activeSelection: ScreenshotRect? {
+        switch phase {
+        case .annotating, .countdown, .recording, .exporting, .scrollingCapture:
+            return selection
+        case .selecting, .idle:
+            return selectionDragState.draftSelection ?? selection
+        }
+    }
+
+    var body: some View {
+        if let rect = activeSelection {
+            let local = ScreenshotOverlayGeometry.localRect(rect, origin: origin, screenHeight: screenHeight)
+            let radius = ScreenshotOverlayGeometry.previewCornerRadius(style: style, content: local)
+            let padding = ScreenshotOverlayGeometry.previewPadding(style: style)
+            let activeBorder: Bool = {
+                switch interactionState.hoverTarget {
+                case .selection, .resize:
+                    return true
+                case .none, .annotation:
+                    return false
+                }
+            }()
+            let borderWidth: CGFloat = activeBorder ? 2.5 : 1.5
+
+            ZStack {
+                if padding > 0.5 {
+                    let outer = local.insetBy(dx: -padding, dy: -padding)
+                    RoundedRectangle(cornerRadius: radius + padding * 0.15, style: .continuous)
+                        .strokeBorder(
+                            Color.white.opacity(0.35),
+                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                        )
+                        .frame(width: max(outer.width, 1), height: max(outer.height, 1))
+                        .position(x: outer.midX, y: outer.midY)
+                }
+
+                if style.shadowEnabled, phase == .annotating, padding > 0.5 {
+                    let outer = local.insetBy(dx: -padding, dy: -padding)
+                    let blur = ScreenshotExportLayout.shadowBlurPoints(style: style)
+                    ScreenshotSelectionShadowView(
+                        localSize: local.size,
+                        outerSize: outer.size,
+                        outerMid: CGPoint(x: outer.midX, y: outer.midY),
+                        padding: padding,
+                        radius: radius,
+                        blur: blur
+                    )
+                    .equatable()
+                }
+
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(PanelDesign.accent, lineWidth: borderWidth)
+                    .frame(width: max(local.width, 1), height: max(local.height, 1))
+                    .position(x: local.midX, y: local.midY)
+
+                if phase == .annotating, !isLongImageSession, !isEditingPin {
+                    ForEach(ScreenshotResizeHandle.allCases, id: \.self) { handle in
+                        resizeHandle(handle, selection: local)
+                    }
+                }
+
+                Text("\(Int(rect.width.rounded())) × \(Int(rect.height.rounded()))")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        PanelChromeShape(role: .capsule, corner: 5)
+                            .fill(ScreenshotToolbarChrome.panelFill.opacity(0.92))
+                    )
+                    .overlay(
+                        PanelChromeBorder(
+                            role: .capsule,
+                            color: ScreenshotToolbarChrome.usesStructuredChrome
+                                ? ScreenshotToolbarChrome.panelStroke
+                                : Color.clear,
+                            calibrationColor: PanelDesign.accent,
+                            corner: 5
+                        )
+                    )
+                    .position(
+                        x: local.midX,
+                        y: max(14, local.minY - padding - 16)
+                    )
+            }
+            .frame(width: canvas.width, height: canvas.height)
+            .allowsHitTesting(false)
+        }
     }
 
     private func resizeHandle(_ handle: ScreenshotResizeHandle, selection: CGRect) -> some View {
@@ -489,52 +349,582 @@ struct ScreenshotOverlayView: View {
         case .bottomRight:
             CGPoint(x: selection.maxX, y: selection.maxY)
         }
-        let isActive = controller.hoverTarget == .resize(handle)
+        let isActive = interactionState.hoverTarget == .resize(handle)
         return Circle()
             .fill(isActive ? PanelDesign.accent : Color.white)
             .overlay(Circle().strokeBorder(PanelDesign.accent, lineWidth: 1.5))
             .frame(width: isActive ? 9 : 7, height: isActive ? 9 : 7)
             .position(point)
     }
+}
 
-    private func previewCornerRadius(style: ScreenshotStyle, content: CGRect) -> CGFloat {
-        let maxR = min(content.width, content.height) / 2
-        return CGFloat(min(max(style.cornerRadius, 0), Double(maxR)))
-    }
+private struct ScreenshotSelectionMoveBadgeView: View {
+    @ObservedObject var interactionState: ScreenshotAnnotationInteractionState
+    let selection: ScreenshotRect
+    let origin: CGPoint
+    let screenHeight: Double
 
-    private func previewPadding(style: ScreenshotStyle) -> CGFloat {
-        CGFloat(max(0, style.contentPadding))
-    }
-
-    private func selectionMoveBadge(
-        _ selection: ScreenshotRect,
-        origin: CGPoint,
-        screenHeight: Double
-    ) -> some View {
-        let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-        return Image(appSymbol: "arrow.up.and.down.and.arrow.left.and.right", pointSize: 14)
-            .foregroundStyle(PanelDesign.accentForeground)
-            .padding(8)
-            .background(
-                PanelChromeShape(role: .control, corner: 7)
-                    .fill(PanelDesign.accent.opacity(0.94))
-            )
-            .overlay(
-                PanelChromeBorder(
-                    role: .control,
-                    color: PanelDesign.accentSecondary.opacity(0.72),
-                    calibrationColor: PanelDesign.danger,
-                    corner: 7
+    var body: some View {
+        if case .selection = interactionState.hoverTarget {
+            let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+            Image(appSymbol: "arrow.up.and.down.and.arrow.left.and.right", pointSize: 14)
+                .foregroundStyle(PanelDesign.accentForeground)
+                .padding(8)
+                .background(
+                    PanelChromeShape(role: .control, corner: 7)
+                        .fill(PanelDesign.accent.opacity(0.94))
                 )
+                .overlay(
+                    PanelChromeBorder(
+                        role: .control,
+                        color: PanelDesign.accentSecondary.opacity(0.72),
+                        calibrationColor: PanelDesign.danger,
+                        corner: 7
+                    )
+                )
+                .shadow(
+                    color: ScreenshotToolbarChrome.shadowColor(regularOpacity: 0.25),
+                    radius: ScreenshotToolbarChrome.shadowRadius(4),
+                    x: ScreenshotToolbarChrome.shadowX(),
+                    y: ScreenshotToolbarChrome.shadowY(1)
+                )
+                .position(x: local.midX, y: local.midY)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct ScreenshotColorPickHUDView: View {
+    @ObservedObject var colorPickerState: ScreenshotColorPickerState
+    let size: CGSize
+    let origin: CGPoint
+    let screenHeight: Double
+
+    var body: some View {
+        let pointer = colorPickerState.pickPointerLocation
+        let localX = pointer.x - origin.x
+        let localY = (origin.y + screenHeight) - pointer.y
+        let text = colorPickerState.pickedPreview.map {
+            PickedColorFormatting.string($0, format: colorPickerState.pickedFormat)
+        } ?? "—"
+        let swatch = colorPickerState.pickedPreview.map {
+            Color(
+                red: Double($0.r) / 255,
+                green: Double($0.g) / 255,
+                blue: Double($0.b) / 255
             )
-            .shadow(
-                color: ScreenshotToolbarChrome.shadowColor(regularOpacity: 0.25),
-                radius: ScreenshotToolbarChrome.shadowRadius(4),
-                x: ScreenshotToolbarChrome.shadowX(),
-                y: ScreenshotToolbarChrome.shadowY(1)
+        } ?? Color.gray
+        let side = ScreenshotCaptureController.pickLoupeRadius * 2 + 1
+        let pixels = colorPickerState.pickLoupePixels
+
+        HStack(spacing: 8) {
+            colorPickLoupe(side: side, pixels: pixels)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(swatch)
+                .frame(width: 18, height: 18)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
+                )
+            VStack(alignment: .leading, spacing: 1) {
+                Text(text)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
+                Text(L("单击复制 · ⇧ 切换格式 · Esc 取消", "Click to copy · ⇧ Switch format · Esc Cancel"))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            PanelChromeShape(role: .panel, corner: 10)
+                .fill(ScreenshotToolbarChrome.panelFill)
+                .shadow(
+                    color: ScreenshotToolbarChrome.shadowColor(regularOpacity: 0.35),
+                    radius: ScreenshotToolbarChrome.shadowRadius(10),
+                    x: ScreenshotToolbarChrome.shadowX(),
+                    y: ScreenshotToolbarChrome.shadowY(4)
+                )
+        )
+        .overlay(
+            PanelChromeBorder(
+                role: .panel,
+                color: ScreenshotToolbarChrome.panelStroke,
+                calibrationColor: PanelDesign.accent,
+                corner: 10
             )
-            .position(x: local.midX, y: local.midY)
-            .allowsHitTesting(false)
+        )
+        .position(
+            x: min(max(localX + 72, 90), size.width - 90),
+            y: min(max(localY + 68, 56), size.height - 48)
+        )
+        .allowsHitTesting(false)
+        .zIndex(200)
+    }
+
+    private func colorPickLoupe(side: Int, pixels: [PickedColor]) -> some View {
+        let cell: CGFloat = 7
+        return Canvas { context, _ in
+            guard pixels.count == side * side, side > 0 else { return }
+            for row in 0..<side {
+                for col in 0..<side {
+                    let color = pixels[row * side + col]
+                    let rect = CGRect(
+                        x: CGFloat(col) * cell,
+                        y: CGFloat(row) * cell,
+                        width: cell,
+                        height: cell
+                    )
+                    context.fill(
+                        Path(rect),
+                        with: .color(
+                            Color(
+                                red: Double(color.r) / 255,
+                                green: Double(color.g) / 255,
+                                blue: Double(color.b) / 255
+                            )
+                        )
+                    )
+                }
+            }
+            let mid = CGFloat(side / 2) * cell
+            context.stroke(
+                Path(CGRect(x: mid, y: mid, width: cell, height: cell)),
+                with: .color(.white),
+                lineWidth: 1.5
+            )
+            context.stroke(
+                Path(CGRect(x: mid, y: mid, width: cell, height: cell)),
+                with: .color(.black),
+                lineWidth: 0.8
+            )
+        }
+        .frame(width: cell * CGFloat(side), height: cell * CGFloat(side))
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(Color.white.opacity(0.55), lineWidth: 1)
+        )
+    }
+}
+
+/// Caches baked committed annotations as a Retina `CGImage` plus per-annotation stroke `Path`
+/// and rasterized text `NSImage`s so 60–120 Hz hover/drag never re-rasterizes committed strokes.
+@MainActor
+private final class ScreenshotAnnotationRenderCache: ObservableObject {
+    struct BakeKey: Equatable {
+        let annotations: [ScreenshotAnnotation]
+        let localSize: CGSize
+        let localOriginIfSpatialSourcesUsed: CGPoint?
+        let canvasSize: CGSize
+        let cornerRadius: CGFloat
+        let mosaicBlockSize: Double?
+        let mosaicPreviewID: ObjectIdentifier?
+        let restoreSourceID: ObjectIdentifier?
+        let isScopedRestoreSource: Bool
+        let scale: CGFloat
+    }
+
+    private struct PathKey: Hashable {
+        let id: UUID
+        let pointCount: Int
+        let firstX: Double
+        let firstY: Double
+        let lastX: Double
+        let lastY: Double
+        let localWidth: Double
+        let localHeight: Double
+        let lineWidth: Double
+        let lineStyle: ScreenshotLineStyle
+        let kind: ScreenshotAnnotationKind
+    }
+
+    private struct TextKey: Hashable {
+        let id: UUID
+        let text: String
+        let sequenceNumber: Int?
+        let fontSize: Double
+        let colorHex: UInt32
+        let width: Double
+        let height: Double
+    }
+
+    private var bakedKey: BakeKey?
+    private var bakedImage: CGImage?
+    private var bakedScale: CGFloat = 2
+    private var pathCache: [PathKey: Path] = [:]
+    private var textImageCache: [TextKey: NSImage] = [:]
+
+    deinit {
+        bakedImage = nil
+        pathCache.removeAll()
+        textImageCache.removeAll()
+    }
+
+    func invalidateAll() {
+        bakedKey = nil
+        bakedImage = nil
+        pathCache.removeAll()
+        textImageCache.removeAll()
+    }
+
+    func invalidateBakedImage() {
+        bakedKey = nil
+        bakedImage = nil
+    }
+
+    func bakedCGImage(
+        for key: BakeKey,
+        allowRebake: Bool,
+        renderView: () -> AnyView
+    ) -> (image: CGImage, scale: CGFloat)? {
+        if key.annotations.isEmpty || key.localSize.width < 1 || key.localSize.height < 1 {
+            invalidateBakedImage()
+            return nil
+        }
+        if bakedKey == key, let bakedImage {
+            return (bakedImage, bakedScale)
+        }
+        guard allowRebake else {
+            return nil
+        }
+        let renderer = ImageRenderer(content: renderView())
+        renderer.scale = key.scale
+        renderer.proposedSize = ProposedViewSize(key.localSize)
+        guard let cgImage = renderer.cgImage else {
+            return nil
+        }
+        bakedKey = key
+        bakedImage = cgImage
+        bakedScale = key.scale
+        return (cgImage, key.scale)
+    }
+
+    func cachedStrokePath(
+        for annotation: ScreenshotAnnotation,
+        in local: CGRect,
+        geometryWidth: CGFloat,
+        isCacheable: Bool,
+        builder: () -> Path
+    ) -> Path {
+        guard isCacheable, let first = annotation.points.first, let last = annotation.points.last else {
+            return builder()
+        }
+        let key = PathKey(
+            id: annotation.id,
+            pointCount: annotation.points.count,
+            firstX: first.x,
+            firstY: first.y,
+            lastX: last.x,
+            lastY: last.y,
+            localWidth: Double(local.width),
+            localHeight: Double(local.height),
+            lineWidth: Double(geometryWidth),
+            lineStyle: annotation.lineStyle,
+            kind: annotation.kind
+        )
+        if let cached = pathCache[key] {
+            return cached
+        }
+        if pathCache.count >= 256 {
+            pathCache.removeAll(keepingCapacity: true)
+        }
+        let path = builder()
+        pathCache[key] = path
+        return path
+    }
+
+    func cachedTextImage(
+        for annotation: ScreenshotAnnotation,
+        textRect: CGRect,
+        fontSize: CGFloat,
+        isCacheable: Bool,
+        builder: () -> NSImage
+    ) -> NSImage {
+        guard isCacheable else {
+            return builder()
+        }
+        let key = TextKey(
+            id: annotation.id,
+            text: annotation.text,
+            sequenceNumber: annotation.sequenceNumber,
+            fontSize: Double(fontSize),
+            colorHex: annotation.color.hex,
+            width: Double(textRect.width),
+            height: Double(textRect.height)
+        )
+        if let cached = textImageCache[key] {
+            return cached
+        }
+        if textImageCache.count >= 128 {
+            textImageCache.removeAll(keepingCapacity: true)
+        }
+        let img = builder()
+        textImageCache[key] = img
+        return img
+    }
+}
+
+private struct ScreenshotAnnotationLayerView: View {
+    let annotations: [ScreenshotAnnotation]
+    let textDraftAnnotationID: UUID?
+    let selectedAnnotationID: UUID?
+    let annotationSelectionFeedbackID: UUID?
+    let isDraggingMove: Bool
+    let isScopedRestoreSource: Bool
+    let mosaicPreview: NSImage?
+    let mosaicBlockSize: Double
+    let restoreSource: NSImage
+    let displayScale: CGFloat
+    let selection: ScreenshotRect
+    let origin: CGPoint
+    let screenHeight: Double
+    let canvasSize: CGSize
+    let cornerRadius: CGFloat
+    @ObservedObject var interactionState: ScreenshotAnnotationInteractionState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectionPulseOpacity: Double = 1
+    @StateObject private var cache = ScreenshotAnnotationRenderCache()
+
+    var body: some View {
+        let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+        let committed = annotations.filter { $0.id != textDraftAnnotationID }
+        let draft = interactionState.draftAnnotation
+        let hoveredID: UUID? = {
+            if case let .annotation(id) = interactionState.hoverTarget { return id }
+            return nil
+        }()
+        let isPulsing = selectedAnnotationID != nil && selectionPulseOpacity < 0.999
+        let hasActiveHover = hoveredID != nil && hoveredID != selectedAnnotationID
+        let usesMosaicOrRestore = committed.contains { $0.kind == .mosaic || $0.kind == .eraser }
+        let shouldBake = !isPulsing
+            && !hasActiveHover
+            && (committed.count >= 12 || (usesMosaicOrRestore && committed.count >= 4))
+        let _ = committed.isEmpty ? cache.invalidateBakedImage() : ()
+        let bakeKey = ScreenshotAnnotationRenderCache.BakeKey(
+            annotations: committed,
+            localSize: local.size,
+            localOriginIfSpatialSourcesUsed: (usesMosaicOrRestore && !isScopedRestoreSource) ? local.origin : nil,
+            canvasSize: canvasSize,
+            cornerRadius: cornerRadius,
+            mosaicBlockSize: committed.contains(where: { $0.kind == .mosaic }) ? mosaicBlockSize : nil,
+            mosaicPreviewID: committed.contains(where: { $0.kind == .mosaic }) ? mosaicPreview.map(ObjectIdentifier.init) : nil,
+            restoreSourceID: committed.contains(where: { $0.kind == .eraser }) ? ObjectIdentifier(restoreSource) : nil,
+            isScopedRestoreSource: isScopedRestoreSource,
+            scale: max(displayScale, 1)
+        )
+
+        let baked: (image: CGImage, scale: CGFloat)? = shouldBake
+            ? cache.bakedCGImage(for: bakeKey, allowRebake: !isDraggingMove) {
+                AnyView(
+                    committedContentView(
+                        annotations: committed,
+                        local: local,
+                        hoveredID: nil,
+                        applySelectionPulse: false
+                    )
+                    .frame(width: max(local.width, 1), height: max(local.height, 1))
+                )
+            }
+            : nil
+
+        Group {
+            if let baked {
+                Canvas { context, _ in
+                    let localBounds = CGRect(origin: .zero, size: local.size)
+                    context.draw(
+                        Image(decorative: baked.image, scale: baked.scale),
+                        in: localBounds
+                    )
+                    if let draft {
+                        drawDraftLayer(draft, local: local, context: &context)
+                    }
+                }
+            } else {
+                let all = committed + (draft.map { [$0] } ?? [])
+                committedContentView(
+                    annotations: all,
+                    local: local,
+                    hoveredID: hoveredID,
+                    applySelectionPulse: true
+                )
+            }
+        }
+        .frame(width: max(local.width, 1), height: max(local.height, 1))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .position(x: local.midX, y: local.midY)
+        .allowsHitTesting(false)
+        .task(id: annotationSelectionFeedbackID) {
+            selectionPulseOpacity = 1
+            guard annotationSelectionFeedbackID != nil else { return }
+            withAnimation(PanelDesign.quickAnimation) {
+                selectionPulseOpacity = reduceMotion ? 0.9 : 0.7
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+            } catch {
+                return
+            }
+            withAnimation(PanelDesign.quickAnimation) {
+                selectionPulseOpacity = 1
+            }
+        }
+        .onDisappear {
+            cache.invalidateAll()
+        }
+    }
+
+    @ViewBuilder
+    private func committedContentView(
+        annotations all: [ScreenshotAnnotation],
+        local: CGRect,
+        hoveredID: UUID?,
+        applySelectionPulse: Bool
+    ) -> some View {
+        let segments = ScreenshotAnnotationLayering.segments(from: all)
+        ZStack {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                if let mosaicPreview, !segment.mosaics.isEmpty {
+                    mosaicSegmentOverlay(
+                        segment.mosaics,
+                        preview: mosaicPreview,
+                        canvasSize: canvasSize,
+                        local: local
+                    )
+                }
+
+                Canvas { context, _ in
+                    let localBounds = CGRect(origin: .zero, size: local.size)
+
+                    for annotation in segment.mosaics {
+                        let selected = annotation.id == selectedAnnotationID
+                        let highlighted = !selected && annotation.id == hoveredID
+                        if selected || highlighted {
+                            let bounds = CGRect(
+                                x: min(annotation.startX, annotation.endX) * local.width,
+                                y: min(annotation.startY, annotation.endY) * local.height,
+                                width: abs(annotation.endX - annotation.startX) * local.width,
+                                height: abs(annotation.endY - annotation.startY) * local.height
+                            )
+                            if highlighted {
+                                context.stroke(Path(bounds), with: .color(PanelDesign.accent), lineWidth: 2)
+                            }
+                            if selected && applySelectionPulse {
+                                context.fill(
+                                    Path(bounds),
+                                    with: .color(.white.opacity(0.3 * (1 - selectionPulseOpacity)))
+                                )
+                            }
+                        }
+                    }
+
+                    for annotation in segment.highlighters {
+                        let selected = annotation.id == selectedAnnotationID
+                        let needsPulseLayer = applySelectionPulse && selected && selectionPulseOpacity < 0.999
+                        let isCacheable = annotation.id != interactionState.draftAnnotation?.id
+                        if needsPulseLayer {
+                            context.drawLayer { layerCtx in
+                                layerCtx.opacity = selectionPulseOpacity
+                                drawAnnotation(
+                                    annotation,
+                                    in: localBounds,
+                                    context: &layerCtx,
+                                    highlighted: !selected && annotation.id == hoveredID,
+                                    isCacheable: isCacheable
+                                )
+                            }
+                        } else {
+                            drawAnnotation(
+                                annotation,
+                                in: localBounds,
+                                context: &context,
+                                highlighted: !selected && annotation.id == hoveredID,
+                                isCacheable: isCacheable
+                            )
+                        }
+                    }
+
+                    for annotation in segment.foregrounds {
+                        let selected = annotation.id == selectedAnnotationID
+                        let needsPulseLayer = applySelectionPulse && selected && selectionPulseOpacity < 0.999
+                        let isCacheable = annotation.id != interactionState.draftAnnotation?.id
+                        if needsPulseLayer {
+                            context.drawLayer { layerCtx in
+                                layerCtx.opacity = selectionPulseOpacity
+                                drawAnnotation(
+                                    annotation,
+                                    in: localBounds,
+                                    context: &layerCtx,
+                                    highlighted: !selected && annotation.id == hoveredID,
+                                    isCacheable: isCacheable
+                                )
+                            }
+                        } else {
+                            drawAnnotation(
+                                annotation,
+                                in: localBounds,
+                                context: &context,
+                                highlighted: !selected && annotation.id == hoveredID,
+                                isCacheable: isCacheable
+                            )
+                        }
+                    }
+
+                    if let restoreMask = segment.restoreMask {
+                        drawRestoreMask(
+                            restoreMask,
+                            restoreSource: restoreSource,
+                            local: local,
+                            canvasSize: canvasSize,
+                            context: &context
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func drawDraftLayer(
+        _ draft: ScreenshotAnnotation,
+        local: CGRect,
+        context: inout GraphicsContext
+    ) {
+        let localBounds = CGRect(origin: .zero, size: local.size)
+        if draft.kind == .mosaic, let mosaicPreview {
+            let minX = min(draft.startX, draft.endX) * local.width
+            let maxX = max(draft.startX, draft.endX) * local.width
+            let minY = min(draft.startY, draft.endY) * local.height
+            let maxY = max(draft.startY, draft.endY) * local.height
+            let rect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            if rect.width > 0, rect.height > 0 {
+                context.drawLayer { layerCtx in
+                    layerCtx.clip(to: Path(rect))
+                    let imageRect = isScopedRestoreSource
+                        ? CGRect(origin: .zero, size: local.size)
+                        : CGRect(x: -local.minX, y: -local.minY, width: canvasSize.width, height: canvasSize.height)
+                    layerCtx.draw(Image(nsImage: mosaicPreview), in: imageRect)
+                }
+            }
+            return
+        }
+        if draft.kind == .eraser {
+            drawRestoreMask(
+                draft,
+                restoreSource: restoreSource,
+                local: local,
+                canvasSize: canvasSize,
+                context: &context
+            )
+            return
+        }
+        drawAnnotation(
+            draft,
+            in: localBounds,
+            context: &context,
+            highlighted: false,
+            isCacheable: false
+        )
     }
 
     @ViewBuilder
@@ -548,10 +938,13 @@ struct ScreenshotOverlayView: View {
             Image(nsImage: preview)
                 .resizable()
                 .interpolation(.none)
-                .frame(width: canvasSize.width, height: canvasSize.height)
+                .frame(
+                    width: isScopedRestoreSource ? local.width : canvasSize.width,
+                    height: isScopedRestoreSource ? local.height : canvasSize.height
+                )
                 .position(
-                    x: canvasSize.width / 2 - local.minX,
-                    y: canvasSize.height / 2 - local.minY
+                    x: isScopedRestoreSource ? local.width / 2 : (canvasSize.width / 2 - local.minX),
+                    y: isScopedRestoreSource ? local.height / 2 : (canvasSize.height / 2 - local.minY)
                 )
                 .mask(
                     Canvas { context, _ in
@@ -578,124 +971,6 @@ struct ScreenshotOverlayView: View {
         }
     }
 
-    private func annotationLayer(
-        in canvasSize: CGSize,
-        selection: ScreenshotRect,
-        origin: CGPoint,
-        screenHeight: Double
-    ) -> some View {
-        let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-        let radius = previewCornerRadius(style: controller.exportStyle, content: local)
-        // 编辑时由输入框显示文字，避免与原标注重叠。
-        let all = controller.annotations.filter { $0.id != controller.textDraft?.annotationID }
-            + (controller.draftAnnotation.map { [$0] } ?? [])
-        let segments = ScreenshotAnnotationLayering.segments(from: all)
-        let hoveredID: UUID? = {
-            if case let .annotation(id) = controller.hoverTarget { return id }
-            return nil
-        }()
-        let restoreSource = controller.isEditingPin
-            ? (controller.editingBasePreviewImage ?? previewImage)
-            : (controller.previewImage(for: displayID) ?? previewImage)
-        return ZStack {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                if let mosaicPreview = controller.mosaicPreviewImage(for: displayID), !segment.mosaics.isEmpty {
-                    mosaicSegmentOverlay(
-                        segment.mosaics,
-                        preview: mosaicPreview,
-                        canvasSize: canvasSize,
-                        local: local
-                    )
-                }
-
-                Canvas { context, _ in
-                    let localBounds = CGRect(origin: .zero, size: local.size)
-
-                    for annotation in segment.mosaics {
-                        let selected = annotation.id == controller.selectedAnnotationID
-                        let highlighted = !selected && annotation.id == hoveredID
-                        if selected || highlighted {
-                            let bounds = CGRect(
-                                x: min(annotation.startX, annotation.endX) * local.width,
-                                y: min(annotation.startY, annotation.endY) * local.height,
-                                width: abs(annotation.endX - annotation.startX) * local.width,
-                                height: abs(annotation.endY - annotation.startY) * local.height
-                            )
-                            if highlighted {
-                                context.stroke(Path(bounds), with: .color(PanelDesign.accent), lineWidth: 2)
-                            }
-                            if selected {
-                                context.fill(
-                                    Path(bounds),
-                                    with: .color(.white.opacity(0.3 * (1 - selectionPulseOpacity)))
-                                )
-                            }
-                        }
-                    }
-
-                    for annotation in segment.highlighters {
-                        let selected = annotation.id == controller.selectedAnnotationID
-                        context.drawLayer { layerCtx in
-                            if selected {
-                                layerCtx.opacity = selectionPulseOpacity
-                            }
-                            drawAnnotation(
-                                annotation,
-                                in: localBounds,
-                                context: &layerCtx,
-                                highlighted: !selected && annotation.id == hoveredID
-                            )
-                        }
-                    }
-
-                    for annotation in segment.foregrounds {
-                        let selected = annotation.id == controller.selectedAnnotationID
-                        context.drawLayer { layerCtx in
-                            if selected {
-                                layerCtx.opacity = selectionPulseOpacity
-                            }
-                            drawAnnotation(
-                                annotation,
-                                in: localBounds,
-                                context: &layerCtx,
-                                highlighted: !selected && annotation.id == hoveredID
-                            )
-                        }
-                    }
-
-                    if let restoreMask = segment.restoreMask {
-                        drawRestoreMask(
-                            restoreMask,
-                            restoreSource: restoreSource,
-                            local: local,
-                            canvasSize: canvasSize,
-                            context: &context
-                        )
-                    }
-                }
-            }
-        }
-        .frame(width: max(local.width, 1), height: max(local.height, 1))
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .position(x: local.midX, y: local.midY)
-        .allowsHitTesting(false)
-        .task(id: controller.annotationSelectionFeedbackID) {
-            selectionPulseOpacity = 1
-            guard controller.annotationSelectionFeedbackID != nil else { return }
-            withAnimation(PanelDesign.quickAnimation) {
-                selectionPulseOpacity = reduceMotion ? 0.9 : 0.7
-            }
-            do {
-                try await Task.sleep(for: .milliseconds(120))
-            } catch {
-                return
-            }
-            withAnimation(PanelDesign.quickAnimation) {
-                selectionPulseOpacity = 1
-            }
-        }
-    }
-
     private func drawRestoreMask(
         _ annotation: ScreenshotAnnotation,
         restoreSource: NSImage,
@@ -703,55 +978,43 @@ struct ScreenshotOverlayView: View {
         canvasSize: CGSize,
         context: inout GraphicsContext
     ) {
-        let localPoints = annotation.points.map {
-            ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
-        }
-        guard let first = localPoints.first else { return }
+        guard !annotation.points.isEmpty else { return }
         let shorter = min(local.width, local.height)
         let lineWidth = max(1, annotation.lineWidthNormalized * shorter)
-        let clipPath: Path
-        if localPoints.count == 1 {
-            let r = lineWidth / 2
-            clipPath = Path(ellipseIn: CGRect(x: first.x - r, y: first.y - r, width: lineWidth, height: lineWidth))
-        } else {
+        let clipPath = cache.cachedStrokePath(
+            for: annotation,
+            in: local,
+            geometryWidth: lineWidth,
+            isCacheable: annotation.id != interactionState.draftAnnotation?.id
+        ) {
+            let localPoints = annotation.points.map {
+                ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
+            }
+            let first = localPoints[0]
+            if localPoints.count == 1 {
+                let r = lineWidth / 2
+                return Path(ellipseIn: CGRect(x: first.x - r, y: first.y - r, width: lineWidth, height: lineWidth))
+            }
             let points = ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(lineWidth))
             var rawPath = Path()
             rawPath.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
-            clipPath = rawPath.strokedPath(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+            return rawPath.strokedPath(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
         }
         context.drawLayer { layerCtx in
             layerCtx.clip(to: clipPath)
-            let imageRect = (controller.isLongImageSession || controller.isEditingPin)
+            let imageRect = isScopedRestoreSource
                 ? CGRect(origin: .zero, size: local.size)
                 : CGRect(x: -local.minX, y: -local.minY, width: canvasSize.width, height: canvasSize.height)
             layerCtx.draw(Image(nsImage: restoreSource), in: imageRect)
         }
     }
 
-    private func liveTextOverlay(
-        _ result: ScreenshotOCRResult,
-        selection: ScreenshotRect,
-        origin: CGPoint,
-        screenHeight: Double
-    ) -> some View {
-        let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-        return ScreenshotLiveTextOverlay(
-            analysis: result.analysis,
-            translationAvailable: controller.isTranslationAvailable,
-            translationEnabled: !controller.isTranslationInProgress,
-            onCopySelection: controller.copyOCRSelection,
-            onTranslateSelection: controller.requestSelectionTranslation
-        )
-        .frame(width: max(local.width, 1), height: max(local.height, 1))
-        .position(x: local.midX, y: local.midY)
-        .zIndex(60)
-    }
-
     private func drawAnnotation(
         _ annotation: ScreenshotAnnotation,
         in local: CGRect,
         context: inout GraphicsContext,
-        highlighted: Bool
+        highlighted: Bool,
+        isCacheable: Bool
     ) {
         let start = CGPoint(
             x: annotation.startX * local.width,
@@ -763,7 +1026,8 @@ struct ScreenshotOverlayView: View {
         )
         let shorter = min(local.width, local.height)
         let lineWidth = max(1, annotation.lineWidthNormalized * shorter)
-        let base = annotation.color.swiftUIColor
+        let rgb = annotation.color.rgb
+        let base = Color(red: rgb.r, green: rgb.g, blue: rgb.b)
         let color = highlighted ? base.opacity(0.92) : base
         let drawWidth = highlighted ? lineWidth + 1.0 : lineWidth
 
@@ -788,7 +1052,8 @@ struct ScreenshotOverlayView: View {
                 lineWidth: drawWidth,
                 geometryWidth: lineWidth,
                 color: color,
-                context: &context
+                context: &context,
+                isCacheable: isCacheable
             )
             return
         }
@@ -802,7 +1067,8 @@ struct ScreenshotOverlayView: View {
             lineWidth: drawWidth,
             geometryWidth: lineWidth,
             color: color,
-            context: &context
+            context: &context,
+            isCacheable: isCacheable
         )
         drawSequenceBadge(
             annotation,
@@ -854,22 +1120,32 @@ struct ScreenshotOverlayView: View {
         lineWidth: CGFloat,
         geometryWidth: CGFloat,
         color: Color,
-        context: inout GraphicsContext
+        context: inout GraphicsContext,
+        isCacheable: Bool
     ) {
-        let localPoints = annotation.points.map {
-            ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
-        }
-        guard let first = localPoints.first else { return }
-        var path = Path()
-        if localPoints.count == 1 {
-            // 只有一个点时画一个圆点，按下的瞬间就有反馈。
-            path.move(to: CGPoint(x: first.x, y: first.y))
-            path.addLine(to: CGPoint(x: first.x, y: first.y))
-        } else {
-            let points = annotation.lineStyle == .wavy
-                ? ScreenshotPenGeometry.wavePoints(localPoints, lineWidth: Double(geometryWidth))
-                : ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(geometryWidth))
-            path.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
+        guard !annotation.points.isEmpty else { return }
+        let path = cache.cachedStrokePath(
+            for: annotation,
+            in: local,
+            geometryWidth: geometryWidth,
+            isCacheable: isCacheable
+        ) {
+            let localPoints = annotation.points.map {
+                ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
+            }
+            let first = localPoints[0]
+            var built = Path()
+            if localPoints.count == 1 {
+                // 只有一个点时画一个圆点，按下的瞬间就有反馈。
+                built.move(to: CGPoint(x: first.x, y: first.y))
+                built.addLine(to: CGPoint(x: first.x, y: first.y))
+            } else {
+                let points = annotation.lineStyle == .wavy
+                    ? ScreenshotPenGeometry.wavePoints(localPoints, lineWidth: Double(geometryWidth))
+                    : ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(geometryWidth))
+                built.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
+            }
+            return built
         }
         let dash = annotation.lineStyle == .dashed
             ? ScreenshotLineGeometry.dashPattern(lineWidth: Double(geometryWidth)).map { CGFloat($0) }
@@ -890,7 +1166,8 @@ struct ScreenshotOverlayView: View {
         lineWidth: CGFloat,
         geometryWidth: CGFloat,
         color: Color,
-        context: inout GraphicsContext
+        context: inout GraphicsContext,
+        isCacheable: Bool
     ) {
         switch annotation.kind {
         case .mosaic, .pen, .eraser:
@@ -987,17 +1264,26 @@ struct ScreenshotOverlayView: View {
                     context.stroke(Path(rect), with: .color(color.opacity(0.6)), lineWidth: 1.5)
                 }
             } else {
-                let localPoints = annotation.points.map {
-                    ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
-                }
-                guard let first = localPoints.first else { return }
-                var path = Path()
-                if localPoints.count == 1 {
-                    path.move(to: CGPoint(x: first.x, y: first.y))
-                    path.addLine(to: CGPoint(x: first.x, y: first.y))
-                } else {
-                    let points = ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(geometryWidth))
-                    path.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
+                guard !annotation.points.isEmpty else { return }
+                let path = cache.cachedStrokePath(
+                    for: annotation,
+                    in: local,
+                    geometryWidth: geometryWidth,
+                    isCacheable: isCacheable
+                ) {
+                    let localPoints = annotation.points.map {
+                        ScreenshotPoint(x: $0.x * local.width, y: $0.y * local.height)
+                    }
+                    let first = localPoints[0]
+                    var built = Path()
+                    if localPoints.count == 1 {
+                        built.move(to: CGPoint(x: first.x, y: first.y))
+                        built.addLine(to: CGPoint(x: first.x, y: first.y))
+                    } else {
+                        let points = ScreenshotPenGeometry.strokePoints(localPoints, lineWidth: Double(geometryWidth))
+                        built.addLines(points.map { CGPoint(x: $0.x, y: $0.y) })
+                    }
+                    return built
                 }
                 context.stroke(
                     path,
@@ -1077,20 +1363,271 @@ struct ScreenshotOverlayView: View {
         case .text:
             let fontSize = max(10, annotation.lineWidthNormalized * shorter)
             let textRect = CGRect(x: start.x, y: start.y, width: max(1, end.x - start.x), height: max(1, end.y - start.y))
-            let rgb = annotation.color.rgb
-            let attributed = ScreenshotTextLayout.attributedText(
-                annotation.text, sequenceNumber: annotation.sequenceNumber,
-                fontSize: fontSize, color: NSColor(calibratedRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
-            )
-            let image = NSImage(size: textRect.size, flipped: true) { bounds in
-                attributed.draw(with: bounds, options: ScreenshotTextLayout.drawingOptions)
-                return true
+            let image = cache.cachedTextImage(
+                for: annotation,
+                textRect: textRect,
+                fontSize: fontSize,
+                isCacheable: isCacheable
+            ) {
+                let rgb = annotation.color.rgb
+                let attributed = ScreenshotTextLayout.attributedText(
+                    annotation.text, sequenceNumber: annotation.sequenceNumber,
+                    fontSize: fontSize, color: NSColor(calibratedRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
+                )
+                return NSImage(size: textRect.size, flipped: true) { bounds in
+                    attributed.draw(with: bounds, options: ScreenshotTextLayout.drawingOptions)
+                    return true
+                }
             }
             context.draw(
                 Image(nsImage: image),
                 in: textRect
             )
         }
+    }
+}
+
+struct ScreenshotOverlayView: View {
+    @ObservedObject var controller: ScreenshotCaptureController
+    let displayID: CGDirectDisplayID
+    let displayFrame: CGRect
+    let previewImage: NSImage
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var measuredToolsRowWidth: CGFloat = 0
+    @State private var measuredOptionsRowWidth: CGFloat = 0
+    @StateObject private var tooltipState = ScreenshotToolbarTooltipState()
+
+    var body: some View {
+        let _ = themeController.revision
+        GeometryReader { geo in
+            let origin = CGPoint(x: displayFrame.minX, y: displayFrame.minY)
+            let screenHeight = Double(displayFrame.height)
+            let style = controller.exportStyle
+            ZStack(alignment: .topLeading) {
+                if controller.isEditingPin, let selection = controller.selection {
+                    Image(nsImage: controller.previewImage(for: displayID) ?? previewImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+                    if let editPreview = controller.editingBasePreviewImage {
+                        Image(nsImage: editPreview)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: max(local.width, 1), height: max(local.height, 1))
+                            .position(x: local.midX, y: local.midY)
+                    }
+                } else if controller.isLongImageSession, let selection = controller.selection {
+                    Color.black
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+                    Image(nsImage: controller.screenPreviewImage ?? previewImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: max(local.width, 1), height: max(local.height, 1))
+                        .position(x: local.midX, y: local.midY)
+                } else {
+                    Image(nsImage: controller.previewImage(for: displayID) ?? previewImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                }
+
+                if controller.phase == .selecting && controller.selection == nil {
+                    ScreenshotSelectingHoverOverlay(
+                        hoverState: controller.hoverState,
+                        displayID: displayID,
+                        showsHintOnDisplay: { rect in
+                            controller.shouldRenderHoverHint(on: displayID, rect: rect)
+                        },
+                        size: geo.size,
+                        origin: origin,
+                        screenHeight: screenHeight
+                    )
+                } else {
+                    ScreenshotDimOverlayView(
+                        phase: controller.phase,
+                        selection: controller.selection,
+                        selectionDragState: controller.selectionDragState,
+                        origin: origin,
+                        screenHeight: screenHeight,
+                        style: style
+                    )
+                }
+
+                ScreenshotSelectionChromeView(
+                    phase: controller.phase,
+                    selection: controller.selection,
+                    selectionDragState: controller.selectionDragState,
+                    interactionState: controller.annotationInteractionState,
+                    isLongImageSession: controller.isLongImageSession,
+                    isEditingPin: controller.isEditingPin,
+                    origin: origin,
+                    screenHeight: screenHeight,
+                    canvas: geo.size,
+                    style: style
+                )
+
+                if controller.phase == .annotating, let selection = controller.selection {
+                    let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+                    let restoreSource = controller.isEditingPin
+                        ? (controller.editingBasePreviewImage ?? previewImage)
+                        : (controller.previewImage(for: displayID) ?? previewImage)
+                    ScreenshotAnnotationLayerView(
+                        annotations: controller.annotations,
+                        textDraftAnnotationID: controller.textDraft?.annotationID,
+                        selectedAnnotationID: controller.selectedAnnotationID,
+                        annotationSelectionFeedbackID: controller.annotationSelectionFeedbackID,
+                        isDraggingMove: controller.isDraggingMove,
+                        isScopedRestoreSource: controller.isLongImageSession || controller.isEditingPin,
+                        mosaicPreview: controller.mosaicPreviewImage(for: displayID),
+                        mosaicBlockSize: controller.mosaicBlockSize,
+                        restoreSource: restoreSource,
+                        displayScale: displayScale,
+                        selection: selection,
+                        origin: origin,
+                        screenHeight: screenHeight,
+                        canvasSize: geo.size,
+                        cornerRadius: ScreenshotOverlayGeometry.previewCornerRadius(style: style, content: local),
+                        interactionState: controller.annotationInteractionState
+                    )
+                    if controller.isOCRPresented, let result = controller.ocrResult {
+                        liveTextOverlay(
+                            result,
+                            selection: selection,
+                            origin: origin,
+                            screenHeight: screenHeight
+                        )
+                    }
+                    if controller.shouldRenderToolbar(on: displayID) {
+                        ScreenshotSelectionMoveBadgeView(
+                            interactionState: controller.annotationInteractionState,
+                            selection: selection,
+                            origin: origin,
+                            screenHeight: screenHeight
+                        )
+                    }
+                    if let draft = controller.textDraft {
+                        textDraftField(
+                            draft,
+                            selection: selection,
+                            origin: origin,
+                            screenHeight: screenHeight
+                        )
+                    }
+                    if controller.shouldRenderToolbar(on: displayID) {
+                        toolbar(in: geo.size, selection: selection, origin: origin, screenHeight: screenHeight)
+                        if let tooltipID = tooltipState.presentedID,
+                           let buttonFrame = tooltipState.buttonFrames[tooltipID] {
+                            ScreenshotToolbarTooltipView(
+                                content: ScreenshotToolbarTooltipContent.content(
+                                    for: tooltipID,
+                                    isPickingColor: controller.isPickingColor,
+                                    isOCRPresented: controller.isOCRPresented,
+                                    hotKeys: ScreenshotToolbarHotKeys(
+                                        pin: controller.pinHotKeyDisplay,
+                                        copy: controller.copyHotKeyDisplay,
+                                        save: controller.saveHotKeyDisplay,
+                                        longScreenshot: controller.longCaptureHotKeyDisplay,
+                                        ocr: controller.ocrHotKeyDisplay,
+                                        record: controller.recordHotKeyDisplay,
+                                        colorPicker: controller.colorPickerHotKeyDisplay
+                                    )
+                                ),
+                                buttonFrame: buttonFrame,
+                                toolbarFrame: tooltipState.toolbarFrame,
+                                canvasSize: geo.size
+                            )
+                        }
+                        if controller.isOCRPresented {
+                            ocrPopover(
+                                in: geo.size,
+                                selection: selection,
+                                origin: origin,
+                                screenHeight: screenHeight
+                            )
+                        }
+                    }
+                    if controller.isPickingColor,
+                       controller.shouldRenderColorPickHUD(on: displayID) {
+                        ScreenshotColorPickHUDView(
+                            colorPickerState: controller.colorPickerState,
+                            size: geo.size,
+                            origin: origin,
+                            screenHeight: screenHeight
+                        )
+                    }
+                }
+
+                // Recording HUD lives in a separate floating panel so the full-screen
+                // overlay can be hidden and not block desktop interaction.
+
+                if let message = controller.statusMessage,
+                   controller.shouldRenderStatusMessage(on: displayID) {
+                    Text(message)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .position(x: geo.size.width / 2, y: geo.size.height - 40)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .coordinateSpace(name: "screenshotOverlay")
+            .contentShape(Rectangle())
+            .transaction { $0.animation = nil }
+        }
+        .ignoresSafeArea()
+        .transaction { $0.animation = nil }
+        .onChange(of: controller.phase) { _, phase in
+            tooltipState.dismissImmediately()
+            if phase != .annotating {
+                measuredToolsRowWidth = 0
+                measuredOptionsRowWidth = 0
+            }
+        }
+        .onChange(of: controller.isDragging) { _, dragging in
+            if dragging {
+                tooltipState.dismissImmediately()
+            }
+        }
+        .onChange(of: controller.showRecordPopover) { _, _ in
+            tooltipState.dismissImmediately()
+        }
+        .onChange(of: controller.isOCRPresented) { _, _ in
+            tooltipState.dismissImmediately()
+        }
+        .onChange(of: controller.isPickingColor) { _, _ in
+            tooltipState.dismissImmediately()
+        }
+        .onDisappear {
+            tooltipState.dismissImmediately()
+            measuredToolsRowWidth = 0
+            measuredOptionsRowWidth = 0
+            controller.hoverState.reset()
+        }
+    }
+
+    private func liveTextOverlay(
+        _ result: ScreenshotOCRResult,
+        selection: ScreenshotRect,
+        origin: CGPoint,
+        screenHeight: Double
+    ) -> some View {
+        let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+        return ScreenshotLiveTextOverlay(
+            analysis: result.analysis,
+            translationAvailable: controller.isTranslationAvailable,
+            translationEnabled: !controller.isTranslationInProgress,
+            onCopySelection: controller.copyOCRSelection,
+            onTranslateSelection: controller.requestSelectionTranslation
+        )
+        .frame(width: max(local.width, 1), height: max(local.height, 1))
+        .position(x: local.midX, y: local.midY)
+        .zIndex(60)
     }
 
     private func textDraftField(
@@ -1099,7 +1636,7 @@ struct ScreenshotOverlayView: View {
         origin: CGPoint,
         screenHeight: Double
     ) -> some View {
-        let local = localRect(selection, origin: origin, screenHeight: screenHeight)
+        let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
         let shorter = min(local.width, local.height)
         let fontSize = max(10, draft.fontSizeNormalized * shorter)
         let textFrame = ScreenshotTextLayout.frame(
@@ -1211,8 +1748,8 @@ struct ScreenshotOverlayView: View {
         origin: CGPoint,
         screenHeight: Double
     ) -> some View {
-        let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-        let pad = previewPadding(style: controller.exportStyle)
+        let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+        let pad = ScreenshotOverlayGeometry.previewPadding(style: controller.exportStyle)
         let baseMinimumWidth: CGFloat = AppLocalization.current == .en ? 780 : ScreenshotToolbarLayout.minimumWidth
         let effectiveMinimumWidth = max(
             baseMinimumWidth,
@@ -1800,178 +2337,6 @@ struct ScreenshotOverlayView: View {
         .screenshotChipSurface()
     }
 
-    private var colorPickLoupe: some View {
-        let side = controller.pickLoupeSide
-        let pixels = controller.pickLoupePixels
-        let cell: CGFloat = 7
-        return Canvas { context, canvas in
-            guard pixels.count == side * side, side > 0 else { return }
-            for row in 0..<side {
-                for col in 0..<side {
-                    let color = pixels[row * side + col]
-                    let rect = CGRect(
-                        x: CGFloat(col) * cell,
-                        y: CGFloat(row) * cell,
-                        width: cell,
-                        height: cell
-                    )
-                    context.fill(
-                        Path(rect),
-                        with: .color(
-                            Color(
-                                red: Double(color.r) / 255,
-                                green: Double(color.g) / 255,
-                                blue: Double(color.b) / 255
-                            )
-                        )
-                    )
-                }
-            }
-            let mid = CGFloat(side / 2) * cell
-            context.stroke(
-                Path(CGRect(x: mid, y: mid, width: cell, height: cell)),
-                with: .color(.white),
-                lineWidth: 1.5
-            )
-            context.stroke(
-                Path(CGRect(x: mid, y: mid, width: cell, height: cell)),
-                with: .color(.black),
-                lineWidth: 0.8
-            )
-        }
-        .frame(width: cell * CGFloat(side), height: cell * CGFloat(side))
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(Color.white.opacity(0.55), lineWidth: 1)
-        )
-    }
-
-    private func colorPickHUD(
-        in size: CGSize,
-        origin: CGPoint,
-        screenHeight: Double
-    ) -> some View {
-        let pointer = controller.pickPointerLocation
-        let localX = pointer.x - origin.x
-        let localY = (origin.y + screenHeight) - pointer.y
-        let text = controller.pickedColorDisplayString ?? "—"
-        let swatch = controller.pickedPreview.map {
-            Color(
-                red: Double($0.r) / 255,
-                green: Double($0.g) / 255,
-                blue: Double($0.b) / 255
-            )
-        } ?? Color.gray
-
-        return HStack(spacing: 8) {
-            colorPickLoupe
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(swatch)
-                .frame(width: 18, height: 18)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                )
-            VStack(alignment: .leading, spacing: 1) {
-                Text(text)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(ScreenshotToolbarChrome.label)
-                Text(L("单击复制 · ⇧ 切换格式 · Esc 取消", "Click to copy · ⇧ Switch format · Esc Cancel"))
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            PanelChromeShape(role: .panel, corner: 10)
-                .fill(ScreenshotToolbarChrome.panelFill)
-                .shadow(
-                    color: ScreenshotToolbarChrome.shadowColor(regularOpacity: 0.35),
-                    radius: ScreenshotToolbarChrome.shadowRadius(10),
-                    x: ScreenshotToolbarChrome.shadowX(),
-                    y: ScreenshotToolbarChrome.shadowY(4)
-                )
-        )
-        .overlay(
-            PanelChromeBorder(
-                role: .panel,
-                color: ScreenshotToolbarChrome.panelStroke,
-                calibrationColor: PanelDesign.accent,
-                corner: 10
-            )
-        )
-        .position(
-            x: min(max(localX + 72, 90), size.width - 90),
-            y: min(max(localY + 68, 56), size.height - 48)
-        )
-        .allowsHitTesting(false)
-        .zIndex(200)
-    }
-
-    private func ocrPopover(
-        in size: CGSize,
-        selection: ScreenshotRect,
-        origin: CGPoint,
-        screenHeight: Double
-    ) -> some View {
-        let local = localRect(selection, origin: origin, screenHeight: screenHeight)
-        let width = min(390, max(280, size.width - 24))
-        let height = min(350, max(260, size.height - 24))
-        let position = ocrPopoverPosition(
-            selection: local,
-            panelSize: CGSize(width: width, height: height),
-            canvasSize: size
-        )
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Image(appSymbol: "text.viewfinder")
-                    .foregroundStyle(PanelDesign.accent)
-                Text(L("OCR 文本", "OCR Text"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ScreenshotToolbarChrome.label)
-                Spacer()
-                Button {
-                    controller.closeOCR()
-                } label: {
-                    Image(appSymbol: "xmark", pointSize: 10)
-                }
-                .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                .help(L("关闭 OCR 文本（Esc）", "Close OCR Text (Esc)"))
-                .accessibilityLabel(L("关闭 OCR 文本", "Close OCR Text"))
-            }
-
-            ocrPopoverContent
-
-            translationTaskHost
-        }
-        .padding(12)
-        .frame(width: width, height: height, alignment: .topLeading)
-        .background(
-            PanelChromeShape(role: .panel, corner: 12)
-                .fill(ScreenshotToolbarChrome.panelFill)
-                .shadow(
-                    color: ScreenshotToolbarChrome.shadowColor(regularOpacity: 0.40),
-                    radius: ScreenshotToolbarChrome.shadowRadius(12),
-                    x: ScreenshotToolbarChrome.shadowX(),
-                    y: ScreenshotToolbarChrome.shadowY(5)
-                )
-        )
-        .overlay(
-            PanelChromeBorder(
-                role: .panel,
-                color: ScreenshotToolbarChrome.panelStroke,
-                calibrationColor: PanelDesign.accent,
-                corner: 12
-            )
-        )
-        .colorScheme(PanelTheme.preferredColorScheme)
-        .position(position)
-        .zIndex(180)
-    }
-
     @ViewBuilder
     private var ocrPopoverContent: some View {
         switch controller.ocrState {
@@ -2351,11 +2716,66 @@ struct ScreenshotOverlayView: View {
         .screenshotToolbarTooltip(tooltipID, state: tooltipState)
     }
 
-    private func localRect(_ rect: ScreenshotRect, origin: CGPoint, screenHeight: Double) -> CGRect {
-        let x = rect.minX - Double(origin.x)
-        let yFromBottom = rect.minY - Double(origin.y)
-        let y = screenHeight - yFromBottom - rect.height
-        return CGRect(x: x, y: y, width: rect.width, height: rect.height)
+    private func ocrPopover(
+        in size: CGSize,
+        selection: ScreenshotRect,
+        origin: CGPoint,
+        screenHeight: Double
+    ) -> some View {
+        let local = ScreenshotOverlayGeometry.localRect(selection, origin: origin, screenHeight: screenHeight)
+        let width = min(390, max(280, size.width - 24))
+        let height = min(350, max(260, size.height - 24))
+        let position = ocrPopoverPosition(
+            selection: local,
+            panelSize: CGSize(width: width, height: height),
+            canvasSize: size
+        )
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(appSymbol: "text.viewfinder")
+                    .foregroundStyle(PanelDesign.accent)
+                Text(L("OCR 文本", "OCR Text"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
+                Spacer()
+                Button {
+                    controller.closeOCR()
+                } label: {
+                    Image(appSymbol: "xmark", pointSize: 10)
+                }
+                .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
+                .help(L("关闭 OCR 文本（Esc）", "Close OCR Text (Esc)"))
+                .accessibilityLabel(L("关闭 OCR 文本", "Close OCR Text"))
+            }
+
+            ocrPopoverContent
+
+            translationTaskHost
+        }
+        .padding(12)
+        .frame(width: width, height: height, alignment: .topLeading)
+        .background(
+            PanelChromeShape(role: .panel, corner: 12)
+                .fill(ScreenshotToolbarChrome.panelFill)
+                .shadow(
+                    color: ScreenshotToolbarChrome.shadowColor(regularOpacity: 0.40),
+                    radius: ScreenshotToolbarChrome.shadowRadius(12),
+                    x: ScreenshotToolbarChrome.shadowX(),
+                    y: ScreenshotToolbarChrome.shadowY(5)
+                )
+        )
+        .overlay(
+            PanelChromeBorder(
+                role: .panel,
+                color: ScreenshotToolbarChrome.panelStroke,
+                calibrationColor: PanelDesign.accent,
+                corner: 12
+            )
+        )
+        .colorScheme(PanelTheme.preferredColorScheme)
+        .position(position)
+        .zIndex(180)
     }
 }
 

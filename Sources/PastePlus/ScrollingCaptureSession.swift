@@ -51,6 +51,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         var lastSampleTime: TimeInterval = -1
         /// Registration image for the last frame that extended the output without a gap.
         var trustedRegistration: ScrollingCapturePixelBuffer?
+        var trustedAnchor: ScrollingCaptureVisionAligner.Anchor?
         var stripCount = 0
         var estimatedHeight = 0
         var maxStrips = ScrollingCapturePolicy.maxStrips
@@ -60,8 +61,10 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         var didEvaluateFixedFooter = false
         var fixedBottomRows = 0
         var footerPart: ScrollingCapturePixelBuffer?
-        /// Small running body used only by the side preview; fixed footer is held separately.
-        var previewCanvas: ScrollingCapturePixelBuffer?
+        /// Mutable byte accumulator for the side preview; avoids O(N^2) concatenations.
+        var previewWidth = 0
+        var previewHeight = 0
+        var previewBytes: [UInt8] = []
         var previewFooter: ScrollingCapturePixelBuffer?
         var reachedLimit = false
         var truncated = false
@@ -157,9 +160,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         config.showsCursor = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.sourceRect = CGRect(x: src.x, y: src.y, width: max(1, src.width), height: max(1, src.height))
-        if #available(macOS 14.0, *) {
-            config.captureResolution = .best
-        }
+        config.captureResolution = .best
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         do {
@@ -270,6 +271,40 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
             return
         }
         buffer.lastSampleTime = now
+        let currentTrusted = buffer.trustedRegistration
+        let currentAnchor = buffer.trustedAnchor
+        buffer.lock.unlock()
+
+        let precomputedAlignment: ScrollingCaptureAlignment?
+        if let currentTrusted {
+            if let anchor = currentAnchor {
+                precomputedAlignment = ScrollingCaptureVisionAligner.alignment(
+                    anchor: anchor,
+                    previous: currentTrusted,
+                    next: registration
+                ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: currentTrusted, next: registration)
+            } else {
+                precomputedAlignment = ScrollingCaptureVisionAligner.alignment(
+                    previous: currentTrusted,
+                    next: registration
+                ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: currentTrusted, next: registration)
+            }
+        } else {
+            precomputedAlignment = nil
+        }
+
+        // Only decode full-res RGBA before acquiring the lock when we already know we need it.
+        if currentTrusted == nil {
+            _ = loadFullCandidate()
+        } else if case .extendDown = precomputedAlignment {
+            _ = loadFullCandidate()
+        }
+
+        buffer.lock.lock()
+        guard buffer.running, buffer.streamID == streamID else {
+            buffer.lock.unlock()
+            return
+        }
 
         var progress: (
             count: Int,
@@ -286,19 +321,28 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
                 return
             }
             buffer.trustedRegistration = registration
+            buffer.trustedAnchor = ScrollingCaptureVisionAligner.Anchor(buffer: registration)
             buffer.trustedParts = [candidate]
-            buffer.previewCanvas = ScrollingCaptureOverlap.downsample(
+            let initialPreview = ScrollingCaptureOverlap.downsample(
                 candidate,
                 targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
             )
+            buffer.previewWidth = initialPreview.width
+            buffer.previewHeight = initialPreview.height
+            buffer.previewBytes = initialPreview.rgba
             buffer.stripCount = 1
             buffer.estimatedHeight = captureH
-            progress = (1, captureH, buffer.previewCanvas)
+            progress = (1, captureH, initialPreview)
         } else if let trusted = buffer.trustedRegistration {
-            let alignment = ScrollingCaptureVisionAligner.alignment(
-                previous: trusted,
-                next: registration
-            ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: trusted, next: registration)
+            let alignment: ScrollingCaptureAlignment
+            if trusted == currentTrusted, let precomputedAlignment {
+                alignment = precomputedAlignment
+            } else {
+                alignment = ScrollingCaptureVisionAligner.alignment(
+                    previous: trusted,
+                    next: registration
+                ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: trusted, next: registration)
+            }
 
             switch alignment {
             case let .extendDown(novelRows):
@@ -412,10 +456,13 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
                     candidate,
                     rowCount: fixedRows
                 )
-                buffer.previewCanvas = ScrollingCaptureOverlap.downsample(
+                let trimmedPreview = ScrollingCaptureOverlap.downsample(
                     buffer.trustedParts[0],
                     targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
                 )
+                buffer.previewWidth = trimmedPreview.width
+                buffer.previewHeight = trimmedPreview.height
+                buffer.previewBytes = trimmedPreview.rgba
                 if let footerPart = buffer.footerPart {
                     buffer.previewFooter = ScrollingCaptureOverlap.downsample(
                         footerPart,
@@ -459,6 +506,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
             rowCount: rows
         )
         buffer.trustedRegistration = registration
+        buffer.trustedAnchor = ScrollingCaptureVisionAligner.Anchor(buffer: registration)
         buffer.trustedParts.append(piece)
         buffer.stripCount += 1
         buffer.estimatedHeight += rows
@@ -467,14 +515,13 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
             piece,
             targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
         )
-        if let previewCanvas = buffer.previewCanvas {
-            buffer.previewCanvas = ScrollingCaptureStitcher.concatenateVertical(
-                previewCanvas,
-                previewPiece,
-                feather: false
-            )
+        if buffer.previewWidth == previewPiece.width && buffer.previewHeight > 0 {
+            buffer.previewBytes.append(contentsOf: previewPiece.rgba)
+            buffer.previewHeight += previewPiece.height
         } else {
-            buffer.previewCanvas = previewPiece
+            buffer.previewWidth = previewPiece.width
+            buffer.previewHeight = previewPiece.height
+            buffer.previewBytes = previewPiece.rgba
         }
 
         let hitStrip = buffer.stripCount >= buffer.maxStrips
@@ -499,13 +546,16 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         buffer.minInterval = 1.0 / Double(max(ScrollingCapturePolicy.targetFPS, 1))
         buffer.lastSampleTime = -1
         buffer.trustedRegistration = nil
+        buffer.trustedAnchor = nil
         buffer.stripCount = 0
         buffer.estimatedHeight = 0
         buffer.trustedParts = []
         buffer.didEvaluateFixedFooter = false
         buffer.fixedBottomRows = 0
         buffer.footerPart = nil
-        buffer.previewCanvas = nil
+        buffer.previewWidth = 0
+        buffer.previewHeight = 0
+        buffer.previewBytes = []
         buffer.previewFooter = nil
         buffer.reachedLimit = false
         buffer.truncated = false
@@ -546,12 +596,24 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
 
     /// Must be called with `buffer.lock` held.
     nonisolated private func composePreview() -> ScrollingCapturePixelBuffer? {
-        guard let previewCanvas = buffer.previewCanvas else { return buffer.previewFooter }
-        guard let previewFooter = buffer.previewFooter else { return previewCanvas }
-        return ScrollingCaptureStitcher.concatenateVertical(
-            previewCanvas,
-            previewFooter,
-            feather: false
+        guard buffer.previewWidth > 0, buffer.previewHeight > 0 else {
+            return buffer.previewFooter
+        }
+        guard let previewFooter = buffer.previewFooter, previewFooter.width == buffer.previewWidth else {
+            return ScrollingCapturePixelBuffer(
+                width: buffer.previewWidth,
+                height: buffer.previewHeight,
+                rgba: buffer.previewBytes
+            )
+        }
+        var combined = [UInt8]()
+        combined.reserveCapacity(buffer.previewBytes.count + previewFooter.rgba.count)
+        combined.append(contentsOf: buffer.previewBytes)
+        combined.append(contentsOf: previewFooter.rgba)
+        return ScrollingCapturePixelBuffer(
+            width: buffer.previewWidth,
+            height: buffer.previewHeight + previewFooter.height,
+            rgba: combined
         )
     }
 
@@ -559,6 +621,12 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         buffer.lock.lock()
         buffer.running = false
         buffer.streamID = nil
+        buffer.trustedRegistration = nil
+        buffer.trustedAnchor = nil
+        buffer.trustedParts.removeAll(keepingCapacity: false)
+        buffer.footerPart = nil
+        buffer.previewBytes.removeAll(keepingCapacity: false)
+        buffer.previewFooter = nil
         buffer.lock.unlock()
     }
 
@@ -590,18 +658,29 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
             return nil
         }
 
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            let row = base.advanced(by: y * sourceBytesPerRow).assumingMemoryBound(to: UInt8.self)
-            for x in 0..<width {
-                let sourceX = min(sourceWidth - 1, x * sourceWidth / width)
-                let source = sourceX * 4
-                let destination = (y * width + x) * 4
-                rgba[destination] = row[source + 2]
-                rgba[destination + 1] = row[source + 1]
-                rgba[destination + 2] = row[source]
-                rgba[destination + 3] = row[source + 3]
+        let byteCount = width * height * 4
+        var sxMap = [Int](repeating: 0, count: width)
+        for x in 0..<width {
+            sxMap[x] = min(sourceWidth - 1, x * sourceWidth / width) * 4
+        }
+        let rgba = [UInt8](unsafeUninitializedCapacity: byteCount) { dstBuf, initializedCount in
+            guard let dst = dstBuf.baseAddress else {
+                initializedCount = 0
+                return
             }
+            var di = 0
+            for y in 0..<height {
+                let row = base.advanced(by: y * sourceBytesPerRow).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<width {
+                    let source = sxMap[x]
+                    dst[di] = row[source + 2]
+                    dst[di + 1] = row[source + 1]
+                    dst[di + 2] = row[source]
+                    dst[di + 3] = row[source + 3]
+                    di += 4
+                }
+            }
+            initializedCount = byteCount
         }
         return ScrollingCapturePixelBuffer(width: width, height: height, rgba: rgba)
     }
@@ -613,26 +692,31 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        guard width > 0, height > 0,
+              let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
 
         // BGRA (little-endian 32PremultipliedFirst) → RGBA
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt8.self)
-            for x in 0..<width {
-                let s = x * 4
-                let d = (y * width + x) * 4
-                let b = row[s]
-                let g = row[s + 1]
-                let r = row[s + 2]
-                let a = row[s + 3]
-                rgba[d] = r
-                rgba[d + 1] = g
-                rgba[d + 2] = b
-                rgba[d + 3] = a
+        let byteCount = width * height * 4
+        return [UInt8](unsafeUninitializedCapacity: byteCount) { dstBuf, initializedCount in
+            guard let dst = dstBuf.baseAddress else {
+                initializedCount = 0
+                return
             }
+            var di = 0
+            for y in 0..<height {
+                let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt8.self)
+                var s = 0
+                for _ in 0..<width {
+                    dst[di] = row[s + 2]
+                    dst[di + 1] = row[s + 1]
+                    dst[di + 2] = row[s]
+                    dst[di + 3] = row[s + 3]
+                    s += 4
+                    di += 4
+                }
+            }
+            initializedCount = byteCount
         }
-        return rgba
     }
 }
 
@@ -641,10 +725,13 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
 enum ScrollingCaptureImageBridge {
     static func cgImage(from buffer: ScrollingCapturePixelBuffer) -> CGImage? {
         let bytesPerRow = buffer.width * 4
-        let data = buffer.rgba
+        let cfData: CFData? = buffer.rgba.withUnsafeBytes { raw in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            return CFDataCreate(kCFAllocatorDefault, ptr, raw.count)
+        }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let provider = CGDataProvider(data: Data(data) as CFData) else { return nil }
+        guard let cfData, let provider = CGDataProvider(data: cfData) else { return nil }
         return CGImage(
             width: buffer.width,
             height: buffer.height,

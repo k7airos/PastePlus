@@ -134,19 +134,20 @@ public enum ScrollingCaptureDiff {
 
         // A temporarily blank page margin can also compare equal. Only reserve a region that has
         // enough visual structure to behave like real fixed chrome (text, icons, borders, etc.).
-        var minimumChannels = [Int](repeating: 255, count: 3)
-        var maximumChannels = [Int](repeating: 0, count: 3)
+        var minR = 255, minG = 255, minB = 255
+        var maxR = 0, maxG = 0, maxB = 0
         for y in (previous.height - count)..<previous.height {
             for x in 0..<previous.width {
                 let index = (y * previous.width + x) * 4
-                for channel in 0..<3 {
-                    let value = Int(previous.rgba[index + channel])
-                    minimumChannels[channel] = min(minimumChannels[channel], value)
-                    maximumChannels[channel] = max(maximumChannels[channel], value)
-                }
+                let r = Int(previous.rgba[index])
+                let g = Int(previous.rgba[index + 1])
+                let b = Int(previous.rgba[index + 2])
+                if r < minR { minR = r }; if r > maxR { maxR = r }
+                if g < minG { minG = g }; if g > maxG { maxG = g }
+                if b < minB { minB = b }; if b > maxB { maxB = b }
             }
         }
-        let visualRange = zip(minimumChannels, maximumChannels).map { $1 - $0 }.max() ?? 0
+        let visualRange = max(maxR - minR, max(maxG - minG, maxB - minB))
         return visualRange >= 12 ? count : 0
     }
 }
@@ -513,18 +514,36 @@ public enum ScrollingCaptureOverlap {
         if tw == source.width { return source }
         let scale = Double(source.width) / Double(tw)
         let th = max(1, Int((Double(source.height) / scale).rounded()))
-        var out = [UInt8](repeating: 0, count: tw * th * 4)
+        let totalBytes = tw * th * 4
+        var syMap = [Int](repeating: 0, count: th)
         for y in 0..<th {
-            let sy = min(source.height - 1, Int((Double(y) * Double(source.height) / Double(th)).rounded(.down)))
-            for x in 0..<tw {
-                let sx = min(source.width - 1, Int((Double(x) * scale).rounded(.down)))
-                let si = (sy * source.width + sx) * 4
-                let di = (y * tw + x) * 4
-                out[di] = source.rgba[si]
-                out[di + 1] = source.rgba[si + 1]
-                out[di + 2] = source.rgba[si + 2]
-                out[di + 3] = source.rgba[si + 3]
+            syMap[y] = min(source.height - 1, Int((Double(y) * Double(source.height) / Double(th)).rounded(.down))) * source.width
+        }
+        var sxMap = [Int](repeating: 0, count: tw)
+        for x in 0..<tw {
+            sxMap[x] = min(source.width - 1, Int((Double(x) * scale).rounded(.down))) * 4
+        }
+        let out = [UInt8](unsafeUninitializedCapacity: totalBytes) { buffer, initializedCount in
+            guard let dst = buffer.baseAddress else {
+                initializedCount = 0
+                return
             }
+            source.rgba.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress else { return }
+                var di = 0
+                for y in 0..<th {
+                    let rowByteBase = syMap[y] * 4
+                    for x in 0..<tw {
+                        let si = rowByteBase + sxMap[x]
+                        dst[di] = src[si]
+                        dst[di + 1] = src[si + 1]
+                        dst[di + 2] = src[si + 2]
+                        dst[di + 3] = src[si + 3]
+                        di += 4
+                    }
+                }
+            }
+            initializedCount = totalBytes
         }
         return ScrollingCapturePixelBuffer(width: tw, height: th, rgba: out)
     }
@@ -793,13 +812,5 @@ public enum ScrollingCaptureStitcher {
         maxHeight: Int
     ) -> ScrollingCapturePixelBuffer {
         extractTopRows(source, rowCount: min(source.height, maxHeight))
-    }
-
-    public static func canvasTail(
-        _ source: ScrollingCapturePixelBuffer,
-        height: Int
-    ) -> ScrollingCapturePixelBuffer {
-        if source.height <= height { return source }
-        return extractBottomRows(source, rowCount: height)
     }
 }

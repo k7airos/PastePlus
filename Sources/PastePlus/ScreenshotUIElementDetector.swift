@@ -127,24 +127,54 @@ enum ScreenshotUIElementDetector {
         timeoutState.withLock { $0.removeAll(keepingCapacity: false) }
     }
 
+    struct AppProcessSnapshot: Sendable {
+        let processID: pid_t
+        let bundleIdentifier: String?
+        let bundlePath: String?
+    }
+
     /// Snapshots `AXIsProcessTrusted()` and `NSWorkspace.shared.runningApplications`
     /// once on `@MainActor` at capture start, and prunes exited PIDs from static caches.
     @MainActor
-    static func makeSessionContext(for ownerPIDs: [pid_t]) -> SessionContext {
+    static func snapshotRunningApps() -> (isTrusted: Bool, apps: [AppProcessSnapshot]) {
         let trusted = AXIsProcessTrusted()
-        let running = NSWorkspace.shared.runningApplications
-        var livePIDs = Set<pid_t>()
-        livePIDs.reserveCapacity(running.count)
-        var byPID: [pid_t: NSRunningApplication] = [:]
-        var byBundlePath: [String: NSRunningApplication] = [:]
-        byPID.reserveCapacity(running.count)
-        byBundlePath.reserveCapacity(running.count)
+        let apps = NSWorkspace.shared.runningApplications.map {
+            AppProcessSnapshot(
+                processID: $0.processIdentifier,
+                bundleIdentifier: $0.bundleIdentifier,
+                bundlePath: $0.bundleURL?.path
+            )
+        }
+        return (trusted, apps)
+    }
 
-        for app in running {
-            let pid = app.processIdentifier
+    @MainActor
+    static func makeSessionContext(for ownerPIDs: [pid_t]) -> SessionContext {
+        let snapshot = snapshotRunningApps()
+        return makeSessionContext(
+            isTrusted: snapshot.isTrusted,
+            runningApps: snapshot.apps,
+            ownerPIDs: ownerPIDs
+        )
+    }
+
+    static func makeSessionContext(
+        isTrusted: Bool,
+        runningApps: [AppProcessSnapshot],
+        ownerPIDs: [pid_t]
+    ) -> SessionContext {
+        var livePIDs = Set<pid_t>()
+        livePIDs.reserveCapacity(runningApps.count)
+        var byPID: [pid_t: AppProcessSnapshot] = [:]
+        var byBundlePath: [String: AppProcessSnapshot] = [:]
+        byPID.reserveCapacity(runningApps.count)
+        byBundlePath.reserveCapacity(runningApps.count)
+
+        for app in runningApps {
+            let pid = app.processID
             livePIDs.insert(pid)
             byPID[pid] = app
-            if let path = app.bundleURL?.path, byBundlePath[path] == nil {
+            if let path = app.bundlePath, byBundlePath[path] == nil {
                 byBundlePath[path] = app
             }
         }
@@ -157,7 +187,7 @@ enum ScreenshotUIElementDetector {
                 resolvedMap[ownerPID] = ResolvedProcess(axPID: ownerPID, requiresWake: false)
                 continue
             }
-            let rawPath = app.bundleURL?.path
+            let rawPath = app.bundlePath
             var targetApp = app
             var isHelperResolved = false
             if let rawPath,
@@ -169,16 +199,16 @@ enum ScreenshotUIElementDetector {
             }
             let requiresWake = isLazyAXApp(
                 bundleIdentifier: targetApp.bundleIdentifier,
-                bundlePath: targetApp.bundleURL?.path,
+                bundlePath: targetApp.bundlePath,
                 isHelperResolved: isHelperResolved
             )
             resolvedMap[ownerPID] = ResolvedProcess(
-                axPID: targetApp.processIdentifier,
+                axPID: targetApp.processID,
                 requiresWake: requiresWake
             )
         }
 
-        return SessionContext(isAccessibilityTrusted: trusted, processes: resolvedMap)
+        return SessionContext(isAccessibilityTrusted: isTrusted, processes: resolvedMap)
     }
 
     /// Proactively requests lightweight `AXManualAccessibility` on a dedicated
@@ -318,21 +348,14 @@ enum ScreenshotUIElementDetector {
             y: accessibilityScreenTop - point.y
         )
 
-        var hit = copyElement(
+        let initialHit = copyElement(
             at: accessibilityPoint,
             application: application,
             processID: axPID,
             timedOut: &timedOut
         )
-        if hit == nil, didWakeThisCall, !timedOut, hasBudget() {
-            hit = copyElement(
-                at: accessibilityPoint,
-                application: application,
-                processID: axPID,
-                timedOut: &timedOut
-            )
-        }
 
+        var hit = initialHit
         var ancestorResult = collectAncestorsIfPossible(
             hit: hit,
             point: point,
@@ -475,10 +498,10 @@ enum ScreenshotUIElementDetector {
                 var merged: [ScreenshotUIElementPolicy.Candidate] = []
                 merged.reserveCapacity(min(descended.count + candidates.count, ScreenshotUIElementPolicy.maximumCandidates))
                 for candidate in descended {
-                    merged = ScreenshotUIElementPolicy.appendingCandidate(merged, candidate)
+                    ScreenshotUIElementPolicy.appendCandidate(candidate, to: &merged)
                 }
                 for candidate in candidates {
-                    merged = ScreenshotUIElementPolicy.appendingCandidate(merged, candidate)
+                    ScreenshotUIElementPolicy.appendCandidate(candidate, to: &merged)
                 }
                 candidates = merged
             }
@@ -632,9 +655,9 @@ enum ScreenshotUIElementDetector {
                !role.isEmpty,
                !ScreenshotUIElementPolicy.isIgnoredRole(role),
                !ScreenshotUIElementPolicy.isWindowSized(rect, in: windowRect) {
-                candidates = ScreenshotUIElementPolicy.appendingCandidate(
-                    candidates,
-                    ScreenshotUIElementPolicy.Candidate(rect: rect, role: role)
+                ScreenshotUIElementPolicy.appendCandidate(
+                    ScreenshotUIElementPolicy.Candidate(rect: rect, role: role),
+                    to: &candidates
                 )
                 rawDiscovered.append((rect: rect, role: role, isDirectHit: step == 0))
             }

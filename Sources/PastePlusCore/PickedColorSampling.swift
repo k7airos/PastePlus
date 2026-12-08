@@ -14,6 +14,79 @@ public enum PickedColorSampling {
         let isPremultiplied: Bool
     }
 
+    private struct Fast8BitSource {
+        let data: CFData
+        let bytes: UnsafePointer<UInt8>
+        let length: Int
+        let bytesPerRow: Int
+        let bytesPerPixel: Int
+        let width: Int
+        let height: Int
+        let alphaInfo: CGImageAlphaInfo
+        let littleEndian: Bool
+        let colorSpace: CGColorSpace?
+        let needsColorConversion: Bool
+
+        init?(image: CGImage, sourceColorSpace: CGColorSpace?) {
+            guard image.bitsPerComponent == 8, image.decode == nil else { return nil }
+            let bitsPerPixel = image.bitsPerPixel
+            guard bitsPerPixel == 32 || bitsPerPixel == 24,
+                  let data = image.dataProvider?.data,
+                  let bytes = CFDataGetBytePtr(data) else {
+                return nil
+            }
+            let alphaInfo = image.alphaInfo
+            let bytesPerPixel = bitsPerPixel / 8
+            switch alphaInfo {
+            case .premultipliedFirst, .first, .noneSkipFirst,
+                 .premultipliedLast, .last, .noneSkipLast:
+                guard bytesPerPixel == 4 else { return nil }
+            case .none:
+                guard bytesPerPixel == 3 else { return nil }
+            default:
+                return nil
+            }
+            let order = image.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
+            let resolvedSpace = sourceColorSpace ?? image.colorSpace
+            self.data = data
+            self.bytes = bytes
+            self.length = CFDataGetLength(data)
+            self.bytesPerRow = image.bytesPerRow
+            self.bytesPerPixel = bytesPerPixel
+            self.width = image.width
+            self.height = image.height
+            self.alphaInfo = alphaInfo
+            self.littleEndian = order == CGBitmapInfo.byteOrder32Little.rawValue
+            self.colorSpace = resolvedSpace
+            if let resolvedSpace, !PickedColorSampling.isSRGB(resolvedSpace) {
+                self.needsColorConversion = true
+            } else {
+                self.needsColorConversion = false
+            }
+        }
+
+        func readEncodedPixel(px: Int, py: Int) -> EncodedPixel? {
+            let offset = py * bytesPerRow + px * bytesPerPixel
+            guard offset >= 0, offset + bytesPerPixel <= length else { return nil }
+            let b0 = bytes[offset]
+            let b1 = bytes[offset + 1]
+            let b2 = bytes[offset + 2]
+            let b3 = bytesPerPixel == 4 ? bytes[offset + 3] : 255
+            return PickedColorSampling.decodeEncodedPixel(
+                b0: b0,
+                b1: b1,
+                b2: b2,
+                b3: b3,
+                alphaInfo: alphaInfo,
+                littleEndian: littleEndian,
+                hasFourBytes: bytesPerPixel == 4
+            )
+        }
+    }
+
+    private static let sRGBColorSpace: CGColorSpace? = CGColorSpace(name: CGColorSpace.sRGB)
+    private static let fallbackRGBColorSpace: CGColorSpace = sRGBColorSpace ?? CGColorSpaceCreateDeviceRGB()
+
     /// 按屏幕点坐标取色；`sourceColorSpace` 用于 SCK 未写入 ICC 的截图。
     public static func sample(
         from image: CGImage,
@@ -97,6 +170,84 @@ public enum PickedColorSampling {
         )
     }
 
+    /// 批量采样中心像素及其 `(2 * radius + 1)^2` 放大镜邻域：
+    /// 整个区域只获取一次 `dataProvider?.data`，并对重复像素复用 ICC → sRGB 结果。
+    public static func sampleRegion(
+        from image: CGImage,
+        centerX: Int,
+        centerY: Int,
+        radius: Int,
+        sourceColorSpace: CGColorSpace? = nil
+    ) -> (center: PickedColor?, loupe: [PickedColor]) {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return (nil, []) }
+
+        let safeRadius = max(0, radius)
+        let side = safeRadius * 2 + 1
+        let clampedCenterX = min(max(centerX, 0), width - 1)
+        let clampedCenterY = min(max(centerY, 0), height - 1)
+
+        if let fast = Fast8BitSource(image: image, sourceColorSpace: sourceColorSpace) {
+            var cache: [UInt32: PickedColor] = [:]
+            cache.reserveCapacity(min(side * side, 32))
+
+            func resolve(_ px: Int, _ py: Int) -> PickedColor? {
+                let cx = min(max(px, 0), width - 1)
+                let cy = min(max(py, 0), height - 1)
+                guard let encoded = fast.readEncodedPixel(px: cx, py: cy) else { return nil }
+                if encoded.r == 0, encoded.g == 0, encoded.b == 0 {
+                    return PickedColor(r: 0, g: 0, b: 0)
+                }
+                let key = (UInt32(encoded.r) << 24)
+                    | (UInt32(encoded.g) << 16)
+                    | (UInt32(encoded.b) << 8)
+                    | UInt32(encoded.a)
+                if let cached = cache[key] {
+                    return cached
+                }
+                let resolved: PickedColor
+                if fast.needsColorConversion,
+                   let space = fast.colorSpace,
+                   let converted = convertToSRGB(encoded, from: space) {
+                    resolved = converted
+                } else {
+                    resolved = pickedColor(from: encoded)
+                }
+                cache[key] = resolved
+                return resolved
+            }
+
+            let center = resolve(clampedCenterX, clampedCenterY)
+            var loupe: [PickedColor] = []
+            loupe.reserveCapacity(side * side)
+            for row in (clampedCenterY - safeRadius)...(clampedCenterY + safeRadius) {
+                for col in (clampedCenterX - safeRadius)...(clampedCenterX + safeRadius) {
+                    loupe.append(resolve(col, row) ?? PickedColor(r: 0, g: 0, b: 0))
+                }
+            }
+            return (center, loupe)
+        }
+
+        let center = samplePixel(
+            from: image,
+            x: clampedCenterX,
+            y: clampedCenterY,
+            sourceColorSpace: sourceColorSpace
+        )
+        var loupe: [PickedColor] = []
+        loupe.reserveCapacity(side * side)
+        for row in (clampedCenterY - safeRadius)...(clampedCenterY + safeRadius) {
+            for col in (clampedCenterX - safeRadius)...(clampedCenterX + safeRadius) {
+                loupe.append(
+                    samplePixel(from: image, x: col, y: row, sourceColorSpace: sourceColorSpace)
+                        ?? PickedColor(r: 0, g: 0, b: 0)
+                )
+            }
+        }
+        return (center, loupe)
+    }
+
     private static func isSRGB(_ colorSpace: CGColorSpace) -> Bool {
         colorSpace.name == CGColorSpace.sRGB
             || colorSpace.name == CGColorSpace.extendedSRGB
@@ -133,9 +284,29 @@ public enum PickedColorSampling {
         let order = image.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
         let littleEndian = order == CGBitmapInfo.byteOrder32Little.rawValue
 
+        return decodeEncodedPixel(
+            b0: b0,
+            b1: b1,
+            b2: b2,
+            b3: b3,
+            alphaInfo: alphaInfo,
+            littleEndian: littleEndian,
+            hasFourBytes: bytesPerPixel == 4
+        )
+    }
+
+    private static func decodeEncodedPixel(
+        b0: UInt8,
+        b1: UInt8,
+        b2: UInt8,
+        b3: UInt8,
+        alphaInfo: CGImageAlphaInfo,
+        littleEndian: Bool,
+        hasFourBytes: Bool = true
+    ) -> EncodedPixel? {
         switch alphaInfo {
         case .premultipliedFirst, .first, .noneSkipFirst:
-            guard bytesPerPixel == 4 else { return nil }
+            guard hasFourBytes else { return nil }
             if littleEndian {
                 // BGRA / BGRX。
                 return EncodedPixel(
@@ -156,7 +327,7 @@ public enum PickedColorSampling {
             )
 
         case .premultipliedLast, .last, .noneSkipLast:
-            guard bytesPerPixel == 4 else { return nil }
+            guard hasFourBytes else { return nil }
             if littleEndian {
                 // 32Little 会反转 last-alpha 的 32-bit 字：ABGR / XBGR。
                 return EncodedPixel(
@@ -178,7 +349,7 @@ public enum PickedColorSampling {
 
         case .none:
             // 24-bit kCGImageAlphaNone 是连续 RGB；32-bit 无 alpha 的布局不够明确。
-            guard bytesPerPixel == 3 else { return nil }
+            guard !hasFourBytes else { return nil }
             return EncodedPixel(r: b0, g: b1, b: b2, a: 255, isPremultiplied: false)
 
         default:
@@ -214,7 +385,7 @@ public enum PickedColorSampling {
             colorSpace: sourceColorSpace,
             components: sourceComponents
         ),
-        let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
+        let sRGB = sRGBColorSpace,
         let converted = source.converted(
             to: sRGB,
             intent: .defaultIntent,
@@ -283,7 +454,7 @@ public enum PickedColorSampling {
         let usesBigEndian = sourceOrder == CGBitmapInfo.byteOrder16Big.rawValue
             || sourceOrder == CGBitmapInfo.byteOrder32Big.rawValue
         var bytes = [UInt8](repeating: 0, count: 16)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let colorSpace = fallbackRGBColorSpace
         let sampled: (r: Double, g: Double, b: Double, a: Double)? = bytes.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(
                 data: buffer.baseAddress,

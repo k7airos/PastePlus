@@ -127,8 +127,17 @@ public enum ScreenshotUIElementPolicy {
         _ candidates: [Candidate],
         _ candidate: Candidate
     ) -> [Candidate] {
-        guard candidates.count < maximumCandidates else { return candidates }
-        return candidates + [candidate]
+        var next = candidates
+        appendCandidate(candidate, to: &next)
+        return next
+    }
+
+    public static func appendCandidate(
+        _ candidate: Candidate,
+        to candidates: inout [Candidate]
+    ) {
+        guard candidates.count < maximumCandidates else { return }
+        candidates.append(candidate)
     }
 
     /// Candidates must already be deepest-first.

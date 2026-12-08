@@ -29,19 +29,6 @@ enum ScreenshotHDRCapture {
         let sckMs: Int
     }
 
-    private final class OnceGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var fired = false
-
-        func claim() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !fired else { return false }
-            fired = true
-            return true
-        }
-    }
-
     private final class CancellationBag: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
@@ -279,9 +266,7 @@ enum ScreenshotHDRCapture {
             if let extendedLinear = extendedLinearSRGB, let name = extendedLinear.name {
                 config.colorSpaceName = name
             }
-            if #available(macOS 14.0, *) {
-                config.captureResolution = .best
-            }
+            config.captureResolution = .best
             if #available(macOS 15.0, *) {
                 config.captureDynamicRange = .hdrCanonicalDisplay
             }
@@ -419,19 +404,25 @@ enum ScreenshotHDRCapture {
         sdrHeadroomScale: Double
     ) -> CGImage? {
         let dstBytesPerRow = width * 4
-        var rgba8 = Data(count: dstBytesPerRow * height)
-        let ok = rgba8.withUnsafeMutableBytes { dstRaw in
-            HdrToneMapper.convertRGBA16FToRGBA8(
-                source: source,
-                sourceBytesPerRow: sourceBytesPerRow,
-                destination: dstRaw,
-                destinationBytesPerRow: dstBytesPerRow,
-                width: width,
-                height: height,
-                sdrHeadroomScale: sdrHeadroomScale
-            )
+        let byteCount = dstBytesPerRow * height
+        guard let cfData = CFDataCreateMutable(kCFAllocatorDefault, byteCount) else {
+            return nil
         }
-        guard ok, let provider = CGDataProvider(data: rgba8 as CFData) else {
+        CFDataSetLength(cfData, byteCount)
+        guard let dstPtr = CFDataGetMutableBytePtr(cfData) else {
+            return nil
+        }
+        let dstRaw = UnsafeMutableRawBufferPointer(start: dstPtr, count: byteCount)
+        let ok = HdrToneMapper.convertRGBA16FToRGBA8(
+            source: source,
+            sourceBytesPerRow: sourceBytesPerRow,
+            destination: dstRaw,
+            destinationBytesPerRow: dstBytesPerRow,
+            width: width,
+            height: height,
+            sdrHeadroomScale: sdrHeadroomScale
+        )
+        guard ok, let provider = CGDataProvider(data: cfData) else {
             return nil
         }
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)

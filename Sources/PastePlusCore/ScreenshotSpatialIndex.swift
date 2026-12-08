@@ -189,11 +189,16 @@ public struct ScreenshotSpatialIndex: Equatable, Sendable {
             )
         }
 
-        var matches: [ElementEntry] = []
+        var matches: [(entry: ElementEntry, areaInt: Int, roleRank: Int, perim: Double)] = []
         var hitLeaf = false
         for entry in bucket.elements {
             guard entry.rect.contains(x: x, y: y) else { continue }
-            matches.append(entry)
+            matches.append((
+                entry: entry,
+                areaInt: Int(entry.rect.area.rounded()),
+                roleRank: Self.roleRank(entry.role),
+                perim: entry.rect.width + entry.rect.height
+            ))
             if entry.isLeaf {
                 hitLeaf = true
             }
@@ -214,30 +219,24 @@ public struct ScreenshotSpatialIndex: Equatable, Sendable {
         // Strict weak ordering: quantized integer area is transitive, preventing
         // non-transitive tolerance cycles on near-equal areas.
         matches.sort { lhs, rhs in
-            let lhsArea = Int(lhs.rect.area.rounded())
-            let rhsArea = Int(rhs.rect.area.rounded())
-            if lhsArea != rhsArea {
-                return lhsArea < rhsArea
+            if lhs.areaInt != rhs.areaInt {
+                return lhs.areaInt < rhs.areaInt
             }
-            if lhs.depth != rhs.depth {
-                return lhs.depth > rhs.depth
+            if lhs.entry.depth != rhs.entry.depth {
+                return lhs.entry.depth > rhs.entry.depth
             }
-            let lhsRank = Self.roleRank(lhs.role)
-            let rhsRank = Self.roleRank(rhs.role)
-            if lhsRank != rhsRank {
-                return lhsRank > rhsRank
+            if lhs.roleRank != rhs.roleRank {
+                return lhs.roleRank > rhs.roleRank
             }
-            let lhsPerim = lhs.rect.width + lhs.rect.height
-            let rhsPerim = rhs.rect.width + rhs.rect.height
-            return lhsPerim < rhsPerim
+            return lhs.perim < rhs.perim
         }
 
         var candidates: [ScreenshotUIElementPolicy.Candidate] = []
         candidates.reserveCapacity(min(matches.count, ScreenshotUIElementPolicy.maximumCandidates))
-        for entry in matches {
-            candidates = ScreenshotUIElementPolicy.appendingCandidate(
-                candidates,
-                ScreenshotUIElementPolicy.Candidate(rect: entry.rect, role: entry.role)
+        for match in matches {
+            ScreenshotUIElementPolicy.appendCandidate(
+                ScreenshotUIElementPolicy.Candidate(rect: match.entry.rect, role: match.entry.role),
+                to: &candidates
             )
             if candidates.count >= ScreenshotUIElementPolicy.maximumCandidates {
                 break

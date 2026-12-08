@@ -79,9 +79,9 @@ public enum ScreenshotUIElementDescent {
            rect.height >= ScreenshotUIElementPolicy.minimumElementSide,
            !ScreenshotUIElementPolicy.isIgnoredRole(role),
            !ScreenshotUIElementPolicy.isWindowSized(rect, in: window) {
-            candidates = ScreenshotUIElementPolicy.appendingCandidate(
-                candidates,
-                ScreenshotUIElementPolicy.Candidate(rect: rect, role: role)
+            ScreenshotUIElementPolicy.appendCandidate(
+                ScreenshotUIElementPolicy.Candidate(rect: rect, role: role),
+                to: &candidates
             )
         }
     }

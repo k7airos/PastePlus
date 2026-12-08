@@ -329,18 +329,14 @@ extension SettingsPanelView {
     }
 
     private func choosePresetSaveDirectory(for id: UUID, currentPath: String?) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = L("选择", "Choose")
-        panel.message = L("选择该预设截图的默认保存目录", "Choose save directory for this screenshot preset")
-        panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
-            configuredPath: currentPath ?? appState.settings.exportDirectoryPath
-        )
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        updatePreset(id: id) { $0.saveDirectoryPath = url.path }
+        chooseDirectory(
+            message: L("选择该预设截图的默认保存目录", "Choose save directory for this screenshot preset"),
+            initialDirectory: ClipboardRecordExport.resolvedDirectory(
+                configuredPath: currentPath ?? appState.settings.exportDirectoryPath
+            )
+        ) { path in
+            updatePreset(id: id) { $0.saveDirectoryPath = path }
+        }
     }
 
     private func screenshotAdvancedCustomizedCount(elementSnapDelayMs: Int) -> Int {

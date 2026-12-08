@@ -2669,28 +2669,6 @@ public enum ScreenshotArrowGeometry {
             right: right
         )
     }
-
-    /// Legacy helper used by tests / callers that only need wing points.
-    public static func headPoints(
-        startX: Double,
-        startY: Double,
-        endX: Double,
-        endY: Double,
-        headLength: Double,
-        headAngleRadians: Double = .pi / 7
-    ) -> (left: (x: Double, y: Double), right: (x: Double, y: Double))? {
-        guard let layout = layout(
-            startX: startX,
-            startY: startY,
-            endX: endX,
-            endY: endY,
-            headLength: headLength,
-            headAngleRadians: headAngleRadians
-        ) else {
-            return nil
-        }
-        return (layout.left, layout.right)
-    }
 }
 
 /// 弧形箭头：从起点到终点的二次贝塞尔曲线，箭头沿终点切线方向。

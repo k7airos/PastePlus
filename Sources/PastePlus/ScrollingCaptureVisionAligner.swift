@@ -18,34 +18,74 @@ enum ScrollingCaptureVisionAligner {
     private static let validatedBandConfidence: Float = 0.8
     private static let fullFrameConfidence: Float = 0.9
 
+    /// Cached CGImage + band crops for the trusted anchor frame so consecutive
+    /// 30 fps comparisons avoid re-allocating and cropping `previous`.
+    struct Anchor: @unchecked Sendable {
+        let width: Int
+        let height: Int
+        let image: CGImage
+        let bandRects: [CGRect]
+        let bandImages: [CGImage?]
+
+        init?(buffer: ScrollingCapturePixelBuffer) {
+            guard let image = ScrollingCaptureImageBridge.cgImage(from: buffer) else {
+                return nil
+            }
+            let rects = ScrollingCaptureVisionAligner.comparisonBands(
+                width: buffer.width,
+                height: buffer.height
+            )
+            self.width = buffer.width
+            self.height = buffer.height
+            self.image = image
+            self.bandRects = rects
+            self.bandImages = rects.map { image.cropping(to: $0) }
+        }
+    }
+
     static func alignment(
         previous: ScrollingCapturePixelBuffer,
         next: ScrollingCapturePixelBuffer
     ) -> ScrollingCaptureAlignment? {
-        guard previous.width == next.width,
+        guard let anchor = Anchor(buffer: previous) else { return nil }
+        return alignment(
+            anchor: anchor,
+            previous: previous,
+            next: next
+        )
+    }
+
+    static func alignment(
+        anchor: Anchor,
+        previous: ScrollingCapturePixelBuffer,
+        next: ScrollingCapturePixelBuffer
+    ) -> ScrollingCaptureAlignment? {
+        guard anchor.width == next.width,
+              anchor.height == next.height,
+              previous.width == next.width,
               previous.height == next.height,
-              let previousImage = ScrollingCaptureImageBridge.cgImage(from: previous),
               let nextImage = ScrollingCaptureImageBridge.cgImage(from: next) else {
             return nil
         }
 
         let frameHeight = CGFloat(next.height)
-        let bandTranslations = comparisonBands(width: next.width, height: next.height).compactMap {
-            rect -> Translation? in
-            guard let previousBand = previousImage.cropping(to: rect),
-                  let nextBand = nextImage.cropping(to: rect),
+        var bandTranslations: [Translation] = []
+        bandTranslations.reserveCapacity(anchor.bandRects.count)
+        for index in anchor.bandRects.indices {
+            guard let previousBand = anchor.bandImages[index],
+                  let nextBand = nextImage.cropping(to: anchor.bandRects[index]),
                   let translation = translation(from: nextBand, to: previousBand),
                   isValid(translation, frameHeight: frameHeight) else {
-                return nil
+                continue
             }
-            return translation
+            bandTranslations.append(translation)
         }
 
         let resolved: Translation?
         if let consensus = bestConsensus(in: bandTranslations, minimumCount: 4) {
             resolved = average(consensus)
         } else {
-            let fullFrame = translation(from: nextImage, to: previousImage)
+            let fullFrame = translation(from: nextImage, to: anchor.image)
             resolved = resolveFallback(
                 bandTranslations: bandTranslations,
                 fullFrame: fullFrame,

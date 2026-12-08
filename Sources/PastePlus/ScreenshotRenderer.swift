@@ -542,32 +542,23 @@ enum ScreenshotRenderer {
         guard widthPoints > 0, heightPoints > 0, blockSizePoints > 0 else { return nil }
         let sampleWidth = max(1, Int((widthPoints / blockSizePoints).rounded(.up)))
         let sampleHeight = max(1, Int((heightPoints / blockSizePoints).rounded(.up)))
-        guard let rep = makeBitmap(width: sampleWidth, height: sampleHeight) else { return nil }
-
-        NSGraphicsContext.saveGraphicsState()
-        guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
-            NSGraphicsContext.restoreGraphicsState()
+        let colorSpace = source.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cg = CGContext(
+            data: nil,
+            width: sampleWidth,
+            height: sampleHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
             return nil
         }
-        NSGraphicsContext.current = context
-        context.imageInterpolation = .medium
-        let bounds = NSRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight)
-        context.cgContext.clear(bounds)
-
-        let sourceImage = NSImage(
-            cgImage: source,
-            size: NSSize(width: source.width, height: source.height)
-        )
-        sourceImage.draw(
-            in: bounds,
-            from: NSRect(origin: .zero, size: sourceImage.size),
-            operation: .copy,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.medium]
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        return rep.cgImage
+        let bounds = CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight)
+        cg.clear(bounds)
+        cg.interpolationQuality = .medium
+        cg.draw(source, in: bounds)
+        return cg.makeImage()
     }
 
     private static func drawMosaicAnnotations(
@@ -576,7 +567,6 @@ enum ScreenshotRenderer {
         in contentRect: NSRect,
         context: CGContext
     ) {
-        let image = NSImage(cgImage: sample, size: contentRect.size)
         for annotation in annotations where annotation.kind == .mosaic {
             let minX = min(annotation.startX, annotation.endX)
             let maxX = max(annotation.startX, annotation.endX)
@@ -593,14 +583,7 @@ enum ScreenshotRenderer {
             context.saveGState()
             context.clip(to: rect)
             context.interpolationQuality = .none
-            image.draw(
-                in: contentRect,
-                from: NSRect(origin: .zero, size: image.size),
-                operation: .sourceOver,
-                fraction: 1,
-                respectFlipped: true,
-                hints: [.interpolation: NSImageInterpolation.none]
-            )
+            context.draw(sample, in: contentRect)
             context.restoreGState()
         }
     }

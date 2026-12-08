@@ -158,6 +158,30 @@ final class ScreenshotHoverState: ObservableObject {
     }
 }
 
+/// Isolated drag-selection state so 60–120 Hz marquee drags do not invalidate
+/// `ScreenshotOverlayView`'s full-screen background `Image`.
+@MainActor
+final class ScreenshotSelectionDragState: ObservableObject {
+    @Published var draftSelection: ScreenshotRect?
+}
+
+/// Isolated annotation interaction state so 60–120 Hz hover target updates and
+/// live stroke drags do not invalidate `ScreenshotOverlayView`'s toolbar, shadow, or background `Image`.
+@MainActor
+final class ScreenshotAnnotationInteractionState: ObservableObject {
+    @Published var hoverTarget: ScreenshotCaptureController.HoverTarget = .none
+    @Published var draftAnnotation: ScreenshotAnnotation?
+}
+
+/// Isolated eyedropper state so 60–120 Hz loupe updates only re-render the color-pick HUD.
+@MainActor
+final class ScreenshotColorPickerState: ObservableObject {
+    @Published var pickedPreview: PickedColor?
+    @Published var pickedFormat: PickedColorFormat = .hex
+    @Published var pickPointerLocation: CGPoint = .zero
+    @Published var pickLoupePixels: [PickedColor] = []
+}
+
 @MainActor
 final class ScreenshotCaptureController: ObservableObject {
     typealias Phase = CaptureInteractionState
@@ -271,6 +295,12 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published private(set) var annotationSelectionFeedbackID: UUID?
     /// Isolated observable state for `.selecting` hover highlight & morph.
     let hoverState = ScreenshotHoverState()
+    /// Isolated observable state for drag-selection marquee.
+    let selectionDragState = ScreenshotSelectionDragState()
+    /// Isolated observable state for `.annotating` hover & live draft strokes.
+    let annotationInteractionState = ScreenshotAnnotationInteractionState()
+    /// Isolated observable state for eyedropper loupe & HUD.
+    let colorPickerState = ScreenshotColorPickerState()
     var hoverWindow: ScreenshotRect?
     /// Accessibility element under the pointer while choosing a region.
     var hoverUIElement: ScreenshotRect?
@@ -285,10 +315,23 @@ final class ScreenshotCaptureController: ObservableObject {
         set { hoverState.setSnapLevelHint(newValue) }
     }
     @Published var selection: ScreenshotRect?
-    @Published var draftSelection: ScreenshotRect?
-    @Published var draftAnnotation: ScreenshotAnnotation?
+    var draftSelection: ScreenshotRect? {
+        get { selectionDragState.draftSelection }
+        set { selectionDragState.draftSelection = newValue }
+    }
+    var draftAnnotation: ScreenshotAnnotation? {
+        get { annotationInteractionState.draftAnnotation }
+        set { annotationInteractionState.draftAnnotation = newValue }
+    }
     @Published var textDraft: TextDraft?
-    @Published var hoverTarget: HoverTarget = .none
+    var hoverTarget: HoverTarget {
+        get { annotationInteractionState.hoverTarget }
+        set {
+            if annotationInteractionState.hoverTarget != newValue {
+                annotationInteractionState.hoverTarget = newValue
+            }
+        }
+    }
     @Published var isDraggingMove = false
     @Published private(set) var isDragging = false
     @Published var statusMessage: String?
@@ -309,12 +352,24 @@ final class ScreenshotCaptureController: ObservableObject {
 
     // Eyedropper
     @Published var isPickingColor = false
-    @Published var pickedPreview: PickedColor?
-    @Published var pickedFormat: PickedColorFormat = .hex
+    var pickedPreview: PickedColor? {
+        get { colorPickerState.pickedPreview }
+        set { colorPickerState.pickedPreview = newValue }
+    }
+    var pickedFormat: PickedColorFormat {
+        get { colorPickerState.pickedFormat }
+        set { colorPickerState.pickedFormat = newValue }
+    }
     /// Screen-point location of the pointer while picking (for HUD placement).
-    @Published var pickPointerLocation: CGPoint = .zero
+    var pickPointerLocation: CGPoint {
+        get { colorPickerState.pickPointerLocation }
+        set { colorPickerState.pickPointerLocation = newValue }
+    }
     /// Row-major `(2 * pickLoupeRadius + 1)^2` neighborhood around the sampled pixel.
-    @Published private(set) var pickLoupePixels: [PickedColor] = []
+    var pickLoupePixels: [PickedColor] {
+        get { colorPickerState.pickLoupePixels }
+        set { colorPickerState.pickLoupePixels = newValue }
+    }
     static let pickLoupeRadius = 4
     var pickLoupeSide: Int { Self.pickLoupeRadius * 2 + 1 }
 
@@ -372,7 +427,6 @@ final class ScreenshotCaptureController: ObservableObject {
     private(set) var windows: [ScreenshotRect] = []
     private var baselineScreenImage: CGImage?
     private var baselineScreenFrame: CGRect = .zero
-    private var baselineDisplaySnapshots: [ScreenshotDisplaySnapshot] = []
     private var baselineDisplayUUID: String?
     private var currentDisplayUUID: String?
     /// 当前截图屏幕的分辨率键，粗细与字号按此分别记住。
@@ -453,10 +507,6 @@ final class ScreenshotCaptureController: ObservableObject {
     var isHighlighterTool: Bool { annotationTool == .highlighter }
     var isEraserTool: Bool { annotationTool == .eraser }
     var isStepStampTool: Bool { annotationTool == .stepStamp }
-    var showsStrokeWidthControl: Bool {
-        !isTextTool && !isMosaicTool && !(isEraserTool && eraserMode == .vector)
-    }
-    var showsColorControl: Bool { !isMosaicTool && !isEraserTool }
     var isTranslationAvailable: Bool {
         ScreenshotTranslationProviderResolver.preferredProvider != nil
     }
@@ -479,11 +529,6 @@ final class ScreenshotCaptureController: ObservableObject {
     var recordHotKeyDisplay: String? { assignedHotKeyDisplay(\.screenshotRecordHotKey, fallback: .screenshotRecordDefault) }
     var colorPickerHotKeyDisplay: String? {
         assignedHotKeyDisplay(\.screenshotColorPickerHotKey, fallback: .screenshotColorPickerDefault)
-    }
-
-    var pickedColorDisplayString: String? {
-        guard let pickedPreview else { return nil }
-        return PickedColorFormatting.string(pickedPreview, format: pickedFormat)
     }
 
     /// 十字准星中心就是采样点。旧取色器把左上角 Y 坐标直接当作
@@ -595,6 +640,7 @@ final class ScreenshotCaptureController: ObservableObject {
     private var localMouseMonitor: Any?
     private var uiElementDetectionTask: Task<Void, Never>?
     private var uiElementCancellation: ScreenshotUIElementDetector.CancellationFlag?
+    private var uiElementWakeRetryCancellation: ScreenshotUIElementDetector.CancellationFlag?
     private var inFlightProbeWindowID: CGWindowID?
     private var lastProbeDispatchUptime: UInt64 = 0
     private var pendingCoalescedLocation: NSPoint?
@@ -714,6 +760,33 @@ final class ScreenshotCaptureController: ObservableObject {
             )
         }
 
+        let screenRects = allScreens.map {
+            ScreenshotRect(
+                x: Double($0.frame.minX),
+                y: Double($0.frame.minY),
+                width: Double($0.frame.width),
+                height: Double($0.frame.height)
+            )
+        }
+        let primaryTop = Double(allScreens.first?.frame.maxY ?? pointerScreen.frame.maxY)
+        let allowSelf = allowSelfSnap
+        let appSnapshot = ScreenshotUIElementDetector.snapshotRunningApps()
+
+        async let windowAndAXTask: ([ScreenshotWindowCandidate], ScreenshotUIElementDetector.SessionContext) =
+            Task.detached(priority: .userInitiated) {
+                let candidates = Self.collectWindowCandidates(
+                    screenRects: screenRects,
+                    primaryTop: primaryTop,
+                    allowSelfSnap: allowSelf
+                )
+                let context = ScreenshotUIElementDetector.makeSessionContext(
+                    isTrusted: appSnapshot.isTrusted,
+                    runningApps: appSnapshot.apps,
+                    ownerPIDs: candidates.map(\.processID)
+                )
+                return (candidates, context)
+            }.value
+
         let capturedByIndex: [(Int, CGImage)] = await withTaskGroup(of: (Int, CGImage?).self) { group in
             for (idx, req) in requests.enumerated() {
                 group.addTask(priority: .userInitiated) {
@@ -730,6 +803,7 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             return pairs.sorted { $0.0 < $1.0 }
         }
+        let (collectedCandidates, resolvedAXContext) = await windowAndAXTask
         let captureMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
         guard !Task.isCancelled, let intent = captureFlight.complete(token: startID) else {
             return
@@ -773,7 +847,6 @@ final class ScreenshotCaptureController: ObservableObject {
         activeQuickPreset = preset
 
         displaySnapshots = snapshots
-        baselineDisplaySnapshots = snapshots
         let unionRect = ScreenshotMultiDisplayGeometry.unionBounds(
             of: snapshots.map {
                 ScreenshotRect(
@@ -806,10 +879,10 @@ final class ScreenshotCaptureController: ObservableObject {
         currentDisplayUUID = primarySnapshot.displayUUID
         toolSizeDisplayKey = Self.toolSizeDisplayKey(for: pointerScreen)
         screenPreviewImage = snapshots.count == 1 ? primarySnapshot.previewImage : nil
-        windowCandidates = collectWindowCandidates(on: allScreens)
-        windows = windowCandidates.map(\.rect)
+        windowCandidates = collectedCandidates
+        windows = collectedCandidates.map(\.rect)
         spatialIndex.reset(
-            windows: windowCandidates.map {
+            windows: collectedCandidates.map {
                 ScreenshotSpatialIndex.WindowEntry(
                     windowID: $0.windowID,
                     rect: $0.rect,
@@ -817,9 +890,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 )
             }
         )
-        axSessionContext = ScreenshotUIElementDetector.makeSessionContext(
-            for: windowCandidates.map(\.processID)
-        )
+        axSessionContext = resolvedAXContext
         // Copy settings style so in-session slider edits are used for preview AND export.
         applySessionStyle(appState?.settings.screenshotStyle ?? .default)
         phase = .selecting
@@ -1511,7 +1582,6 @@ final class ScreenshotCaptureController: ObservableObject {
             mosaicPreviewImage: nil
         )
         displaySnapshots = [snap]
-        baselineDisplaySnapshots = [snap]
         screenImage = bgImage
         baselineScreenImage = bgImage
         screenFrame = targetScreen.frame
@@ -2078,9 +2148,7 @@ final class ScreenshotCaptureController: ObservableObject {
     private func restoreAnnotationTool() {
         annotationTool = currentSessionStyle.startingAnnotationTool
         guard annotationTool == .mosaic, mosaicPreviewImage == nil else { return }
-        if let preview = makeMosaicPreview(blockSize: mosaicBlockSize) {
-            mosaicPreviewImage = preview
-        } else {
+        if !rebuildMosaicPreviews(blockSize: mosaicBlockSize) {
             annotationTool = .rectangle
         }
     }
@@ -4391,6 +4459,8 @@ final class ScreenshotCaptureController: ObservableObject {
         coalescedFlushTask = nil
         uiElementDetectionRequestID = UUID()
         if clearWakeRetry {
+            uiElementWakeRetryCancellation?.cancel()
+            uiElementWakeRetryCancellation = nil
             uiElementWakeRetryTask?.cancel()
             uiElementWakeRetryTask = nil
         }
@@ -5129,6 +5199,8 @@ final class ScreenshotCaptureController: ObservableObject {
                 let probeMovementGeneration = self.pointerMovementGeneration
                 let generation = ScreenshotUIElementDetector.currentWakeGeneration()
                 let cancellation = ScreenshotUIElementDetector.CancellationFlag()
+                self.uiElementWakeRetryCancellation?.cancel()
+                self.uiElementWakeRetryCancellation = cancellation
                 let screenTop = Double(NSScreen.screens.first?.frame.maxY ?? self.screenFrame.maxY)
                 let bounds = self.screenBoundsRect
                 let detection = await ScreenshotUIElementDetector.detectCandidatesAsync(
@@ -5141,6 +5213,9 @@ final class ScreenshotCaptureController: ObservableObject {
                     sessionContext: self.axSessionContext,
                     cancellation: cancellation
                 )
+                if self.uiElementWakeRetryCancellation === cancellation {
+                    self.uiElementWakeRetryCancellation = nil
+                }
                 guard !Task.isCancelled,
                       self.phase == .selecting,
                       self.dragSession == nil,
@@ -5297,8 +5372,9 @@ final class ScreenshotCaptureController: ObservableObject {
                     return error.localizedDescription
                 }
             }.value
-            guard let self, let appState else { return }
+            guard let self else { return }
             self.pendingSnapshotImages.removeValue(forKey: fileName)
+            guard let appState else { return }
             let currentSnapshot = appState.settings.recentScreenshotRegions
                 .entry(id: entryID)?.snapshot
             guard currentSnapshot?.imageFileName == fileName,
@@ -5574,20 +5650,14 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         // 只读取冻结帧；SwiftUI 的变暗遮罩不在这块像素缓冲区内。
-        pickedPreview = PickedColorSampling.samplePixel(from: image, x: pixel.x, y: pixel.y)
-        let radius = Self.pickLoupeRadius
-        let side = radius * 2 + 1
-        var cells: [PickedColor] = []
-        cells.reserveCapacity(side * side)
-        for row in (pixel.y - radius)...(pixel.y + radius) {
-            for col in (pixel.x - radius)...(pixel.x + radius) {
-                cells.append(
-                    PickedColorSampling.samplePixel(from: image, x: col, y: row)
-                        ?? PickedColor(r: 0, g: 0, b: 0)
-                )
-            }
-        }
-        pickLoupePixels = cells
+        let sampled = PickedColorSampling.sampleRegion(
+            from: image,
+            centerX: pixel.x,
+            centerY: pixel.y,
+            radius: Self.pickLoupeRadius
+        )
+        pickedPreview = sampled.center
+        pickLoupePixels = sampled.loupe
     }
 
     /// 使用工具栏实际布局，包含贴近屏幕底部时移入选区的部分。
@@ -5869,15 +5939,23 @@ final class ScreenshotCaptureController: ObservableObject {
         return ScreenshotRenderSnapshot(
             source: source,
             screenFrame: screenFrame,
-            displaySources: makeDisplaySources(),
+            displaySources: makeDisplaySources(intersecting: selection),
             selection: selection,
             annotations: allAnnotations,
             style: style ?? currentSessionStyle
         )
     }
 
-    private func makeDisplaySources() -> [ScreenshotRenderer.DisplaySource] {
-        displaySnapshots.map {
+    private func makeDisplaySources(intersecting selection: ScreenshotRect? = nil) -> [ScreenshotRenderer.DisplaySource] {
+        let selectionFrame = selection.map {
+            let s = $0.standardized
+            return CGRect(x: s.minX, y: s.minY, width: s.width, height: s.height)
+        }
+        let filtered = selectionFrame.map { frame in
+            let matches = displaySnapshots.filter { $0.frame.intersects(frame) }
+            return matches.isEmpty ? displaySnapshots : matches
+        } ?? displaySnapshots
+        return filtered.map {
             ScreenshotRenderer.DisplaySource(
                 displayID: $0.displayID,
                 frame: $0.frame,
@@ -5999,32 +6077,12 @@ final class ScreenshotCaptureController: ObservableObject {
     private func rebuildMosaicPreviews(blockSize: Double) -> Bool {
         if isEditingPin, let baseImage = editingBaseCGImage, let selection {
             let logical = CGRect(x: 0, y: 0, width: selection.width, height: selection.height)
-            guard let tile = ScreenshotRenderer.mosaicPreviewImage(
+            guard let preview = ScreenshotRenderer.mosaicPreviewImage(
                 source: baseImage,
                 screenFrame: logical,
                 blockSizePoints: blockSize
             ) else { return false }
-            let panelSize = screenFrame.size
-            let canvas = NSImage(size: panelSize)
-            canvas.lockFocus()
-            NSColor.clear.setFill()
-            NSRect(origin: .zero, size: panelSize).fill()
-            let origin = CGPoint(x: screenFrame.minX, y: screenFrame.minY)
-            let local = NSRect(
-                x: selection.minX - Double(origin.x),
-                y: Double(panelSize.height) - (selection.maxY - Double(origin.y)),
-                width: selection.width,
-                height: selection.height
-            )
-            let drawRect = NSRect(
-                x: local.minX,
-                y: Double(panelSize.height) - local.maxY,
-                width: local.width,
-                height: local.height
-            )
-            tile.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
-            canvas.unlockFocus()
-            mosaicPreviewImage = canvas
+            mosaicPreviewImage = preview
             return true
         }
         if isLongImageSession || displaySnapshots.isEmpty {
@@ -6147,35 +6205,12 @@ final class ScreenshotCaptureController: ObservableObject {
     private func makeMosaicPreview(blockSize: Double) -> NSImage? {
         guard let screenImage, screenFrame.width > 0, screenFrame.height > 0 else { return nil }
         if isLongImageSession, let selection {
-            // Mosaic of the long image scaled into the on-screen fit rect, composited onto the panel.
             let logical = CGRect(x: 0, y: 0, width: selection.width, height: selection.height)
-            guard let tile = ScreenshotRenderer.mosaicPreviewImage(
+            return ScreenshotRenderer.mosaicPreviewImage(
                 source: screenImage,
                 screenFrame: logical,
                 blockSizePoints: blockSize
-            ) else { return nil }
-            let panelSize = screenFrame.size
-            let canvas = NSImage(size: panelSize)
-            canvas.lockFocus()
-            NSColor.clear.setFill()
-            NSRect(origin: .zero, size: panelSize).fill()
-            let origin = CGPoint(x: screenFrame.minX, y: screenFrame.minY)
-            let local = NSRect(
-                x: selection.minX - Double(origin.x),
-                y: Double(panelSize.height) - (selection.maxY - Double(origin.y)),
-                width: selection.width,
-                height: selection.height
             )
-            // AppKit image coords: y up from bottom of image.
-            let drawRect = NSRect(
-                x: local.minX,
-                y: Double(panelSize.height) - local.maxY,
-                width: local.width,
-                height: local.height
-            )
-            tile.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
-            canvas.unlockFocus()
-            return canvas
         }
         return ScreenshotRenderer.mosaicPreviewImage(
             source: screenImage,
@@ -6401,9 +6436,7 @@ final class ScreenshotCaptureController: ObservableObject {
             config.height = pixels.height
             config.showsCursor = false
             config.pixelFormat = kCVPixelFormatType_32BGRA
-            if #available(macOS 14.0, *) {
-                config.captureResolution = .best
-            }
+            config.captureResolution = .best
             let image = try await SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: config
@@ -6437,21 +6470,16 @@ final class ScreenshotCaptureController: ObservableObject {
         return NSScreen.screens.first { self.displayUUID(for: $0) == displayUUID }
     }
 
-    private func collectWindowCandidates(on screens: [NSScreen]) -> [ScreenshotWindowCandidate] {
+    private nonisolated static func collectWindowCandidates(
+        screenRects: [ScreenshotRect],
+        primaryTop: Double,
+        allowSelfSnap: Bool
+    ) -> [ScreenshotWindowCandidate] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
-              let primaryTop = NSScreen.screens.first?.frame.maxY else {
+        guard let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let screenRects = screens.map {
-            ScreenshotRect(
-                x: Double($0.frame.minX),
-                y: Double($0.frame.minY),
-                width: Double($0.frame.width),
-                height: Double($0.frame.height)
-            )
-        }
         let unionRect = ScreenshotMultiDisplayGeometry.unionBounds(of: screenRects)
 
         var result: [ScreenshotWindowCandidate] = []
@@ -6686,7 +6714,6 @@ final class ScreenshotCaptureController: ObservableObject {
         screenImage = nil
         screenPreviewImage = nil
         displaySnapshots = []
-        baselineDisplaySnapshots = []
         baselineScreenImage = nil
         baselineScreenFrame = .zero
         baselineDisplayUUID = nil
@@ -7206,7 +7233,6 @@ extension ScreenshotCaptureController {
                 mosaicPreviewImage: nil
             )
         ]
-        baselineDisplaySnapshots = displaySnapshots
         windowCandidates = []
         windows = []
         spatialIndex.reset()
