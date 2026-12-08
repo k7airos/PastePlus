@@ -79,9 +79,14 @@ final class HistoryPanelViewModel: ObservableObject {
     private static let searchDebounceNanoseconds: UInt64 = 220_000_000
 
     private var searchDebounceTask: Task<Void, Never>?
-    /// 粘贴后面板正在收起。粘贴会把这条记录挪到历史首位，
+    private var hiddenRebuildTask: Task<Void, Never>?
+    private var feedbackTask: Task<Void, Never>?
+    /// 面板正在收起。粘贴会把这条记录挪到历史首位，
     /// 收起途中列表若跟着重排，就会看到被粘贴的卡片滑走；因此冻结到下一次展示。
     private var isDismissingAfterPaste = false
+    /// 面板隐藏期间短防抖后再在后台同步列表，既合并连复重绘又保证下次打开即开即用。
+    private var needsDisplayedRebuildWhenVisible = false
+    private var needsFolderReloadWhenVisible = false
 
     init(
         appState: AppState,
@@ -198,8 +203,16 @@ final class HistoryPanelViewModel: ObservableObject {
     }
 
     /// Rebuild the cached list. Call only when query / filter / source data changes — not on selection.
-    func rebuildDisplayedRecords() {
+    func rebuildDisplayedRecords(isPanelVisible: Bool = true) {
         guard !isDismissingAfterPaste else { return }
+        guard isPanelVisible else {
+            needsDisplayedRebuildWhenVisible = true
+            scheduleHiddenRebuild()
+            return
+        }
+        hiddenRebuildTask?.cancel()
+        hiddenRebuildTask = nil
+        needsDisplayedRebuildWhenVisible = false
         displayedFilter = selectedFilter
         let nextItems = HistoryPanelItems.items(HistoryPanelItems.Input(
             filter: selectedFilter,
@@ -213,6 +226,33 @@ final class HistoryPanelViewModel: ObservableObject {
             displayedItems = nextItems
         }
         rebuildGroupColors()
+    }
+
+    func flushDeferredUpdatesIfNeeded() {
+        hiddenRebuildTask?.cancel()
+        hiddenRebuildTask = nil
+        if needsDisplayedRebuildWhenVisible {
+            rebuildDisplayedRecords(isPanelVisible: true)
+            ensureValidSelection()
+        }
+        if needsFolderReloadWhenVisible {
+            needsFolderReloadWhenVisible = false
+            folderGrid.reload()
+        }
+    }
+
+    func deferFolderReload() {
+        needsFolderReloadWhenVisible = true
+        scheduleHiddenRebuild()
+    }
+
+    private func scheduleHiddenRebuild() {
+        hiddenRebuildTask?.cancel()
+        hiddenRebuildTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            self.flushDeferredUpdatesIfNeeded()
+        }
     }
 
     /// 查询结果换代：重建列表并选中首项。
@@ -255,9 +295,14 @@ final class HistoryPanelViewModel: ObservableObject {
     }
 
     /// 待办、二维码、收藏夹这些内存里的数据变了，正在看它们时刷新列表。
-    func sourceDataChanged() {
+    func sourceDataChanged(isPanelVisible: Bool = true) {
         guard selectedFilter == .todos || selectedFilter == .qrCodes else { return }
-        rebuildDisplayedRecords()
+        guard isPanelVisible else {
+            needsDisplayedRebuildWhenVisible = true
+            scheduleHiddenRebuild()
+            return
+        }
+        rebuildDisplayedRecords(isPanelVisible: true)
         ensureValidSelection()
     }
 
@@ -550,16 +595,157 @@ final class HistoryPanelViewModel: ObservableObject {
     }
 
     func showFeedback(_ value: HistoryFeedback) {
+        feedbackTask?.cancel()
         feedback = value
-        let delay: TimeInterval
-        if case .groupExported = value {
-            delay = 6
-        } else {
-            delay = 4
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.feedback == value else { return }
+        let delay: Duration = if case .groupExported = value { .seconds(6) } else { .seconds(4) }
+        feedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.feedback == value else { return }
             self.feedback = nil
+            self.feedbackTask = nil
+        }
+    }
+
+    func feedbackActionTitle(for feedback: HistoryFeedback) -> String? {
+        switch feedback {
+        case .todoCreated:
+            return L("查看待办", "View Todos")
+        case .groupExported:
+            return L("在 Finder 中显示", "Show in Finder")
+        default:
+            return nil
+        }
+    }
+
+    func feedbackAction(for feedback: HistoryFeedback) -> (() -> Void)? {
+        switch feedback {
+        case .todoCreated:
+            return onViewTodos
+        case .groupExported(_, let directoryPath, let markdownPath, _, _):
+            return {
+                AppState.revealExportedMarkdown(markdownPath: markdownPath, directoryPath: directoryPath)
+            }
+        default:
+            return nil
+        }
+    }
+
+    func pinSelectedRecord() {
+        guard let selectedRecord else {
+            showFeedback(.pinFailed)
+            return
+        }
+        if HistoryPinSupport.pin(selectedRecord) {
+            onClose()
+        } else {
+            showFeedback(.pinFailed)
+        }
+    }
+
+    func handlePanelKey(
+        _ event: NSEvent,
+        isEscapeBlocked: Bool = false,
+        onPinSelected: (() -> Void)? = nil
+    ) -> Bool {
+        if let handled = handleDeleteConfirmationKey(event) { return handled }
+        if appState.settings.favoriteHotKey.matches(event),
+           !event.isEditingText || isSearchFocused,
+           !PanelEventRouting.hasMarkedText(in: event.window) {
+            if !event.isARepeat, let selectedRecord {
+                toggleFavorite(selectedRecord)
+            }
+            return true
+        }
+        if appState.settings.pinHotKey.matches(event), !event.isEditingText || isSearchFocused {
+            (onPinSelected ?? pinSelectedRecord)()
+            return true
+        }
+
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers.contains(.command) {
+            switch event.keyCode {
+            case 3:
+                searchFocusRequestID &+= 1
+                return true
+            case 18, 19, 20, 21, 23, 22, 26:
+                return selectShortcutTab(keyCode: event.keyCode)
+            case 45:
+                openInspector(.todo)
+                return true
+            case 5:
+                guard !event.isEditingText || isSearchFocused else { return false }
+                beginNewGroupFromSelection()
+                return true
+            case 51:
+                guard !event.isEditingText || isSearchFocused else { return false }
+                if isMultiSelecting {
+                    deleteMultiSelection()
+                    return true
+                }
+                return deleteSelectedItem()
+            default:
+                break
+            }
+        }
+
+        if event.keyCode == 53 {
+            if isEscapeBlocked {
+                return false
+            }
+            if inspectorMode != nil {
+                inspectorMode = nil
+            } else if isMultiSelecting {
+                exitMultiSelect()
+            } else if openFolderID != nil {
+                closeFolder()
+            } else if !searchText.isEmpty || !debouncedSearchText.isEmpty {
+                clearSearch(immediate: true)
+            } else {
+                onClose()
+            }
+            return true
+        }
+
+        if event.keyCode == 48, !event.isEditingText || isSearchFocused {
+            cycleFilter(by: modifiers.contains(.shift) ? -1 : 1)
+            return true
+        }
+
+        if event.isEditingText {
+            guard isSearchFocused else { return false }
+            switch event.keyCode {
+            case 123, 126:
+                moveSelection(by: -1)
+                return true
+            case 124, 125:
+                moveSelection(by: 1)
+                return true
+            default:
+                return false
+            }
+        }
+
+        switch event.keyCode {
+        case 123, 126:
+            moveSelection(by: -1)
+            return true
+        case 124, 125:
+            moveSelection(by: 1)
+            return true
+        case 36:
+            pasteSelectedRecord()
+            return selectedItem != nil
+        case 49:
+            guard let item = selectedItem else { return false }
+            if isMultiSelecting, let record = item.record {
+                toggleChecked(record, itemID: item.id)
+                return true
+            }
+            guard let summary = item.groupSummary else { return false }
+            toggleFolder(summary.id)
+            return true
+        default:
+            return false
         }
     }
 
@@ -567,6 +753,8 @@ final class HistoryPanelViewModel: ObservableObject {
 
     /// 面板重新显示时重置到干净状态。
     func resetForPresentation(requestedTab: HistoryFilter? = nil) {
+        needsDisplayedRebuildWhenVisible = false
+        needsFolderReloadWhenVisible = false
         isDismissingAfterPaste = false
         let targetFilter = appState.settings.historyTabs.resolvedTab(
             for: requestedTab ?? appState.lastHistoryTab ?? selectedFilter
@@ -589,6 +777,10 @@ final class HistoryPanelViewModel: ObservableObject {
     /// 避免下次打开滑入瞬间才重排跳动。
     func unfreezeAfterDismissIfNeeded() {
         guard isDismissingAfterPaste else { return }
+        hiddenRebuildTask?.cancel()
+        hiddenRebuildTask = nil
+        needsDisplayedRebuildWhenVisible = false
+        needsFolderReloadWhenVisible = false
         isDismissingAfterPaste = false
         rebuildDisplayedRecords()
         ensureValidSelection()
@@ -598,6 +790,7 @@ final class HistoryPanelViewModel: ObservableObject {
     /// 只清理临时浮层与提示，避免切回默认标签触发异步查库与整排重建卡顿。
     func resumeForPresentation(requestedTab: HistoryFilter? = nil) {
         unfreezeAfterDismissIfNeeded()
+        flushDeferredUpdatesIfNeeded()
         closeFolder()
         if detachedSelection != nil {
             detachedSelection = nil

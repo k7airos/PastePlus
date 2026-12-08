@@ -14,14 +14,14 @@ struct HistoryPanelView: View {
     var onAutoHideSuspensionChange: (Bool) -> Void
 
     @ObservedObject private var theme = PanelThemeController.shared
-    @ObservedObject private var backdropStore = PanelBackdropImageStore.shared
+    @ObservedObject private var backdropDisplay = PanelBackdropImageStore.shared.displayState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
     @Environment(\.isPanelVisible) private var isPanelVisible
 
     private var usesCustomBackdrop: Bool {
-        backdropStore.isActive && !reduceTransparency
+        backdropDisplay.snapshot.isActive && !reduceTransparency
     }
 
     @StateObject private var model: HistoryPanelViewModel
@@ -85,20 +85,34 @@ struct HistoryPanelView: View {
                 updateAutoHideSuspension()
             }
             .onChange(of: appState.records) {
-                model.rebuildDisplayedRecords()
-                model.ensureValidSelection()
+                model.rebuildDisplayedRecords(isPanelVisible: isPanelVisible)
+                if isPanelVisible {
+                    model.ensureValidSelection()
+                }
             }
-            .onChange(of: appState.todos) { model.sourceDataChanged() }
-            .onChange(of: appState.qrCodes) { model.sourceDataChanged() }
-            .onChange(of: appState.historyRevision) { model.reloadFolderMembers() }
+            .onChange(of: appState.todos) { model.sourceDataChanged(isPanelVisible: isPanelVisible) }
+            .onChange(of: appState.qrCodes) { model.sourceDataChanged(isPanelVisible: isPanelVisible) }
+            .onChange(of: appState.historyRevision) {
+                if isPanelVisible {
+                    model.reloadFolderMembers()
+                } else {
+                    model.deferFolderReload()
+                }
+            }
             .onChange(of: model.openFolderID) { updateAutoHideSuspension() }
             .onChange(of: isPanelVisible) {
-                // 面板收起时网格气泡跟着关掉，不留在屏幕上。
-                if !isPanelVisible { model.closeFolder() }
+                // 面板收起时网格气泡跟着关掉，不留在屏幕上；打开时立即同步延迟的更新。
+                if isPanelVisible {
+                    model.flushDeferredUpdatesIfNeeded()
+                } else {
+                    model.closeFolder()
+                }
             }
             .onChange(of: appState.groups) {
-                model.rebuildDisplayedRecords()
-                model.ensureValidSelection()
+                model.rebuildDisplayedRecords(isPanelVisible: isPanelVisible)
+                if isPanelVisible {
+                    model.ensureValidSelection()
+                }
             }
     }
 
@@ -232,9 +246,9 @@ struct HistoryPanelView: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             .background {
-                if usesCustomBackdrop, let image = backdropStore.cachedImage {
+                if usesCustomBackdrop, let image = backdropDisplay.snapshot.image {
                     let scrimOpacity = PanelBackdropPolicy.cardBarPanelScrimOpacity(
-                        intensity: backdropStore.settings.imageIntensity,
+                        intensity: backdropDisplay.snapshot.imageIntensity,
                         isDark: PanelDesign.isDark,
                         reduceTransparency: reduceTransparency
                     )
@@ -250,23 +264,13 @@ struct HistoryPanelView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                backdropStore.prepare(viewportSize: geometry.size, displayScale: displayScale)
-            }
-            .onChange(of: geometry.size) { _, newSize in
-                backdropStore.prepare(viewportSize: newSize, displayScale: displayScale)
-            }
-            .onChange(of: displayScale) { _, newScale in
-                backdropStore.prepare(viewportSize: geometry.size, displayScale: newScale)
-            }
-            .onChange(of: isPanelVisible) { _, visible in
-                if visible {
-                    backdropStore.prepare(viewportSize: geometry.size, displayScale: displayScale)
-                }
-            }
-            .onChange(of: appState.settings.panelBackdrop) { _, _ in
-                backdropStore.prepare(viewportSize: geometry.size, displayScale: displayScale)
-            }
+            .preparePanelBackdrop(
+                store: PanelBackdropImageStore.shared,
+                viewportSize: geometry.size,
+                displayScale: displayScale,
+                isPanelVisible: isPanelVisible,
+                setting: appState.settings.panelBackdrop
+            )
         }
     }
 
@@ -324,7 +328,7 @@ struct HistoryPanelView: View {
                 ViewportBackdropColor.solid(PanelDesign.bgElevated)
                     .opacity(
                         PanelBackdropPolicy.scrimOpacity(
-                            intensity: backdropStore.settings.imageIntensity,
+                            intensity: backdropDisplay.snapshot.imageIntensity,
                             isDark: PanelDesign.isDark,
                             reduceTransparency: reduceTransparency
                         )
@@ -461,7 +465,7 @@ struct HistoryPanelView: View {
             systemName: "pin.fill",
             helpText: L("贴图到屏幕（\(appState.settings.pinHotKey.displayString)）", "Pin to Screen (\(appState.settings.pinHotKey.displayString))")
         ) {
-            pinSelectedRecord()
+            model.pinSelectedRecord()
         }
         .disabled(model.selectedRecord == nil)
 
@@ -508,107 +512,44 @@ struct HistoryPanelView: View {
     }
 
     private func historyRail(height: CGFloat) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                if model.displayedItems.isEmpty {
-                    let empty = model.selectedFilter.emptyState(isSearching: !model.searchText.isEmpty)
-                    PanelEmptyState(
-                        systemName: empty.symbol,
-                        title: empty.title,
-                        detail: empty.detail,
-                        minHeight: max(120, height - 24)
-                    )
-                    .frame(width: 360)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+        let empty = model.selectedFilter.emptyState(isSearching: !model.searchText.isEmpty)
+        return HistoryRailView(
+            items: model.displayedItems,
+            selectedItemID: model.selectedItemID,
+            groupColors: model.displayedGroupColors,
+            isMultiSelecting: model.isMultiSelecting,
+            multiSelectedRecordIDs: model.isMultiSelecting ? Set(model.multiSelection) : [],
+            openFolderID: model.openFolderID,
+            folderAnchorID: model.folderAnchorID,
+            resultsRevision: model.resultsRevision,
+            themeRevision: theme.revision,
+            backdrop: backdropDisplay.snapshot,
+            usesCustomBackdrop: usesCustomBackdrop,
+            reduceTransparency: reduceTransparency,
+            height: height,
+            emptySymbol: empty.symbol,
+            emptyTitle: empty.title,
+            emptyDetail: empty.detail,
+            folderArrowEdge: folderArrowEdge,
+            onActivate: { item in
+                model.selectedItemID = item.id
+                model.activate(item)
+            },
+            onClick: { item, modifiers in
+                model.handleClick(item, modifiers: modifiers)
+            },
+            menuEntries: { item in model.menuEntries(for: item) },
+            folderPopover: {
+                if let summary = model.openFolderSummary {
+                    AnyView(FolderGridPopover(grid: model.folderGrid, appState: appState, summary: summary))
                 } else {
-                    LazyHStack(spacing: PanelDesign.spacingM) {
-                        ForEach(model.displayedItems) { item in
-                            HistoryCard(
-                                item: item,
-                                isSelected: model.selectedItemID == item.id,
-                                groupColors: item.record.flatMap { model.displayedGroupColors[$0.id] } ?? [],
-                                checkState: model.isMultiSelecting && item.record != nil ? model.isChecked(item) : nil,
-                                isFolderOpen: model.openFolderID != nil && item.groupSummary?.id == model.openFolderID
-                            )
-                                .frame(
-                                    width: HistoryPanelLayout.cardWidth,
-                                    height: HistoryPanelLayout.cardHeight
-                                )
-                                .popover(isPresented: folderPresented(item), arrowEdge: folderArrowEdge) {
-                                    if let summary = model.openFolderSummary {
-                                        FolderGridPopover(grid: model.folderGrid, appState: appState, summary: summary)
-                                    }
-                                }
-                                .id(item.id)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) {
-                                    model.selectedItemID = item.id
-                                    model.activate(item)
-                                }
-                                .onTapGesture {
-                                    // ⌘ / ⇧ 点击进入多选，读取点击这一刻的修饰键。
-                                    model.handleClick(
-                                        item,
-                                        modifiers: NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                                    )
-                                }
-                                .contextMenu {
-                                    if !model.isMultiSelecting {
-                                        HistoryMenuContent(entries: model.menuEntries(for: item))
-                                    }
-                                }
-                                .onAppear {
-                                    if item.id == model.displayedItems.last?.id {
-                                        Task { await appState.loadMoreHistoryPage() }
-                                    }
-                                }
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, HistoryPanelLayout.railVerticalPadding)
+                    AnyView(EmptyView())
                 }
-            }
-            .background {
-                if usesCustomBackdrop {
-                    Color.clear
-                } else {
-                    PanelBackdrop(level: .base)
-                }
-            }
-            .onChange(of: model.resultsRevision) {
-                // 新结果从头开始看；首项没变时选中不会变化，也要回到起点。
-                guard let first = model.displayedItems.first?.id else { return }
-                withAnimation(reduceMotion ? nil : PanelDesign.panelAnimation) {
-                    proxy.scrollTo(first, anchor: .center)
-                }
-            }
-            .onChange(of: model.selectedItemID) {
-                guard let selectedItemID = model.selectedItemID else {
-                    return
-                }
-                // Keyboard nav fires this often — keep scroll cheap (no spring animation).
-                if reduceMotion {
-                    proxy.scrollTo(selectedItemID, anchor: .center)
-                } else {
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        proxy.scrollTo(selectedItemID, anchor: .center)
-                    }
-                }
-            }
-        }
-    }
-
-    /// 收藏夹网格气泡：面板贴在底部时向上弹出，贴在顶部时向下。
-    private var folderArrowEdge: Edge {
-        appState.settings.historyPanelPlacement.edge == .top ? .bottom : .top
-    }
-
-    private func folderPresented(_ item: HistoryPanelItem) -> Binding<Bool> {
-        Binding(
-            get: { model.isFolderAnchor(item) },
-            set: { presented in if !presented { model.closeFolder() } }
+            },
+            onCloseFolder: { model.closeFolder() },
+            onLoadMore: { Task { await appState.loadMoreHistoryPage() } }
         )
+        .equatable()
     }
 
     /// 转换浮层、删除确认、收藏夹网格打开期间不自动收起面板：
@@ -635,34 +576,10 @@ struct HistoryPanelView: View {
             message: feedback.message,
             systemImage: feedback.systemImage,
             tint: feedback.tint,
-            actionTitle: feedbackActionTitle(feedback),
-            action: feedbackAction(feedback),
+            actionTitle: model.feedbackActionTitle(for: feedback),
+            action: model.feedbackAction(for: feedback),
             dismiss: { model.feedback = nil }
         )
-    }
-
-    private func feedbackActionTitle(_ feedback: HistoryFeedback) -> String? {
-        switch feedback {
-        case .todoCreated:
-            return L("查看待办", "View Todos")
-        case .groupExported:
-            return L("在 Finder 中显示", "Show in Finder")
-        default:
-            return nil
-        }
-    }
-
-    private func feedbackAction(_ feedback: HistoryFeedback) -> (() -> Void)? {
-        switch feedback {
-        case .todoCreated:
-            return onViewTodos
-        case .groupExported(_, let directoryPath, let markdownPath, _, _):
-            return {
-                AppState.revealExportedMarkdown(markdownPath: markdownPath, directoryPath: directoryPath)
-            }
-        default:
-            return nil
-        }
     }
 
     private func clipboardFeedbackBanner(_ feedback: ClipboardIngestionFeedback) -> some View {
@@ -674,121 +591,162 @@ struct HistoryPanelView: View {
         )
     }
 
-    private func pinSelectedRecord() {
-        guard let selectedRecord = model.selectedRecord else {
-            model.showFeedback(.pinFailed)
-            return
-        }
-        if HistoryPinSupport.pin(selectedRecord) {
-            onClose()
-        } else {
-            model.showFeedback(.pinFailed)
-        }
+    private func handleKey(_ event: NSEvent) -> Bool {
+        model.handlePanelKey(event)
     }
 
-    private func handleKey(_ event: NSEvent) -> Bool {
-        if let handled = model.handleDeleteConfirmationKey(event) { return handled }
-        if appState.settings.favoriteHotKey.matches(event),
-           !event.isEditingText || model.isSearchFocused,
-           !PanelEventRouting.hasMarkedText(in: event.window) {
-            if !event.isARepeat, let selectedRecord = model.selectedRecord {
-                model.toggleFavorite(selectedRecord)
-            }
-            return true
-        }
-        // Configurable pin hotkey (default ⌘P) — pin selected item and close panel.
-        if appState.settings.pinHotKey.matches(event), !event.isEditingText || model.isSearchFocused {
-            pinSelectedRecord()
-            return true
-        }
+    private var folderArrowEdge: Edge {
+        appState.settings.historyPanelPlacement.edge == .top ? .bottom : .top
+    }
+}
 
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if modifiers.contains(.command) {
-            switch event.keyCode {
-            case 3:
-                model.searchFocusRequestID &+= 1
-                return true
-            case 18, 19, 20, 21, 23, 22, 26:
-                return model.selectShortcutTab(keyCode: event.keyCode)
-            case 45:
-                model.openInspector(.todo)
-                return true
-            case 5:
-                // ⌘G：用当前记录或勾选的记录新建收藏夹。正在收藏夹浮层里输入时不重开。
-                guard !event.isEditingText || model.isSearchFocused else { return false }
-                model.beginNewGroupFromSelection()
-                return true
-            case 51:
-                // 在收藏夹名称、待办标题里输入时，⌘⌫ 交给输入框。
-                guard !event.isEditingText || model.isSearchFocused else { return false }
-                if model.isMultiSelecting {
-                    model.deleteMultiSelection()
-                    return true
+private struct HistoryRailView: View, Equatable {
+    let items: [HistoryPanelItem]
+    let selectedItemID: HistoryPanelItemID?
+    let groupColors: [UUID: [Int]]
+    let isMultiSelecting: Bool
+    let multiSelectedRecordIDs: Set<UUID>
+    let openFolderID: UUID?
+    let folderAnchorID: HistoryPanelItemID?
+    let resultsRevision: Int
+    let themeRevision: UInt
+    let backdrop: PanelBackdropSnapshot
+    let usesCustomBackdrop: Bool
+    let reduceTransparency: Bool
+    let height: CGFloat
+    let emptySymbol: String
+    let emptyTitle: String
+    let emptyDetail: String
+    let folderArrowEdge: Edge
+    let onActivate: (HistoryPanelItem) -> Void
+    let onClick: (HistoryPanelItem, NSEvent.ModifierFlags) -> Void
+    let menuEntries: (HistoryPanelItem) -> [HistoryMenuEntry]
+    let folderPopover: () -> AnyView
+    let onCloseFolder: () -> Void
+    let onLoadMore: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: HistoryRailView, rhs: HistoryRailView) -> Bool {
+        lhs.selectedItemID == rhs.selectedItemID
+            && lhs.groupColors == rhs.groupColors
+            && lhs.isMultiSelecting == rhs.isMultiSelecting
+            && lhs.multiSelectedRecordIDs == rhs.multiSelectedRecordIDs
+            && lhs.openFolderID == rhs.openFolderID
+            && lhs.folderAnchorID == rhs.folderAnchorID
+            && lhs.resultsRevision == rhs.resultsRevision
+            && lhs.themeRevision == rhs.themeRevision
+            && lhs.backdrop == rhs.backdrop
+            && lhs.usesCustomBackdrop == rhs.usesCustomBackdrop
+            && lhs.reduceTransparency == rhs.reduceTransparency
+            && lhs.height == rhs.height
+            && lhs.emptySymbol == rhs.emptySymbol
+            && lhs.emptyTitle == rhs.emptyTitle
+            && lhs.emptyDetail == rhs.emptyDetail
+            && lhs.folderArrowEdge == rhs.folderArrowEdge
+            && lhs.items == rhs.items
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                if items.isEmpty {
+                    PanelEmptyState(
+                        systemName: emptySymbol,
+                        title: emptyTitle,
+                        detail: emptyDetail,
+                        minHeight: max(120, height - 24)
+                    )
+                    .frame(width: 360)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                } else {
+                    let lastID = items.last?.id
+                    LazyHStack(spacing: PanelDesign.spacingM) {
+                        ForEach(items) { item in
+                            let isAnchor = openFolderID != nil && folderAnchorID == item.id
+                            let checkState: Bool? = isMultiSelecting
+                                ? item.record.map { multiSelectedRecordIDs.contains($0.id) }
+                                : nil
+                            HistoryCard(
+                                item: item,
+                                isSelected: selectedItemID == item.id,
+                                groupColors: item.record.flatMap { groupColors[$0.id] } ?? [],
+                                checkState: checkState,
+                                isFolderOpen: openFolderID != nil && item.groupSummary?.id == openFolderID,
+                                themeRevision: themeRevision,
+                                backdrop: backdrop,
+                                reduceTransparency: reduceTransparency
+                            )
+                            .equatable()
+                            .frame(
+                                width: HistoryPanelLayout.cardWidth,
+                                height: HistoryPanelLayout.cardHeight
+                            )
+                            .background {
+                                if isAnchor {
+                                    Color.clear
+                                        .popover(
+                                            isPresented: Binding(
+                                                get: { isAnchor },
+                                                set: { presented in if !presented { onCloseFolder() } }
+                                            ),
+                                            arrowEdge: folderArrowEdge
+                                        ) {
+                                            folderPopover()
+                                        }
+                                }
+                            }
+                            .id(item.id)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                onActivate(item)
+                            }
+                            .onTapGesture {
+                                // ⌘ / ⇧ 点击进入多选，读取点击这一刻的修饰键。
+                                onClick(item, NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask))
+                            }
+                            .contextMenu {
+                                if !isMultiSelecting {
+                                    HistoryMenuContent(entries: menuEntries(item))
+                                }
+                            }
+                            .onAppear {
+                                if item.id == lastID {
+                                    onLoadMore()
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, HistoryPanelLayout.railVerticalPadding)
                 }
-                return model.deleteSelectedItem()
-            default:
-                break
             }
-        }
-
-        if event.keyCode == 53 {
-            if model.inspectorMode != nil {
-                model.inspectorMode = nil
-            } else if model.isMultiSelecting {
-                model.exitMultiSelect()
-            } else if model.openFolderID != nil {
-                model.closeFolder()
-            } else if !model.searchText.isEmpty || !model.debouncedSearchText.isEmpty {
-                model.clearSearch(immediate: true)
-            } else {
-                onClose()
+            .background {
+                if usesCustomBackdrop {
+                    Color.clear
+                } else {
+                    PanelBackdrop(level: .base)
+                }
             }
-            return true
-        }
-
-        if event.keyCode == 48, !event.isEditingText || model.isSearchFocused {
-            model.cycleFilter(by: modifiers.contains(.shift) ? -1 : 1)
-            return true
-        }
-
-        if event.isEditingText {
-            guard model.isSearchFocused else {
-                return false
+            .onChange(of: resultsRevision) {
+                // 新结果从头开始看；首项没变时选中不会变化，也要回到起点。
+                guard let first = items.first?.id else { return }
+                withAnimation(reduceMotion ? nil : PanelDesign.panelAnimation) {
+                    proxy.scrollTo(first, anchor: .center)
+                }
             }
-            switch event.keyCode {
-            case 123, 126:
-                model.moveSelection(by: -1)
-                return true
-            case 124, 125:
-                model.moveSelection(by: 1)
-                return true
-            default:
-                return false
+            .onChange(of: selectedItemID) {
+                guard let selectedItemID else { return }
+                // Keyboard nav fires this often — keep scroll cheap (no spring animation).
+                if reduceMotion {
+                    proxy.scrollTo(selectedItemID, anchor: .center)
+                } else {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo(selectedItemID, anchor: .center)
+                    }
+                }
             }
-        }
-
-        switch event.keyCode {
-        case 123, 126:
-            model.moveSelection(by: -1)
-            return true
-        case 124, 125:
-            model.moveSelection(by: 1)
-            return true
-        case 36:
-            model.pasteSelectedRecord()
-            return model.selectedItem != nil
-        case 49:
-            // 空格：展开收起收藏夹，多选模式下勾选。
-            guard let item = model.selectedItem else { return false }
-            if model.isMultiSelecting, let record = item.record {
-                model.toggleChecked(record, itemID: item.id)
-                return true
-            }
-            guard let summary = item.groupSummary else { return false }
-            model.toggleFolder(summary.id)
-            return true
-        default:
-            return false
         }
     }
 }
@@ -798,7 +756,7 @@ struct HistoryPanelView: View {
 
 /// 应用定位和图标读取可能触发系统服务，统一在后台串行处理。
 
-private struct HistoryCard: View {
+private struct HistoryCard: View, Equatable {
     var item: HistoryPanelItem
     var isSelected: Bool
     var groupColors: [Int] = []
@@ -806,14 +764,22 @@ private struct HistoryCard: View {
     var checkState: Bool?
     /// 收藏夹卡片的网格是否打开。
     var isFolderOpen = false
+    var themeRevision: UInt
+    var backdrop: PanelBackdropSnapshot
+    var reduceTransparency: Bool
 
     @State private var isHovering = false
-    /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
-    /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
-    @ObservedObject private var themeController = PanelThemeController.shared
-    @ObservedObject private var backdropStore = PanelBackdropImageStore.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    private var themeRevision: UInt { themeController.revision }
+
+    nonisolated static func == (lhs: HistoryCard, rhs: HistoryCard) -> Bool {
+        lhs.isSelected == rhs.isSelected
+            && lhs.groupColors == rhs.groupColors
+            && lhs.checkState == rhs.checkState
+            && lhs.isFolderOpen == rhs.isFolderOpen
+            && lhs.themeRevision == rhs.themeRevision
+            && lhs.backdrop == rhs.backdrop
+            && lhs.reduceTransparency == rhs.reduceTransparency
+            && lhs.item == rhs.item
+    }
 
     /// When the clipboard text is a color value, tint the card with that color.
     private var colorInfo: HistoryRecordColorInfo? {
@@ -825,15 +791,16 @@ private struct HistoryCard: View {
 
     var body: some View {
         let _ = themeRevision
+        let resolvedColorInfo = colorInfo
         HStack(spacing: 0) {
             PanelAccentRail(
-                tint: isColorCard
-                    ? (colorInfo?.ink.opacity(0.75) ?? PanelDesign.textPrimary)
+                tint: resolvedColorInfo != nil
+                    ? (resolvedColorInfo?.ink.opacity(0.75) ?? PanelDesign.textPrimary)
                     : item.panelTint.opacity(isHovering ? 1 : 0.64),
                 isSelected: isHighlighted
             )
 
-            HistoryItemCardContent(item: item, colorInfo: colorInfo)
+            HistoryItemCardContent(item: item, colorInfo: resolvedColorInfo)
                 .environment(\.historyGroupExpanded, isFolderOpen)
         }
         .overlay(alignment: .top) {
@@ -847,13 +814,13 @@ private struct HistoryCard: View {
                     .padding(8)
             }
         }
-        .background(cardBackground)
+        .background(cardBackground(colorInfo: resolvedColorInfo))
         .clipShape(PanelChromeShape(role: .card))
         .overlay(
             PanelChromeBorder(
                 role: .card,
-                color: borderColor,
-                calibrationColor: isHighlighted ? PanelDesign.accentSecondary : borderColor,
+                color: borderColor(colorInfo: resolvedColorInfo),
+                calibrationColor: isHighlighted ? PanelDesign.accentSecondary : borderColor(colorInfo: resolvedColorInfo),
                 lineWidth: isHighlighted ? PanelDesign.selectionBorderWidth : 1
             )
         )
@@ -871,7 +838,7 @@ private struct HistoryCard: View {
     }
 
     @ViewBuilder
-    private var cardBackground: some View {
+    private func cardBackground(colorInfo: HistoryRecordColorInfo?) -> some View {
         if let colorInfo {
             // Solid swatch; slight darken when selected so the accent border still reads.
             ZStack {
@@ -880,12 +847,12 @@ private struct HistoryCard: View {
                     PanelDesign.accent.opacity(0.12)
                 }
             }
-        } else if backdropStore.isActive && !reduceTransparency {
+        } else if backdrop.isActive && !reduceTransparency {
             ZStack {
                 ViewportBackdropColor.solid(PanelDesign.cardFill)
                     .opacity(
                         PanelBackdropPolicy.cardBarCardScrimOpacity(
-                            intensity: backdropStore.settings.imageIntensity,
+                            intensity: backdrop.imageIntensity,
                             isDark: PanelDesign.isDark,
                             reduceTransparency: reduceTransparency
                         )
@@ -903,7 +870,7 @@ private struct HistoryCard: View {
         }
     }
 
-    private var borderColor: Color {
+    private func borderColor(colorInfo: HistoryRecordColorInfo?) -> Color {
         if isHighlighted {
             return PanelDesign.accent
         }

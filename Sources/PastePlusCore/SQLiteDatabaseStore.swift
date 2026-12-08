@@ -505,28 +505,16 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
     /// 按分类和收藏条件批量删除，只回收不再被任何记录引用的图片。
     public func deleteRecords(_ deletion: HistoryDeletion) throws -> Int {
         try requireOpen()
-        var conditions: [String] = []
-        var bindings: [SQLiteBinding] = []
-        appendKindCondition(deletion.kind, to: &conditions, bindings: &bindings)
-        if deletion.favoritesOnly {
-            conditions.append("favorited_at IS NOT NULL")
-        } else if !deletion.includingFavorites {
-            // 收藏夹里的记录都已收藏；老版本取消收藏时不会移出收藏夹，这里一并保护。
-            conditions.append("favorited_at IS NULL")
-            conditions.append(Self.notGroupedCondition)
-        }
+        let filterSpec = deletionFilter(for: deletion)
         // 连同收藏一起清空全部历史，或清空全部收藏时，收藏夹本身也一起删除。
         let removesGroups = deletion.kind == .all && deletion.includingFavorites
-        let filter = conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND ")
         var removedCount = 0
         var freedImagePaths: [String] = []
         try transaction {
-            let candidatePaths = try queryRows(
-                "SELECT DISTINCT image_path FROM clipboard_records WHERE image_path IS NOT NULL"
-                    + conditions.map { " AND " + $0 }.joined(),
-                bindings: bindings
-            ) { $0.text(at: 0) }
-            try execute("DELETE FROM clipboard_records" + filter, bindings: bindings)
+            let candidateSQL = "SELECT DISTINCT image_path FROM clipboard_records WHERE image_path IS NOT NULL"
+                + filterSpec.conditions.map { " AND " + $0 }.joined()
+            let candidatePaths = try queryRows(candidateSQL, bindings: filterSpec.bindings) { $0.text(at: 0) }
+            try execute("DELETE FROM clipboard_records" + filterSpec.whereClause, bindings: filterSpec.bindings)
             removedCount = Int(sqlite3_changes(database))
             if removesGroups {
                 try execute("DELETE FROM clipboard_groups")
@@ -546,17 +534,23 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
     /// 按删除规则统计会被删除的条数，与 `deleteRecords` 使用同一组条件。
     public func deletionCount(_ deletion: HistoryDeletion) throws -> Int {
         try requireOpen()
+        let filterSpec = deletionFilter(for: deletion)
+        return try queryInt("SELECT COUNT(*) FROM clipboard_records" + filterSpec.whereClause, bindings: filterSpec.bindings)
+    }
+
+    private func deletionFilter(for deletion: HistoryDeletion) -> (conditions: [String], whereClause: String, bindings: [SQLiteBinding]) {
         var conditions: [String] = []
         var bindings: [SQLiteBinding] = []
         appendKindCondition(deletion.kind, to: &conditions, bindings: &bindings)
         if deletion.favoritesOnly {
             conditions.append("favorited_at IS NOT NULL")
         } else if !deletion.includingFavorites {
+            // 收藏夹里的记录都已收藏；老版本取消收藏时不会移出收藏夹，这里一并保护。
             conditions.append("favorited_at IS NULL")
             conditions.append(Self.notGroupedCondition)
         }
-        let filter = conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND ")
-        return try queryInt("SELECT COUNT(*) FROM clipboard_records" + filter, bindings: bindings)
+        let whereClause = conditions.isEmpty ? "" : " WHERE " + conditions.joined(separator: " AND ")
+        return (conditions, whereClause, bindings)
     }
 
     private static let notGroupedCondition =
@@ -582,11 +576,44 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
             )
             return (group, row.int(at: 5))
         }
-        return try groups.map { group, count in
+        guard !groups.isEmpty else { return [] }
+        var previewsByGroupID: [UUID: [ClipboardRecord]] = [:]
+        try forEachRow(
+            "SELECT m.group_id, r.id, r.kind, r.preview, r.text, r.url_string, r.image_path, r.source_name, r.source_bundle, "
+                + "r.content_hash, r.created_at, r.last_used_at, r.favorited_at "
+                + "FROM (SELECT group_id, record_id, added_at, "
+                + "ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY added_at DESC, record_id DESC) AS rn "
+                + "FROM clipboard_group_members) m "
+                + "JOIN clipboard_records r ON r.id = m.record_id "
+                + "WHERE m.rn <= ? ORDER BY m.group_id, m.rn ASC",
+            bindings: [.int(ClipboardGroupSummary.previewLimit)]
+        ) { row in
+            guard let groupID = UUID(uuidString: row.text(at: 0)),
+                  let recordID = UUID(uuidString: row.text(at: 1)),
+                  let kind = ClipboardKind(rawValue: row.text(at: 2)) else {
+                throw SQLiteDatabaseError.invalidRow("group_member")
+            }
+            let record = ClipboardRecord(
+                id: recordID,
+                kind: kind,
+                preview: row.text(at: 3),
+                text: row.optionalText(at: 4),
+                urlString: row.optionalText(at: 5),
+                imagePath: row.optionalText(at: 6),
+                sourceApplicationName: row.optionalText(at: 7),
+                sourceApplicationBundleIdentifier: row.optionalText(at: 8),
+                contentHash: row.text(at: 9),
+                createdAt: row.date(at: 10),
+                lastUsedAt: row.optionalDate(at: 11),
+                favoritedAt: row.optionalDate(at: 12)
+            )
+            previewsByGroupID[groupID, default: []].append(record)
+        }
+        return groups.map { group, count in
             ClipboardGroupSummary(
                 group: group,
                 memberCount: count,
-                previewRecords: try fetchGroupMembers(groupID: group.id, limit: ClipboardGroupSummary.previewLimit)
+                previewRecords: previewsByGroupID[group.id] ?? []
             )
         }
     }
@@ -693,11 +720,17 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
             if isMember {
                 try insertMembership(recordIDs: recordIDs, groupID: groupID, date: date)
             } else {
-                for recordID in recordIDs {
+                let groupIDText = groupID.uuidString
+                var start = 0
+                while start < recordIDs.count {
+                    let end = min(start + 500, recordIDs.count)
+                    let slice = recordIDs[start..<end]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
                     try execute(
-                        "DELETE FROM clipboard_group_members WHERE group_id = ? AND record_id = ?",
-                        bindings: [.text(groupID.uuidString), .text(recordID.uuidString)]
+                        "DELETE FROM clipboard_group_members WHERE group_id = ? AND record_id IN (\(placeholders))",
+                        bindings: [.text(groupIDText)] + slice.map { .text($0.uuidString) }
                     )
+                    start = end
                 }
             }
             try recordChange()
@@ -709,20 +742,22 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
     /// 放进收藏夹就意味着收藏：还没收藏的记录同时写上收藏时间。
     private func insertMembership(recordIDs: [UUID], groupID: UUID, date: Date) throws {
         guard !recordIDs.isEmpty else { return }
-        for (offset, recordID) in recordIDs.enumerated() {
-            try execute(
-                "UPDATE clipboard_records SET favorited_at = ? WHERE id = ? AND favorited_at IS NULL",
-                bindings: [.double(date.timeIntervalSince1970), .text(recordID.uuidString)]
-            )
-            // 同一批加入的成员按传入顺序排列：越靠前加入时间越新。
-            let addedAt = date.timeIntervalSince1970 - Double(offset) * 0.000_001
-            try execute(
-                "INSERT INTO clipboard_group_members(group_id, record_id, added_at) "
-                    + "SELECT ?, id, ? FROM clipboard_records WHERE id = ? "
-                    + "ON CONFLICT(group_id, record_id) DO NOTHING",
-                bindings: [.text(groupID.uuidString), .double(addedAt), .text(recordID.uuidString)]
-            )
-        }
+        let timestamp = date.timeIntervalSince1970
+        let groupIDText = groupID.uuidString
+        try executeBatch(
+            "UPDATE clipboard_records SET favorited_at = ? WHERE id = ? AND favorited_at IS NULL",
+            bindingsList: recordIDs.map { [.double(timestamp), .text($0.uuidString)] }
+        )
+        // 同一批加入的成员按传入顺序排列：越靠前加入时间越新。
+        try executeBatch(
+            "INSERT INTO clipboard_group_members(group_id, record_id, added_at) "
+                + "SELECT ?, id, ? FROM clipboard_records WHERE id = ? "
+                + "ON CONFLICT(group_id, record_id) DO NOTHING",
+            bindingsList: recordIDs.enumerated().map { offset, recordID in
+                let addedAt = timestamp - Double(offset) * 0.000_001
+                return [.text(groupIDText), .double(addedAt), .text(recordID.uuidString)]
+            }
+        )
         try touchGroup(id: groupID, date: date)
     }
 
@@ -1139,7 +1174,10 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         let storedPath = normalizeStoredPath(qr.imagePath, under: qrCodeDirectory)
         try execute(
             "INSERT INTO qr_codes(id,content,image_path,source_record_id,created_at) VALUES(?,?,?,?,?)",
-            bindings: [.text(qr.id.uuidString), .text(qr.content), .text(storedPath), .optionalText(qr.sourceRecordID?.uuidString), .double(qr.createdAt.timeIntervalSince1970)]
+            bindings: [
+                .text(qr.id.uuidString), .text(qr.content), .text(storedPath),
+                .optionalText(qr.sourceRecordID?.uuidString), .double(qr.createdAt.timeIntervalSince1970)
+            ]
         )
     }
 
@@ -1251,6 +1289,27 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
     /// retention → record count → text bytes → image bytes.  Only scalar accounting data is
     /// retained, so even a 100,000-row history does not materialize full records for a preview.
     private func cleanupPlan(for limits: ClipboardHistoryLimits) throws -> CleanupPlan {
+        let summaryRow = try queryRow(
+            "SELECT COUNT(*), COALESCE(SUM(text_bytes), 0), COALESCE(SUM(image_bytes), 0), MIN(created_at) "
+                + "FROM clipboard_records WHERE favorited_at IS NULL"
+        )
+        let nonFavCount = summaryRow.int(at: 0)
+        let nonFavTextBytes = summaryRow.int64(at: 1)
+        let nonFavImageBytes = summaryRow.int64(at: 2)
+        let minCreatedAt = summaryRow.optionalDate(at: 3)?.timeIntervalSince1970
+        let retentionOK: Bool
+        if limits.retentionDays > 0, let minCreatedAt {
+            let cutoff = Date().addingTimeInterval(-TimeInterval(limits.retentionDays) * 86_400).timeIntervalSince1970
+            retentionOK = minCreatedAt >= cutoff
+        } else {
+            retentionOK = true
+        }
+        if retentionOK,
+           nonFavCount <= limits.maximumRecordCount,
+           nonFavTextBytes <= limits.maximumTotalTextBytes,
+           nonFavImageBytes <= limits.maximumImageDiskBytes {
+            return CleanupPlan(ids: [], imagePaths: [], preview: HistoryCleanupPreview())
+        }
         let allRecords = try queryRows(
             "SELECT id, text_bytes, image_bytes, image_path, created_at, favorited_at, "
                 + "EXISTS (SELECT 1 FROM clipboard_group_members m WHERE m.record_id = clipboard_records.id) "
@@ -1365,8 +1424,16 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
 
     private func enforceBudgetsInTransaction(limits: ClipboardHistoryLimits) throws -> CleanupPlan {
         let plan = try cleanupPlan(for: limits)
-        for id in plan.ids {
-            try execute("DELETE FROM clipboard_records WHERE id = ?", bindings: [.text(id)])
+        var start = 0
+        while start < plan.ids.count {
+            let end = min(start + 500, plan.ids.count)
+            let slice = plan.ids[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+            try execute(
+                "DELETE FROM clipboard_records WHERE id IN (\(placeholders))",
+                bindings: slice.map(SQLiteBinding.text)
+            )
+            start = end
         }
         if !plan.ids.isEmpty {
             try recordChange()
@@ -1391,20 +1458,6 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
             guard resolved.path.hasPrefix(prefix) else { continue }
             try? ClipboardImageStorage.remove(at: resolved)
         }
-    }
-
-    private func deleteOldest(sql: String, bindings: [SQLiteBinding] = [], reason: String) throws -> HistoryCleanupPreview {
-        let rows = try queryRows(sql, bindings: bindings) { row in
-            (row.text(at: 0), row.int64(at: 1), row.int64(at: 2))
-        }
-        var preview = HistoryCleanupPreview(reason: reason)
-        for (id, textBytes, imageBytes) in rows {
-            try execute("DELETE FROM clipboard_records WHERE id = ?", bindings: [.text(id)])
-            preview.recordCount += 1
-            preview.textBytes += textBytes
-            preview.imageBytes += imageBytes
-        }
-        return preview
     }
 
     private func recordBindings(_ record: ClipboardRecord, textBytes: Int64, imageBytes: Int64, searchText: String) -> [SQLiteBinding] {
@@ -1438,12 +1491,29 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
     }
 
     private func normalizeSearch(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\t", with: "").replacingOccurrences(of: "\r", with: "").lowercased()
+        FuzzySearch.normalize(value).lowercased()
     }
 
-    private func escapeLike(_ value: String) -> String { value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") }
-
     private func requireOpen() throws { guard database != nil else { throw SQLiteDatabaseError.openFailed(L("数据库尚未打开", "Database is not open")) } }
+
+    private func executeBatch(_ sql: String, bindingsList: [[SQLiteBinding]]) throws {
+        guard !bindingsList.isEmpty else { return }
+        guard let database else { throw SQLiteDatabaseError.openFailed(L("数据库尚未打开", "Database is not open")) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { throw errorFromDatabase() }
+        defer { sqlite3_finalize(statement) }
+        for bindings in bindingsList {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+            try bind(bindings, to: statement)
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { break }
+                if step == SQLITE_ROW { continue }
+                throw errorFromDatabase()
+            }
+        }
+    }
 
     private func execute(_ sql: String, bindings: [SQLiteBinding] = []) throws {
         guard let database else { throw SQLiteDatabaseError.openFailed(L("数据库尚未打开", "Database is not open")) }

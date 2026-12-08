@@ -56,6 +56,7 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
     /// JSON has no metadata table, so keep a process-local revision for stale-preview checks
     /// while it remains the fallback backend. SQLite uses its durable change_count instead.
     private var jsonRevision: Int64 = 0
+    private var lastSavedSettingsGeneration: UInt64 = 0
 
     init(databaseURL: URL, sqliteURL: URL? = nil) {
         self.databaseURL = databaseURL
@@ -130,37 +131,40 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
                     return page
                 case let .json(store):
                     let database = try currentJSON(store)
-                    var all: [ClipboardRecord] = []
-                    all.reserveCapacity(database.records.count)
-                    for persistentRecord in database.records {
-                        if cancellation.isCancelled { throw CancellationError() }
-                        var record = persistentRecord.domainRecord
-                        if let path = persistentRecord.imagePath {
-                            record.imagePath = resolveStoredPath(path, under: AppPaths.imagesDirectory)
+                    let filtered = database.records.lazy.filter { persistent in
+                        let kind = ClipboardKind(rawValue: persistent.kindRawValue) ?? .text
+                        guard !query.favoritesOnly || persistent.favoritedAt != nil else { return false }
+                        return switch query.kind {
+                        case .all: true
+                        case .text: kind == .text
+                        case .link: kind == .link
+                        case .image: kind == .image
+                        case .file: kind == .file
+                        case .textAndLink: kind == .text || kind == .link
                         }
-                        all.append(record)
-                    }
-                    let filtered = all.sorted {
+                    }.sorted {
                         let left = query.favoritesOnly ? ($0.favoritedAt ?? .distantPast) : $0.createdAt
                         let right = query.favoritesOnly ? ($1.favoritedAt ?? .distantPast) : $1.createdAt
                         if left != right { return left > right }
                         return $0.id.uuidString > $1.id.uuidString
-                    }.filter { record in
-                        guard !query.favoritesOnly || record.isFavorite else { return false }
-                        return switch query.kind {
-                        case .all: true
-                        case .text: record.kind == .text
-                        case .link: record.kind == .link
-                        case .image: record.kind == .image
-                        case .file: record.kind == .file
-                        case .textAndLink: record.kind == .text || record.kind == .link
-                        }
                     }
-                    let searched = FuzzySearch.filter(filtered, query: query.query)
+                    var records: [ClipboardRecord] = []
+                    records.reserveCapacity(filtered.count)
+                    for persistent in filtered {
+                        if cancellation.isCancelled { throw CancellationError() }
+                        records.append(persistent.domainRecord)
+                    }
+                    let searched = FuzzySearch.filter(records, query: query.query)
                     let requestedOffset = query.cursor?.matchedOffset ?? query.offset
                     let start = min(requestedOffset, searched.count)
                     let end = min(start + query.limit, searched.count)
-                    let pageRecords = Array(searched[start..<end])
+                    let pageRecords = searched[start..<end].map { record in
+                        var resolved = record
+                        if let path = record.imagePath {
+                            resolved.imagePath = resolveStoredPath(path, under: AppPaths.imagesDirectory)
+                        }
+                        return resolved
+                    }
                     let hasMore = end < searched.count
                     let nextCursor = hasMore ? pageRecords.last.map {
                         HistoryCursor(createdAt: $0.createdAt, recordID: $0.id, matchedOffset: end, favoritedAt: $0.favoritedAt)
@@ -179,8 +183,12 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         }
     }
 
-    func fetchRecentRecords(kind: HistoryQuery.Kind, limit: Int) async throws -> [ClipboardRecord] {
-        try await fetchHistoryPage(HistoryQuery(kind: kind, limit: limit)).then(\.records)
+    func ensureBackupIfNeededAsync() async {
+        try? await onQueue { [self] in
+            if case let .sqlite(store) = backend {
+                try store.ensureBackupIfNeeded()
+            }
+        }
     }
 
     func fetchUsage() async throws -> HistoryUsage {
@@ -207,25 +215,38 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         }
     }
 
-    func saveSettings(_ settings: AppSettings) throws {
+    func saveSettings(_ settings: AppSettings, generation: UInt64 = 0) throws {
         try queue.sync {
-            guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }
-            switch backend {
-            case let .sqlite(store): try store.saveSettings(normalizedSettingsForSQLite(settings))
-            case let .json(store):
-                var database = try currentJSON(store)
-                database.settings = PersistentSettings(settings: normalizedSettingsForSQLite(settings))
-                try store.save(database)
-                jsonDatabaseCache = database
-                jsonRevision &+= 1
-            }
+            try saveSettingsOnQueue(settings, generation: generation)
+        }
+    }
+
+    func saveSettingsAsync(_ settings: AppSettings, generation: UInt64 = 0) async throws {
+        try await onQueue { [self] in
+            try saveSettingsOnQueue(settings, generation: generation)
+        }
+    }
+
+    private func saveSettingsOnQueue(_ settings: AppSettings, generation: UInt64) throws {
+        if generation > 0 {
+            guard generation >= lastSavedSettingsGeneration else { return }
+            lastSavedSettingsGeneration = generation
+        }
+        guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }
+        switch backend {
+        case let .sqlite(store): try store.saveSettings(normalizedSettingsForSQLite(settings))
+        case let .json(store):
+            var database = try currentJSON(store)
+            database.settings = PersistentSettings(settings: normalizedSettingsForSQLite(settings))
+            try store.save(database)
+            jsonDatabaseCache = database
+            jsonRevision &+= 1
         }
     }
 
     func upsertRecord(
         _ record: ClipboardRecord,
         limits: ClipboardHistoryLimits,
-        currentRecords: [ClipboardRecord],
         addingToGroup groupID: UUID? = nil
     ) async throws -> SQLiteDatabaseStore.RecordUpsertResult {
         try await onQueue { [self] in
@@ -287,8 +308,8 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         }
     }
 
-    func updateLastUsed(id: UUID, date: Date, currentRecords: [ClipboardRecord]) throws {
-        try queue.sync {
+    func updateLastUsedAsync(id: UUID, date: Date) async throws {
+        try await onQueue { [self] in
             guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }
             switch backend {
             case let .sqlite(store): try store.updateLastUsed(id: id, date: date)
@@ -327,7 +348,7 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         }
     }
 
-    func deleteRecord(id: UUID, currentRecords: [ClipboardRecord]) throws {
+    func deleteRecord(id: UUID) throws {
         try queue.sync {
             guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }
             switch backend {
@@ -686,7 +707,6 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
             do {
                 try store.open()
                 try store.integrityCheck()
-                try? store.ensureBackupIfNeeded()
                 backend = .sqlite(store)
                 let loaded = try store.load()
                 return PersistenceSnapshot(
@@ -710,7 +730,6 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
                     )
                     try recovered.open()
                     try recovered.integrityCheck()
-                    try? recovered.ensureBackupIfNeeded()
                     backend = .sqlite(recovered)
                     let loaded = try recovered.load()
                     return PersistenceSnapshot(
@@ -1142,8 +1161,4 @@ private final class PersistenceCancellationToken: @unchecked Sendable {
         value = true
         lock.unlock()
     }
-}
-
-private extension HistoryPage {
-    func then<T>(_ keyPath: KeyPath<HistoryPage, T>) -> T { self[keyPath: keyPath] }
 }

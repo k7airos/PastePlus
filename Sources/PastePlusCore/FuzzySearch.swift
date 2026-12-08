@@ -6,25 +6,45 @@ public enum FuzzySearch {
         guard !normalizedQuery.isEmpty else {
             return records
         }
+        var rankedRecords = [[ClipboardRecord]](repeating: [], count: 3)
+        var normalizedValues: [UUID: String] = [:]
+        normalizedValues.reserveCapacity(records.count)
         let matchedRecords = records.filter { record in
             // Preview first (usually enough); only fall through to heavier fields on miss.
-            if matches(normalizedQuery, in: normalize(record.preview)) {
+            let normPreview = normalize(record.preview)
+            if matches(normalizedQuery, in: normPreview) {
+                let primary: String
+                if let text = record.text {
+                    primary = text == record.preview ? normPreview : normalize(text)
+                } else if let url = record.urlString {
+                    primary = url == record.preview ? normPreview : normalize(url)
+                } else {
+                    primary = normPreview
+                }
+                normalizedValues[record.id] = primary
                 return true
             }
-            if let text = record.text, text != record.preview,
-               matches(normalizedQuery, in: normalize(text)) {
-                return true
+            var normText: String?
+            if let text = record.text, text != record.preview {
+                let normalized = normalize(text)
+                normText = normalized
+                if matches(normalizedQuery, in: normalized) {
+                    normalizedValues[record.id] = normalized
+                    return true
+                }
             }
-            if let url = record.urlString, url != record.preview,
-               matches(normalizedQuery, in: normalize(url)) {
-                return true
+            if let url = record.urlString, url != record.preview, url != record.text {
+                let normalized = normalize(url)
+                if matches(normalizedQuery, in: normalized) {
+                    normalizedValues[record.id] = normText ?? normalized
+                    return true
+                }
             }
             return false
         }
         // 按完整、连续、模糊命中分组，同组保留传入的时间顺序。
-        var rankedRecords = [[ClipboardRecord]](repeating: [], count: 3)
         for record in matchedRecords {
-            let value = normalize(record.text ?? record.urlString ?? record.preview)
+            let value = normalizedValues[record.id] ?? ""
             let rank = value == normalizedQuery ? 0 : (value.contains(normalizedQuery) ? 1 : 2)
             rankedRecords[rank].append(record)
         }
@@ -59,12 +79,21 @@ public enum FuzzySearch {
     }
 
     public static func normalize(_ value: String) -> String {
-        // Avoid per-character filter allocation on long clipboard bodies.
-        value
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: "\t", with: "")
-            .replacingOccurrences(of: "\r", with: "")
+        // Fold once, then strip ASCII whitespace in a single pass instead of 4 sequential passes.
+        let folded = value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        guard folded.utf8.contains(where: { $0 == 0x20 || $0 == 0x0A || $0 == 0x09 || $0 == 0x0D }) else {
+            return folded
+        }
+        var result = String()
+        result.unicodeScalars.reserveCapacity(folded.unicodeScalars.count)
+        for scalar in folded.unicodeScalars {
+            switch scalar.value {
+            case 0x20, 0x0A, 0x09, 0x0D:
+                continue
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 }

@@ -45,6 +45,7 @@ final class ClipboardCoordinator {
         (NSPasteboard.PasteboardType("public.jpeg"), "jpg"),
         (.tiff, "tiff")
     ]
+    private static let imagePasteboardTypes: [NSPasteboard.PasteboardType] = imageTypes.map(\.0)
 
     private init() {}
 
@@ -60,8 +61,10 @@ final class ClipboardCoordinator {
     func start() {
         stop()
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.poll()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.poll() }
+            } else {
+                Task { @MainActor in self?.poll() }
             }
         }
         timer.tolerance = 0.05
@@ -204,10 +207,15 @@ final class ClipboardCoordinator {
 
         let imageLimit = appState.settings.historyLimits.maximumImageBytes
         let pasteboardItems = pasteboard.pasteboardItems ?? []
-        let nativeImageTypes = Set(pasteboardItems.flatMap(\.types))
-        let availableBoardTypes = Set(pasteboard.types ?? [])
-        let imageCandidates = Self.imageTypes.filter { nativeImageTypes.contains($0.0) }
-            + Self.imageTypes.filter { !nativeImageTypes.contains($0.0) && availableBoardTypes.contains($0.0) }
+        let imageCandidates: [(NSPasteboard.PasteboardType, String)]
+        if pasteboard.availableType(from: Self.imagePasteboardTypes) != nil {
+            let nativeImageTypes = Set(pasteboardItems.flatMap(\.types))
+            let availableBoardTypes = Set(pasteboard.types ?? [])
+            imageCandidates = Self.imageTypes.filter { nativeImageTypes.contains($0.0) }
+                + Self.imageTypes.filter { !nativeImageTypes.contains($0.0) && availableBoardTypes.contains($0.0) }
+        } else {
+            imageCandidates = []
+        }
         var sawOversizedImage = false
         for (type, fileExtension) in imageCandidates {
             let data = pasteboardItems.lazy.compactMap { $0.data(forType: type) }.first

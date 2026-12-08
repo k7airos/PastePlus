@@ -38,21 +38,29 @@ struct AsyncImagePreview<Content: View>: View {
         content(current?.image ?? cached, current != nil || cached != nil)
             .task(id: request) {
                 guard !Task.isCancelled else { return }
-                loadedPreview = nil
-                guard request.isActive else { return }
+                guard request.isActive else {
+                    if loadedPreview != nil { loadedPreview = nil }
+                    return
+                }
+                if let path = request.path,
+                   let cached = ImagePreviewCache.cachedPreview(at: path, maxPixelSize: request.maxPixelSize) {
+                    if loadedPreview?.request != request || loadedPreview?.image !== cached {
+                        loadedPreview = LoadedPreview(request: request, image: cached)
+                    }
+                    return
+                }
+                if loadedPreview != nil { loadedPreview = nil }
                 let image: NSImage?
                 if let path = request.path {
-                    if let cached = ImagePreviewCache.cachedPreview(at: path, maxPixelSize: request.maxPixelSize) {
-                        image = cached
-                    } else {
-                        image = await ImagePreviewCache.loadPreview(at: path, maxPixelSize: request.maxPixelSize)
-                    }
+                    image = await ImagePreviewCache.loadPreview(at: path, maxPixelSize: request.maxPixelSize)
                 } else {
                     image = nil
                 }
                 guard !Task.isCancelled else { return }
                 loadedPreview = LoadedPreview(request: request, image: image)
             }
-            .onDisappear { loadedPreview = nil }
+            .onDisappear {
+                if loadedPreview != nil { loadedPreview = nil }
+            }
     }
 }

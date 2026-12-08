@@ -74,19 +74,12 @@ public enum ClipboardRecordExport {
         fallbackDirectory: URL? = nil,
         fileManager: FileManager = .default
     ) throws -> URL {
-        let fallback = fallbackDirectory ?? defaultDirectory(fileManager: fileManager)
-        let target = resolvedDirectory(
+        try saveWithFallback(
             configuredPath: configuredPath,
-            fallbackDirectory: fallback,
+            fallbackDirectory: fallbackDirectory,
             fileManager: fileManager
-        )
-        do {
-            return try save(record, to: target, imageFormat: imageFormat, fileManager: fileManager)
-        } catch {
-            guard target.standardizedFileURL != fallback.standardizedFileURL else {
-                throw error
-            }
-            return try save(record, to: fallback, imageFormat: imageFormat, fileManager: fileManager)
+        ) { target in
+            try save(record, to: target, imageFormat: imageFormat, fileManager: fileManager)
         }
     }
 
@@ -126,6 +119,27 @@ public enum ClipboardRecordExport {
         fallbackDirectory: URL? = nil,
         fileManager: FileManager = .default
     ) throws -> URL {
+        try saveWithFallback(
+            configuredPath: configuredPath,
+            fallbackDirectory: fallbackDirectory,
+            fileManager: fileManager
+        ) { target in
+            try saveImageData(
+                data,
+                pathExtension: pathExtension,
+                baseName: baseName,
+                to: target,
+                fileManager: fileManager
+            )
+        }
+    }
+
+    private static func saveWithFallback(
+        configuredPath: String,
+        fallbackDirectory: URL?,
+        fileManager: FileManager,
+        operation: (URL) throws -> URL
+    ) throws -> URL {
         let fallback = fallbackDirectory ?? defaultDirectory(fileManager: fileManager)
         let target = resolvedDirectory(
             configuredPath: configuredPath,
@@ -133,24 +147,12 @@ public enum ClipboardRecordExport {
             fileManager: fileManager
         )
         do {
-            return try saveImageData(
-                data,
-                pathExtension: pathExtension,
-                baseName: baseName,
-                to: target,
-                fileManager: fileManager
-            )
+            return try operation(target)
         } catch {
             guard target.standardizedFileURL != fallback.standardizedFileURL else {
                 throw error
             }
-            return try saveImageData(
-                data,
-                pathExtension: pathExtension,
-                baseName: baseName,
-                to: fallback,
-                fileManager: fileManager
-            )
+            return try operation(fallback)
         }
     }
 

@@ -96,87 +96,25 @@ public enum ClipboardHistoryBudget {
         _ records: inout [ClipboardRecord],
         limits: ClipboardHistoryLimits
     ) -> [ClipboardRecord] {
-        let original = records
-        let ordered = original.filter { !$0.isFavorite }.sorted {
-            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-            return $0.id.uuidString < $1.id.uuidString
-        }
-        var removedIDs = Set<UUID>()
-        var removed: [ClipboardRecord] = []
-        func remove(_ record: ClipboardRecord) {
-            guard removedIDs.insert(record.id).inserted else { return }
-            removed.append(record)
-        }
-
-        if limits.retentionDays > 0 {
-            let cutoff = Date().addingTimeInterval(-TimeInterval(limits.retentionDays) * 86_400)
-            for record in ordered where record.createdAt < cutoff { remove(record) }
-        }
-        let remainingAfterRetention = ordered.count - removed.count
-        if remainingAfterRetention > limits.maximumRecordCount {
-            var extra = remainingAfterRetention - limits.maximumRecordCount
-            for record in ordered where extra > 0 {
-                guard !removedIDs.contains(record.id) else { continue }
-                remove(record)
-                extra -= 1
-            }
-        }
-
-        // Recalculate from the records that survived retention/count cleanup.  Starting with
-        // the original total would count bytes from records already removed and could evict
-        // newer text unnecessarily.
-        var remaining = ordered.filter { !removedIDs.contains($0.id) }
-        var textBytes = remaining.reduce(Int64(0)) { $0 + Int64($1.text?.utf8.count ?? 0) }
-        for record in remaining where textBytes > limits.maximumTotalTextBytes {
-            guard !removedIDs.contains(record.id), let text = record.text else { continue }
-            remove(record)
-            textBytes -= Int64(text.utf8.count)
-        }
-
-        var imageBytesByPath: [String: Int64] = [:]
-        remaining = ordered.filter { !removedIDs.contains($0.id) }
-        for record in remaining {
-            guard let path = record.imagePath else { continue }
-            let key = normalizedPath(path)
-            imageBytesByPath[key] = max(imageBytesByPath[key] ?? 0, fileSize(path: path) ?? 0)
-        }
-        var imageBytes = imageBytesByPath.values.reduce(0, +)
-        // A path can be referenced by multiple records.  Remove the whole oldest path group
-        // when it is selected; deleting only one reference cannot free any disk space and would
-        // otherwise leave an over-budget database with no progress possible.
-        let imageGroups = Dictionary(grouping: remaining.compactMap { record -> (String, ClipboardRecord)? in
-            guard let path = record.imagePath else { return nil }
-            return (normalizedPath(path), record)
-        }, by: \.0)
-            .map { (path: $0.key, records: $0.value.map(\.1).sorted {
-                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-                return $0.id.uuidString < $1.id.uuidString
-            }) }
-            .sorted {
-                guard let left = $0.records.first, let right = $1.records.first else { return false }
-                if left.createdAt != right.createdAt { return left.createdAt < right.createdAt }
-                return left.id.uuidString < right.id.uuidString
-            }
-        for group in imageGroups where imageBytes > limits.maximumImageDiskBytes {
-            guard let bytes = imageBytesByPath[group.path], bytes > 0 else { continue }
-            for record in group.records where !removedIDs.contains(record.id) {
-                remove(record)
-            }
-            imageBytes -= bytes
-            imageBytesByPath.removeValue(forKey: group.path)
-        }
-
-        let removedSet = removedIDs
+        let plan = computeCleanupPlan(records: records, limits: limits, computeSummary: false)
+        let removedSet = plan.removedIDs
         records.removeAll { removedSet.contains($0.id) }
-        return removed
+        return plan.removed
     }
 
     public static func cleanupPreview(
         records: [ClipboardRecord],
         limits: ClipboardHistoryLimits
     ) -> HistoryCleanupPreview {
-        let copy = records
-        let ordered = copy.filter { !$0.isFavorite }.sorted {
+        computeCleanupPlan(records: records, limits: limits, computeSummary: true).preview
+    }
+
+    private static func computeCleanupPlan(
+        records: [ClipboardRecord],
+        limits: ClipboardHistoryLimits,
+        computeSummary: Bool
+    ) -> (removedIDs: Set<UUID>, removed: [ClipboardRecord], preview: HistoryCleanupPreview) {
+        let ordered = records.filter { !$0.isFavorite }.sorted {
             if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
             return $0.id.uuidString < $1.id.uuidString
         }
@@ -186,11 +124,14 @@ public enum ClipboardHistoryBudget {
         func remove(_ record: ClipboardRecord, reason: String) {
             guard removedIDs.insert(record.id).inserted else { return }
             removed.append(record)
-            if reasons.last != reason { reasons.append(reason) }
+            if computeSummary, reasons.last != reason { reasons.append(reason) }
         }
+
         if limits.retentionDays > 0 {
             let cutoff = Date().addingTimeInterval(-TimeInterval(limits.retentionDays) * 86_400)
-            for record in ordered where record.createdAt < cutoff { remove(record, reason: L("保留时间", "Retention")) }
+            for record in ordered where record.createdAt < cutoff {
+                remove(record, reason: L("保留时间", "Retention"))
+            }
         }
         var extra = max(0, ordered.count - removed.count - limits.maximumRecordCount)
         for record in ordered where extra > 0 {
@@ -198,6 +139,10 @@ public enum ClipboardHistoryBudget {
             remove(record, reason: L("记录条数", "Record count"))
             extra -= 1
         }
+
+        // Recalculate from the records that survived retention/count cleanup.  Starting with
+        // the original total would count bytes from records already removed and could evict
+        // newer text unnecessarily.
         var remaining = ordered.filter { !removedIDs.contains($0.id) }
         var textBytes = remaining.reduce(Int64(0)) { $0 + Int64($1.text?.utf8.count ?? 0) }
         for record in remaining where textBytes > limits.maximumTotalTextBytes {
@@ -205,6 +150,7 @@ public enum ClipboardHistoryBudget {
             remove(record, reason: L("文本总量", "Text total"))
             textBytes -= Int64(text.utf8.count)
         }
+
         var imageBytesByPath: [String: Int64] = [:]
         remaining = ordered.filter { !removedIDs.contains($0.id) }
         for record in remaining {
@@ -212,8 +158,11 @@ public enum ClipboardHistoryBudget {
             let key = normalizedPath(path)
             imageBytesByPath[key] = max(imageBytesByPath[key] ?? 0, fileSize(path: path) ?? 0)
         }
-        let initialImageSizes = imageBytesByPath
+        let initialImageSizes = computeSummary ? imageBytesByPath : [:]
         var imageBytes = imageBytesByPath.values.reduce(0, +)
+        // A path can be referenced by multiple records.  Remove the whole oldest path group
+        // when it is selected; deleting only one reference cannot free any disk space and would
+        // otherwise leave an over-budget database with no progress possible.
         let imageGroups = Dictionary(grouping: remaining.compactMap { record -> (String, ClipboardRecord)? in
             guard let path = record.imagePath else { return nil }
             return (normalizedPath(path), record)
@@ -235,26 +184,31 @@ public enum ClipboardHistoryBudget {
             imageBytes -= bytes
             imageBytesByPath.removeValue(forKey: group.path)
         }
+
+        guard computeSummary else {
+            return (removedIDs, removed, HistoryCleanupPreview())
+        }
+
         var imageReferenceCount: [String: Int] = [:]
-        for record in copy {
+        for record in records {
             guard let path = record.imagePath else { continue }
             imageReferenceCount[normalizedPath(path), default: 0] += 1
         }
         var removedImageReferenceCount: [String: Int] = [:]
         for record in removed {
             guard let path = record.imagePath else { continue }
-            let key = normalizedPath(path)
-            removedImageReferenceCount[key, default: 0] += 1
+            removedImageReferenceCount[normalizedPath(path), default: 0] += 1
         }
         let freedImagePaths = Set(removedImageReferenceCount.compactMap { path, count in
             count == imageReferenceCount[path] ? path : nil
         })
-        return HistoryCleanupPreview(
+        let preview = HistoryCleanupPreview(
             recordCount: removed.count,
             textBytes: removed.reduce(0) { $0 + Int64($1.text?.utf8.count ?? 0) },
             imageBytes: freedImagePaths.reduce(0) { total, path in total + (initialImageSizes[path] ?? 0) },
             reason: reasons.joined(separator: "、")
         )
+        return (removedIDs, removed, preview)
     }
 
     private static func fileSize(path: String) -> Int64? {

@@ -22,6 +22,7 @@ enum ImagePreviewCache {
         private let maxConcurrentDecodes: Int
         private var runningDecodes = 0
         private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var inFlight: [String: Task<NSImage?, Never>] = [:]
 
         init(maxConcurrentDecodes: Int) {
             self.maxConcurrentDecodes = maxConcurrentDecodes
@@ -29,18 +30,38 @@ enum ImagePreviewCache {
 
         func preview(at path: String, maxPixelSize: Int) async -> NSImage? {
             guard !Task.isCancelled else { return nil }
-            await acquireSlot()
-            defer { releaseSlot() }
-            // 排队期间卡片可能已经滚出视口，或同一张图已被别的请求解好。
-            guard !Task.isCancelled else { return nil }
-            if let cached = ImagePreviewCache.cachedPreview(at: path, maxPixelSize: maxPixelSize) {
+            let limit = max(32, maxPixelSize)
+            if let cached = ImagePreviewCache.cachedPreview(at: path, maxPixelSize: limit) {
                 return cached
             }
-            return await Task.detached(priority: .userInitiated) {
+            let key = "\(path)#\(limit)"
+            if let existing = inFlight[key] {
+                return await existing.value
+            }
+            await acquireSlot()
+            // 排队期间卡片可能已经滚出视口，或同一张图已被别的请求解好。
+            if Task.isCancelled {
+                releaseSlot()
+                return nil
+            }
+            if let cached = ImagePreviewCache.cachedPreview(at: path, maxPixelSize: limit) {
+                releaseSlot()
+                return cached
+            }
+            if let existing = inFlight[key] {
+                releaseSlot()
+                return await existing.value
+            }
+            let decodeTask = Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    ImagePreviewCache.preview(at: path, maxPixelSize: maxPixelSize)
+                    ImagePreviewCache.preview(at: path, maxPixelSize: limit)
                 }
-            }.value
+            }
+            inFlight[key] = decodeTask
+            let image = await decodeTask.value
+            inFlight.removeValue(forKey: key)
+            releaseSlot()
+            return image
         }
 
         private func acquireSlot() async {

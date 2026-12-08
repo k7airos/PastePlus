@@ -87,7 +87,7 @@ final class DragSourceNSView: NSView {
     /// 最近一次上报的悬停状态，用于去重与滚动后校正。
     private var isHovered = false
     /// 所在滚动视图的位移监听。
-    private var scrollObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var scrollObserver: NSObjectProtocol?
 
     /// 拖放会话的持有者，避免会话在回调前被释放。
     private var draggingSession: NSDraggingSession?
@@ -102,7 +102,7 @@ final class DragSourceNSView: NSView {
     /// 用户是否按 Esc 取消了这次拖放。
     private var isCancelledByUser = false
     /// 拖放期间用于捕获 Esc 的键盘监视器。
-    private var keyMonitor: Any?
+    private nonisolated(unsafe) var keyMonitor: Any?
     /// 这次按下是否构成双击，松开时据此粘贴。
     private var isDoubleClickPress = false
     /// 上一次单击的按下。所有卡片共用：卡片视图在两次点击之间可能被重建。
@@ -141,16 +141,24 @@ final class DragSourceNSView: NSView {
     /// 卡片会停留在悬停外观上。滚动后按光标的实际位置重新判定。
     private func reconcileHoverWithCursor() {
         guard let window, draggingSession == nil else { return }
+        guard window.isKeyWindow else {
+            setHovered(false)
+            return
+        }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        setHovered(window.isKeyWindow && bounds.contains(point))
+        setHovered(bounds.contains(point))
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
+    private func removeScrollObserver() {
         if let scrollObserver {
             NotificationCenter.default.removeObserver(scrollObserver)
             self.scrollObserver = nil
         }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeScrollObserver()
         guard window != nil, let clipView = enclosingScrollView?.contentView else { return }
         clipView.postsBoundsChangedNotifications = true
         scrollObserver = NotificationCenter.default.addObserver(
@@ -167,6 +175,7 @@ final class DragSourceNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            removeScrollObserver()
             isHovered = false
             // 收藏夹气泡自动关闭或列表滚动回收卡片时，源视图会先离开窗口，
             // 但 NSDraggingSession 仍在运行且结束时仍会回调 source。
@@ -174,6 +183,15 @@ final class DragSourceNSView: NSView {
             if draggingSession == nil {
                 removeKeyMonitor()
             }
+        }
+    }
+
+    deinit {
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
         }
     }
 

@@ -24,7 +24,7 @@ struct ClotheslineHistoryPanelView: View {
     /// 注册拖拽复原逻辑，供面板隐藏或形态切换时强制结束拖拽。
     var onRegisterDragRecovery: ((@escaping () -> Void) -> Void)?
     @ObservedObject private var theme = PanelThemeController.shared
-    @ObservedObject private var backdropStore = PanelBackdropImageStore.shared
+    @ObservedObject private var backdropDisplay = PanelBackdropImageStore.shared.displayState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
@@ -186,24 +186,36 @@ struct ClotheslineHistoryPanelView: View {
     private var panelDataChanges: some View {
         panelSelectionChanges
             .onChange(of: appState.records) {
-                model.rebuildDisplayedRecords()
-                model.ensureValidSelection()
+                model.rebuildDisplayedRecords(isPanelVisible: isPanelVisible)
+                if isPanelVisible {
+                    model.ensureValidSelection()
+                }
             }
-            .onChange(of: appState.todos) { model.sourceDataChanged() }
-            .onChange(of: appState.qrCodes) { model.sourceDataChanged() }
-            .onChange(of: appState.historyRevision) { model.reloadFolderMembers() }
+            .onChange(of: appState.todos) { model.sourceDataChanged(isPanelVisible: isPanelVisible) }
+            .onChange(of: appState.qrCodes) { model.sourceDataChanged(isPanelVisible: isPanelVisible) }
+            .onChange(of: appState.historyRevision) {
+                if isPanelVisible {
+                    model.reloadFolderMembers()
+                } else {
+                    model.deferFolderReload()
+                }
+            }
             .onChange(of: model.openFolderID) { updateAutoHideSuspension() }
             .onChange(of: dragState.isDragging) { updateAutoHideSuspension() }
             .onChange(of: isPanelVisible) {
-                // 面板收起时网格气泡跟着关掉，不留在屏幕上；同时在离屏后补齐粘贴冻结的顺序。
-                if !isPanelVisible {
+                if isPanelVisible {
+                    model.flushDeferredUpdatesIfNeeded()
+                } else {
+                    // 面板收起时网格气泡跟着关掉，不留在屏幕上；同时在离屏后补齐粘贴冻结的顺序。
                     model.closeFolder()
                     model.unfreezeAfterDismissIfNeeded()
                 }
             }
             .onChange(of: appState.groups) {
-                model.rebuildDisplayedRecords()
-                model.ensureValidSelection()
+                model.rebuildDisplayedRecords(isPanelVisible: isPanelVisible)
+                if isPanelVisible {
+                    model.ensureValidSelection()
+                }
             }
             .onDisappear {
                 model.cancelPendingSearch()
@@ -229,23 +241,13 @@ struct ClotheslineHistoryPanelView: View {
                     feedbackOverlay
                 }
                 .coordinateSpace(name: ClotheslineCoordinateSpace.root)
-                .onAppear {
-                    backdropStore.prepare(viewportSize: geometry.size, displayScale: displayScale)
-                }
-                .onChange(of: geometry.size) { _, newSize in
-                    backdropStore.prepare(viewportSize: newSize, displayScale: displayScale)
-                }
-                .onChange(of: displayScale) { _, newScale in
-                    backdropStore.prepare(viewportSize: geometry.size, displayScale: newScale)
-                }
-                .onChange(of: isPanelVisible) { _, visible in
-                    if visible {
-                        backdropStore.prepare(viewportSize: geometry.size, displayScale: displayScale)
-                    }
-                }
-                .onChange(of: appState.settings.panelBackdrop) { _, _ in
-                    backdropStore.prepare(viewportSize: geometry.size, displayScale: displayScale)
-                }
+                .preparePanelBackdrop(
+                    store: PanelBackdropImageStore.shared,
+                    viewportSize: geometry.size,
+                    displayScale: displayScale,
+                    isPanelVisible: isPanelVisible,
+                    setting: appState.settings.panelBackdrop
+                )
                 .onPreferenceChange(ClotheslineHitRegionKey.self) { regions in
                     // 登记 SwiftUI 坐标，换算到 AppKit 坐标由宿主视图在命中测试时现场做，
                     // 这样面板高度变化后命中区依然准确。
@@ -345,6 +347,8 @@ struct ClotheslineHistoryPanelView: View {
             emptySymbol: empty.symbol,
             emptyTitle: empty.title,
             emptyDetail: empty.detail,
+            themeRevision: theme.revision,
+            backdrop: backdropDisplay.snapshot,
             actions: slotActions
         )
         .equatable()
@@ -615,7 +619,7 @@ struct ClotheslineHistoryPanelView: View {
                 systemName: "pin.fill",
                 helpText: L("贴图到屏幕（\(appState.settings.pinHotKey.displayString)）", "Pin to Screen (\(appState.settings.pinHotKey.displayString))")
             ) {
-                pinSelectedRecord()
+                model.pinSelectedRecord()
             }
             .disabled(model.selectedRecord == nil)
 
@@ -656,7 +660,8 @@ struct ClotheslineHistoryPanelView: View {
     @ViewBuilder
     private var toolbarBackground: some View {
         let shape = RoundedRectangle(cornerRadius: PanelDesign.radius + 6, style: .continuous)
-        if backdropStore.isActive && !reduceTransparency {
+        let backdrop = backdropDisplay.snapshot
+        if backdrop.isActive && !reduceTransparency {
             ZStack {
                 shape
                     .fill(PanelDesign.bgElevated)
@@ -672,7 +677,8 @@ struct ClotheslineHistoryPanelView: View {
                     shape: shape,
                     coordinateSpaceName: ClotheslineCoordinateSpace.root,
                     scrimColor: PanelDesign.bgElevated,
-                    isDark: PanelDesign.isDark
+                    isDark: PanelDesign.isDark,
+                    backdrop: backdrop
                 )
             }
             .overlay(
@@ -814,35 +820,11 @@ struct ClotheslineHistoryPanelView: View {
             message: feedback.message,
             systemImage: feedback.systemImage,
             tint: feedback.tint,
-            actionTitle: feedbackActionTitle(feedback),
-            action: feedbackAction(feedback),
+            actionTitle: model.feedbackActionTitle(for: feedback),
+            action: model.feedbackAction(for: feedback),
             dismiss: { model.feedback = nil }
         )
         .clotheslineHitRegion(.control)
-    }
-
-    private func feedbackActionTitle(_ feedback: HistoryFeedback) -> String? {
-        switch feedback {
-        case .todoCreated:
-            return L("查看待办", "View Todos")
-        case .groupExported:
-            return L("在 Finder 中显示", "Show in Finder")
-        default:
-            return nil
-        }
-    }
-
-    private func feedbackAction(_ feedback: HistoryFeedback) -> (() -> Void)? {
-        switch feedback {
-        case .todoCreated:
-            return onViewTodos
-        case .groupExported(_, let directoryPath, let markdownPath, _, _):
-            return {
-                AppState.revealExportedMarkdown(markdownPath: markdownPath, directoryPath: directoryPath)
-            }
-        default:
-            return nil
-        }
     }
 
     private func clipboardFeedbackBanner(_ feedback: ClipboardIngestionFeedback) -> some View {
@@ -964,124 +946,7 @@ struct ClotheslineHistoryPanelView: View {
 
     // MARK: - Actions
 
-    private func pinSelectedRecord() {
-        guard let selectedRecord = model.selectedRecord else {
-            model.showFeedback(.pinFailed)
-            return
-        }
-        if HistoryPinSupport.pin(selectedRecord) {
-            onClose()
-        } else {
-            model.showFeedback(.pinFailed)
-        }
-    }
-
     private func handleKey(_ event: NSEvent) -> Bool {
-        if let handled = model.handleDeleteConfirmationKey(event) { return handled }
-        if appState.settings.favoriteHotKey.matches(event),
-           !event.isEditingText || model.isSearchFocused,
-           !PanelEventRouting.hasMarkedText(in: event.window) {
-            if !event.isARepeat, let selectedRecord = model.selectedRecord {
-                model.toggleFavorite(selectedRecord)
-            }
-            return true
-        }
-        if appState.settings.pinHotKey.matches(event), !event.isEditingText || model.isSearchFocused {
-            pinSelectedRecord()
-            return true
-        }
-
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if modifiers.contains(.command) {
-            switch event.keyCode {
-            case 3:
-                model.searchFocusRequestID &+= 1
-                return true
-            case 18, 19, 20, 21, 23, 22, 26:
-                return model.selectShortcutTab(keyCode: event.keyCode)
-            case 45:
-                model.openInspector(.todo)
-                return true
-            case 5:
-                // ⌘G：用当前记录或勾选的记录新建收藏夹。正在收藏夹浮层里输入时不重开。
-                guard !event.isEditingText || model.isSearchFocused else { return false }
-                model.beginNewGroupFromSelection()
-                return true
-            case 51:
-                // 在收藏夹名称、待办标题里输入时，⌘⌫ 交给输入框。
-                guard !event.isEditingText || model.isSearchFocused else { return false }
-                if model.isMultiSelecting {
-                    model.deleteMultiSelection()
-                    return true
-                }
-                return model.deleteSelectedItem()
-            default:
-                break
-            }
-        }
-
-        if event.keyCode == 53 {
-            // 拖拽进行中时，Esc 属于拖放会话：系统会取消这次拖放。
-            // 面板既不能关闭，也不能把内容粘到目标应用，
-            // 因此这里不消费事件，让它继续传到拖放会话。
-            if dragState.isDragging {
-                return false
-            }
-            if model.inspectorMode != nil {
-                model.inspectorMode = nil
-            } else if model.isMultiSelecting {
-                model.exitMultiSelect()
-            } else if model.openFolderID != nil {
-                model.closeFolder()
-            } else if !model.searchText.isEmpty || !model.debouncedSearchText.isEmpty {
-                model.clearSearch(immediate: true)
-            } else {
-                onClose()
-            }
-            return true
-        }
-
-        if event.keyCode == 48, !event.isEditingText || model.isSearchFocused {
-            model.cycleFilter(by: modifiers.contains(.shift) ? -1 : 1)
-            return true
-        }
-
-        if event.isEditingText {
-            guard model.isSearchFocused else { return false }
-            switch event.keyCode {
-            case 123, 126:
-                model.moveSelection(by: -1)
-                return true
-            case 124, 125:
-                model.moveSelection(by: 1)
-                return true
-            default:
-                return false
-            }
-        }
-
-        switch event.keyCode {
-        case 123, 126:
-            model.moveSelection(by: -1)
-            return true
-        case 124, 125:
-            model.moveSelection(by: 1)
-            return true
-        case 36:
-            model.pasteSelectedRecord()
-            return model.selectedItem != nil
-        case 49:
-            // 空格：展开收起收藏夹，多选模式下勾选。
-            guard let item = model.selectedItem else { return false }
-            if model.isMultiSelecting, let record = item.record {
-                model.toggleChecked(record, itemID: item.id)
-                return true
-            }
-            guard let summary = item.groupSummary else { return false }
-            model.toggleFolder(summary.id)
-            return true
-        default:
-            return false
-        }
+        model.handlePanelKey(event, isEscapeBlocked: dragState.isDragging)
     }
 }

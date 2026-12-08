@@ -88,7 +88,31 @@ public struct HistoryTabSettings: Codable, Equatable, Sendable {
     }
 
     public func normalized() -> HistoryTabSettings {
-        HistoryTabSettings(order: order, hidden: hidden)
+        if isAlreadyNormalized { return self }
+        return HistoryTabSettings(order: order, hidden: hidden)
+    }
+
+    private var isAlreadyNormalized: Bool {
+        let all = HistoryFilter.allCases
+        guard order.count == all.count, hidden.count < all.count else { return false }
+        var seenMask: UInt32 = 0
+        for tab in order {
+            guard let bit = Self.bit(for: tab) else { return false }
+            if (seenMask & bit) != 0 { return false }
+            seenMask |= bit
+        }
+        var hiddenMask: UInt32 = 0
+        for tab in hidden {
+            guard let bit = Self.bit(for: tab) else { return false }
+            if (hiddenMask & bit) != 0 { return false }
+            hiddenMask |= bit
+        }
+        return true
+    }
+
+    private static func bit(for tab: HistoryFilter) -> UInt32? {
+        guard let index = HistoryFilter.allCases.firstIndex(of: tab) else { return nil }
+        return 1 << UInt32(index)
     }
 
     private static func normalize(
@@ -115,8 +139,8 @@ public struct HistoryTabSettings: Codable, Equatable, Sendable {
 
     public var visibleTabs: [HistoryFilter] {
         let normalizedSelf = normalized()
-        let hiddenSet = Set(normalizedSelf.hidden)
-        return normalizedSelf.order.filter { !hiddenSet.contains($0) }
+        if normalizedSelf.hidden.isEmpty { return normalizedSelf.order }
+        return normalizedSelf.order.filter { !normalizedSelf.hidden.contains($0) }
     }
 
     public var containsTodos: Bool {

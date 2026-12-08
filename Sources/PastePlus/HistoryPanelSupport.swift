@@ -177,7 +177,12 @@ enum HistoryFeedback: Equatable {
 actor SourceApplicationIconCache {
     static let shared = SourceApplicationIconCache()
     /// NSCache 本身线程安全；视图构建时同步查它，命中就不用先显示占位图再换。
-    nonisolated(unsafe) private static let cache = NSCache<NSString, NSImage>()
+    nonisolated(unsafe) private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+    private var missingBundleIdentifiers = Set<String>()
 
     /// 只查内存，不读系统服务。
     nonisolated static func cachedIcon(for bundleIdentifier: String) -> NSImage? {
@@ -191,7 +196,14 @@ actor SourceApplicationIconCache {
         if let image = cache.object(forKey: key) {
             return image
         }
+        if missingBundleIdentifiers.contains(bundleIdentifier) {
+            return nil
+        }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            if missingBundleIdentifiers.count >= 256 {
+                missingBundleIdentifiers.removeAll(keepingCapacity: true)
+            }
+            missingBundleIdentifiers.insert(bundleIdentifier)
             return nil
         }
         let image = NSWorkspace.shared.icon(forFile: url.path)
@@ -232,8 +244,10 @@ struct SourceApplicationBadge: View {
         .help(record.sourceApplicationName ?? L("未记录来源应用", "Source app not recorded"))
         .task(id: isPanelVisible ? record.sourceApplicationBundleIdentifier : nil) {
             guard !Task.isCancelled else { return }
-            icon = nil
-            loadedBundleIdentifier = nil
+            if icon != nil {
+                icon = nil
+                loadedBundleIdentifier = nil
+            }
             guard isPanelVisible, let bundleIdentifier = record.sourceApplicationBundleIdentifier else { return }
             // 内存里已有就不必再走一趟 actor。
             guard SourceApplicationIconCache.cachedIcon(for: bundleIdentifier) == nil else { return }
@@ -243,8 +257,10 @@ struct SourceApplicationBadge: View {
             loadedBundleIdentifier = bundleIdentifier
         }
         .onDisappear {
-            icon = nil
-            loadedBundleIdentifier = nil
+            if icon != nil {
+                icon = nil
+                loadedBundleIdentifier = nil
+            }
         }
     }
 }

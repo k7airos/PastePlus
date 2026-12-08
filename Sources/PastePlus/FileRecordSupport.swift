@@ -91,6 +91,11 @@ enum FileRecordSupport {
         return cache
     }()
 
+    @MainActor
+    static func cachedThumbnail(for path: String, side: CGFloat) -> NSImage? {
+        thumbnails.object(forKey: "\(path)#\(Int(side))" as NSString)
+    }
+
     /// Quick Look thumbnail (images, PDF, GIF first frame, video…) falling back to the file icon.
     @MainActor
     static func thumbnail(for path: String, exists: Bool, side: CGFloat) async -> NSImage {
@@ -108,11 +113,15 @@ enum FileRecordSupport {
                 .generateBestRepresentation(for: request) {
                 image = representation.nsImage
             } else {
-                image = NSWorkspace.shared.icon(forFile: path)
+                image = await Task.detached(priority: .utility) {
+                    NSWorkspace.shared.icon(forFile: path)
+                }.value
             }
         } else {
-            let type = UTType(filenameExtension: (path as NSString).pathExtension) ?? .data
-            image = NSWorkspace.shared.icon(for: type)
+            image = await Task.detached(priority: .utility) {
+                let type = UTType(filenameExtension: (path as NSString).pathExtension) ?? .data
+                return NSWorkspace.shared.icon(for: type)
+            }.value
         }
         thumbnails.setObject(image, forKey: key)
         return image
@@ -125,14 +134,22 @@ struct FileRecordPreview: View {
     var record: ClipboardRecord
     var summary: FileRecordSummary?
 
+    @Environment(\.isPanelVisible) private var isPanelVisible
     @State private var thumbnail: NSImage?
 
     private static let thumbnailSide: CGFloat = 192
 
+    private var resolvedThumbnail: NSImage? {
+        guard isPanelVisible else { return nil }
+        if let thumbnail { return thumbnail }
+        guard let first = record.filePaths.first else { return nil }
+        return FileRecordSupport.cachedThumbnail(for: first, side: Self.thumbnailSide)
+    }
+
     var body: some View {
         Group {
-            if let thumbnail {
-                Image(nsImage: thumbnail)
+            if let resolvedThumbnail {
+                Image(nsImage: resolvedThumbnail)
                     .resizable()
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -142,16 +159,29 @@ struct FileRecordPreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: record.id) {
-            guard let first = record.filePaths.first else { return }
+        .task(id: isPanelVisible ? record.id : nil) {
+            guard isPanelVisible, let first = record.filePaths.first else {
+                if thumbnail != nil { thumbnail = nil }
+                return
+            }
+            if let cached = FileRecordSupport.cachedThumbnail(for: first, side: Self.thumbnailSide) {
+                if thumbnail !== cached { thumbnail = cached }
+                return
+            }
             let exists = await Task.detached(priority: .utility) {
                 FileRecordSupport.info(at: first).exists
             }.value
-            thumbnail = await FileRecordSupport.thumbnail(
+            guard !Task.isCancelled else { return }
+            let loaded = await FileRecordSupport.thumbnail(
                 for: first,
                 exists: exists,
                 side: Self.thumbnailSide
             )
+            guard !Task.isCancelled else { return }
+            thumbnail = loaded
+        }
+        .onDisappear {
+            if thumbnail != nil { thumbnail = nil }
         }
     }
 }

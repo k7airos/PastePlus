@@ -75,10 +75,8 @@ final class AppState: ObservableObject {
     private var persistenceWritesAllowed = true
     private var settingsSaveTask: Task<Void, Never>?
     private var settingsSaveID = UUID()
+    private var settingsSaveGeneration: UInt64 = 0
     var collectionExportTasks: [UUID: Task<Void, Never>] = [:]
-    /// Managed images are immutable content-addressed files. Cache byte sizes so each clipboard
-    /// insertion does not synchronously stat every retained image on MainActor.
-    private var managedImageSizes: [String: Int64] = [:]
     private var recordInsertDepth = 0
     private var needsSettingsSaveAfterRecordInsert = false
     private struct PendingTodoDeletion {
@@ -102,6 +100,7 @@ final class AppState: ObservableObject {
     private var suppressNextBudgetCleanup = false
     /// 防止同一条记录在保存期间被重复切换。
     private var pendingFavoriteIDs = Set<UUID>()
+    private var groupByID: [UUID: ClipboardGroup] = [:]
 
     init(launchAtLoginManager: LaunchAtLoginManaging = ServiceManagementLaunchAtLoginManager()) {
         self.launchAtLoginManager = launchAtLoginManager
@@ -153,7 +152,6 @@ final class AppState: ObservableObject {
             persistenceLoadState = .corrupt(L("SQLite 与 JSON 迁移档案数量不一致。", "SQLite and JSON migration archive counts do not match."))
             persistenceMessage = L("迁移校验失败：SQLite 与原 JSON 数量不一致，已停止写入。", "Migration verification failed: SQLite counts do not match the original JSON archive. Writes have been paused.")
         }
-        rebuildManagedImageSizes()
         DiagnosticLogger.info(
             .persist,
             "load state=\(PersistenceLoadStateDiagnostic.label(for: persistenceLoadState)) writesAllowed=\(persistenceWritesAllowed)"
@@ -166,7 +164,13 @@ final class AppState: ObservableObject {
         // safe for the JSON fallback, where the complete record set is loaded.
         scheduleManagedStorageMaintenance(removeOrphans: !databasePersistence.isUsingSQLite)
         scheduleHistoryMaintenance()
-        Task { await refreshGroups() }
+        Task {
+            await refreshGroups()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            await databasePersistence.ensureBackupIfNeededAsync()
+        }
     }
 
     private var settingsForPersistence: AppSettings {
@@ -185,8 +189,10 @@ final class AppState: ObservableObject {
             DiagnosticLogger.error(.persist, "settings save blocked=corrupt")
             return false
         }
+        settingsSaveGeneration &+= 1
+        let generation = settingsSaveGeneration
         do {
-            try databasePersistence.saveSettings(settingsForPersistence)
+            try databasePersistence.saveSettings(settingsForPersistence, generation: generation)
             return true
         } catch {
             persistenceMessage = L("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)")
@@ -228,7 +234,6 @@ final class AppState: ObservableObject {
             upsertResult = try await databasePersistence.upsertRecord(
                 record,
                 limits: settings.historyLimits,
-                currentRecords: records,
                 addingToGroup: collectingGroupID
             )
         } catch {
@@ -312,9 +317,6 @@ final class AppState: ObservableObject {
                 work.cancel()
             }
             let record = prepared.record
-            if case let .image(data, _, pasteboardData) = payload, let path = record.imagePath {
-                managedImageSizes[URL(fileURLWithPath: path).standardizedFileURL.path] = Int64(data.count) + Int64(pasteboardData?.count ?? 0)
-            }
             let persisted = await upsertRecordReturningPersisted(record)
             if persisted == nil, let path = prepared.newlyWrittenImagePath {
                 // The SQLite/JSON transaction rolled back.  Check once more before deleting in
@@ -358,19 +360,22 @@ final class AppState: ObservableObject {
     func markRecordUsed(_ record: ClipboardRecord) {
         guard persistenceWritesAllowed else { return }
         let date = Date()
-        do {
-            try databasePersistence.updateLastUsed(id: record.id, date: date, currentRecords: records)
-        } catch {
-            persistenceMessage = L("使用记录更新时间保存失败：\(error.localizedDescription)", "Failed to update last-used time: \(error.localizedDescription)")
-            return
-        }
-        if let index = records.firstIndex(where: { $0.id == record.id }) {
+        let recordID = record.id
+        if let index = records.firstIndex(where: { $0.id == recordID }) {
             var updated = records.remove(at: index)
             updated.createdAt = date
             updated.lastUsedAt = date
             records.insert(updated, at: activeHistoryQuery.favoritesOnly ? index : 0)
         }
         historyRevision &+= 1
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.databasePersistence.updateLastUsedAsync(id: recordID, date: date)
+            } catch {
+                self.persistenceMessage = L("使用记录更新时间保存失败：\(error.localizedDescription)", "Failed to update last-used time: \(error.localizedDescription)")
+            }
+        }
     }
 
     var currentResolvedHistoryTab: HistoryFilter {
@@ -456,7 +461,7 @@ final class AppState: ObservableObject {
         var removed = 0
         for record in targets {
             do {
-                try databasePersistence.deleteRecord(id: record.id, currentRecords: records)
+                try databasePersistence.deleteRecord(id: record.id)
                 removed += 1
             } catch {
                 persistenceMessage = L("删除失败：\(error.localizedDescription)", "Delete failed: \(error.localizedDescription)")
@@ -479,7 +484,7 @@ final class AppState: ObservableObject {
             (try? databasePersistence.isImagePathReferenced(path, excluding: record.id)).map { !$0 }
         } ?? false
         do {
-            try databasePersistence.deleteRecord(id: record.id, currentRecords: records)
+            try databasePersistence.deleteRecord(id: record.id)
             records.removeAll { $0.id == record.id }
             historyTotalCount = max(0, historyTotalCount - 1)
             historyUsage.recordCount = max(0, historyUsage.recordCount - 1)
@@ -793,7 +798,7 @@ final class AppState: ObservableObject {
         let loaded = HotKeyAssignmentSet.from(settings: settings)
         let sanitized = HotKeyAssignmentPolicy.sanitizeLoaded(loaded)
         guard sanitized.set != loaded else { return false }
-        applyAssignmentSet(sanitized.set)
+        Self.applyAssignmentSet(sanitized.set, to: &settings)
         let names = sanitized.cleared.map { loaded.settingsTitle(for: $0) }.joined(separator: L("、", ", "))
         hotKeyMessage = names.isEmpty
             ? L("部分快捷键冲突，已清空重复项。", "Some shortcuts conflicted; duplicates were cleared.")
@@ -808,7 +813,7 @@ final class AppState: ObservableObject {
         return false
     }
 
-    private func applyAssignmentSet(_ set: HotKeyAssignmentSet) {
+    private static func applyAssignmentSet(_ set: HotKeyAssignmentSet, to settings: inout AppSettings) {
         settings.historyHotKey = set.history
         settings.todoHotKey = set.todo
         settings.collageHotKey = set.collage
@@ -839,24 +844,7 @@ final class AppState: ObservableObject {
         }
         let previousSettings = settings
         updateSettings { settings in
-            settings.historyHotKey = sanitized.set.history
-            settings.quickActions = sanitized.set.quickActions
-            settings.screenshotQuickPresets = sanitized.set.screenshotQuickPresets
-            settings.favoriteHotKey = sanitized.set.favorite
-            settings.todoHotKey = sanitized.set.todo
-            settings.collageHotKey = sanitized.set.collage
-            settings.screenshotHotKey = sanitized.set.screenshot
-            settings.ocrScreenshotHotKey = sanitized.set.ocrScreenshot
-            settings.pinHotKey = sanitized.set.pin
-            settings.copyHotKey = sanitized.set.copy
-            settings.screenshotSaveHotKey = sanitized.set.screenshotSave
-            settings.screenshotLongCaptureHotKey = sanitized.set.screenshotLongCapture
-            settings.screenshotOCRHotKey = sanitized.set.screenshotOCR
-            settings.screenshotRecordHotKey = sanitized.set.screenshotRecord
-            settings.screenshotColorPickerHotKey = sanitized.set.screenshotColorPicker
-            settings.previousScreenshotRegionHotKey = sanitized.set.previousScreenshotRegion
-            settings.nextScreenshotRegionHotKey = sanitized.set.nextScreenshotRegion
-            settings.pinClickThroughToggleHotKey = sanitized.set.pinClickThroughToggle
+            Self.applyAssignmentSet(sanitized.set, to: &settings)
         }
         guard save() else {
             settings = previousSettings
@@ -940,8 +928,11 @@ final class AppState: ObservableObject {
                   !Task.isCancelled,
                   self.settingsSaveID == saveID,
                   self.persistenceWritesAllowed else { return }
+            let snapshot = self.settingsForPersistence
+            self.settingsSaveGeneration &+= 1
+            let generation = self.settingsSaveGeneration
             do {
-                try self.databasePersistence.saveSettings(self.settingsForPersistence)
+                try await self.databasePersistence.saveSettingsAsync(snapshot, generation: generation)
             } catch {
                 guard self.settingsSaveID == saveID else { return }
                 self.persistenceMessage = L("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)")
@@ -1011,17 +1002,18 @@ final class AppState: ObservableObject {
         do {
             let page = try await databasePersistence.fetchHistoryPage(requested)
             guard generation == historyQueryGeneration else { return }
-            records = page.records
-            historyTotalCount = page.totalCount
-            historyHasMore = page.hasMore
+            if records != page.records { records = page.records }
+            if historyTotalCount != page.totalCount { historyTotalCount = page.totalCount }
+            if historyHasMore != page.hasMore { historyHasMore = page.hasMore }
             historyNextCursor = page.nextCursor
-            loadedHistoryQuery = baseQuery
-            if let usage = try? await loadHistoryUsage() {
-                historyUsage = usage
+            if loadedHistoryQuery != baseQuery { loadedHistoryQuery = baseQuery }
+            if query == nil {
+                if let usage = try? await loadHistoryUsage(), historyUsage != usage {
+                    historyUsage = usage
+                }
+                // 记录的增删会改变收藏夹的条数和预览，跟着历史一起刷新。
+                await refreshGroups()
             }
-            // 记录的增删会改变收藏夹的条数和预览，跟着历史一起刷新。
-            await refreshGroups()
-            rebuildManagedImageSizes()
         } catch is CancellationError {
             return
         } catch {
@@ -1041,10 +1033,10 @@ final class AppState: ObservableObject {
             let existingIDs = Set(records.map(\.id))
             let additions = page.records.filter { !existingIDs.contains($0.id) }
             records.append(contentsOf: additions.prefix(max(0, 600 - records.count)))
-            historyHasMore = page.hasMore && records.count < 600
+            let nextHasMore = page.hasMore && records.count < 600
+            if historyHasMore != nextHasMore { historyHasMore = nextHasMore }
             self.historyNextCursor = page.nextCursor
-            historyTotalCount = page.totalCount
-            rebuildManagedImageSizes()
+            if historyTotalCount != page.totalCount { historyTotalCount = page.totalCount }
         } catch is CancellationError {
             return
         } catch {
@@ -1056,29 +1048,14 @@ final class AppState: ObservableObject {
         try await databasePersistence.fetchUsage()
     }
 
-    func recentHistoryRecords(kind: HistoryQuery.Kind, limit: Int) async -> [ClipboardRecord] {
-        (try? await databasePersistence.fetchRecentRecords(kind: kind, limit: limit)) ?? []
-    }
-
     /// 快速操作直接查询完整数据库中的指定位置。
     func quickActionRecord(_ binding: QuickActionBinding) async throws -> ClipboardRecord? {
         try await databasePersistence.fetchHistoryPage(binding.historyQuery).records.first
     }
 
-    /// 收藏列表和全局直贴从完整数据库查询，不依赖当前历史筛选。
-    func favoriteHistoryPage(limit: Int = 40, cursor: HistoryCursor? = nil) async throws -> HistoryPage {
-        try await databasePersistence.fetchHistoryPage(
-            HistoryQuery(favoritesOnly: true, limit: limit, cursor: cursor)
-        )
-    }
-
     /// 紧凑面板按分类、关键词和游标分页读取完整数据库，不影响历史面板当前的结果窗口。
     func historyPage(_ query: HistoryQuery) async throws -> HistoryPage {
         try await databasePersistence.fetchHistoryPage(query)
-    }
-
-    func favoriteRecordCount() async -> Int {
-        (try? await databasePersistence.fetchHistoryPage(HistoryQuery(favoritesOnly: true, limit: 1)).totalCount) ?? 0
     }
 
     /// 清空剪贴板历史；待办和二维码不受影响。返回删除条数，失败时返回 nil。
@@ -1118,10 +1095,12 @@ final class AppState: ObservableObject {
     func refreshGroups() async {
         do {
             let snapshot = try await databasePersistence.fetchGroups()
-            // 没变就不发布：每次刷新历史都会顺带刷新收藏夹，发布会让面板整体重算一遍。
-            if groups != snapshot.groups { groups = snapshot.groups }
+            if groups != snapshot.groups {
+                groups = snapshot.groups
+                groupByID = Dictionary(uniqueKeysWithValues: snapshot.groups.map { ($0.id, $0.group) })
+            }
             if groupMembership != snapshot.membership { groupMembership = snapshot.membership }
-            if let collectingGroupID, !groups.contains(where: { $0.id == collectingGroupID }) {
+            if let collectingGroupID, groupByID[collectingGroupID] == nil {
                 self.collectingGroupID = nil
             }
         } catch {
@@ -1130,7 +1109,7 @@ final class AppState: ObservableObject {
     }
 
     func group(id: UUID) -> ClipboardGroup? {
-        groups.first(where: { $0.id == id })?.group
+        groupByID[id]
     }
 
     /// 记录所在收藏夹的颜色序号，按收藏夹创建先后排列。
@@ -1354,17 +1333,6 @@ final class AppState: ObservableObject {
         } catch {
             persistenceMessage = L("资源文件清理失败：\(error.localizedDescription)", "Failed to clean up resource file: \(error.localizedDescription)")
         }
-        if root.standardizedFileURL == AppPaths.imagesDirectory.standardizedFileURL {
-            managedImageSizes.removeValue(forKey: url.standardizedFileURL.path)
-        }
-    }
-
-    private func rebuildManagedImageSizes() {
-        managedImageSizes.removeAll(keepingCapacity: true)
-        for path in Set(records.compactMap(\.imagePath)) {
-            guard let url = managedURL(for: path, under: AppPaths.imagesDirectory) else { continue }
-            _ = managedImageSize(at: url)
-        }
     }
 
     private func reconcileScreenshotSnapshots() {
@@ -1382,16 +1350,6 @@ final class AppState: ObservableObject {
         let invalid = screenshotSnapshotStore.reconcile(referencedFileNames: referenced)
         guard !invalid.isEmpty else { return }
         updateSettings { $0.recentScreenshotRegions.removeSnapshots(fileNames: invalid) }
-    }
-
-    private func managedImageSize(at url: URL) -> Int64? {
-        let path = url.standardizedFileURL.path
-        if let cached = managedImageSizes[path] {
-            return cached
-        }
-        let size = ClipboardImageStorage.size(at: url)
-        managedImageSizes[path] = size
-        return size
     }
 
     private func scheduleManagedStorageMaintenance(removeOrphans: Bool) {

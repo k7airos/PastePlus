@@ -146,7 +146,7 @@ struct TodoCardContent: View {
                 Label(L("今天", "Today"), appSymbol: "calendar.badge.clock")
             case .future:
                 if let dueDate = todo.dueDate {
-                    Label(dueDate.formatted(Date.FormatStyle(locale: AppLocalization.locale).month().day()), appSymbol: "calendar")
+                    Label(Self.shortDateText(dueDate), appSymbol: "calendar")
                 }
             case .none:
                 if todo.priority == .high {
@@ -164,6 +164,16 @@ struct TodoCardContent: View {
         case .future: PanelDesign.textMuted
         case .none: todo.priority == .high ? PanelDesign.danger : PanelDesign.textMuted
         }
+    }
+
+    private static let zhMonthDayStyle = Date.FormatStyle(locale: Locale(identifier: "zh-Hans")).month().day()
+    private static let enMonthDayStyle = Date.FormatStyle(locale: Locale(identifier: "en")).month().day()
+
+    private static func shortDateText(_ date: Date) -> String {
+        let locale = AppLocalization.locale
+        if locale.identifier == "zh-Hans" { return date.formatted(zhMonthDayStyle) }
+        if locale.identifier == "en" { return date.formatted(enMonthDayStyle) }
+        return date.formatted(Date.FormatStyle(locale: locale).month().day())
     }
 }
 

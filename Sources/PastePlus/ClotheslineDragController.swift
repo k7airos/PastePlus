@@ -105,15 +105,3 @@ enum ClotheslineDropResolver {
         return application
     }
 }
-
-/// 拖放结束后的落地方式。
-enum ClotheslineDropOutcome: Equatable {
-    /// 目标 App 已原生接收载荷，不需要再粘贴。
-    case acceptedNatively
-    /// 目标不接收，已通过合成 ⌘V 粘贴。
-    case pastedToApp(bundleIdentifier: String)
-    /// 找不到可用目标，只把内容写进了剪贴板。
-    case copiedToClipboardOnly
-    /// 拖拽被取消，没有写入剪贴板也没有粘贴。
-    case cancelled
-}

@@ -121,8 +121,12 @@ public enum ClipboardRecordFactory {
 }
 
 public enum URLDetector {
+    private static let linkDetector: NSDataDetector? = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+
     public static func firstURLString(in text: String) -> String? {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+        guard let detector = linkDetector else {
             return nil
         }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)

@@ -361,12 +361,12 @@ struct ClotheslineHangingCard<Content: View>: View {
     var stackTint: Color?
     /// 多选模式下的勾选状态；不在多选模式时为空，不显示勾选圈。
     var checkState: Bool?
+    var backdrop: PanelBackdropSnapshot = .inactive
     var content: Content
 
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
-    @ObservedObject private var backdropStore = PanelBackdropImageStore.shared
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var themeRevision: UInt { themeController.revision }
 
@@ -380,6 +380,7 @@ struct ClotheslineHangingCard<Content: View>: View {
         groupColors: [Int] = [],
         stackTint: Color? = nil,
         checkState: Bool? = nil,
+        backdrop: PanelBackdropSnapshot = .inactive,
         @ViewBuilder content: () -> Content
     ) {
         self.isSelected = isSelected
@@ -391,6 +392,7 @@ struct ClotheslineHangingCard<Content: View>: View {
         self.groupColors = groupColors
         self.stackTint = stackTint
         self.checkState = checkState
+        self.backdrop = backdrop
         self.content = content()
     }
 
@@ -420,7 +422,7 @@ struct ClotheslineHangingCard<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let isSakura = PanelDesign.isSakuraClothesline
         let isHighlighted = isSelected || checkState == true
-        let usesCustomBackdrop = fill == nil && backdropStore.isActive && !reduceTransparency
+        let usesCustomBackdrop = fill == nil && backdrop.isActive && !reduceTransparency
         return VStack(spacing: 0) {
             // 夹子压在卡片顶部，内容从夹子下沿开始。
             // 头部自带 10pt 上边距，这里只补足剩余部分。
@@ -437,6 +439,7 @@ struct ClotheslineHangingCard<Content: View>: View {
                         coordinateSpaceName: ClotheslineCoordinateSpace.root,
                         scrimColor: PanelDesign.cardFill,
                         isDark: PanelDesign.isDark,
+                        backdrop: backdrop,
                         counterRotation: .degrees(angle),
                         counterScale: scale
                     )
@@ -575,7 +578,7 @@ struct ClotheslineSlotActions {
 
 /// 滚动列表里的一格。悬停、按下、入场摆动都是这一格自己的状态，
 /// 不会把整排卡片一起拖去重绘。
-struct ClotheslineSlotView: View {
+struct ClotheslineSlotView: View, Equatable {
     let item: HistoryPanelItem
     let isSelected: Bool
     /// 所属收藏夹的颜色。
@@ -591,6 +594,8 @@ struct ClotheslineSlotView: View {
     let isNearEnd: Bool
     /// 入场动画是否仍在进行。变为 false 时（到时或用户点了卡片）立即收住摆动。
     let playsIntro: Bool
+    let themeRevision: UInt
+    let backdrop: PanelBackdropSnapshot
     let actions: ClotheslineSlotActions
 
     @State private var isHovering = false
@@ -603,10 +608,6 @@ struct ClotheslineSlotView: View {
     /// 错开入场的延时任务。收住入场时取消，还没开始摆的卡片不再摆。
     @State private var introTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
-    /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
-    @ObservedObject private var themeController = PanelThemeController.shared
-    private var themeRevision: UInt { themeController.revision }
 
     init(
         item: HistoryPanelItem,
@@ -619,6 +620,8 @@ struct ClotheslineSlotView: View {
         liftRotation: Double,
         playsIntro: Bool,
         isNearEnd: Bool,
+        themeRevision: UInt = 0,
+        backdrop: PanelBackdropSnapshot = .inactive,
         actions: ClotheslineSlotActions
     ) {
         self.item = item
@@ -631,6 +634,8 @@ struct ClotheslineSlotView: View {
         self.liftRotation = liftRotation
         self.isNearEnd = isNearEnd
         self.playsIntro = playsIntro
+        self.themeRevision = themeRevision
+        self.backdrop = backdrop
         self.actions = actions
         _hasSettled = State(initialValue: !playsIntro)
     }
@@ -683,7 +688,8 @@ struct ClotheslineSlotView: View {
                 edgeColor: info.map { $0.ink.opacity(0.28) },
                 groupColors: groupColors,
                 stackTint: item.groupSummary.map { ClipboardGroupColors.color($0.group.colorIndex) },
-                checkState: checkState
+                checkState: checkState,
+                backdrop: backdrop
             ) {
                 HistoryItemCardContent(item: item, colorInfo: info)
                     .environment(\.historyGroupExpanded, isFolderOpen)
@@ -828,6 +834,21 @@ struct ClotheslineSlotView: View {
             isIntroCut = true
         }
     }
+
+    nonisolated static func == (lhs: ClotheslineSlotView, rhs: ClotheslineSlotView) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isSelected == rhs.isSelected
+            && lhs.groupColors == rhs.groupColors
+            && lhs.checkState == rhs.checkState
+            && lhs.isFolderOpen == rhs.isFolderOpen
+            && lhs.isFolderAnchor == rhs.isFolderAnchor
+            && lhs.isLifted == rhs.isLifted
+            && lhs.liftRotation == rhs.liftRotation
+            && lhs.playsIntro == rhs.playsIntro
+            && lhs.isNearEnd == rhs.isNearEnd
+            && lhs.themeRevision == rhs.themeRevision
+            && lhs.backdrop == rhs.backdrop
+    }
 }
 
 /// 最近一次由鼠标点击发起的选中。
@@ -843,12 +864,13 @@ struct ClotheslineEmptyCard: View {
     var symbol: String
     var title: String
     var detail: String
+    var backdrop: PanelBackdropSnapshot = .inactive
 
     @ObservedObject private var themeController = PanelThemeController.shared
 
     var body: some View {
         let _ = themeController.revision
-        ClotheslineHangingCard(angle: -1.2) {
+        ClotheslineHangingCard(angle: -1.2, backdrop: backdrop) {
             VStack(spacing: 8) {
                 Image(appSymbol: symbol)
                     .font(.system(size: 24, weight: .light))
@@ -893,6 +915,8 @@ struct ClotheslineRailView: View, Equatable {
     let emptySymbol: String
     let emptyTitle: String
     let emptyDetail: String
+    var themeRevision: UInt = 0
+    var backdrop: PanelBackdropSnapshot = .inactive
     let actions: ClotheslineSlotActions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -912,6 +936,8 @@ struct ClotheslineRailView: View, Equatable {
             && lhs.emptySymbol == rhs.emptySymbol
             && lhs.emptyTitle == rhs.emptyTitle
             && lhs.emptyDetail == rhs.emptyDetail
+            && lhs.themeRevision == rhs.themeRevision
+            && lhs.backdrop == rhs.backdrop
             && lhs.items == rhs.items
     }
 
@@ -930,7 +956,7 @@ struct ClotheslineRailView: View, Equatable {
                 ClotheslineRodSegment()
                 ClotheslineRodEnd(isLeading: false)
             }
-            ClotheslineEmptyCard(symbol: emptySymbol, title: emptyTitle, detail: emptyDetail)
+            ClotheslineEmptyCard(symbol: emptySymbol, title: emptyTitle, detail: emptyDetail, backdrop: backdrop)
                 .padding(.top, CGFloat(ClotheslineLayout.rodInset + ClotheslineLayout.rodThickness / 2))
         }
         .frame(height: ClotheslineLayout.railHeight, alignment: .top)
@@ -973,8 +999,11 @@ struct ClotheslineRailView: View, Equatable {
                             liftRotation: liftedRotation,
                             playsIntro: playsIntro,
                             isNearEnd: tail.contains(item.id),
+                            themeRevision: themeRevision,
+                            backdrop: backdrop,
                             actions: slotActions
                         )
+                        .equatable()
                         .id(item.id)
                     }
                     ClotheslineRodEnd(isLeading: false)
