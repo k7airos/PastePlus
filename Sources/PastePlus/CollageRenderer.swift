@@ -5,24 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum CollageRenderer {
-    static func renderPNG(
-        template: CollageTemplate,
-        images: [Int: NSImage],
-        placements: [Int: CollageImagePlacement] = [:],
-        style: CollageStyle = .default,
-        backgroundImage: NSImage? = nil,
-        scale: CollageExportScale
-    ) -> Data? {
-        render(
-            template: template,
-            images: images,
-            placements: placements,
-            style: style,
-            backgroundImage: backgroundImage,
-            scale: scale,
-            format: .png
-        )
-    }
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     static func render(
         template: CollageTemplate,
@@ -40,38 +23,39 @@ enum CollageRenderer {
             return nil
         }
 
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: width,
-            pixelsHigh: height,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            return nil
-        }
-        rep.size = NSSize(width: width, height: height)
-
-        NSGraphicsContext.saveGraphicsState()
-        guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
-            NSGraphicsContext.restoreGraphicsState()
-            return nil
-        }
-        NSGraphicsContext.current = context
-        context.imageInterpolation = .high
-
         let canvas = NSRect(x: 0, y: 0, width: width, height: height)
         let canvasRadius = CollageStyleLayout.scaledLength(style.canvasCornerRadius, exportScale: scale)
         let slotRadius = CollageStyleLayout.scaledLength(style.slotCornerRadius, exportScale: scale)
         let borderWidth = CollageStyleLayout.scaledLength(style.borderWidth, exportScale: scale)
+        let isOpaqueCanvas = format == .jpeg
+            || (style.backgroundColor.a >= 0.999 && canvasRadius <= 0.5)
+        let bitmapInfo: UInt32 = isOpaqueCanvas
+            ? (CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue)
+            : (CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
 
-        // Transparent clear, then clip whole canvas to corner radius when needed.
-        NSColor.clear.setFill()
-        canvas.fill()
+        guard let cgContext = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: sRGBColorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        let context = NSGraphicsContext(cgContext: cgContext, flipped: false)
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+
+        if format == .jpeg {
+            NSColor.white.setFill()
+            canvas.fill()
+        } else if !isOpaqueCanvas {
+            cgContext.clear(canvas)
+        }
 
         context.saveGraphicsState()
         if canvasRadius > 0.5 {
@@ -126,7 +110,10 @@ enum CollageRenderer {
 
         context.restoreGraphicsState()
         NSGraphicsContext.restoreGraphicsState()
-        return encode(rep: rep, format: format)
+        guard let cgImage = cgContext.makeImage() else {
+            return nil
+        }
+        return ImageExportEncoder.encode(cgImage, format: format)
     }
 
     /// - Parameter flipsY: when true (AppKit bottom-left), positive UI `offsetY` moves the image downward.
@@ -226,15 +213,5 @@ enum CollageRenderer {
             blue: color.b,
             alpha: color.a
         )
-    }
-
-    private static func encode(rep: NSBitmapImageRep, format: ImageExportFormat) -> Data? {
-        if format == .png, let data = rep.representation(using: .png, properties: [:]) {
-            return data
-        }
-        guard let cgImage = rep.cgImage else {
-            return nil
-        }
-        return ImageExportEncoder.encode(cgImage, format: format)
     }
 }

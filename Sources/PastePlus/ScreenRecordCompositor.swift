@@ -21,6 +21,107 @@ struct ScreenRecordAccent: Sendable {
 }
 
 enum ScreenRecordCompositor {
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    private struct KeyChipCacheKey: Hashable {
+        let label: String
+        let fontSizeQuarterPt: Int
+        let padXQuarterPt: Int
+        let padYQuarterPt: Int
+        let cornerQuarterPt: Int
+    }
+
+    private struct CachedKeyChip {
+        let image: CGImage
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    private final class KeyChipCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [KeyChipCacheKey: CachedKeyChip] = [:]
+        private var order: [KeyChipCacheKey] = []
+        private let maxEntries = 64
+
+        func chip(
+            label: String,
+            fontSize: CGFloat,
+            padX: CGFloat,
+            padY: CGFloat
+        ) -> CachedKeyChip? {
+            let fontBucket = Int((fontSize * 4).rounded())
+            let padXBucket = Int((padX * 4).rounded())
+            let padYBucket = Int((padY * 4).rounded())
+            let key = KeyChipCacheKey(
+                label: label,
+                fontSizeQuarterPt: fontBucket,
+                padXQuarterPt: padXBucket,
+                padYQuarterPt: padYBucket,
+                cornerQuarterPt: 32
+            )
+            lock.lock()
+            if let existing = entries[key] {
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: NSColor.white
+            ]
+            let text = NSAttributedString(string: label, attributes: attributes)
+            let textSize = text.size()
+            let chipW = textSize.width + padX * 2
+            let chipH = textSize.height + padY * 2
+            let pixelW = max(1, Int(ceil(chipW)))
+            let pixelH = max(1, Int(ceil(chipH)))
+            guard let context = CGContext(
+                data: nil,
+                width: pixelW,
+                height: pixelH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: ScreenRecordCompositor.deviceRGBColorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            ) else {
+                return nil
+            }
+            let rect = CGRect(x: 0.5, y: 0.5, width: CGFloat(pixelW) - 1, height: CGFloat(pixelH) - 1)
+            let corner = min(8, rect.height / 2)
+            let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+            context.setFillColor(CGColor(gray: 0.08, alpha: 0.78))
+            context.addPath(path)
+            context.fillPath()
+            context.setStrokeColor(CGColor(gray: 1, alpha: 0.18))
+            context.setLineWidth(1)
+            context.addPath(path)
+            context.strokePath()
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            text.draw(at: CGPoint(x: padX, y: padY))
+            NSGraphicsContext.restoreGraphicsState()
+
+            guard let cgImage = context.makeImage() else { return nil }
+            let rendered = CachedKeyChip(image: cgImage, width: chipW, height: chipH)
+
+            lock.lock()
+            if entries[key] == nil {
+                if order.count >= maxEntries {
+                    let evicted = order.removeFirst()
+                    entries.removeValue(forKey: evicted)
+                }
+                order.append(key)
+                entries[key] = rendered
+            }
+            lock.unlock()
+            return rendered
+        }
+    }
+
+    private static let keyChipCache = KeyChipCache()
+
     static func composite(
         base: CGImage,
         selectionWidthPoints: Double,
@@ -33,14 +134,13 @@ enum ScreenRecordCompositor {
         let height = base.height
         guard width > 0, height > 0 else { return nil }
 
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil,
             width: width,
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: colorSpace,
+            space: deviceRGBColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return nil
@@ -127,16 +227,38 @@ enum ScreenRecordCompositor {
             var cursorX = layout.originX * scaleX
             let bottomY = layout.originYFromBottom * scaleY
 
+            let scaleAvg = (scaleX + scaleY) / 2
+            let fontSize = max(11, min(chipH * 0.55, 18))
+            let padX = 8 * scaleAvg
+            let padY = 4 * scaleAvg
+
             for (chip, opacity) in keys {
-                let fontSize = max(11, min(chipH * 0.55, 18))
+                if let cached = keyChipCache.chip(
+                    label: chip.label,
+                    fontSize: fontSize,
+                    padX: padX,
+                    padY: padY
+                ) {
+                    let rect = CGRect(
+                        x: cursorX,
+                        y: bottomY,
+                        width: cached.width,
+                        height: cached.height
+                    )
+                    context.saveGState()
+                    context.setAlpha(opacity)
+                    context.draw(cached.image, in: rect)
+                    context.restoreGState()
+                    cursorX += cached.width + spacing
+                    continue
+                }
+
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold),
                     .foregroundColor: NSColor.white.withAlphaComponent(opacity)
                 ]
                 let text = NSAttributedString(string: chip.label, attributes: attributes)
                 let textSize = text.size()
-                let padX = 8 * ((scaleX + scaleY) / 2)
-                let padY = 4 * ((scaleX + scaleY) / 2)
                 let chipW = textSize.width + padX * 2
                 let chipHeight = textSize.height + padY * 2
                 let rect = CGRect(

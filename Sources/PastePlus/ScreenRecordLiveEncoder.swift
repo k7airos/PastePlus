@@ -78,6 +78,8 @@ final class ScreenRecordLiveEncoder: @unchecked Sendable {
         return properties
     }
 
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
     private let queue = DispatchQueue(label: "local.pasteplus.screenrecord.live-encoder")
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
@@ -140,7 +142,8 @@ final class ScreenRecordLiveEncoder: @unchecked Sendable {
                 sourcePixelBufferAttributes: [
                     kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
                     kCVPixelBufferWidthKey as String: w,
-                    kCVPixelBufferHeightKey as String: h
+                    kCVPixelBufferHeightKey as String: h,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
                 ]
             )
             guard writer.canAdd(input) else {
@@ -173,12 +176,6 @@ final class ScreenRecordLiveEncoder: @unchecked Sendable {
             self.started = true
             self.appendGate.open()
         }
-    }
-
-    /// Non-blocking append — safe from SCStream sample handler.
-    func append(image: CGImage, elapsed: TimeInterval) {
-        guard reserveImageAppend() else { return }
-        appendReserved(image: image, elapsed: elapsed)
     }
 
     /// Reserves one of the two raw-image slots before the caller performs an expensive composite.
@@ -481,7 +478,7 @@ final class ScreenRecordLiveEncoder: @unchecked Sendable {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: destinationRowBytes,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: deviceRGBColorSpace,
             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         ) else {
             return nil
@@ -534,7 +531,7 @@ final class ScreenRecordLiveEncoder: @unchecked Sendable {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: deviceRGBColorSpace,
             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         ) else {
             return nil

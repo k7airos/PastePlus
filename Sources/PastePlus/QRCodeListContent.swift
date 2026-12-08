@@ -10,6 +10,7 @@ struct QRCodeListContent: View {
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var feedback: QRCodeListFeedback?
+    @State private var feedbackDismissTask: Task<Void, Never>?
 
     var body: some View {
         let _ = theme.revision
@@ -87,19 +88,26 @@ struct QRCodeListContent: View {
     }
 
     private func copyQRCode(_ qrCode: QRCodeRecord) {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: qrCode.imagePath)) else {
-            showFeedback(.fileMissing)
-            return
-        }
-        if ClipboardCoordinator.shared.writePNG(data, policy: .ignore) {
-            showFeedback(.qrCopied)
-        } else {
-            showFeedback(.persistenceFailed)
+        let path = qrCode.imagePath
+        Task { @MainActor in
+            let data = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: URL(fileURLWithPath: path))
+            }.value
+            guard let data else {
+                showFeedback(.fileMissing)
+                return
+            }
+            if ClipboardCoordinator.shared.writePNG(data, policy: .ignore) {
+                showFeedback(.qrCopied)
+            } else {
+                showFeedback(.persistenceFailed)
+            }
         }
     }
 
     private func exportQRCode(_ qrCode: QRCodeRecord) {
-        guard FileManager.default.fileExists(atPath: qrCode.imagePath) else {
+        let path = qrCode.imagePath
+        guard FileManager.default.fileExists(atPath: path) else {
             showFeedback(.fileMissing)
             return
         }
@@ -112,12 +120,16 @@ struct QRCodeListContent: View {
         guard panel.runModal() == .OK, let destination = panel.url else {
             return
         }
-        do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: qrCode.imagePath))
-            try data.write(to: destination, options: .atomic)
-            showFeedback(.qrExported)
-        } catch {
-            showFeedback(.exportFailed)
+        Task { @MainActor in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                    try data.write(to: destination, options: .atomic)
+                }.value
+                showFeedback(.qrExported)
+            } catch {
+                showFeedback(.exportFailed)
+            }
         }
     }
 
@@ -131,8 +143,11 @@ struct QRCodeListContent: View {
 
     private func showFeedback(_ value: QRCodeListFeedback) {
         feedback = value
-        let delay: TimeInterval = value == .qrDeleted ? 5 : 4
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        feedbackDismissTask?.cancel()
+        let delay: Duration = .seconds(value == .qrDeleted ? 5 : 4)
+        feedbackDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
             if feedback == value {
                 feedback = nil
             }

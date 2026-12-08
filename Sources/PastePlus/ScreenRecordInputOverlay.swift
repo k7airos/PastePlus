@@ -19,6 +19,7 @@ final class ScreenRecordInputOverlay {
     private var pulseHistory: [ScreenRecordClickPulse] = []
     private var keyHistory: [ScreenRecordKeyChip] = []
     private static let maxHistory = 20_000
+    private static let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
 
     /// Shared mutable overlay state readable from the capture sample queue.
     private final class SharedState: @unchecked Sendable {
@@ -52,22 +53,27 @@ final class ScreenRecordInputOverlay {
             globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown]
             ) { [weak self] event in
+                let button: ScreenRecordClickButton = event.type == .rightMouseDown ? .right : .left
+                let timestamp = event.timestamp
+                let location = NSEvent.mouseLocation
                 Task { @MainActor in
-                    self?.handleMouse(event)
+                    self?.handleMouse(button: button, location: location, timestamp: timestamp)
                 }
             }
             localMouseMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown]
             ) { [weak self] event in
-                self?.handleMouse(event)
+                let button: ScreenRecordClickButton = event.type == .rightMouseDown ? .right : .left
+                self?.handleMouse(button: button, location: NSEvent.mouseLocation, timestamp: event.timestamp)
                 return event
             }
         }
 
         if showKeys {
             globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let timestamp = event.timestamp
                 Task { @MainActor in
-                    self?.handleKey(event)
+                    self?.handleKey(event, timestamp: timestamp)
                 }
             }
             // Global key monitoring requires Accessibility / Input Monitoring; nil means denied.
@@ -75,7 +81,7 @@ final class ScreenRecordInputOverlay {
                 keyCaptureAvailable = false
             }
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                self?.handleKey(event)
+                self?.handleKey(event, timestamp: event.timestamp)
                 return event
             }
         }
@@ -122,6 +128,10 @@ final class ScreenRecordInputOverlay {
         [(ScreenRecordKeyChip, Double)]
     ) {
         shared.lock.lock()
+        if shared.pulses.isEmpty && shared.keyChips.isEmpty {
+            shared.lock.unlock()
+            return ([], [])
+        }
         let pulseCopy = shared.pulses
         let keyCopy = shared.keyChips
         shared.pulses = pulseCopy.filter { $0.progress(at: time) != nil }
@@ -133,13 +143,8 @@ final class ScreenRecordInputOverlay {
         return (activePulses.map { ($0.pulse, $0.progress) }, activeKeys.map { ($0.chip, $0.opacity) })
     }
 
-    private func now() -> TimeInterval {
-        ProcessInfo.processInfo.systemUptime
-    }
-
-    private func handleMouse(_ event: NSEvent) {
+    private func handleMouse(button: ScreenRecordClickButton, location: CGPoint, timestamp: TimeInterval) {
         guard showClicks else { return }
-        let location = NSEvent.mouseLocation
         guard let local = ScreenCaptureGeometry.selectionLocalPoint(
             globalX: Double(location.x),
             globalY: Double(location.y),
@@ -147,12 +152,11 @@ final class ScreenRecordInputOverlay {
         ) else {
             return
         }
-        let button: ScreenRecordClickButton = event.type == .rightMouseDown ? .right : .left
         let pulse = ScreenRecordClickPulse(
             x: local.x,
             y: local.y,
             button: button,
-            startedAt: now()
+            startedAt: timestamp
         )
         if recordsHistory, pulseHistory.count < Self.maxHistory {
             pulseHistory.append(pulse)
@@ -165,10 +169,9 @@ final class ScreenRecordInputOverlay {
         shared.lock.unlock()
     }
 
-    private func handleKey(_ event: NSEvent) {
+    private func handleKey(_ event: NSEvent, timestamp: TimeInterval) {
         guard showKeys else { return }
-        let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
-        let modifierOnly = modifierKeyCodes.contains(event.keyCode)
+        let modifierOnly = Self.modifierKeyCodes.contains(event.keyCode)
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let meaningfulModifiers = ScreenRecordKeyHUDLogic.hasMeaningfulModifier(
             command: flags.contains(.command),
@@ -183,12 +186,11 @@ final class ScreenRecordInputOverlay {
             return
         }
         let label = Self.keyLabel(for: event)
-        let t = now()
         if recordsHistory, keyHistory.count < Self.maxHistory {
-            keyHistory.append(ScreenRecordKeyChip(label: label, startedAt: t))
+            keyHistory.append(ScreenRecordKeyChip(label: label, startedAt: timestamp))
         }
         shared.lock.lock()
-        shared.keyChips = ScreenRecordKeyHUDLogic.append(chips: shared.keyChips, label: label, at: t)
+        shared.keyChips = ScreenRecordKeyHUDLogic.append(chips: shared.keyChips, label: label, at: timestamp)
         shared.lock.unlock()
     }
 

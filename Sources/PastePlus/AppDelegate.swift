@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pasteTargetApplication: NSRunningApplication?
     private let externalApplicationTracker = ExternalApplicationTracker()
     private let screenshotController = ScreenshotCaptureController()
+    private var historyPrewarmTask: Task<Void, Never>?
     #if PASTEPLUS_DEBUG_TOOLS
     private let debugTools: DebugToolsSession
 
@@ -713,7 +714,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 启动或切换形态后，等主线程空下来再把历史面板预先布局一遍，第一次打开就不卡。
     private func scheduleHistoryPanelPrewarm() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        historyPrewarmTask?.cancel()
+        historyPrewarmTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
             self?.historyPanel?.prewarm()
         }
     }
@@ -793,7 +797,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyThemeSetting() {
         let theme = appState.settings.theme
-        PanelThemeController.shared.apply(theme)
         historyPanel?.applyTheme(theme)
         todoPanel?.applyTheme(theme)
         settingsPanel?.applyTheme(theme)

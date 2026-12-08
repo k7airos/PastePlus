@@ -310,10 +310,8 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
         // Deliver sRGB pixels regardless of the display profile; the MP4 is tagged to match.
         config.colorSpaceName = CGColorSpace.sRGB
         config.sourceRect = CGRect(x: src.x, y: src.y, width: max(1, src.width), height: max(1, src.height))
-        if #available(macOS 14.0, *) {
-            // Prefer stable automatic for GIF (less noisy quantize); best for high MP4.
-            config.captureResolution = (!isGIF && settings.quality == .high) ? .best : .automatic
-        }
+        // Prefer stable automatic for GIF (less noisy quantize); best for high MP4.
+        config.captureResolution = (!isGIF && settings.quality == .high) ? .best : .automatic
 
         if audioSources.contains(.system) {
             config.capturesAudio = true
@@ -526,8 +524,8 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
         if let encoder, gifSpool == nil,
            CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA,
            CVPixelBufferGetWidth(pixelBuffer) == captureWidth,
-           CVPixelBufferGetHeight(pixelBuffer) == captureHeight,
-           let elapsed = markAcceptedFrame(now: now) {
+           CVPixelBufferGetHeight(pixelBuffer) == captureHeight {
+            guard let elapsed = markAcceptedFrame(now: now) else { return }
             if overlaySnap.0.isEmpty, overlaySnap.1.isEmpty {
                 encoder.append(pixelBuffer: pixelBuffer, elapsed: elapsed)
             } else {
@@ -550,6 +548,21 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         guard let elapsed = markAcceptedFrame(now: now) else { return }
+        if let gifSpool,
+           CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA {
+            guard gifSpool.reserveFrame() else { return }
+            gifSpool.appendReserved(
+                pixelBuffer: pixelBuffer,
+                presentationTime: elapsed,
+                maxEdge: gifMaxEdge,
+                selectionWidth: selectionWidth,
+                selectionHeight: selectionHeight,
+                pulses: overlaySnap.0,
+                keys: overlaySnap.1,
+                accent: accent
+            )
+            return
+        }
 
         if let encoder {
             guard encoder.reserveImageAppend() else { return }

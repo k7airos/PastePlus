@@ -113,6 +113,29 @@ private enum PanelBackdropImageRenderer {
     }
 }
 
+struct PanelBackdropSnapshot: Equatable {
+    var image: NSImage?
+    var isEnabled: Bool
+    var imageIntensity: Double
+
+    var isActive: Bool { isEnabled && image != nil }
+
+    static let inactive = PanelBackdropSnapshot(image: nil, isEnabled: false, imageIntensity: PanelBackdropSettings.default.imageIntensity)
+
+    static func == (lhs: PanelBackdropSnapshot, rhs: PanelBackdropSnapshot) -> Bool {
+        lhs.isEnabled == rhs.isEnabled
+            && lhs.imageIntensity == rhs.imageIntensity
+            && lhs.image === rhs.image
+    }
+}
+
+/// Lightweight observable containing only what rendered panel/card surfaces need,
+/// so Settings preview churn (`isRendering`, `previewImage`) never invalidates cards.
+@MainActor
+final class PanelBackdropDisplayState: ObservableObject {
+    @Published fileprivate(set) var snapshot: PanelBackdropSnapshot = .inactive
+}
+
 /// Manages the archived custom backdrop source image on disk and a single preprocessed bitmap
 /// in memory sized to the active panel viewport. All cards and floating toolbars share this
 /// one cached `NSImage` with zero per-scroll decoding or rebuilding.
@@ -120,8 +143,14 @@ private enum PanelBackdropImageRenderer {
 final class PanelBackdropImageStore: ObservableObject {
     static let shared = PanelBackdropImageStore()
 
-    @Published private(set) var settings: PanelBackdropSettings = .default
-    @Published private(set) var cachedImage: NSImage?
+    let displayState = PanelBackdropDisplayState()
+
+    @Published private(set) var settings: PanelBackdropSettings = .default {
+        didSet { syncDisplaySnapshot() }
+    }
+    @Published private(set) var cachedImage: NSImage? {
+        didSet { syncDisplaySnapshot() }
+    }
     @Published private(set) var cachedPointSize: CGSize = .zero
     @Published private(set) var previewImage: NSImage?
     @Published private(set) var sourcePixelSize: CGSize?
@@ -371,6 +400,17 @@ final class PanelBackdropImageStore: ObservableObject {
         updated.imageRevision = currentSettings.imageRevision + 1
         updateSettings(updated)
         return updated
+    }
+
+    private func syncDisplaySnapshot() {
+        let next = PanelBackdropSnapshot(
+            image: cachedImage,
+            isEnabled: settings.isActive,
+            imageIntensity: settings.imageIntensity
+        )
+        if displayState.snapshot != next {
+            displayState.snapshot = next
+        }
     }
 
     private func clearAllCaches() {

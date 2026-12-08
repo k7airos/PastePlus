@@ -33,6 +33,7 @@ struct CollagePanelView: View {
     @State private var isRendering = false
     @State private var renderTask: Task<Void, Never>?
     @State private var statusMessage: String?
+    @State private var statusTask: Task<Void, Never>?
     @State private var dragOverSlotID: Int?
     @State private var pagedImageRecords: [ClipboardRecord] = []
 
@@ -116,8 +117,16 @@ struct CollagePanelView: View {
             // 隐藏时卸载预览与交互监听，编辑状态仍保留在根视图。
             if isPanelVisible {
                 HStack(spacing: 0) {
-                    sourcePanel
-                        .frame(width: 212)
+                    CollageSourcePanel(
+                        imageRecords: imageRecords,
+                        slotNumberByRecordID: slotNumberByRecordID,
+                        canAutoFill: canAutoFill,
+                        themeRevision: theme.revision,
+                        onAutoFill: autoFill,
+                        onSelectRecord: fillFromRecord
+                    )
+                    .equatable()
+                    .frame(width: 212)
                     Rectangle().fill(PanelDesign.hairline).frame(width: 1)
                     canvas
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -201,6 +210,8 @@ struct CollagePanelView: View {
         .onDisappear {
             renderTask?.cancel()
             renderTask = nil
+            statusTask?.cancel()
+            statusTask = nil
         }
         #if PASTEPLUS_DEBUG_TOOLS
         .onReceive(appState.debugUIControl.$collageCommand) { command in
@@ -340,85 +351,6 @@ struct CollagePanelView: View {
         }
     }
 
-    // MARK: - Source images
-
-    private var sourcePanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(L("图片", "Images"))
-                    .font(PanelDesign.labelFont)
-                    .foregroundStyle(PanelDesign.textPrimary)
-                if !imageRecords.isEmpty {
-                    Text("\(imageRecords.count)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(PanelDesign.textDim)
-                }
-                Spacer(minLength: 4)
-                CollageCommandButton(
-                    title: L("自动填充", "Auto Fill"),
-                    systemImage: "sparkles",
-                    help: L("用最近的图片按顺序填满空格", "Fill empty slots with recent images"),
-                    isCompact: true,
-                    isEnabled: canAutoFill
-                ) {
-                    autoFill()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-
-            if imageRecords.isEmpty {
-                VStack(spacing: 10) {
-                    Image(appSymbol: "photo.on.rectangle.angled", pointSize: 22)
-                        .foregroundStyle(PanelDesign.textDim)
-                    Text(L("还没有图片", "No Images Yet"))
-                        .font(PanelDesign.labelFont)
-                        .foregroundStyle(PanelDesign.textSecondary)
-                    Text(L("复制或截图后，图片会出现在这里；也可以直接从访达拖入格子。", "Copied or captured images appear here. You can also drag images from Finder into slots."))
-                        .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.textMuted)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 8),
-                            GridItem(.flexible(), spacing: 8)
-                        ],
-                        spacing: 8
-                    ) {
-                        ForEach(imageRecords) { record in
-                            CollageSourceThumbnail(
-                                path: record.imagePath,
-                                slotNumber: slotNumberByRecordID[record.id]
-                            ) {
-                                fillFromRecord(record)
-                            }
-                            .draggable(record.id.uuidString)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
-                }
-
-                Text(L("点击依次填入 · 拖到指定格子", "Click to fill · Drag to a slot"))
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textDim)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(PanelDesign.hairline).frame(height: 1)
-                    }
-            }
-        }
-        .background(PanelDesign.bgSidebar)
-    }
-
     // MARK: - Canvas
 
     private var canvas: some View {
@@ -503,7 +435,7 @@ struct CollagePanelView: View {
             .highPriorityGesture(isSpacePressed ? viewportPanGesture : nil)
             .simultaneousGesture(isSpacePressed ? viewportMagnificationGesture : nil)
             .background {
-                ViewportScrollZoomCatcher(isSpacePressed: isSpacePressed) { delta in
+                CollageScrollWheelCatcher(role: .viewport(isSpacePressed: isSpacePressed)) { delta in
                     let factor: CGFloat = delta > 0 ? 1.08 : (1 / 1.08)
                     adjustViewportZoom(by: factor)
                 }
@@ -717,26 +649,16 @@ struct CollagePanelView: View {
     private var inspector: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                CollageInspectorSection(title: L("版式", "Layout")) {
-                    Text(L("\(selectedTemplate.slots.count) 张", "\(selectedTemplate.slots.count) slots"))
-                        .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.textDim)
-                } content: {
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
-                        spacing: 6
-                    ) {
-                        ForEach(templatesForAspect) { template in
-                            CollageTemplateTile(
-                                template: template,
-                                isSelected: template.id == selectedTemplateID,
-                                isFavorite: favoriteIDSet.contains(template.id),
-                                onSelect: { selectedTemplateID = template.id },
-                                onToggleFavorite: { toggleFavorite(template.id) }
-                            )
-                        }
-                    }
-                }
+                CollageLayoutGridSection(
+                    slotCount: selectedTemplate.slots.count,
+                    templates: templatesForAspect,
+                    selectedTemplateID: selectedTemplateID,
+                    favoriteIDSet: favoriteIDSet,
+                    themeRevision: theme.revision,
+                    onSelect: { selectedTemplateID = $0 },
+                    onToggleFavorite: toggleFavorite
+                )
+                .equatable()
 
                 CollageInspectorSection(title: L("风格", "Style")) {
                     Button(L("重置", "Reset")) {
@@ -1216,16 +1138,22 @@ struct CollagePanelView: View {
         }
     }
 
-    private func defaultExportFileName(pathExtension: String) -> String {
+    private static let exportDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return "\(L("拼图", "Collage"))-\(formatter.string(from: Date())).\(pathExtension)"
+        return formatter
+    }()
+
+    private func defaultExportFileName(pathExtension: String) -> String {
+        "\(L("拼图", "Collage"))-\(Self.exportDateFormatter.string(from: Date())).\(pathExtension)"
     }
 
     private func showStatus(_ message: String) {
         statusMessage = message
-        Task { @MainActor in
+        statusTask?.cancel()
+        statusTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard !Task.isCancelled else { return }
             if statusMessage == message {
                 statusMessage = nil
             }
@@ -1251,6 +1179,142 @@ struct CollagePanelView: View {
             width: width,
             height: height
         )
+    }
+}
+
+private struct CollageSourcePanel: View, Equatable {
+    let imageRecords: [ClipboardRecord]
+    let slotNumberByRecordID: [UUID: Int]
+    let canAutoFill: Bool
+    let themeRevision: UInt
+    let onAutoFill: () -> Void
+    let onSelectRecord: (ClipboardRecord) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.imageRecords == rhs.imageRecords
+            && lhs.slotNumberByRecordID == rhs.slotNumberByRecordID
+            && lhs.canAutoFill == rhs.canAutoFill
+            && lhs.themeRevision == rhs.themeRevision
+    }
+
+    var body: some View {
+        let _ = themeRevision
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(L("图片", "Images"))
+                    .font(PanelDesign.labelFont)
+                    .foregroundStyle(PanelDesign.textPrimary)
+                if !imageRecords.isEmpty {
+                    Text("\(imageRecords.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(PanelDesign.textDim)
+                }
+                Spacer(minLength: 4)
+                CollageCommandButton(
+                    title: L("自动填充", "Auto Fill"),
+                    systemImage: "sparkles",
+                    help: L("用最近的图片按顺序填满空格", "Fill empty slots with recent images"),
+                    isCompact: true,
+                    isEnabled: canAutoFill
+                ) {
+                    onAutoFill()
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+
+            if imageRecords.isEmpty {
+                VStack(spacing: 10) {
+                    Image(appSymbol: "photo.on.rectangle.angled", pointSize: 22)
+                        .foregroundStyle(PanelDesign.textDim)
+                    Text(L("还没有图片", "No Images Yet"))
+                        .font(PanelDesign.labelFont)
+                        .foregroundStyle(PanelDesign.textSecondary)
+                    Text(L("复制或截图后，图片会出现在这里；也可以直接从访达拖入格子。", "Copied or captured images appear here. You can also drag images from Finder into slots."))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8)
+                        ],
+                        spacing: 8
+                    ) {
+                        ForEach(imageRecords) { record in
+                            CollageSourceThumbnail(
+                                path: record.imagePath,
+                                slotNumber: slotNumberByRecordID[record.id]
+                            ) {
+                                onSelectRecord(record)
+                            }
+                            .draggable(record.id.uuidString)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
+                }
+
+                Text(L("点击依次填入 · 拖到指定格子", "Click to fill · Drag to a slot"))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textDim)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(PanelDesign.hairline).frame(height: 1)
+                    }
+            }
+        }
+        .background(PanelDesign.bgSidebar)
+    }
+}
+
+private struct CollageLayoutGridSection: View, Equatable {
+    let slotCount: Int
+    let templates: [CollageTemplate]
+    let selectedTemplateID: String
+    let favoriteIDSet: Set<String>
+    let themeRevision: UInt
+    let onSelect: (String) -> Void
+    let onToggleFavorite: (String) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.slotCount == rhs.slotCount
+            && lhs.templates == rhs.templates
+            && lhs.selectedTemplateID == rhs.selectedTemplateID
+            && lhs.favoriteIDSet == rhs.favoriteIDSet
+            && lhs.themeRevision == rhs.themeRevision
+    }
+
+    var body: some View {
+        let _ = themeRevision
+        CollageInspectorSection(title: L("版式", "Layout")) {
+            Text(L("\(slotCount) 张", "\(slotCount) slots"))
+                .font(PanelDesign.captionFont)
+                .foregroundStyle(PanelDesign.textDim)
+        } content: {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+                spacing: 6
+            ) {
+                ForEach(templates) { template in
+                    CollageTemplateTile(
+                        template: template,
+                        isSelected: template.id == selectedTemplateID,
+                        isFavorite: favoriteIDSet.contains(template.id),
+                        onSelect: { onSelect(template.id) },
+                        onToggleFavorite: { onToggleFavorite(template.id) }
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1917,58 +1981,132 @@ private struct SpaceKeyTracker: NSViewRepresentable {
     }
 }
 
-/// Scroll-zoom the canvas viewport when space or ⌘/⌥ is held.
-private struct ViewportScrollZoomCatcher: NSViewRepresentable {
-    var isSpacePressed: Bool
-    var onZoom: (CGFloat) -> Void
+/// Shared scroll-wheel router so canvas viewport + up to 9 slots share a single local NSEvent monitor.
+@MainActor
+private final class CollageScrollWheelRouter {
+    static let shared = CollageScrollWheelRouter()
+
+    private struct WeakSlot {
+        weak var view: CollageScrollWheelCatcher.CatcherView?
+    }
+
+    private weak var viewportView: CollageScrollWheelCatcher.CatcherView?
+    private var slotViews: [ObjectIdentifier: WeakSlot] = [:]
+    private var monitor: Any?
+
+    func register(_ view: CollageScrollWheelCatcher.CatcherView, isViewport: Bool) {
+        if isViewport {
+            viewportView = view
+        } else {
+            slotViews[ObjectIdentifier(view)] = WeakSlot(view: view)
+        }
+        installMonitorIfNeeded()
+    }
+
+    func unregister(_ view: CollageScrollWheelCatcher.CatcherView) {
+        if viewportView === view {
+            viewportView = nil
+        }
+        slotViews.removeValue(forKey: ObjectIdentifier(view))
+        pruneAndStopMonitorIfEmpty()
+    }
+
+    private func installMonitorIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            self?.route(event) ?? event
+        }
+    }
+
+    private func pruneAndStopMonitorIfEmpty() {
+        slotViews = slotViews.filter { $0.value.view?.window != nil }
+        let hasActiveViewport = viewportView?.window != nil
+        if !hasActiveViewport && slotViews.isEmpty, let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    private func route(_ event: NSEvent) -> NSEvent? {
+        let delta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
+        guard abs(delta) > 0.01 else { return event }
+
+        if let viewport = viewportView,
+           let window = viewport.window,
+           PanelEventRouting.accepts(event, in: window) {
+            let loc = viewport.convert(event.locationInWindow, from: nil)
+            if viewport.bounds.contains(loc) {
+                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let modifierZoom = modifiers.contains(.command) || modifiers.contains(.option)
+                if viewport.isSpacePressed || modifierZoom {
+                    viewport.onScroll?(delta)
+                    return nil
+                }
+            }
+        }
+
+        for entry in slotViews.values {
+            guard let slotView = entry.view,
+                  let window = slotView.window,
+                  PanelEventRouting.accepts(event, in: window) else {
+                continue
+            }
+            let loc = slotView.convert(event.locationInWindow, from: nil)
+            if slotView.bounds.contains(loc) {
+                slotView.onScroll?(delta)
+                return nil
+            }
+        }
+        return event
+    }
+}
+
+private struct CollageScrollWheelCatcher: NSViewRepresentable {
+    enum Role {
+        case viewport(isSpacePressed: Bool)
+        case slot
+    }
+
+    var role: Role
+    var onScroll: (CGFloat) -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let view = CatcherView()
-        view.isSpacePressed = isSpacePressed
-        view.onZoom = onZoom
+        apply(to: view)
         return view
     }
 
     func updateNSView(_ nsView: CatcherView, context: Context) {
-        nsView.isSpacePressed = isSpacePressed
-        nsView.onZoom = onZoom
+        apply(to: nsView)
     }
 
     static func dismantleNSView(_ nsView: CatcherView, coordinator: ()) {
         nsView.stop()
     }
 
+    private func apply(to view: CatcherView) {
+        switch role {
+        case let .viewport(isSpacePressed):
+            view.isViewport = true
+            view.isSpacePressed = isSpacePressed
+        case .slot:
+            view.isViewport = false
+            view.isSpacePressed = false
+        }
+        view.onScroll = onScroll
+    }
+
     final class CatcherView: NSView {
+        var isViewport = false
         var isSpacePressed = false
-        var onZoom: ((CGFloat) -> Void)?
-        nonisolated(unsafe) private var monitor: Any?
+        var onScroll: ((CGFloat) -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else {
-                return
-            }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                guard let self,
-                      PanelEventRouting.accepts(event, in: self.window) else {
-                    return event
-                }
-                let locationInView = self.convert(event.locationInWindow, from: nil)
-                guard self.bounds.contains(locationInView) else {
-                    return event
-                }
-                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                let modifierZoom = modifiers.contains(.command) || modifiers.contains(.option)
-                guard self.isSpacePressed || modifierZoom else {
-                    return event
-                }
-                let delta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
-                guard abs(delta) > 0.01 else {
-                    return event
-                }
-                self.onZoom?(delta)
-                return nil
+            if window != nil {
+                CollageScrollWheelRouter.shared.register(self, isViewport: isViewport)
+            } else {
+                CollageScrollWheelRouter.shared.unregister(self)
             }
         }
 
@@ -1976,18 +2114,8 @@ private struct ViewportScrollZoomCatcher: NSViewRepresentable {
             nil
         }
 
-        /// 预览卸载时立即停止滚轮监听。
         func stop() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-        }
-
-        deinit {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-            }
+            CollageScrollWheelRouter.shared.unregister(self)
         }
     }
 }
@@ -2082,7 +2210,7 @@ private struct CollageSlotCell: View {
         .simultaneousGesture(interactionsEnabled && image != nil ? magnificationGesture : nil)
         .background {
             if interactionsEnabled, image != nil {
-                ScrollWheelZoomCatcher { delta in
+                CollageScrollWheelCatcher(role: .slot) { delta in
                     onSelect()
                     let factor = delta > 0 ? 1.08 : (1.0 / 1.08)
                     onPlacementChange(CollagePlacementMath.zoomed(placement: placement, magnification: factor))
@@ -2310,72 +2438,6 @@ private final class CollageSlotGestureSession {
     var zoomBase: CollageImagePlacement?
 }
 
-/// Scroll-wheel / trackpad zoom without stealing click / drag hit testing.
-private struct ScrollWheelZoomCatcher: NSViewRepresentable {
-    var onScroll: (CGFloat) -> Void
-
-    func makeNSView(context: Context) -> ScrollWheelView {
-        let view = ScrollWheelView()
-        view.onScroll = onScroll
-        return view
-    }
-
-    func updateNSView(_ nsView: ScrollWheelView, context: Context) {
-        nsView.onScroll = onScroll
-    }
-
-    static func dismantleNSView(_ nsView: ScrollWheelView, coordinator: ()) {
-        nsView.stop()
-    }
-
-    final class ScrollWheelView: NSView {
-        var onScroll: ((CGFloat) -> Void)?
-        nonisolated(unsafe) private var monitor: Any?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else {
-                return
-            }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                guard let self,
-                      PanelEventRouting.accepts(event, in: self.window) else {
-                    return event
-                }
-                let locationInView = self.convert(event.locationInWindow, from: nil)
-                guard self.bounds.contains(locationInView) else {
-                    return event
-                }
-                let delta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
-                guard abs(delta) > 0.01 else {
-                    return event
-                }
-                self.onScroll?(delta)
-                return nil
-            }
-        }
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            nil
-        }
-
-        /// 槽位卸载时立即停止滚轮监听。
-        func stop() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-        }
-
-        deinit {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-            }
-        }
-    }
-}
-
 private struct TemplateGlyphView: View {
     let template: CollageTemplate
     var isSelected = false
@@ -2416,23 +2478,21 @@ private struct CheckerboardBackground: View {
 
     var body: some View {
         Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.gray.opacity(0.08)))
             let cols = Int(ceil(size.width / cell))
             let rows = Int(ceil(size.height / cell))
+            var lightPath = Path()
             for row in 0..<rows {
-                for col in 0..<cols {
-                    let isLight = (row + col).isMultiple(of: 2)
-                    let rect = CGRect(
+                for col in 0..<cols where (row + col).isMultiple(of: 2) {
+                    lightPath.addRect(CGRect(
                         x: CGFloat(col) * cell,
                         y: CGFloat(row) * cell,
                         width: cell,
                         height: cell
-                    )
-                    context.fill(
-                        Path(rect),
-                        with: .color(isLight ? Color.gray.opacity(0.18) : Color.gray.opacity(0.08))
-                    )
+                    ))
                 }
             }
+            context.fill(lightPath, with: .color(Color.gray.opacity(0.18)))
         }
     }
 }

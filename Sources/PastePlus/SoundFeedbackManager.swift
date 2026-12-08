@@ -82,12 +82,21 @@ final class SoundFeedbackManager: ObservableObject {
 
     private var cooldown = SoundFeedbackCooldownTracker()
     private var templateCache: [SoundChoice: NSSound] = [:]
+    private var templateCacheOrder: [SoundChoice] = []
     private var activeSounds: [ObjectIdentifier: NSSound] = [:]
     private var activeSoundOrder: [ObjectIdentifier] = []
     private var activeEventSoundIDs: [SoundFeedbackEvent: ObjectIdentifier] = [:]
     private var activeAuditionID: ObjectIdentifier?
     private var catalogScanTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     private let playbackDelegate = PlaybackDelegate()
+
+    private struct StaticCatalogCache: Sendable {
+        let systemSounds: [String]
+        let coreAudioSounds: [CoreAudioSoundEntry]
+    }
+    nonisolated(unsafe) private static var cachedStaticCatalog: StaticCatalogCache?
+    nonisolated private static let staticCatalogLock = NSLock()
 
     private init() {
         playbackDelegate.onFinish = { [weak self] id in
@@ -102,9 +111,57 @@ final class SoundFeedbackManager: ObservableObject {
         let wasEnabled = settings.isEnabled
         settings = clamped
         if wasEnabled && !clamped.isEnabled {
+            prewarmTask?.cancel()
+            prewarmTask = nil
             stopAudition()
             stopAllActiveSounds()
             templateCache.removeAll(keepingCapacity: false)
+            templateCacheOrder.removeAll(keepingCapacity: false)
+        } else if clamped.isEnabled {
+            prewarmConfiguredTemplates(for: clamped)
+        }
+    }
+
+    private struct RetainedSound: @unchecked Sendable {
+        let choice: SoundChoice
+        let sound: NSSound
+    }
+
+    private func prewarmConfiguredTemplates(for settings: SoundFeedbackSettings) {
+        var missingChoices: [(SoundChoice, SoundFeedbackEvent)] = []
+        var seen: Set<SoundChoice> = []
+        for event in SoundFeedbackEvent.allCases {
+            let choice = settings.choice(for: event)
+            guard choice != .none,
+                  seen.insert(choice).inserted,
+                  templateCache[choice] == nil else {
+                continue
+            }
+            missingChoices.append((choice, event))
+        }
+        guard !missingChoices.isEmpty else { return }
+
+        let targets = missingChoices
+        prewarmTask?.cancel()
+        prewarmTask = Task { @MainActor [weak self] in
+            let loaded = await Task.detached(priority: .utility) { () -> [RetainedSound] in
+                var results: [RetainedSound] = []
+                for (choice, event) in targets {
+                    if Task.isCancelled { break }
+                    if let sound = Self.loadTemplateOffMain(for: choice) {
+                        results.append(RetainedSound(choice: choice, sound: sound))
+                    } else if let fallback = SoundFeedbackResolution.fallbackChoice(for: choice, event: event),
+                              let sound = Self.loadTemplateOffMain(for: fallback) {
+                        results.append(RetainedSound(choice: fallback, sound: sound))
+                    }
+                }
+                return results
+            }.value
+            guard let self, !Task.isCancelled, self.settings.isEnabled else { return }
+            for entry in loaded where self.templateCache[entry.choice] == nil {
+                self.insertCachedTemplate(entry.sound, for: entry.choice)
+            }
+            self.prewarmTask = nil
         }
     }
 
@@ -130,6 +187,7 @@ final class SoundFeedbackManager: ObservableObject {
         for key in Array(templateCache.keys) {
             if case .userSound = key {
                 templateCache.removeValue(forKey: key)
+                templateCacheOrder.removeAll { $0 == key }
             }
         }
     }
@@ -137,7 +195,7 @@ final class SoundFeedbackManager: ObservableObject {
     @discardableResult
     func play(_ event: SoundFeedbackEvent) -> Bool {
         guard settings.isEnabled else { return false }
-        let volume = settings.clamped().volume
+        let volume = settings.volume
         guard volume > 0.001 else { return false }
 
         let choice = settings.choice(for: event)
@@ -292,29 +350,45 @@ final class SoundFeedbackManager: ObservableObject {
         if let cached = templateCache[choice] {
             return cached
         }
-
-        let loaded: NSSound?
-        switch choice {
-        case .none:
-            loaded = nil
-        case let .system(name):
-            loaded = loadSystemSound(named: name)
-        case let .coreAudioSystem(fileName):
-            let path = Self.coreAudioFilePath(for: fileName)
-            loaded = loadSoundFile(atPath: path)
-        case let .userSound(fileName):
-            loaded = loadUserSound(fileName: fileName)
-        }
-
-        guard let loaded else { return nil }
-        if templateCache.count >= Self.maxTemplateCacheCount {
-            templateCache.removeAll(keepingCapacity: true)
-        }
-        templateCache[choice] = loaded
+        guard let loaded = Self.loadTemplateOffMain(for: choice) else { return nil }
+        insertCachedTemplate(loaded, for: choice)
         return loaded
     }
 
-    private func loadSystemSound(named name: String) -> NSSound? {
+    private func insertCachedTemplate(_ sound: NSSound, for choice: SoundChoice) {
+        if templateCache[choice] != nil {
+            templateCacheOrder.removeAll { $0 == choice }
+            templateCacheOrder.append(choice)
+            templateCache[choice] = sound
+            return
+        }
+        if templateCache.count >= Self.maxTemplateCacheCount {
+            let activeChoices = Set(SoundFeedbackEvent.allCases.map { settings.choice(for: $0) })
+            let evictKey = templateCacheOrder.first { !activeChoices.contains($0) } ?? templateCacheOrder.first
+            if let evictKey {
+                templateCache.removeValue(forKey: evictKey)
+                templateCacheOrder.removeAll { $0 == evictKey }
+            }
+        }
+        templateCache[choice] = sound
+        templateCacheOrder.append(choice)
+    }
+
+    nonisolated private static func loadTemplateOffMain(for choice: SoundChoice) -> NSSound? {
+        switch choice {
+        case .none:
+            return nil
+        case let .system(name):
+            return loadSystemSound(named: name)
+        case let .coreAudioSystem(fileName):
+            let path = coreAudioFilePath(for: fileName)
+            return loadSoundFile(atPath: path)
+        case let .userSound(fileName):
+            return loadUserSound(fileName: fileName)
+        }
+    }
+
+    nonisolated private static func loadSystemSound(named name: String) -> NSSound? {
         if let sound = NSSound(named: NSSound.Name(name)) {
             return sound
         }
@@ -328,7 +402,7 @@ final class SoundFeedbackManager: ObservableObject {
         return nil
     }
 
-    private func loadUserSound(fileName: String) -> NSSound? {
+    nonisolated private static func loadUserSound(fileName: String) -> NSSound? {
         // Prevent path traversal; only plain file names inside standard Sounds directories are allowed.
         guard !fileName.isEmpty,
               !fileName.contains("/"),
@@ -337,17 +411,17 @@ final class SoundFeedbackManager: ObservableObject {
               fileName != ".." else {
             return nil
         }
-        let userDir = Self.userSoundsDirectoryURL(fileManager: FileManager.default)
+        let userDir = userSoundsDirectoryURL(fileManager: FileManager.default)
         let userPath = userDir.appendingPathComponent(fileName).path
-        if let sound = loadSoundFile(atPath: userPath, maxBytes: Self.maxUserSoundBytes) {
+        if let sound = loadSoundFile(atPath: userPath, maxBytes: maxUserSoundBytes) {
             return sound
         }
         let localDir = URL(fileURLWithPath: SoundFeedbackCatalogSpec.localLibrarySoundsDirectoryPath, isDirectory: true)
         let localPath = localDir.appendingPathComponent(fileName).path
-        return loadSoundFile(atPath: localPath, maxBytes: Self.maxUserSoundBytes)
+        return loadSoundFile(atPath: localPath, maxBytes: maxUserSoundBytes)
     }
 
-    private func loadSoundFile(atPath path: String, maxBytes: Int64? = nil) -> NSSound? {
+    nonisolated private static func loadSoundFile(atPath path: String, maxBytes: Int64? = nil) -> NSSound? {
         let fileManager = FileManager.default
         guard fileManager.isReadableFile(atPath: path) else {
             return nil
@@ -365,15 +439,23 @@ final class SoundFeedbackManager: ObservableObject {
 
     nonisolated static func scanCatalog() -> SoundFeedbackCatalog {
         let fileManager = FileManager()
-        let systemSounds = scanSystemSounds(fileManager: fileManager)
-        let coreAudioSounds = SoundFeedbackCatalogSpec.coreAudioWhitelist.filter { entry in
-            let path = coreAudioFilePath(for: entry.fileName)
-            return fileManager.isReadableFile(atPath: path)
+        let staticCatalog: StaticCatalogCache = staticCatalogLock.withLock {
+            if let cached = cachedStaticCatalog {
+                return cached
+            }
+            let systemSounds = scanSystemSounds(fileManager: fileManager)
+            let coreAudioSounds = SoundFeedbackCatalogSpec.coreAudioWhitelist.filter { entry in
+                let path = coreAudioFilePath(for: entry.fileName)
+                return fileManager.isReadableFile(atPath: path)
+            }
+            let built = StaticCatalogCache(systemSounds: systemSounds, coreAudioSounds: coreAudioSounds)
+            cachedStaticCatalog = built
+            return built
         }
         let userSounds = scanUserSounds(fileManager: fileManager)
         return SoundFeedbackCatalog(
-            systemSounds: systemSounds,
-            coreAudioSounds: coreAudioSounds,
+            systemSounds: staticCatalog.systemSounds,
+            coreAudioSounds: staticCatalog.coreAudioSounds,
             userSounds: userSounds
         )
     }

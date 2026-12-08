@@ -94,6 +94,8 @@ public enum QRCodeFileStore {
 }
 
 public enum QRCodeImageGenerator {
+    private static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
+
     public static func pngData(for content: String, scale: CGFloat = 12) throws -> Data {
         let normalized = QRCodeFactory.normalizedContent(content)
         guard !normalized.isEmpty else {
@@ -109,12 +111,10 @@ public enum QRCodeImageGenerator {
             throw QRCodeError.generationFailed
         }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let context = CIContext()
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else {
+        guard let cgImage = sharedCIContext.createCGImage(scaled, from: scaled.extent) else {
             throw QRCodeError.generationFailed
         }
-        let bitmap = NSBitmapImageRep(cgImage: cgImage)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+        guard let png = ImageExportEncoder.encode(cgImage, format: .png) else {
             throw QRCodeError.pngEncodingFailed
         }
         return png

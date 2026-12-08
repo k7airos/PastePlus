@@ -134,7 +134,6 @@ final class MenuBarDropdownController: NSObject {
     }
 
     func applyTheme(_ theme: AppTheme) {
-        PanelThemeController.shared.apply(theme)
         let nsAppearance = PanelTheme.nsAppearance
         panel.appearance = nsAppearance
         panel.contentView?.appearance = nsAppearance

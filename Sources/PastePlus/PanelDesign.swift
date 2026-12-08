@@ -547,6 +547,7 @@ final class PanelThemeController: ObservableObject {
     @Published private(set) var theme: AppTheme = .ink
     /// Bumps on every apply so dependents always refresh even if appearance is set again.
     @Published private(set) var revision: UInt = 0
+    private var hasAppliedInitialTheme = false
 
     private init() {
         theme = PanelTheme.theme
@@ -554,6 +555,11 @@ final class PanelThemeController: ObservableObject {
 
     /// - Parameter surfaceSolidity: 各主题的表面不透明度；不传时沿用上一次设置的值。
     func apply(_ theme: AppTheme, surfaceSolidity: [AppTheme: Double]? = nil) {
+        let solidityUnchanged = surfaceSolidity == nil || surfaceSolidity == PanelTheme.surfaceSolidityByTheme
+        if hasAppliedInitialTheme && self.theme == theme && solidityUnchanged {
+            return
+        }
+        hasAppliedInitialTheme = true
         PanelTheme.apply(theme, surfaceSolidity: surfaceSolidity)
         self.theme = theme
         revision &+= 1
@@ -1441,8 +1447,16 @@ struct PremiumPanelBackground: ViewModifier {
     func body(content: Content) -> some View {
         let _ = themeRevision
         content
-            .background(PanelBackdrop(level: .base))
-            .clipShape(PanelChromeShape(role: .panel))
+            .background(
+                PanelBackdrop(level: .base)
+                    .clipShape(PanelChromeShape(role: .panel))
+                    .shadow(
+                        color: PanelDesign.trayShadow,
+                        radius: PanelDesign.trayShadowRadius,
+                        x: PanelDesign.usesHardShadow ? 6 : 0,
+                        y: PanelDesign.usesHardShadow ? 6 : 14
+                    )
+            )
             .contentShape(PanelChromeShape(role: .panel))
             .overlay(
                 PanelChromeBorder(
@@ -1450,12 +1464,6 @@ struct PremiumPanelBackground: ViewModifier {
                     color: PanelDesign.borderSubtle,
                     calibrationColor: PanelDesign.accent
                 )
-            )
-            .shadow(
-                color: PanelDesign.trayShadow,
-                radius: PanelDesign.trayShadowRadius,
-                x: PanelDesign.usesHardShadow ? 6 : 0,
-                y: PanelDesign.usesHardShadow ? 6 : 14
             )
     }
 }
@@ -1508,14 +1516,21 @@ struct PasteCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         let _ = themeRevision
         content
+            .clipShape(PanelChromeShape(role: .card))
             .background(
                 PanelSurfaceFill(
                     role: .card,
                     color: isSelected ? PanelDesign.selectedFill : PanelDesign.cardFill,
                     glassLayer: .content
                 )
+                .clipShape(PanelChromeShape(role: .card))
+                .shadow(
+                    color: PanelDesign.cardShadow(isSelected: isSelected),
+                    radius: PanelDesign.usesHardShadow ? 0 : (isSelected ? 9 : 5),
+                    x: PanelDesign.usesHardShadow ? 3 : 0,
+                    y: 3
+                )
             )
-            .clipShape(PanelChromeShape(role: .card))
             .overlay(
                 PanelChromeBorder(
                     role: .card,
@@ -1523,12 +1538,6 @@ struct PasteCardSurface: ViewModifier {
                     calibrationColor: isSelected ? PanelDesign.accentSecondary : borderColor,
                     lineWidth: isSelected || isAttention ? PanelDesign.selectionBorderWidth : 1
                 )
-            )
-            .shadow(
-                color: PanelDesign.cardShadow(isSelected: isSelected),
-                radius: PanelDesign.usesHardShadow ? 0 : (isSelected ? 9 : 5),
-                x: PanelDesign.usesHardShadow ? 3 : 0,
-                y: 3
             )
             .animation(reduceMotion ? nil : PanelDesign.selectionAnimation, value: isSelected)
     }
@@ -1757,11 +1766,6 @@ extension View {
     func appColorScheme() -> some View {
         modifier(AppColorSchemeModifier())
     }
-
-    /// Backward-compatible alias.
-    func grokNightScheme() -> some View {
-        appColorScheme()
-    }
 }
 
 private struct AppColorSchemeModifier: ViewModifier {
@@ -1772,19 +1776,8 @@ private struct AppColorSchemeModifier: ViewModifier {
         content
             .preferredColorScheme(theme.preferredColorScheme)
             .tint(PanelDesign.accent)
-            // Propagate revision so lazy rows / nested views re-resolve PanelDesign tokens.
-            .environment(\.panelThemeRevision, theme.revision)
-            .environment(\.panelTheme, theme.theme)
             .animation(reduceMotion ? nil : PanelDesign.themeAnimation, value: theme.theme)
     }
-}
-
-private struct PanelThemeRevisionKey: EnvironmentKey {
-    static let defaultValue: UInt = 0
-}
-
-private struct PanelThemeKey: EnvironmentKey {
-    static let defaultValue: AppTheme = .ink
 }
 
 private struct PanelCompactToolbarKey: EnvironmentKey {
@@ -1792,16 +1785,6 @@ private struct PanelCompactToolbarKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    var panelThemeRevision: UInt {
-        get { self[PanelThemeRevisionKey.self] }
-        set { self[PanelThemeRevisionKey.self] = newValue }
-    }
-
-    var panelTheme: AppTheme {
-        get { self[PanelThemeKey.self] }
-        set { self[PanelThemeKey.self] = newValue }
-    }
-
     /// 紧凑工具栏：按钮、搜索框和筛选项整体缩小一档，用于标准卡片栏的顶栏。
     var panelCompactToolbar: Bool {
         get { self[PanelCompactToolbarKey.self] }

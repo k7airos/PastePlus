@@ -22,7 +22,8 @@ final class PinPersistenceStore: @unchecked Sendable {
     private var manifest = PinManifest()
     private var isManifestLoaded = false
     private var pendingDebounceWork: DispatchWorkItem?
-    private var lastPrunedCleanupDate: Date = .distantPast
+    private var pendingCleanupOrphans = false
+    private var ensuredDirectoryPath: String?
 
     init(directoryProvider: @escaping @Sendable () -> URL = { AppPaths.pinsDirectory }) {
         self.baseDirectoryProvider = directoryProvider
@@ -74,9 +75,10 @@ final class PinPersistenceStore: @unchecked Sendable {
             self.setManifest(current)
             if let baseImage {
                 let url = dir.appendingPathComponent(record.imageFileName)
-                Self.writePNGAtomically(baseImage, to: url, directory: dir)
+                self.ensureDirectoryExists(dir)
+                Self.writePNGAtomically(baseImage, to: url)
             }
-            self.scheduleDebouncedManifestWrite(in: dir)
+            self.scheduleDebouncedManifestWrite(in: dir, cleanupOrphans: false)
         }
     }
 
@@ -87,7 +89,7 @@ final class PinPersistenceStore: @unchecked Sendable {
             guard current.openPins.contains(where: { $0.id == record.id }) else { return }
             current.upsertOpen(record)
             self.setManifest(current)
-            self.scheduleDebouncedManifestWrite(in: dir)
+            self.scheduleDebouncedManifestWrite(in: dir, cleanupOrphans: false)
         }
     }
 
@@ -97,8 +99,7 @@ final class PinPersistenceStore: @unchecked Sendable {
             var current = self.ensureManifestLoaded(in: dir)
             current.closePin(id: id)
             self.setManifest(current)
-            self.scheduleDebouncedManifestWrite(in: dir)
-            self.cleanupOrphanedFiles(in: dir, manifest: current)
+            self.scheduleDebouncedManifestWrite(in: dir, cleanupOrphans: true)
         }
     }
 
@@ -108,8 +109,7 @@ final class PinPersistenceStore: @unchecked Sendable {
             var current = self.ensureManifestLoaded(in: dir)
             current.removeCompletely(id: id)
             self.setManifest(current)
-            self.scheduleDebouncedManifestWrite(in: dir)
-            self.cleanupOrphanedFiles(in: dir, manifest: current)
+            self.scheduleDebouncedManifestWrite(in: dir, cleanupOrphans: true)
         }
     }
 
@@ -146,6 +146,7 @@ final class PinPersistenceStore: @unchecked Sendable {
             self.lock.lock()
             self.pendingDebounceWork?.cancel()
             self.pendingDebounceWork = nil
+            self.pendingCleanupOrphans = false
             let loaded = self.isManifestLoaded
             let snapshot = self.manifest
             self.lock.unlock()
@@ -183,21 +184,34 @@ final class PinPersistenceStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func scheduleDebouncedManifestWrite(in dir: URL) {
+    private func scheduleDebouncedManifestWrite(in dir: URL, cleanupOrphans: Bool) {
         lock.lock()
         pendingDebounceWork?.cancel()
+        pendingCleanupOrphans = pendingCleanupOrphans || cleanupOrphans
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
             self.pendingDebounceWork = nil
+            let shouldCleanup = self.pendingCleanupOrphans
+            self.pendingCleanupOrphans = false
             let snapshot = self.manifest
             self.lock.unlock()
             self.writeManifestAtomically(snapshot, in: dir)
-            self.cleanupOrphanedFiles(in: dir, manifest: snapshot)
+            if shouldCleanup {
+                self.cleanupOrphanedFiles(in: dir, manifest: snapshot)
+            }
         }
         pendingDebounceWork = work
         lock.unlock()
         ioQueue.asyncAfter(deadline: .now() + .nanoseconds(Int(debounceNanoseconds)), execute: work)
+    }
+
+    private func ensureDirectoryExists(_ dir: URL) {
+        if ensuredDirectoryPath == dir.path, FileManager.default.fileExists(atPath: dir.path) {
+            return
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ensuredDirectoryPath = dir.path
     }
 
     private func loadManifestUnlocked(in dir: URL) -> PinManifest {
@@ -209,9 +223,8 @@ final class PinPersistenceStore: @unchecked Sendable {
     }
 
     private func writeManifestAtomically(_ manifest: PinManifest, in dir: URL) {
-        let fm = FileManager.default
         do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            ensureDirectoryExists(dir)
             let data = try manifest.encodeData()
             let target = dir.appendingPathComponent("manifest.json")
             try Self.atomicWrite(data: data, to: target)
@@ -229,10 +242,9 @@ final class PinPersistenceStore: @unchecked Sendable {
         }
     }
 
-    private static func writePNGAtomically(_ image: CGImage, to target: URL, directory: URL) {
+    private static func writePNGAtomically(_ image: CGImage, to target: URL) {
         guard let data = encodePNG(image) else { return }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try atomicWrite(data: data, to: target)
         } catch {
             DiagnosticLogger.warn(.screenshot, "pin base png write failed=\(error.localizedDescription)")

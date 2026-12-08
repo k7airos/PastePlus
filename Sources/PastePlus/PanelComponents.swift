@@ -294,20 +294,22 @@ struct PanelFeedbackBanner: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(PanelDesign.bgElevated)
-        .clipShape(PanelChromeShape(role: .card))
+        .background(
+            PanelChromeShape(role: .card)
+                .fill(PanelDesign.bgElevated)
+                .shadow(
+                    color: PanelDesign.elevatedShadow,
+                    radius: PanelDesign.usesHardShadow ? 0 : 12,
+                    x: PanelDesign.usesHardShadow ? 3 : 0,
+                    y: PanelDesign.usesHardShadow ? 3 : 4
+                )
+        )
         .overlay(
             PanelChromeBorder(
                 role: .card,
                 color: PanelDesign.hairline,
                 calibrationColor: tint
             )
-        )
-        .shadow(
-            color: PanelDesign.elevatedShadow,
-            radius: PanelDesign.usesHardShadow ? 0 : 12,
-            x: PanelDesign.usesHardShadow ? 3 : 0,
-            y: PanelDesign.usesHardShadow ? 3 : 4
         )
         .accessibilityElement(children: .combine)
     }
@@ -478,8 +480,18 @@ private struct ThemeOptionButton: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
-            .background(PanelBackdrop(level: .base, definition: definition))
-            .clipShape(PanelChromeShape(role: .card, definition: definition))
+            .background(
+                PanelBackdrop(level: .base, definition: definition)
+                    .clipShape(PanelChromeShape(role: .card, definition: definition))
+                    .shadow(
+                        color: isPixel
+                            ? definition.palette.border
+                            : Color.black.opacity(isHovering ? 0.14 : 0.07),
+                        radius: isPixel ? 0 : (isHovering ? 8 : 4),
+                        x: isPixel ? 3 : 0,
+                        y: isPixel ? 3 : (isHovering ? 4 : 2)
+                    )
+            )
             .overlay(
                 PanelChromeBorder(
                     role: .card,
@@ -490,14 +502,6 @@ private struct ThemeOptionButton: View {
                     lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
                     definition: definition
                 )
-            )
-            .shadow(
-                color: isPixel
-                    ? definition.palette.border
-                    : Color.black.opacity(isHovering ? 0.14 : 0.07),
-                radius: isPixel ? 0 : (isHovering ? 8 : 4),
-                x: isPixel ? 3 : 0,
-                y: isPixel ? 3 : (isHovering ? 4 : 2)
             )
             .scaleEffect(isPixel ? 1 : (isHovering ? 1.012 : 1))
             .offset(y: isPixel && isHovering ? -2 : 0)
@@ -614,20 +618,23 @@ struct SettingsGroup<Content: View>: View {
             VStack(spacing: 0) {
                 content
             }
-            .background(PanelDesign.settingsGroup)
             .clipShape(PanelChromeShape(role: .card))
+            .background(
+                PanelChromeShape(role: .card)
+                    .fill(PanelDesign.settingsGroup)
+                    .shadow(
+                        color: PanelDesign.cardShadow(isSelected: false),
+                        radius: PanelDesign.usesHardShadow ? 0 : 6,
+                        x: PanelDesign.usesHardShadow ? 3 : 0,
+                        y: PanelDesign.usesHardShadow ? 3 : 1
+                    )
+            )
             .overlay(
                 PanelChromeBorder(
                     role: .card,
                     color: PanelDesign.borderSubtle,
                     calibrationColor: PanelDesign.accent
                 )
-            )
-            .shadow(
-                color: PanelDesign.cardShadow(isSelected: false),
-                radius: PanelDesign.usesHardShadow ? 0 : 6,
-                x: PanelDesign.usesHardShadow ? 3 : 0,
-                y: PanelDesign.usesHardShadow ? 3 : 1
             )
             if let footer, !footer.isEmpty {
                 SettingsFootnote(footer)

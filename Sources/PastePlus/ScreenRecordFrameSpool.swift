@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import PastePlusCore
 import Foundation
 import ImageIO
@@ -35,6 +36,10 @@ final class ScreenRecordFrameSpool: @unchecked Sendable {
         }
     }
 
+    private struct RetainedPixelBuffer: @unchecked Sendable {
+        let value: CVPixelBuffer
+    }
+
     private let queue = DispatchQueue(label: "local.pasteplus.screenrecord.gif-spool")
     private let frameGate = BoundedWorkGate(capacity: 2, initiallyOpen: true)
     private let directory: URL
@@ -52,11 +57,6 @@ final class ScreenRecordFrameSpool: @unchecked Sendable {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-    }
-
-    func append(image: CGImage, presentationTime: TimeInterval, maxEdge: Double) {
-        guard reserveFrame() else { return }
-        appendReserved(image: image, presentationTime: presentationTime, maxEdge: maxEdge)
     }
 
     /// Reserve before converting a capture buffer so dropped frames never allocate a CGImage.
@@ -79,32 +79,72 @@ final class ScreenRecordFrameSpool: @unchecked Sendable {
                         ?? SpoolError.writeFailed(L("无法归一化 GIF 帧。", "Could not normalize GIF frame."))
                     return
                 }
-                let url = directory.appendingPathComponent(
-                    String(format: "%06d.raw", files.count),
-                    isDirectory: false
-                )
-                do {
-                    try prepared.pixelData.write(to: url, options: .atomic)
-                    try FileManager.default.setAttributes(
-                        [.posixPermissions: 0o600],
-                        ofItemAtPath: url.path
-                    )
-                    files.append(
-                        ScreenRecordFrameFile(
-                            url: url,
-                            presentationTime: presentationTime,
-                            width: prepared.width,
-                            height: prepared.height,
-                            bytesPerRow: prepared.bytesPerRow,
-                            bitmapInfo: prepared.bitmapInfo
-                        )
-                    )
-                } catch {
-                    try? FileManager.default.removeItem(at: url)
-                    firstWriteError = firstWriteError ?? error
-                }
+                writePreparedFrame(prepared, presentationTime: presentationTime)
             }
         }
+    }
+
+    /// Direct CVPixelBuffer path: normalizes and composites overlays in a single pass without
+    /// copying the full frame into an intermediate Data + CGImage on the capture queue.
+    func appendReserved(
+        pixelBuffer: CVPixelBuffer,
+        presentationTime: TimeInterval,
+        maxEdge: Double,
+        selectionWidth: Double,
+        selectionHeight: Double,
+        pulses: [(ScreenRecordClickPulse, Double)],
+        keys: [(ScreenRecordKeyChip, Double)],
+        accent: ScreenRecordAccent
+    ) {
+        let retained = RetainedPixelBuffer(value: pixelBuffer)
+        queue.async { [self] in
+            defer { frameGate.release() }
+            guard !isFinished, firstWriteError == nil else { return }
+
+            autoreleasepool {
+                guard let prepared = ScreenRecordGIFPixels.prepare(
+                    retained.value,
+                    maxEdge: maxEdge,
+                    selectionWidth: selectionWidth,
+                    selectionHeight: selectionHeight,
+                    pulses: pulses,
+                    keys: keys,
+                    accent: accent
+                ) else {
+                    firstWriteError = firstWriteError
+                        ?? SpoolError.writeFailed(L("无法归一化 GIF 帧。", "Could not normalize GIF frame."))
+                    return
+                }
+                writePreparedFrame(prepared, presentationTime: presentationTime)
+            }
+        }
+    }
+
+    private func writePreparedFrame(_ prepared: ScreenRecordGIFPixels.Prepared, presentationTime: TimeInterval) {
+        let url = directory.appendingPathComponent(
+            String(format: "%06d.raw", files.count),
+            isDirectory: false
+        )
+        guard FileManager.default.createFile(
+            atPath: url.path,
+            contents: prepared.pixelData,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            try? FileManager.default.removeItem(at: url)
+            firstWriteError = firstWriteError
+                ?? SpoolError.writeFailed(L("无法写入 GIF 临时帧。", "Could not write temporary GIF frame."))
+            return
+        }
+        files.append(
+            ScreenRecordFrameFile(
+                url: url,
+                presentationTime: presentationTime,
+                width: prepared.width,
+                height: prepared.height,
+                bytesPerRow: prepared.bytesPerRow,
+                bitmapInfo: prepared.bitmapInfo
+            )
+        )
     }
 
     func finish() async throws -> ScreenRecordFrameSpoolResult {
@@ -139,6 +179,8 @@ final class ScreenRecordFrameSpool: @unchecked Sendable {
 // MARK: - Opaque sRGB prep for GIF quantizer
 
 enum ScreenRecordGIFPixels {
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
     private static let orderedDither8x8: [Int] = [
          0, 48, 12, 60,  3, 51, 15, 63,
         32, 16, 44, 28, 35, 19, 47, 31,
@@ -254,10 +296,23 @@ enum ScreenRecordGIFPixels {
 
         init(colors: [HistogramColor]) {
             self.colors = colors
-            totalCount = colors.reduce(0) { $0 + $1.count }
-            redRange = (colors.map(\.red).max() ?? 0) - (colors.map(\.red).min() ?? 0)
-            greenRange = (colors.map(\.green).max() ?? 0) - (colors.map(\.green).min() ?? 0)
-            blueRange = (colors.map(\.blue).max() ?? 0) - (colors.map(\.blue).min() ?? 0)
+            var count: UInt64 = 0
+            var minR = Int.max, maxR = Int.min
+            var minG = Int.max, maxG = Int.min
+            var minB = Int.max, maxB = Int.min
+            for color in colors {
+                count += color.count
+                if color.red < minR { minR = color.red }
+                if color.red > maxR { maxR = color.red }
+                if color.green < minG { minG = color.green }
+                if color.green > maxG { maxG = color.green }
+                if color.blue < minB { minB = color.blue }
+                if color.blue > maxB { maxB = color.blue }
+            }
+            totalCount = count
+            redRange = colors.isEmpty ? 0 : maxR - minR
+            greenRange = colors.isEmpty ? 0 : maxG - minG
+            blueRange = colors.isEmpty ? 0 : maxB - minB
         }
 
         var score: UInt64 {
@@ -273,14 +328,93 @@ enum ScreenRecordGIFPixels {
 
     /// Opaque sRGB frame for the GIF quantizer (same role as 0.4.0 `gifReadyImage`).
     static func prepare(_ image: CGImage, maxEdge: Double) -> Prepared? {
+        prepareScaled(
+            sourceWidth: image.width,
+            sourceHeight: image.height,
+            maxEdge: maxEdge
+        ) { context, width, height in
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+    }
+
+    static func prepare(
+        _ pixelBuffer: CVPixelBuffer,
+        maxEdge: Double,
+        selectionWidth: Double,
+        selectionHeight: Double,
+        pulses: [(ScreenRecordClickPulse, Double)],
+        keys: [(ScreenRecordKeyChip, Double)],
+        accent: ScreenRecordAccent
+    ) -> Prepared? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0, bytesPerRow > 0,
+              let base = CVPixelBufferGetBaseAddress(pixelBuffer),
+              let provider = CGDataProvider(
+                dataInfo: nil,
+                data: base,
+                size: bytesPerRow * srcHeight,
+                releaseData: { _, _, _ in }
+              ),
+              let sourceImage = CGImage(
+                width: srcWidth,
+                height: srcHeight,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bytesPerRow,
+                space: deviceRGBColorSpace,
+                bitmapInfo: CGBitmapInfo(
+                    rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+                ),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+              ) else {
+            return nil
+        }
+
+        return prepareScaled(
+            sourceWidth: srcWidth,
+            sourceHeight: srcHeight,
+            maxEdge: maxEdge
+        ) { context, width, height in
+            context.draw(sourceImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            if !pulses.isEmpty || !keys.isEmpty {
+                ScreenRecordCompositor.drawOverlays(
+                    in: context,
+                    width: width,
+                    height: height,
+                    selectionWidthPoints: selectionWidth,
+                    selectionHeightPoints: selectionHeight,
+                    pulses: pulses,
+                    keys: keys,
+                    accent: accent
+                )
+            }
+        }
+    }
+
+    private static func prepareScaled(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        maxEdge: Double,
+        draw: (CGContext, Int, Int) -> Void
+    ) -> Prepared? {
         let fit = ScreenRecordExportScale.fit(
-            width: Double(image.width),
-            height: Double(image.height),
+            width: Double(sourceWidth),
+            height: Double(sourceHeight),
             maxEdge: maxEdge
         )
         let width = max(1, fit.width)
         let height = max(1, fit.height)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         // Opaque RGB prevents transparent edge colors from entering the GIF palette.
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue
             | CGImageAlphaInfo.noneSkipLast.rawValue
@@ -290,17 +424,17 @@ enum ScreenRecordGIFPixels {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: colorSpace,
+            space: sRGBColorSpace,
             bitmapInfo: bitmapInfo
         ) else {
             return nil
         }
         // Avoid adding high-quality filter ringing before reducing the frame to 256 colors.
-        let oneToOne = image.width == width && image.height == height
+        let oneToOne = sourceWidth == width && sourceHeight == height
         context.interpolationQuality = oneToOne ? .none : .medium
         context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        draw(context, width, height)
         // 直接拷出位图上下文的像素，省掉 makeImage 再经 dataProvider 复制的一整帧。
         guard let base = context.data else { return nil }
         let bpr = context.bytesPerRow
@@ -310,42 +444,6 @@ enum ScreenRecordGIFPixels {
             bytesPerRow: bpr,
             bitmapInfo: context.bitmapInfo.rawValue,
             pixelData: Data(bytes: base, count: bpr * height)
-        )
-    }
-
-    static func makeCGImage(_ prepared: Prepared) -> CGImage? {
-        makeCGImage(
-            width: prepared.width,
-            height: prepared.height,
-            bytesPerRow: prepared.bytesPerRow,
-            bitmapInfo: prepared.bitmapInfo,
-            pixelData: prepared.pixelData
-        )
-    }
-
-    static func makeCGImage(
-        width: Int,
-        height: Int,
-        bytesPerRow: Int,
-        bitmapInfo: UInt32,
-        pixelData: Data
-    ) -> CGImage? {
-        guard width > 0, height > 0, bytesPerRow > 0,
-              pixelData.count >= bytesPerRow * height else { return nil }
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let provider = CGDataProvider(data: pixelData as CFData) else { return nil }
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
         )
     }
 
@@ -533,11 +631,10 @@ enum ScreenRecordGIFPixels {
             }
         }
 
-        let baseSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let indexedSpace = mapper.palette.colorTable.withUnsafeBytes({ bytes -> CGColorSpace? in
             guard let baseAddress = bytes.baseAddress else { return nil }
             return CGColorSpace(
-                indexedBaseSpace: baseSpace,
+                indexedBaseSpace: sRGBColorSpace,
                 last: mapper.palette.colorCount - 1,
                 colorTable: baseAddress
             )

@@ -663,19 +663,13 @@ extension SettingsPanelView {
     }
 
     private func chooseExportDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = L("选择", "Choose")
-        panel.message = L("选择图片与下载默认保存目录", "Choose the default folder for images and downloads")
-        panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
-            configuredPath: appState.settings.exportDirectoryPath
-        )
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        appState.updateSettings {
-            $0.exportDirectoryPath = url.path
+        chooseDirectory(
+            message: L("选择图片与下载默认保存目录", "Choose the default folder for images and downloads"),
+            initialDirectory: ClipboardRecordExport.resolvedDirectory(
+                configuredPath: appState.settings.exportDirectoryPath
+            )
+        ) { path in
+            appState.updateSettings { $0.exportDirectoryPath = path }
         }
     }
 
@@ -689,19 +683,13 @@ extension SettingsPanelView {
     }
 
     private func chooseMarkdownExportDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = L("选择", "Choose")
-        panel.message = L("选择收藏夹 Markdown 导出默认保存目录", "Choose the default folder for Markdown collection exports")
-        panel.directoryURL = ClipboardRecordExport.resolvedDirectory(
-            configuredPath: appState.settings.markdownExportDirectoryPath
-        )
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        appState.updateSettings {
-            $0.markdownExportDirectoryPath = url.path
+        chooseDirectory(
+            message: L("选择收藏夹 Markdown 导出默认保存目录", "Choose the default folder for Markdown collection exports"),
+            initialDirectory: ClipboardRecordExport.resolvedDirectory(
+                configuredPath: appState.settings.markdownExportDirectoryPath
+            )
+        ) { path in
+            appState.updateSettings { $0.markdownExportDirectoryPath = path }
         }
     }
 
@@ -715,20 +703,12 @@ extension SettingsPanelView {
     }
 
     private func chooseRecordOutputDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = L("选择", "Choose")
-        panel.message = L("选择录屏文件默认保存目录", "Choose the default folder for screen recordings")
         let current = appState.settings.screenRecordSettings.outputDirectoryPath
-        if !current.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        appState.updateSettings {
-            $0.screenRecordSettings.outputDirectoryPath = url.path
+        chooseDirectory(
+            message: L("选择录屏文件默认保存目录", "Choose the default folder for screen recordings"),
+            initialDirectory: current.isEmpty ? nil : URL(fileURLWithPath: current, isDirectory: true)
+        ) { path in
+            appState.updateSettings { $0.screenRecordSettings.outputDirectoryPath = path }
         }
     }
 

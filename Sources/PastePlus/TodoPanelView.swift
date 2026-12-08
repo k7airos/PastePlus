@@ -19,11 +19,13 @@ struct TodoPanelView: View {
     @State private var isCreatingTodo = false
     @State private var editingTodo: TodoItem?
     @State private var feedback: TodoFeedback?
+    @State private var feedbackDismissTask: Task<Void, Never>?
 
     var body: some View {
         let _ = theme.revision
+        let visibleTodos = filteredTodos
         VStack(spacing: 0) {
-            header
+            header(filteredCount: visibleTodos.count)
                 .frame(height: PanelUI.headerHeight)
             Rectangle().fill(PanelDesign.hairline).frame(height: 1)
             Group {
@@ -36,7 +38,7 @@ struct TodoPanelView: View {
                             VStack(spacing: 0) {
                                 statusFilterBar
                                 Rectangle().fill(PanelDesign.hairline).frame(height: 1)
-                                todoList
+                                todoList(todos: visibleTodos)
                             }
                         }
                     }
@@ -57,8 +59,8 @@ struct TodoPanelView: View {
             }
         }
         .animation(reduceMotion ? nil : PanelDesign.panelAnimation, value: feedback)
-        .onChange(of: filteredTodos.map(\.id)) {
-            ensureValidSelection()
+        .onChange(of: visibleTodos.map(\.id)) {
+            ensureValidSelection(in: visibleTodos)
         }
         .onChange(of: appState.categoryPaths) {
             if let selectedCategory, !appState.categoryPaths.contains(selectedCategory) {
@@ -69,6 +71,8 @@ struct TodoPanelView: View {
             onAutoHideSuspensionChange(hasPresentedChildInteraction)
         }
         .onDisappear {
+            feedbackDismissTask?.cancel()
+            feedbackDismissTask = nil
             onAutoHideSuspensionChange(false)
         }
         #if PASTEPLUS_DEBUG_TOOLS
@@ -103,7 +107,7 @@ struct TodoPanelView: View {
         }
     }
 
-    private var header: some View {
+    private func header(filteredCount: Int) -> some View {
         GeometryReader { geometry in
             HStack(spacing: PanelDesign.spacingS) {
                 PanelToolbarIconButton(systemName: "arrow.clockwise", helpText: L("重置筛选", "Reset Filters")) {
@@ -112,8 +116,11 @@ struct TodoPanelView: View {
                 }
 
                 if geometry.size.width >= 430 {
-                    PanelStatusChip(text: compactHeaderSubtitle, systemImage: selectedTab.systemImage)
-                        .help(headerSubtitle)
+                    PanelStatusChip(
+                        text: compactHeaderSubtitle(filteredCount: filteredCount),
+                        systemImage: selectedTab.systemImage
+                    )
+                    .help(headerSubtitle(filteredCount: filteredCount))
                 }
 
                 HStack(spacing: PanelDesign.spacingS) {
@@ -167,19 +174,19 @@ struct TodoPanelView: View {
         .background(PanelBackdrop(level: .elevated))
     }
 
-    private var headerSubtitle: String {
+    private func headerSubtitle(filteredCount: Int) -> String {
         switch selectedTab {
         case .todos:
             let categoryTitle = selectedCategory.map { TodoFactory.displayCategoryPath($0) } ?? L("全部", "All")
-            return L("\(filteredTodos.count) 项 · \(categoryTitle)", "\(filteredTodos.count) items · \(categoryTitle)")
+            return L("\(filteredCount) 项 · \(categoryTitle)", "\(filteredCount) items · \(categoryTitle)")
         case .qrCodes:
             return L("\(appState.qrCodes.count) 个二维码", "\(appState.qrCodes.count) QR codes")
         }
     }
 
-    private var compactHeaderSubtitle: String {
+    private func compactHeaderSubtitle(filteredCount: Int) -> String {
         selectedTab == .todos
-            ? L("\(filteredTodos.count) 项", "\(filteredTodos.count)")
+            ? L("\(filteredCount) 项", "\(filteredCount)")
             : L("\(appState.qrCodes.count) 个", "\(appState.qrCodes.count)")
     }
 
@@ -218,11 +225,12 @@ struct TodoPanelView: View {
     }
 
     private var categoryRail: some View {
-        ScrollView(showsIndicators: false) {
+        let counts = Dictionary(grouping: appState.todos, by: \.categoryPath).mapValues(\.count)
+        return ScrollView(showsIndicators: false) {
             LazyVStack(spacing: PanelDesign.spacingS) {
                 categoryButton(nil, title: L("全部", "All"), count: appState.todos.count)
                 ForEach(appState.categoryPaths, id: \.self) { path in
-                    categoryButton(path, title: TodoFactory.displayCategoryPath(path), count: appState.todos.filter { $0.categoryPath == path }.count)
+                    categoryButton(path, title: TodoFactory.displayCategoryPath(path), count: counts[path, default: 0])
                 }
             }
             .padding(12)
@@ -232,14 +240,14 @@ struct TodoPanelView: View {
         .contentShape(Rectangle())
     }
 
-    private var todoList: some View {
+    private func todoList(todos: [TodoItem]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: PanelDesign.spacingM) {
-                    if filteredTodos.isEmpty {
+                    if todos.isEmpty {
                         emptyState
                     } else {
-                        ForEach(filteredTodos) { todo in
+                        ForEach(todos) { todo in
                             TodoRow(
                                 todo: todo,
                                 isSelected: selectedTodoID == todo.id,
@@ -362,10 +370,11 @@ struct TodoPanelView: View {
         }
     }
 
-    private func ensureValidSelection() {
+    private func ensureValidSelection(in todos: [TodoItem]? = nil) {
+        let items = todos ?? filteredTodos
         guard let selectedTodoID,
-              filteredTodos.contains(where: { $0.id == selectedTodoID }) else {
-            self.selectedTodoID = filteredTodos.first?.id
+              items.contains(where: { $0.id == selectedTodoID }) else {
+            self.selectedTodoID = items.first?.id
             return
         }
     }
@@ -460,8 +469,11 @@ struct TodoPanelView: View {
 
     private func showFeedback(_ value: TodoFeedback) {
         feedback = value
-        let delay: TimeInterval = value == .todoDeleted ? 5 : 4
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        feedbackDismissTask?.cancel()
+        let delay: Duration = .seconds(value == .todoDeleted ? 5 : 4)
+        feedbackDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
             if feedback == value {
                 feedback = nil
             }
@@ -622,7 +634,7 @@ private struct TodoEditorPopover: View {
         .frame(width: 360)
         .background(PanelDesign.bgElevated)
         .foregroundStyle(PanelDesign.textPrimary)
-        .grokNightScheme()
+        .appColorScheme()
         .presentationBackground {
             PanelBackdrop(level: .elevated)
         }
@@ -666,11 +678,13 @@ private struct TodoRow: View {
 
     var body: some View {
         let _ = themeRevision
+        let dueState = todo.dueState()
+        let accent = metadataAccent(for: dueState)
         HStack(spacing: 0) {
-            PanelAccentRail(tint: metadataAccent, isSelected: isSelected)
+            PanelAccentRail(tint: accent, isSelected: isSelected)
 
             VStack(alignment: .leading, spacing: 0) {
-                metadata
+                metadata(dueState: dueState, accent: accent)
 
                 HStack(alignment: .top, spacing: 10) {
                     Button(action: toggle) {
@@ -732,7 +746,7 @@ private struct TodoRow: View {
                 .padding(.bottom, 12)
             }
         }
-        .pasteCardSurface(isAttention: todo.dueState() == .overdue, isSelected: isSelected)
+        .pasteCardSurface(isAttention: dueState == .overdue, isSelected: isSelected)
         .onHover { isHovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(todo.isCompleted ? L("已完成，\(todo.title)", "Completed, \(todo.title)") : L("未完成，\(todo.title)", "Open, \(todo.title)"))
@@ -740,25 +754,25 @@ private struct TodoRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var metadata: some View {
+    private func metadata(dueState: TodoDueState, accent: Color) -> some View {
         HStack(spacing: 8) {
             Text(todo.priority.panelTitle)
                 .font(.system(size: 10, weight: .bold))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(metadataAccent)
+                .foregroundStyle(accent)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(metadataAccent.opacity(0.14))
+                .background(accent.opacity(0.14))
                 .clipShape(Capsule())
             Text(TodoFactory.displayCategoryPath(todo.categoryPath))
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(PanelDesign.textMuted)
                 .lineLimit(1)
             Spacer()
-            dueStatus
+            dueStatus(for: dueState)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(metadataAccent)
+                .foregroundStyle(accent)
                 .lineLimit(1)
         }
         .padding(.horizontal, 12)
@@ -767,11 +781,11 @@ private struct TodoRow: View {
     }
 
     @ViewBuilder
-    private var dueStatus: some View {
+    private func dueStatus(for dueState: TodoDueState) -> some View {
         if todo.isCompleted {
             Label(L("已完成", "Done"), appSymbol: "checkmark.circle.fill")
         } else {
-            switch todo.dueState() {
+            switch dueState {
             case .overdue:
                 Label(L("已逾期", "Overdue"), appSymbol: "exclamationmark.triangle.fill")
             case .today:
@@ -788,11 +802,11 @@ private struct TodoRow: View {
         }
     }
 
-    private var metadataAccent: Color {
+    private func metadataAccent(for dueState: TodoDueState) -> Color {
         if todo.isCompleted {
             return PanelDesign.success
         }
-        return switch todo.dueState() {
+        return switch dueState {
         case .overdue: PanelDesign.danger
         case .today: PanelDesign.warning
         case .future, .none: todo.priority == .high ? PanelDesign.danger : PanelDesign.accent

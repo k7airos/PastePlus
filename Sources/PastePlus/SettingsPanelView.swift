@@ -71,6 +71,7 @@ struct SettingsPanelView: View {
     @State var highlightedTargetID: String?
     @State var pendingScrollTargetID: String?
     @State var highlightResetTask: Task<Void, Never>?
+    @State private var didReloadSoundCatalogForSession = false
 
     var body: some View {
         let _ = theme.revision
@@ -112,7 +113,10 @@ struct SettingsPanelView: View {
                 commitSoundVolumeIfNeeded()
             }
             if newSection == .general {
-                soundManager.reloadCatalog()
+                if !didReloadSoundCatalogForSession {
+                    didReloadSoundCatalogForSession = true
+                    soundManager.reloadCatalog()
+                }
                 if !isEditingSoundVolume {
                     soundVolumeDraft = appState.settings.soundFeedback.volume
                 }
@@ -443,6 +447,7 @@ struct SettingsPanelView: View {
         historyDraft = appState.settings.historyLimits
         loadHistoryDraftFields()
         if selectedSection == .general {
+            didReloadSoundCatalogForSession = true
             soundManager.reloadCatalog()
         }
         soundVolumeDraft = appState.settings.soundFeedback.volume
@@ -465,6 +470,7 @@ struct SettingsPanelView: View {
         pendingScrollTargetID = nil
         highlightResetTask?.cancel()
         highlightResetTask = nil
+        didReloadSoundCatalogForSession = false
     }
 
     func markBadgesSeen(for section: SettingsSection, includeAdvanced: Bool) {
@@ -521,6 +527,23 @@ struct SettingsPanelView: View {
                 highlightedTargetID = nil
             }
         }
+    }
+
+    func chooseDirectory(
+        message: String,
+        initialDirectory: URL?,
+        onSelected: @escaping (String) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = L("选择", "Choose")
+        panel.message = message
+        panel.directoryURL = initialDirectory
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        onSelected(url.path)
     }
 
     func isFeatureNew(_ featureID: String) -> Bool {

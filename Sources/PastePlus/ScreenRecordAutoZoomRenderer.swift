@@ -25,6 +25,14 @@ struct ScreenRecordAutoZoomSource: Sendable {
 /// Re-encodes a finished recording through the auto-zoom camera track, then draws click
 /// ripples (following the camera) and the key HUD (fixed to the frame) on top.
 enum ScreenRecordAutoZoomRenderer {
+    // Color management off: pixels pass through untouched, matching the original capture.
+    private static let sharedCIContext = CIContext(options: [
+        .workingColorSpace: NSNull(),
+        .outputColorSpace: NSNull(),
+        .cacheIntermediates: false
+    ])
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
     enum RenderError: LocalizedError {
         case noVideoTrack
         case readerFailed(String)
@@ -141,16 +149,11 @@ enum ScreenRecordAutoZoomRenderer {
             Task { await ScreenRecordAudioMixdown.run(transfer) }
         }
 
-        // Color management off: pixels pass through untouched, matching the original capture.
-        let ciContext = CIContext(options: [
-            .workingColorSpace: NSNull(),
-            .outputColorSpace: NSNull(),
-            .cacheIntermediates: false
-        ])
         let outputRect = CGRect(x: 0, y: 0, width: width, height: height)
+        let lanczosFilter = CIFilter(name: "CILanczosScaleTransform")
 
         do {
-            while let sample = readerOutput.copyNextSampleBuffer() {
+            while let sample = autoreleasepool(invoking: { readerOutput.copyNextSampleBuffer() }) {
                 try Task.checkCancellation()
                 guard let sourceBuffer = sample.imageBuffer else { continue }
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
@@ -170,15 +173,18 @@ enum ScreenRecordAutoZoomRenderer {
                     throw RenderError.writerFailed(L("无法分配视频帧。", "Could not allocate video frame."))
                 }
 
-                let image = zoomedImage(
-                    CIImage(cvPixelBuffer: sourceBuffer),
-                    camera: camera,
-                    outputSize: outputRect.size
-                )
-                ciContext.render(image, to: buffer, bounds: outputRect, colorSpace: nil)
-                drawOverlays(on: buffer, camera: camera, time: time, source: source)
-
-                guard output.adaptor.append(buffer, withPresentationTime: pts) else {
+                let appended = autoreleasepool { () -> Bool in
+                    let image = zoomedImage(
+                        CIImage(cvPixelBuffer: sourceBuffer),
+                        camera: camera,
+                        outputSize: outputRect.size,
+                        lanczosFilter: lanczosFilter
+                    )
+                    sharedCIContext.render(image, to: buffer, bounds: outputRect, colorSpace: nil)
+                    drawOverlays(on: buffer, camera: camera, time: time, source: source)
+                    return output.adaptor.append(buffer, withPresentationTime: pts)
+                }
+                guard appended else {
                     throw RenderError.writerFailed(output.writer.error?.localizedDescription ?? L("追加视频帧失败。", "Failed to append video frame."))
                 }
                 onProgress(min(max(time / totalSeconds, 0), 1))
@@ -207,7 +213,8 @@ enum ScreenRecordAutoZoomRenderer {
     static func zoomedImage(
         _ source: CIImage,
         camera: ScreenRecordCameraKeyframe,
-        outputSize: CGSize
+        outputSize: CGSize,
+        lanczosFilter: CIFilter? = nil
     ) -> CIImage {
         let extent = source.extent
         let view = camera.visibleRect
@@ -227,11 +234,12 @@ enum ScreenRecordAutoZoomRenderer {
             // Downscaling a high-resolution capture: Lanczos avoids shimmering text.
             // Pad with repeated edge pixels so the kernel never samples transparency.
             let padded = image.clampedToExtent().cropped(to: image.extent.insetBy(dx: -4, dy: -4))
-            let lanczos = CIFilter(name: "CILanczosScaleTransform")
+            let lanczos = lanczosFilter ?? CIFilter(name: "CILanczosScaleTransform")
             lanczos?.setValue(padded, forKey: kCIInputImageKey)
             lanczos?.setValue(scaleY, forKey: kCIInputScaleKey)
             lanczos?.setValue(scaleX / scaleY, forKey: kCIInputAspectRatioKey)
             image = lanczos?.outputImage ?? image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+            lanczos?.setValue(nil, forKey: kCIInputImageKey)
         } else {
             image = image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
         }
@@ -270,7 +278,7 @@ enum ScreenRecordAutoZoomRenderer {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: deviceRGBColorSpace,
             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         ) else {
             return

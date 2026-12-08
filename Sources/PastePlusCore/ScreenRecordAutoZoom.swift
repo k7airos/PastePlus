@@ -616,6 +616,7 @@ public enum ScreenRecordAutoZoom {
         var followY = Spring(value: 0.5)
         var activeShot: Int?
         var shotIndex = 0
+        var cursorIndex = 0
         var keyframes: [ScreenRecordCameraKeyframe] = []
         keyframes.reserveCapacity(frameCount)
 
@@ -655,7 +656,7 @@ public enum ScreenRecordAutoZoom {
                 }
                 // Settled inside a shot: drift gently to keep the cursor in view.
                 if let shot, time >= shots[shot].anchorTime,
-                   let position = cursorPosition(in: cursor, at: time) {
+                   let position = monotonicCursorPosition(in: cursor, index: &cursorIndex, at: time) {
                     followTarget = follow(
                         center: followTarget,
                         cursor: position,
@@ -764,36 +765,32 @@ public enum ScreenRecordAutoZoom {
         return clampCenter(x: x, y: y, scale: scale)
     }
 
-    /// Interpolated in-selection cursor position, or nil when outside or unknown.
-    static func cursorPosition(
+    /// Advances `index` monotonically across sorted cursor samples and returns interpolated position.
+    private static func monotonicCursorPosition(
         in samples: [ScreenRecordCursorSample],
+        index: inout Int,
         at time: TimeInterval
     ) -> (x: Double, y: Double)? {
         guard !samples.isEmpty else { return nil }
-        var low = 0
-        var high = samples.count
-        while low < high {
-            let mid = (low + high) / 2
-            if samples[mid].time < time { low = mid + 1 } else { high = mid }
+        while index < samples.count, samples[index].time < time {
+            index += 1
         }
-        let after = low < samples.count ? samples[low] : nil
-        let before = low > 0 ? samples[low - 1] : nil
-        let point: (Double, Double)
+        let after = index < samples.count ? samples[index] : nil
+        let before = index > 0 ? samples[index - 1] : nil
         switch (before, after) {
         case let (b?, a?) where a.time > b.time:
             guard b.isInsideSelection, a.isInsideSelection else { return nil }
             let t = (time - b.time) / (a.time - b.time)
-            point = (b.x + (a.x - b.x) * t, b.y + (a.y - b.y) * t)
+            return (b.x + (a.x - b.x) * t, b.y + (a.y - b.y) * t)
         case let (b?, _):
             guard b.isInsideSelection else { return nil }
-            point = (b.x, b.y)
+            return (b.x, b.y)
         case let (_, a?):
             guard a.isInsideSelection else { return nil }
-            point = (a.x, a.y)
+            return (a.x, a.y)
         default:
             return nil
         }
-        return point
     }
 
     /// Critically damped spring (exact solution, stable for any step).

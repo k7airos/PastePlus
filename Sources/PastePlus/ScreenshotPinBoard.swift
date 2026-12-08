@@ -62,13 +62,14 @@ final class ScreenshotPinBoard: ObservableObject {
         anchorCenter: NSPoint,
         preferredScreen: NSScreen?
     ) -> Bool {
-        let prepared = prepareDisplayImage(
+        guard pins.count < maximumPinCount else { return false }
+        let cost = estimatedDisplayCost(
             image: image,
             displaySize: displaySize,
             anchorCenter: anchorCenter,
             preferredScreen: preferredScreen
         )
-        return pins.count < maximumPinCount && totalImageCost + prepared.cost <= maximumImageCost
+        return totalImageCost + cost <= maximumImageCost
     }
 
     /// - Parameter displaySize: window size in **screen points** (matches capture selection).
@@ -98,8 +99,7 @@ final class ScreenshotPinBoard: ObservableObject {
             return false
         }
         // Point size = window size; bitmap keeps native pixels for sharpness.
-        let imageForWindow = (prepared.displayImage.copy() as? NSImage) ?? prepared.displayImage
-        imageForWindow.size = prepared.size
+        let imageForWindow = Self.independentDisplayImage(prepared.displayImage, source: image, size: prepared.size)
 
         let clampedZoom = CGFloat(PersistedPinRecord.clampedZoom(Double(zoom)))
         let zoomedOuterWidth = prepared.size.width * clampedZoom + 20
@@ -116,14 +116,7 @@ final class ScreenshotPinBoard: ObservableObject {
             originY: Double(origin.y),
             width: Double(zoomedOuterWidth),
             height: Double(zoomedOuterHeight),
-            visibleFrames: NSScreen.screens.map {
-                ScreenshotRect(
-                    x: Double($0.visibleFrame.minX),
-                    y: Double($0.visibleFrame.minY),
-                    width: Double($0.visibleFrame.width),
-                    height: Double($0.visibleFrame.height)
-                )
-            }
+            visibleFrames: Self.currentVisibleFrames()
         )
         origin = NSPoint(x: clampedRect.x, y: clampedRect.y)
 
@@ -256,8 +249,11 @@ final class ScreenshotPinBoard: ObservableObject {
             anchorCenter: NSPoint(x: pin.frame.midX, y: pin.frame.midY),
             preferredScreen: pin.screen
         )
-        let imageForWindow = (prepared.displayImage.copy() as? NSImage) ?? prepared.displayImage
-        imageForWindow.size = pin.baseContentSize
+        let imageForWindow = Self.independentDisplayImage(
+            prepared.displayImage,
+            source: image,
+            size: pin.baseContentSize
+        )
         pin.applyEditedContent(
             image: imageForWindow,
             payload: payload,
@@ -284,73 +280,13 @@ final class ScreenshotPinBoard: ObservableObject {
             self.setHasRecentlyClosedPins(result.hasRecentlyClosed)
             guard self.appState?.settings.restorePinsOnLaunch ?? true else { return }
 
-            let visibleFrames = NSScreen.screens.map {
-                ScreenshotRect(
-                    x: Double($0.visibleFrame.minX),
-                    y: Double($0.visibleFrame.minY),
-                    width: Double($0.visibleFrame.width),
-                    height: Double($0.visibleFrame.height)
-                )
-            }
+            let visibleFrames = Self.currentVisibleFrames()
             for loaded in result.openPins {
                 guard !self.pins.contains(where: { $0.pinID == loaded.record.id }) else { continue }
-                let rec = loaded.record
-                let baseImage = loaded.baseImage
-                let selectionRect = ScreenshotRect(
-                    x: 0,
-                    y: 0,
-                    width: rec.selectionWidthPoints,
-                    height: rec.selectionWidthPoints * Double(baseImage.height) / Double(max(1, baseImage.width))
-                )
-                var pinStyle = rec.style
-                pinStyle.contentPadding = 0
-                pinStyle.shadowEnabled = false
-                let renderStyle = pinStyle
-                let annotations = rec.annotations
-                let pngData = await Task.detached(priority: .userInitiated) {
-                    autoreleasepool {
-                        ScreenshotRenderer.renderCropped(
-                            cropped: baseImage,
-                            selection: selectionRect,
-                            annotations: annotations,
-                            style: renderStyle,
-                            format: .png
-                        )
-                    }
-                }.value
-                guard let pngData, let displayImage = NSImage(data: pngData) else { continue }
-                let size = NSSize(width: rec.displayWidth, height: rec.displayHeight)
-                let clampedOrigin = ScreenshotMultiDisplayGeometry.clampPinOrigin(
-                    originX: rec.frameOriginX,
-                    originY: rec.frameOriginY,
-                    width: rec.displayWidth,
-                    height: rec.displayHeight,
-                    visibleFrames: visibleFrames
-                )
-                let anchor = NSPoint(
-                    x: clampedOrigin.x + size.width / 2,
-                    y: clampedOrigin.y + size.height / 2
-                )
-                let preferredScreen = NSScreen.screens.first { $0.frame.contains(anchor) }
-                let payload = PinEditablePayload(
-                    baseCGImage: baseImage,
-                    selectionWidthPoints: rec.selectionWidthPoints,
-                    annotations: rec.annotations,
-                    style: pinStyle
-                )
                 // Always restore click-through = false on startup so pins never wake up permanently unclickable.
-                let didPin = self.pin(
-                    image: displayImage,
-                    displaySize: size,
-                    anchorCenter: anchor,
-                    preferredScreen: preferredScreen,
-                    recordID: rec.recordID,
-                    isImageContent: true,
-                    fallbackPNGData: rec.recordID == nil ? pngData : nil,
-                    pinID: rec.id,
-                    opacity: CGFloat(rec.opacity),
-                    zoom: CGFloat(rec.zoom),
-                    editablePayload: payload,
+                let didPin = await self.restorePin(
+                    loaded,
+                    visibleFrames: visibleFrames,
                     persistToStore: false
                 )
                 if !didPin {
@@ -373,73 +309,140 @@ final class ScreenshotPinBoard: ObservableObject {
             guard let self else { return }
             self.setHasRecentlyClosedPins(popped.hasMoreClosed)
             guard let loaded = popped.loaded else { return }
-            let rec = loaded.record
-            let baseImage = loaded.baseImage
-            let selectionRect = ScreenshotRect(
-                x: 0,
-                y: 0,
-                width: rec.selectionWidthPoints,
-                height: rec.selectionWidthPoints * Double(baseImage.height) / Double(max(1, baseImage.width))
-            )
-            var pinStyle = rec.style
-            pinStyle.contentPadding = 0
-            pinStyle.shadowEnabled = false
-            let renderStyle = pinStyle
-            let annotations = rec.annotations
-            let pngData = await Task.detached(priority: .userInitiated) {
-                autoreleasepool {
-                    ScreenshotRenderer.renderCropped(
-                        cropped: baseImage,
-                        selection: selectionRect,
-                        annotations: annotations,
-                        style: renderStyle,
-                        format: .png
-                    )
-                }
-            }.value
-            guard let pngData, let displayImage = NSImage(data: pngData) else { return }
-            let visibleFrames = NSScreen.screens.map {
-                ScreenshotRect(
-                    x: Double($0.visibleFrame.minX),
-                    y: Double($0.visibleFrame.minY),
-                    width: Double($0.visibleFrame.width),
-                    height: Double($0.visibleFrame.height)
-                )
-            }
-            let clampedOrigin = ScreenshotMultiDisplayGeometry.clampPinOrigin(
-                originX: rec.frameOriginX,
-                originY: rec.frameOriginY,
-                width: rec.displayWidth,
-                height: rec.displayHeight,
-                visibleFrames: visibleFrames
-            )
-            let size = NSSize(width: rec.displayWidth, height: rec.displayHeight)
-            let anchor = NSPoint(
-                x: clampedOrigin.x + size.width / 2,
-                y: clampedOrigin.y + size.height / 2
-            )
-            let preferredScreen = NSScreen.screens.first { $0.frame.contains(anchor) }
-            let payload = PinEditablePayload(
-                baseCGImage: baseImage,
-                selectionWidthPoints: rec.selectionWidthPoints,
-                annotations: rec.annotations,
-                style: pinStyle
-            )
-            _ = self.pin(
-                image: displayImage,
-                displaySize: size,
-                anchorCenter: anchor,
-                preferredScreen: preferredScreen,
-                recordID: rec.recordID,
-                isImageContent: true,
-                fallbackPNGData: rec.recordID == nil ? pngData : nil,
-                pinID: rec.id,
-                opacity: CGFloat(rec.opacity),
-                zoom: CGFloat(rec.zoom),
-                editablePayload: payload,
+            _ = await self.restorePin(
+                loaded,
+                visibleFrames: Self.currentVisibleFrames(),
                 persistToStore: true
             )
         }
+    }
+
+    private func restorePin(
+        _ loaded: PinPersistenceStore.LoadedPin,
+        visibleFrames: [ScreenshotRect],
+        persistToStore: Bool
+    ) async -> Bool {
+        let rec = loaded.record
+        let baseImage = loaded.baseImage
+        let selectionRect = ScreenshotRect(
+            x: 0,
+            y: 0,
+            width: rec.selectionWidthPoints,
+            height: rec.selectionWidthPoints * Double(baseImage.height) / Double(max(1, baseImage.width))
+        )
+        var pinStyle = rec.style
+        pinStyle.contentPadding = 0
+        pinStyle.shadowEnabled = false
+        let renderStyle = pinStyle
+        let annotations = rec.annotations
+        let pngData = await Task.detached(priority: .userInitiated) {
+            autoreleasepool {
+                ScreenshotRenderer.renderCropped(
+                    cropped: baseImage,
+                    selection: selectionRect,
+                    annotations: annotations,
+                    style: renderStyle,
+                    format: .png
+                )
+            }
+        }.value
+        guard let pngData, let displayImage = NSImage(data: pngData) else { return false }
+        let clampedOrigin = ScreenshotMultiDisplayGeometry.clampPinOrigin(
+            originX: rec.frameOriginX,
+            originY: rec.frameOriginY,
+            width: rec.displayWidth,
+            height: rec.displayHeight,
+            visibleFrames: visibleFrames
+        )
+        let size = NSSize(width: rec.displayWidth, height: rec.displayHeight)
+        let anchor = NSPoint(
+            x: clampedOrigin.x + size.width / 2,
+            y: clampedOrigin.y + size.height / 2
+        )
+        let preferredScreen = NSScreen.screens.first { $0.frame.contains(anchor) }
+        let payload = PinEditablePayload(
+            baseCGImage: baseImage,
+            selectionWidthPoints: rec.selectionWidthPoints,
+            annotations: rec.annotations,
+            style: pinStyle
+        )
+        return pin(
+            image: displayImage,
+            displaySize: size,
+            anchorCenter: anchor,
+            preferredScreen: preferredScreen,
+            recordID: rec.recordID,
+            isImageContent: true,
+            fallbackPNGData: rec.recordID == nil ? pngData : nil,
+            pinID: rec.id,
+            opacity: CGFloat(rec.opacity),
+            zoom: CGFloat(rec.zoom),
+            editablePayload: payload,
+            persistToStore: persistToStore
+        )
+    }
+
+    private static func currentVisibleFrames() -> [ScreenshotRect] {
+        NSScreen.screens.map {
+            ScreenshotRect(
+                x: Double($0.visibleFrame.minX),
+                y: Double($0.visibleFrame.minY),
+                width: Double($0.visibleFrame.width),
+                height: Double($0.visibleFrame.height)
+            )
+        }
+    }
+
+    private static func independentDisplayImage(
+        _ displayImage: NSImage,
+        source: NSImage,
+        size: NSSize
+    ) -> NSImage {
+        if displayImage !== source {
+            displayImage.size = size
+            return displayImage
+        }
+        if let cgImage = displayImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return NSImage(cgImage: cgImage, size: size)
+        }
+        let copy = (displayImage.copy() as? NSImage) ?? displayImage
+        copy.size = size
+        return copy
+    }
+
+    private func estimatedDisplayCost(
+        image: NSImage,
+        displaySize: NSSize,
+        anchorCenter: NSPoint,
+        preferredScreen: NSScreen?
+    ) -> Int64 {
+        let size = NSSize(
+            width: max(40, displaySize.width),
+            height: max(40, displaySize.height)
+        )
+        let screen = preferredScreen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(anchorCenter) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let targetPixels = max(32, Int((max(size.width, size.height) * (screen?.backingScaleFactor ?? 2)).rounded()))
+        let rawPixels: (width: Int, height: Int)
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            rawPixels = (max(1, cgImage.width), max(1, cgImage.height))
+        } else if let rep = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first {
+            rawPixels = (max(1, rep.pixelsWide), max(1, rep.pixelsHigh))
+        } else {
+            rawPixels = (max(1, Int(image.size.width)), max(1, Int(image.size.height)))
+        }
+        guard rawPixels.width > targetPixels || rawPixels.height > targetPixels else {
+            return Int64(rawPixels.width) * Int64(rawPixels.height) * 4
+        }
+        let scale = min(
+            Double(targetPixels) / Double(rawPixels.width),
+            Double(targetPixels) / Double(rawPixels.height)
+        )
+        let w = max(1, Int((Double(rawPixels.width) * scale).rounded()))
+        let h = max(1, Int((Double(rawPixels.height) * scale).rounded()))
+        return Int64(w) * Int64(h) * 4
     }
 
     private func prepareDisplayImage(
@@ -705,6 +708,8 @@ final class PinnedScreenshotWindow: NSPanel {
     private var activeSavePanel: NSSavePanel?
     private var ocrTask: Task<Void, Never>?
     private var hudDismissTask: Task<Void, Never>?
+    private var persistenceDebounceTask: Task<Void, Never>?
+    private var lastShadowBounds: CGRect = .null
 
     private let closeSize: CGFloat = 20
     private let closeInset: CGFloat = 4
@@ -962,14 +967,14 @@ final class PinnedScreenshotWindow: NSPanel {
         let previousCenter = NSPoint(x: frame.midX, y: frame.midY)
         zoomScale = nextScale
         applyZoomLayout(preservingCenter: previousCenter)
-        onPersistenceChanged?()
+        scheduleDebouncedPersistence()
         return true
     }
 
     private func resetZoomToActualSize() {
         zoomScale = 1
         applyZoomLayout(preservingCenter: NSPoint(x: frame.midX, y: frame.midY))
-        onPersistenceChanged?()
+        flushDebouncedPersistence()
     }
 
     func setOpacity(_ value: CGFloat, showFeedback: Bool = true) {
@@ -981,7 +986,7 @@ final class PinnedScreenshotWindow: NSPanel {
             let pct = Int((clamped * 100).rounded())
             showHUD(L("不透明度 \(pct)%", "Opacity \(pct)%"))
         }
-        onPersistenceChanged?()
+        scheduleDebouncedPersistence()
     }
 
     func setClickThrough(_ enabled: Bool, showFeedback: Bool = true) {
@@ -1087,6 +1092,22 @@ final class PinnedScreenshotWindow: NSPanel {
         return o
     }
 
+    private func scheduleDebouncedPersistence() {
+        persistenceDebounceTask?.cancel()
+        persistenceDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.persistenceDebounceTask = nil
+            self.onPersistenceChanged?()
+        }
+    }
+
+    private func flushDebouncedPersistence() {
+        persistenceDebounceTask?.cancel()
+        persistenceDebounceTask = nil
+        onPersistenceChanged?()
+    }
+
     private func applyAccentShadow(to layer: CALayer?, elevated: Bool) {
         guard let layer else { return }
         let baseOpacity: Float = elevated ? 0.55 : 0.40
@@ -1095,12 +1116,15 @@ final class PinnedScreenshotWindow: NSPanel {
         layer.shadowRadius = elevated ? 7 : 5
         layer.shadowOffset = CGSize(width: 0, height: elevated ? -1.5 : -1)
         let bounds = layer.bounds.isEmpty ? imageView.bounds : layer.bounds
-        layer.shadowPath = CGPath(
-            roundedRect: bounds,
-            cornerWidth: 4,
-            cornerHeight: 4,
-            transform: nil
-        )
+        if bounds != lastShadowBounds {
+            lastShadowBounds = bounds
+            layer.shadowPath = CGPath(
+                roundedRect: bounds,
+                cornerWidth: 4,
+                cornerHeight: 4,
+                transform: nil
+            )
+        }
     }
 
     override var canBecomeKey: Bool { true }
@@ -1113,6 +1137,8 @@ final class PinnedScreenshotWindow: NSPanel {
     /// Call before destroying the window so drag monitors and async tasks are torn down.
     func prepareForClose() {
         stopDragMonitors()
+        persistenceDebounceTask?.cancel()
+        persistenceDebounceTask = nil
         ocrTask?.cancel()
         ocrTask = nil
         hudDismissTask?.cancel()
@@ -1262,7 +1288,7 @@ final class PinnedScreenshotWindow: NSPanel {
         } else {
             setHovering(false)
         }
-        onPersistenceChanged?()
+        flushDebouncedPersistence()
     }
 
     private func stopDragMonitors() {
@@ -1467,7 +1493,8 @@ final class PinnedScreenshotWindow: NSPanel {
     private func performDirectDownload(liveRecord: ClipboardRecord?) {
         let configuredPath = appState?.settings.exportDirectoryPath ?? ""
         let exportFormat = appState?.settings.imageExportFormat ?? .png
-        let fallbackData = fallbackPNGData ?? pngRepresentationOfDisplayImage()
+        let fallbackData = fallbackPNGData
+        let displayCGImage = fallbackData == nil ? displayCGImage() : nil
         let isImagePin = isImageContent
         let timestamp = Self.exportTimestamp()
 
@@ -1516,17 +1543,21 @@ final class PinnedScreenshotWindow: NSPanel {
                             )
                         }
                     }
-                    guard let data = fallbackData else {
-                        throw CocoaError(.fileNoSuchFile)
-                    }
                     let outputData: Data
-                    if exportFormat == .png {
-                        outputData = data
-                    } else {
-                        guard let encoded = ImageExportEncoder.encode(imageData: data, format: exportFormat) else {
-                            throw CocoaError(.fileWriteUnknown)
+                    if let data = fallbackData {
+                        if exportFormat == .png {
+                            outputData = data
+                        } else {
+                            guard let encoded = ImageExportEncoder.encode(imageData: data, format: exportFormat) else {
+                                throw CocoaError(.fileWriteUnknown)
+                            }
+                            outputData = encoded
                         }
+                    } else if let displayCGImage,
+                              let encoded = ImageExportEncoder.encode(displayCGImage, format: exportFormat) {
                         outputData = encoded
+                    } else {
+                        throw CocoaError(.fileNoSuchFile)
                     }
                     let baseName = liveRecord.map { "PastePlus-\($0.id.uuidString)" } ?? "pasteplus-\(timestamp)"
                     return try ClipboardRecordExport.saveImageData(
@@ -1600,6 +1631,11 @@ final class PinnedScreenshotWindow: NSPanel {
                                     throw CocoaError(.fileWriteUnknown)
                                 }
                                 output = encoded
+                            }
+                            try output.write(to: destination, options: [.atomic])
+                        case let .cgImage(cgImage, format):
+                            guard let output = ImageExportEncoder.encode(cgImage, format: format) else {
+                                throw CocoaError(.fileWriteUnknown)
                             }
                             try output.write(to: destination, options: [.atomic])
                         }
@@ -1715,11 +1751,12 @@ final class PinnedScreenshotWindow: NSPanel {
 
     // MARK: - Export Helpers
 
-    private enum SaveAsPayload: Sendable {
+    private enum SaveAsPayload: @unchecked Sendable {
         case fileCopy(URL)
         case transcodedFile(URL, ImageExportFormat)
         case data(Data)
         case imageData(Data, ImageExportFormat)
+        case cgImage(CGImage, ImageExportFormat)
     }
 
     private struct SaveAsSpec {
@@ -1768,12 +1805,27 @@ final class PinnedScreenshotWindow: NSPanel {
                 payload: .data(Data(text.utf8))
             )
         }
-        let pngData = fallbackPNGData ?? pngRepresentationOfDisplayImage() ?? Data()
+        if let pngData = fallbackPNGData {
+            return SaveAsSpec(
+                contentType: imageFormat.contentType,
+                pathExtension: imageFormat.pathExtension,
+                panelMessage: L("将贴图保存为 \(imageFormat.displayName)", "Save pinned image as \(imageFormat.displayName)"),
+                payload: .imageData(pngData, imageFormat)
+            )
+        }
+        if let cgImage = displayCGImage() {
+            return SaveAsSpec(
+                contentType: imageFormat.contentType,
+                pathExtension: imageFormat.pathExtension,
+                panelMessage: L("将贴图保存为 \(imageFormat.displayName)", "Save pinned image as \(imageFormat.displayName)"),
+                payload: .cgImage(cgImage, imageFormat)
+            )
+        }
         return SaveAsSpec(
             contentType: imageFormat.contentType,
             pathExtension: imageFormat.pathExtension,
             panelMessage: L("将贴图保存为 \(imageFormat.displayName)", "Save pinned image as \(imageFormat.displayName)"),
-            payload: .imageData(pngData, imageFormat)
+            payload: .imageData(Data(), imageFormat)
         )
     }
 
@@ -1790,13 +1842,8 @@ final class PinnedScreenshotWindow: NSPanel {
         }
     }
 
-    private func pngRepresentationOfDisplayImage() -> Data? {
-        guard let image = imageView.image,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff) else {
-            return nil
-        }
-        return rep.representation(using: .png, properties: [:])
+    private func displayCGImage() -> CGImage? {
+        imageView.image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
     private nonisolated static func loadCGImage(from url: URL) -> CGImage? {
@@ -1809,11 +1856,15 @@ final class PinnedScreenshotWindow: NSPanel {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    private static func exportTimestamp() -> String {
+    private static let exportTimestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return formatter.string(from: Date())
+        return formatter
+    }()
+
+    private static func exportTimestamp() -> String {
+        exportTimestampFormatter.string(from: Date())
     }
 }
 
@@ -2069,10 +2120,16 @@ private final class PinCloseButton: NSButton {
 @MainActor
 private final class PinnedBorderView: NSView {
     var emphasized = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard oldValue != emphasized else { return }
+            needsDisplay = true
+        }
     }
     var isClickThrough = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard oldValue != isClickThrough else { return }
+            needsDisplay = true
+        }
     }
 
     override var isOpaque: Bool { false }
@@ -2114,6 +2171,7 @@ private final class PinnedScreenshotContentView: NSView {
     var interactiveBoundsProvider: (() -> NSRect)?
     private(set) var isHovering = false
     private var tracking: NSTrackingArea?
+    private var lastTrackingRect: NSRect = .null
 
     override var isOpaque: Bool { false }
 
@@ -2136,15 +2194,20 @@ private final class PinnedScreenshotContentView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
+        let rect = interactiveBounds
+        if tracking != nil, rect == lastTrackingRect {
+            return
+        }
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
-            rect: interactiveBounds,
+            rect: rect,
             options: [.activeAlways, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
         tracking = area
+        lastTrackingRect = rect
     }
 
     override func cursorUpdate(with event: NSEvent) {
