@@ -70,6 +70,10 @@
     - **M3**：`DisplayColorInfo` + `HdrScreenCapture` + `HdrToneMapper` 支持 HDR 显示器原生高位深抓屏与感知膝点色调映射（SDR 零额外开销）；`MultiMonitorRegion` + `MultiMonitorCaptureSession` 支持跨多屏混合 DPI 连续框选与拼接导出（复用 `CaptureHost` 池）。
     - **M4**：`PinWindow` + `PinBoardManager` + `PinPersistence` 支持 `Alt+滚轮`/快捷键/右键透明度、`WS_EX_TRANSPARENT` 鼠标穿透（默认 `Ctrl+Alt+Shift+P` 全局切换 + 托盘恢复，重启重置穿透态）、`imageMode` 原地矢量再编辑及 `Pins\manifest.json` 异步持久化与重启恢复。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 443/443，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 实机 HDR/跨屏/穿透渲染待 CI 打包后实测验收。
+15. **可选 Beta 更新通道与预发布支持（准备发布 `windows-v0.16.1` / build 31）**：
+    - `AppSettings.ReceiveBetaUpdates`（`windowsReceiveBetaUpdates`，默认 `false`）在「设置 › 通用 › 高级设置 › 更新方式」提供「接收测试版更新」开关；`SignedFeedSource` 在开启时合并拉取并 Ed25519 验签 `releases.win.json` 与 `releases.win-beta.json`（404 静默回退稳定源，验签失败严格拦截），关闭或从 `win-beta` 包恢复时自动归一化回 `win` 稳定通道。
+    - `Directory.Build.props` 剥离预发布后缀至 `VersionPrefix` 供 `AssemblyVersion`/`FileVersion` 使用，`AppInfo` 读取 `ProductVersion` 保留完整 SemVer 并在运行 `-beta` 版本时于设置页侧栏展示 `BETA` 标签；`UpdateAnnouncementPolicy.CompareVersions` 补全 SemVer 2.0 预发布比较；`windows-x64-package.yml` 与 `release.ps1` 自动识别 `-beta` 切换 `win-beta` 通道与 `--prerelease`。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 449/449，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
