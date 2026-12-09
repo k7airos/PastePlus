@@ -106,7 +106,7 @@ final class FloatingPanelController: NSObject {
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: styleMask,
             backing: .buffered,
-            defer: false
+            defer: true
         )
         super.init()
         panel.title = title

@@ -97,7 +97,7 @@ final class MenuBarDropdownController: NSObject {
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         super.init()
         panel.title = "PastePlus"

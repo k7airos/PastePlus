@@ -177,50 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             size: NSSize(width: 720, height: 520),
             presentation: historyPanelPresentation
         )
-        todoPanel = FloatingPanelController(
-            title: L("待办", "Todos"),
-            size: NSSize(width: 760, height: 540),
-            presentation: todoPanelPresentation
-        )
-        settingsPanel = FloatingPanelController(
-            title: L("设置", "Settings"),
-            size: NSSize(width: 760, height: 560),
-            backgroundStyle: .settings
-        )
-        collagePanel = FloatingPanelController(
-            title: L("拼图", "Collage"),
-            size: NSSize(width: 1100, height: 720),
-            backgroundStyle: .settings
-        )
+        // 待办、设置与拼图窗口改为首次打开时懒创建，避免冷启动即分配数十 MB 离屏窗口缓冲与 SwiftUI 视图树。
         menuBarDropdown = MenuBarDropdownController()
         applyAutoHideSetting()
 
         configureHistoryPanelContent()
         scheduleHistoryPanelPrewarm()
-        todoPanel?.setContent(
-            TodoPanelView(
-                appState: appState,
-                onTogglePinned: { [weak self] isPinned in
-                    self?.todoPanel?.setPinned(isPinned)
-                },
-                onClose: { [weak self] in self?.todoPanel?.hide() },
-                onAutoHideSuspensionChange: { [weak self] suspended in
-                    self?.todoPanel?.setAutoHideSuspended(suspended)
-                }
-            )
-        )
-        settingsPanel?.setContent(
-            SettingsPanelView(
-                appState: appState,
-                updates: updateManager
-            )
-        )
-        collagePanel?.setContent(
-            CollagePanelView(
-                appState: appState,
-                onClose: { [weak self] in self?.collagePanel?.hide() }
-            )
-        )
         menuBarDropdown?.setContent(
             MenuBarDropdownView(
                 appState: appState,
@@ -607,6 +569,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @discardableResult
+    private func ensureTodoPanel() -> FloatingPanelController {
+        if let existing = todoPanel { return existing }
+        let panel = FloatingPanelController(
+            title: L("待办", "Todos"),
+            size: NSSize(width: 760, height: 540),
+            presentation: todoPanelPresentation
+        )
+        panel.setAutoHide(appState.settings.autoHidePanels)
+        panel.setContent(
+            TodoPanelView(
+                appState: appState,
+                onTogglePinned: { [weak self] isPinned in
+                    self?.todoPanel?.setPinned(isPinned)
+                },
+                onClose: { [weak self] in self?.todoPanel?.hide() },
+                onAutoHideSuspensionChange: { [weak self] suspended in
+                    self?.todoPanel?.setAutoHideSuspended(suspended)
+                }
+            )
+        )
+        panel.applyTheme(force: true)
+        todoPanel = panel
+        return panel
+    }
+
+    @discardableResult
+    private func ensureSettingsPanel() -> FloatingPanelController {
+        if let existing = settingsPanel { return existing }
+        let panel = FloatingPanelController(
+            title: L("设置", "Settings"),
+            size: NSSize(width: 760, height: 560),
+            backgroundStyle: .settings
+        )
+        panel.setContent(
+            SettingsPanelView(
+                appState: appState,
+                updates: updateManager
+            )
+        )
+        panel.applyTheme(force: true)
+        settingsPanel = panel
+        return panel
+    }
+
+    @discardableResult
+    private func ensureCollagePanel() -> FloatingPanelController {
+        if let existing = collagePanel { return existing }
+        let panel = FloatingPanelController(
+            title: L("拼图", "Collage"),
+            size: NSSize(width: 1100, height: 720),
+            backgroundStyle: .settings
+        )
+        panel.setContent(
+            CollagePanelView(
+                appState: appState,
+                onClose: { [weak self] in self?.collagePanel?.hide() }
+            )
+        )
+        panel.applyTheme(force: true)
+        collagePanel = panel
+        return panel
+    }
+
     private func showTodoPanel() {
         guard !screenshotController.blocksGlobalPanelActions else {
             appState.permissionMessage = L("录制或导出中，请先结束当前任务。", "Recording or exporting in progress. Finish the current task first.")
@@ -619,7 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let targetScreen = workingScreen(for: frontmostExternalApplication())
         historyPanel?.hide(reason: "todo")
-        todoPanel?.show(on: targetScreen)
+        ensureTodoPanel().show(on: targetScreen)
     }
 
     /// 历史面板的尺寸由形态决定，贴靠边缘由用户配置决定。
@@ -727,7 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showSettingsPanel() {
-        settingsPanel?.show()
+        ensureSettingsPanel().show()
     }
 
     /// 启动或切换形态后，等主线程空下来再把历史面板预先布局一遍，第一次打开就不卡。
@@ -751,7 +777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         historyPanel?.hide(reason: "collage")
-        collagePanel?.show()
+        ensureCollagePanel().show()
     }
 
     private func startScreenshot(autoOpenOCR: Bool = false, preset: ScreenshotQuickPreset? = nil) {
@@ -925,22 +951,25 @@ extension AppDelegate {
     }
 
     func debugShowTodoPanel(on screen: NSScreen?, autoHide: Bool) {
-        todoPanel?.setAutoHideSuspended(!autoHide)
-        todoPanel?.show(on: screen, animated: false)
+        let panel = ensureTodoPanel()
+        panel.setAutoHideSuspended(!autoHide)
+        panel.show(on: screen, animated: false)
     }
 
     func debugShowSettingsPanel(on screen: NSScreen?, width: CGFloat? = nil, height: CGFloat? = nil) {
+        let panel = ensureSettingsPanel()
         if let width, let height {
-            settingsPanel?.setWindowSize(NSSize(width: width, height: height))
+            panel.setWindowSize(NSSize(width: width, height: height))
         }
-        settingsPanel?.show(on: screen, animated: false)
+        panel.show(on: screen, animated: false)
     }
 
     func debugShowCollagePanel(on screen: NSScreen?, width: CGFloat? = nil, height: CGFloat? = nil) {
+        let panel = ensureCollagePanel()
         if let width, let height {
-            collagePanel?.setWindowSize(NSSize(width: width, height: height))
+            panel.setWindowSize(NSSize(width: width, height: height))
         }
-        collagePanel?.show(on: screen, animated: false)
+        panel.show(on: screen, animated: false)
     }
 
     func debugShowDropdown(at point: NSPoint, autoHide: Bool) {
@@ -951,9 +980,9 @@ extension AppDelegate {
     func debugMovePanel(named name: String, origin: NSPoint) {
         switch name.lowercased() {
         case "history": historyPanel?.setFrameOrigin(origin)
-        case "todo": todoPanel?.setFrameOrigin(origin)
-        case "settings": settingsPanel?.setFrameOrigin(origin)
-        case "collage": collagePanel?.setFrameOrigin(origin)
+        case "todo": ensureTodoPanel().setFrameOrigin(origin)
+        case "settings": ensureSettingsPanel().setFrameOrigin(origin)
+        case "collage": ensureCollagePanel().setFrameOrigin(origin)
         default: break
         }
     }
