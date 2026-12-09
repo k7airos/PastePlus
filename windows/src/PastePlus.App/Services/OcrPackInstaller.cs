@@ -8,72 +8,47 @@ using PastePlus.Core.Storage;
 namespace PastePlus.App.Services;
 
 /// <summary>
-/// 离线识别组件的下载与安装。运行时与档位无关、两档共用；模型按档位各装一份。
+/// 离线识别组件的下载与安装。运行时与档位无关、三档共用；模型按档位各装一份。
 /// </summary>
 /// <remarks>
-/// 安装顺序固定为「先解压到临时目录 → 逐个补齐所需文件 → 最后写标记文件」：
-/// 中途失败不会留下一个看起来已装好、实际缺文件的目录。
-/// GitHub 直连在国内经常断，所以先试几个代理前缀，都失败才回落原始地址。
+/// 安装顺序固定为「校验 SHA-256 → 解压到临时目录 → 删旧标记 → 逐个补齐所需文件 → 最后写标记文件」：
+/// 既防止第三方镜像篡改原生 DLL，也能确保中途失败不会留下“看起来已装好、实际缺文件”的目录。
 /// </remarks>
 public sealed class OcrPackInstaller
 {
-    private static readonly HttpClient Client = CreateClient();
+    private static readonly Uri GitHubProbeUri = new("https://github.com");
+    private static readonly Lock ClientGate = new();
+    private static readonly SemaphoreSlim InstallGate = new(1, 1);
+    private static readonly Lock MirrorRankGate = new();
+    private static readonly TimeSpan MirrorRankTtl = TimeSpan.FromMinutes(5);
+
+    private static HttpClient? _client;
+    private static string? _clientProxySignature;
+    private static string[]? _rankedPrefixes;
+    private static DateTimeOffset _rankedPrefixesAt;
 
     /// <summary>
-    /// 显式接管代理：Windows 上 HttpClient 默认不读「系统代理」（IE 设置里的 127.0.0.1:7897），
-    /// 实测直连 46 KB/s、走代理 168 KB/s，差三四倍。这里先看环境变量（Clash 一类的常见做法），
-    /// 没有再用系统代理；两者都没有才直连。
+    /// 候选镜像前缀（空字符串表示 GitHub 原始地址）。
+    /// 所有下载均强制校验固定 SHA-256，校验不过直接丢弃并切换下一个源。
     /// </summary>
-    private static HttpClient CreateClient()
-    {
-        var handler = new HttpClientHandler();
-        try
-        {
-            var proxy = ResolveProxy();
-            if (proxy is not null)
-            {
-                handler.Proxy = proxy;
-                handler.UseProxy = true;
-                Log.Info($"离线识别下载使用代理：{proxy.GetProxy(new Uri("https://github.com"))}");
-            }
-        }
-        catch (Exception error)
-        {
-            // 代理探测失败不该让下载功能整个不可用，退回直连。
-            Log.Info($"代理探测失败，改为直连：{error.Message}");
-        }
-        return new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
-    }
-
-    private static IWebProxy? ResolveProxy()
-    {
-        foreach (var name in new[] { "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" })
-        {
-            var value = Environment.GetEnvironmentVariable(name);
-            if (!string.IsNullOrWhiteSpace(value)) return new WebProxy(value);
-        }
-        var system = WebRequest.GetSystemWebProxy();
-        // 系统没开代理时这里返回的是「直连代理」，用 IsBypassed 区分开。
-        return system is not null && !system.IsBypassed(new Uri("https://github.com")) ? system : null;
-    }
-
-    private static readonly string[] Mirrors =
+    private static readonly string[] SourcePrefixes =
     [
         "https://gh-proxy.com/",
         "https://ghfast.top/",
         "https://ghproxy.net/",
+        "",
     ];
 
     private readonly AppPaths _paths;
 
     /// <summary>下载进度：完成比例与实测速度（设置页直接显示，用户据此判断是不是卡住了）。</summary>
-    public readonly record struct OcrDownloadProgress(double Fraction, double BytesPerSecond);
+    public readonly record struct OcrDownloadProgress(double Fraction, double BytesPerSecond, bool Probing = false);
 
     public OcrPackInstaller(AppPaths paths) => _paths = paths;
 
     public string DataRoot => _paths.Root;
 
-    public bool RuntimeInstalled => OcrPackLayout.IsInstalled(
+    public bool RuntimeInstalled => OcrPackLayout.IsCurrentArchitectureSupported && OcrPackLayout.IsInstalled(
         OcrPackLayout.RuntimeDirectory(_paths.Root), OcrPackLayout.RuntimeFiles,
         OcrPackLayout.RuntimeMarker, OcrPackLayout.RuntimeMarkerValue);
 
@@ -81,25 +56,91 @@ public sealed class OcrPackInstaller
         OcrPackLayout.ModelDirectory(_paths.Root, variant), OcrPackLayout.ModelFiles,
         OcrPackLayout.ModelMarker, OcrPackLayout.ModelMarkerValue(variant));
 
+    public bool HasAnyModelsInstalled() => OcrPackLayout.AllVariants.Any(ModelsInstalled);
+
     public async Task InstallRuntimeAsync(IProgress<OcrDownloadProgress>? progress, CancellationToken token)
     {
+        EnsureSupportedArchitecture();
         var target = OcrPackLayout.RuntimeDirectory(_paths.Root);
         // 运行时包里还有 VC 运行库，必须和主 DLL 同目录；api-ms-win-* 等系统组件按白名单排除。
-        await InstallAsync(OcrPackLayout.RuntimeUrl, target, OcrPackLayout.RuntimeFiles, OcrPackLayout.RuntimeDependencies,
-            OcrPackLayout.RuntimeMarker, OcrPackLayout.RuntimeMarkerValue, progress, token).ConfigureAwait(false);
+        await InstallAsync(OcrPackLayout.RuntimeUrl, OcrPackLayout.RuntimeSha256, target, OcrPackLayout.RuntimeFiles,
+            OcrPackLayout.RuntimeDependencies, OcrPackLayout.RuntimeMarker, OcrPackLayout.RuntimeMarkerValue, progress, token).ConfigureAwait(false);
     }
 
     public async Task InstallModelsAsync(OcrModelVariant variant, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
     {
+        EnsureSupportedArchitecture();
         var target = OcrPackLayout.ModelDirectory(_paths.Root, variant);
-        await InstallAsync(OcrPackLayout.ModelUrl(variant), target, OcrPackLayout.ModelFiles, null,
-            OcrPackLayout.ModelMarker, OcrPackLayout.ModelMarkerValue(variant), progress, token).ConfigureAwait(false);
+        await InstallAsync(OcrPackLayout.ModelUrl(variant), OcrPackLayout.ModelSha256(variant), target, OcrPackLayout.ModelFiles,
+            null, OcrPackLayout.ModelMarker, OcrPackLayout.ModelMarkerValue(variant), progress, token).ConfigureAwait(false);
     }
 
-    public void RemoveModels(OcrModelVariant variant) =>
+    public void RemoveModels(OcrModelVariant variant)
+    {
         DeleteDirectory(OcrPackLayout.ModelDirectory(_paths.Root, variant));
+        // 所有模型都删空后顺带清理运行时，避免残留 16 MB 孤立文件。
+        if (!HasAnyModelsInstalled()) RemoveRuntime();
+    }
 
     public void RemoveRuntime() => DeleteDirectory(OcrPackLayout.RuntimeDirectory(_paths.Root));
+
+    private static void EnsureSupportedArchitecture()
+    {
+        if (!OcrPackLayout.IsCurrentArchitectureSupported)
+            throw new PlatformNotSupportedException(L("离线 PP-OCRv6 目前仅支持 Windows x64 设备。", "Offline PP-OCRv6 is currently supported on Windows x64 only."));
+    }
+
+    /// <summary>
+    /// 显式接管代理并随系统代理变化自动刷新：Windows 上 HttpClient 默认不读系统代理（如本地代理端口），
+    /// 实测直连与走代理速度差数倍；同时用户中途开关代理也不需要重启程序。
+    /// </summary>
+    private static HttpClient GetClient()
+    {
+        var (proxy, signature) = ResolveProxy();
+        lock (ClientGate)
+        {
+            if (_client is not null && string.Equals(_clientProxySignature, signature, StringComparison.Ordinal))
+                return _client;
+            var handler = new HttpClientHandler();
+            if (proxy is not null)
+            {
+                handler.Proxy = proxy;
+                handler.UseProxy = true;
+                Log.Info($"离线识别下载使用代理：{signature}");
+            }
+            else if (_client is not null)
+            {
+                Log.Info("离线识别下载切换为直连");
+            }
+            _client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+            _clientProxySignature = signature;
+            return _client;
+        }
+    }
+
+    private static (IWebProxy? Proxy, string Signature) ResolveProxy()
+    {
+        try
+        {
+            foreach (var name in new[] { "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" })
+            {
+                var value = Environment.GetEnvironmentVariable(name)?.Trim();
+                if (!string.IsNullOrWhiteSpace(value)) return (new WebProxy(value), $"env:{value}");
+            }
+            var system = WebRequest.GetSystemWebProxy();
+            if (system is not null && !system.IsBypassed(GitHubProbeUri))
+            {
+                var uri = system.GetProxy(GitHubProbeUri);
+                if (uri is not null) return (system, $"sys:{uri}");
+            }
+        }
+        catch (Exception error)
+        {
+            // 代理探测失败不该让下载功能整个不可用，退回直连。
+            Log.Info($"代理探测失败，改为直连：{error.Message}");
+        }
+        return (null, "direct");
+    }
 
     private static void DeleteDirectory(string directory)
     {
@@ -116,23 +157,26 @@ public sealed class OcrPackInstaller
         }
     }
 
-    private static async Task InstallAsync(string url, string targetDirectory, IReadOnlyList<string> requiredFiles,
+    private static async Task InstallAsync(string url, string expectedSha256, string targetDirectory, IReadOnlyList<string> requiredFiles,
         IReadOnlyList<string>? optionalFiles, string markerName, string markerValue, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
     {
+        await InstallGate.WaitAsync(token).ConfigureAwait(false);
         var workspace = Path.Combine(Path.GetTempPath(), "pasteplus-ocr", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workspace);
         try
         {
+            Directory.CreateDirectory(workspace);
             var zip = Path.Combine(workspace, "pack.zip");
-            await DownloadAsync(url, zip, progress, token).ConfigureAwait(false);
+            await DownloadAsync(url, expectedSha256, zip, progress, token).ConfigureAwait(false);
             var extract = Path.Combine(workspace, "extract");
             ZipFile.ExtractToDirectory(zip, extract, overwriteFiles: true);
 
             Directory.CreateDirectory(targetDirectory);
+            // 先移除旧标记，防止拷贝中途失败留下“旧标记 + 残缺文件”。
+            OcrPackLayout.TryDeleteMarker(targetDirectory, markerName);
             foreach (var name in requiredFiles)
             {
                 var source = FindFile(extract, name)
-                    ?? throw new InvalidDataException($"下载的包里缺少 {name}，可能下载不完整或版本不对。");
+                    ?? throw new InvalidDataException(L($"下载的包里缺少 {name}，可能下载不完整或版本不对。", $"Downloaded archive is missing {name}; the package may be incomplete or mismatched."));
                 File.Copy(source, Path.Combine(targetDirectory, name), overwrite: true);
             }
             if (optionalFiles is not null)
@@ -150,6 +194,7 @@ public sealed class OcrPackInstaller
         finally
         {
             DeleteDirectory(workspace);
+            InstallGate.Release();
         }
     }
 
@@ -162,77 +207,118 @@ public sealed class OcrPackInstaller
         return null;
     }
 
-    private static async Task DownloadAsync(string url, string destination, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
+    private static async Task DownloadAsync(string url, string expectedSha256, string destination, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
     {
-        // 镜像之间速度能差四五倍（实测 gh-proxy 0.2 MB/s、ghproxy.net 0.05 MB/s、直连 0.04 MB/s），
-        // 固定顺序"能通就用到死"会一直卡在最慢的那个，所以先各测一小段再按实测速度排序。
-        var ranked = await RankAsync(url, token).ConfigureAwait(false);
-        if (ranked.Count == 0) throw new InvalidOperationException("所有下载地址都不可用。");
+        var client = GetClient();
+        var prefixes = await GetRankedPrefixesAsync(client, url, progress, token).ConfigureAwait(false);
         Exception? last = null;
-        foreach (var candidate in ranked)
+        foreach (var prefix in prefixes)
         {
+            var candidate = prefix + url;
             try
             {
-                await DownloadOnceAsync(candidate, destination, progress, token).ConfigureAwait(false);
-                if (LooksLikeZip(destination)) return;
-                last = new InvalidDataException("下载到的不是 zip 包，可能被代理拦截或网络中断。");
+                await DownloadOnceAsync(client, candidate, destination, progress, token).ConfigureAwait(false);
+                if (!LooksLikeZip(destination))
+                {
+                    TryDeleteFile(destination);
+                    last = new InvalidDataException(L("下载到的不是有效的 zip 包，可能被代理拦截或网络中断。", "Downloaded file is not a valid zip archive; it may have been intercepted or truncated."));
+                    continue;
+                }
+                if (!OcrPackLayout.VerifySha256(destination, expectedSha256))
+                {
+                    TryDeleteFile(destination);
+                    Log.Warn($"离线识别包 SHA-256 校验失败，已丢弃并切换下一个源：{candidate}");
+                    last = new InvalidDataException(L("下载文件完整性校验失败（SHA-256 不匹配）。", "Downloaded file failed integrity verification (SHA-256 mismatch)."));
+                    continue;
+                }
+                return;
             }
             catch (Exception error) when (error is HttpRequestException or IOException or TaskCanceledException && !token.IsCancellationRequested)
             {
+                TryDeleteFile(destination);
                 last = error;
             }
         }
-        throw new InvalidOperationException($"下载失败：{last?.Message ?? "所有下载地址都不可用"}", last);
+        // 全部失败时清除测速缓存，下次重试重新测速。
+        InvalidatePrefixCache();
+        throw new InvalidOperationException(
+            L($"下载失败：{last?.Message ?? "所有下载地址都不可用"}", $"Download failed: {last?.Message ?? "No download source available"}"),
+            last);
     }
 
-    /// <summary>各下载一小段（最多两秒），按实测速度从快到慢排队。</summary>
-    private static async Task<List<string>> RankAsync(string url, CancellationToken token)
+    /// <summary>并发测速所有候选源（最多 1.5 秒），按实测速度排队并在短时间内复用排序。</summary>
+    private static async Task<string[]> GetRankedPrefixesAsync(HttpClient client, string url, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
     {
-        var measured = new List<(string Url, double Speed)>();
-        foreach (var candidate in Candidates(url))
+        lock (MirrorRankGate)
         {
+            if (_rankedPrefixes is not null && DateTimeOffset.UtcNow - _rankedPrefixesAt < MirrorRankTtl)
+                return _rankedPrefixes;
+        }
+
+        progress?.Report(new OcrDownloadProgress(0, 0, Probing: true));
+        var tasks = SourcePrefixes.Select(prefix => ProbeSpeedAsync(client, prefix, url, token)).ToArray();
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        var fast = results.Where(item => item.Speed > 0).OrderByDescending(item => item.Speed).Select(item => item.Prefix).ToList();
+        // 未测出速度的源保留在末尾作兜底，避免瞬时抖动把官方源彻底剔除。
+        foreach (var prefix in SourcePrefixes)
+        {
+            if (!fast.Contains(prefix, StringComparer.Ordinal)) fast.Add(prefix);
+        }
+        var ranked = fast.ToArray();
+        lock (MirrorRankGate)
+        {
+            _rankedPrefixes = ranked;
+            _rankedPrefixesAt = DateTimeOffset.UtcNow;
+        }
+        return ranked;
+    }
+
+    private static void InvalidatePrefixCache()
+    {
+        lock (MirrorRankGate)
+        {
+            _rankedPrefixes = null;
+        }
+    }
+
+    private static async Task<(string Prefix, double Speed)> ProbeSpeedAsync(HttpClient client, string prefix, string url, CancellationToken token)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(1500));
+            using var response = await client.GetAsync(prefix + url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return (prefix, 0);
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            var started = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(2));
-                using var response = await Client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) continue;
-                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-                var buffer = new byte[64 * 1024];
-                long received = 0;
-                var started = System.Diagnostics.Stopwatch.StartNew();
-                try
+                while (received < 256 * 1024 && started.Elapsed < TimeSpan.FromMilliseconds(1500))
                 {
-                    while (received < 512 * 1024 && started.Elapsed < TimeSpan.FromSeconds(2))
-                    {
-                        var read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
-                        if (read <= 0) break;
-                        received += read;
-                    }
+                    var read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                    if (read <= 0) break;
+                    received += read;
                 }
-                catch (OperationCanceledException)
-                {
-                    // 测速阶段被截断是正常的，已读字节就是结果。
-                }
-                started.Stop();
-                if (received > 0) measured.Add((candidate, received / Math.Max(started.Elapsed.TotalSeconds, 0.001)));
             }
-            catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException && !token.IsCancellationRequested)
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
+                // 测速阶段到点截断属正常，按已读字节计速。
             }
+            started.Stop();
+            return received > 0 ? (prefix, received / Math.Max(started.Elapsed.TotalSeconds, 0.001)) : (prefix, 0);
         }
-        return measured.OrderByDescending(item => item.Speed).Select(item => item.Url).ToList();
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException && !token.IsCancellationRequested)
+        {
+            return (prefix, 0);
+        }
     }
 
-    private static IEnumerable<string> Candidates(string url)
+    private static async Task DownloadOnceAsync(HttpClient client, string url, string destination, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
     {
-        foreach (var mirror in Mirrors) yield return mirror + url;
-        yield return url;
-    }
-
-    private static async Task DownloadOnceAsync(string url, string destination, IProgress<OcrDownloadProgress>? progress, CancellationToken token)
-    {
-        using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var total = response.Content.Headers.ContentLength ?? 0;
         await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -249,14 +335,28 @@ public sealed class OcrPackInstaller
             received += read;
             sinceReport += read;
             // 每 256 KB 报一次，够平滑也不至于每秒刷几百次界面。
-            if (sinceReport >= 256 * 1024 || received == total)
+            if (sinceReport >= 256 * 1024 || (total > 0 && received == total))
             {
                 sinceReport = 0;
                 var seconds = Math.Max(clock.Elapsed.TotalSeconds, 0.001);
-                progress?.Report(new OcrDownloadProgress(total > 0 ? (double)received / total : 0, received / seconds));
+                progress?.Report(new OcrDownloadProgress(total > 0 ? Math.Clamp((double)received / total, 0, 1) : 0, received / seconds));
             }
         }
         progress?.Report(new OcrDownloadProgress(1, received / Math.Max(clock.Elapsed.TotalSeconds, 0.001)));
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>错误页、代理返回的 HTML 都很小；zip 头部两个位置都查一遍，避免把半截文件当成品。</summary>

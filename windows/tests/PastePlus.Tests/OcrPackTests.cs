@@ -157,6 +157,72 @@ public sealed class OcrPackTests
         Assert.Contains("medium", OcrPackLayout.ModelUrl(OcrModelVariant.Medium));
     }
 
+    [Fact]
+    public void OfficialPackDigestsAreUniqueValidSha256HexStrings()
+    {
+        var digests = new[]
+        {
+            OcrPackLayout.RuntimeSha256,
+            OcrPackLayout.ModelSha256(OcrModelVariant.Tiny),
+            OcrPackLayout.ModelSha256(OcrModelVariant.Small),
+            OcrPackLayout.ModelSha256(OcrModelVariant.Medium),
+        };
+        Assert.Equal(4, digests.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        foreach (var digest in digests)
+        {
+            Assert.Equal(64, digest.Length);
+            Assert.All(digest, ch => Assert.True(Uri.IsHexDigit(ch)));
+        }
+    }
+
+    [Fact]
+    public void VerifySha256AcceptsMatchingDigestAndRejectsTamperedOrMissingFiles()
+    {
+        var root = TempDirectory();
+        try
+        {
+            var file = Path.Combine(root, "pack.zip");
+            File.WriteAllBytes(file, "pasteplus-ocr-test"u8.ToArray());
+            var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("pasteplus-ocr-test"u8));
+
+            Assert.True(OcrPackLayout.VerifySha256(file, expected));
+            Assert.True(OcrPackLayout.VerifySha256(file, expected.ToLowerInvariant()));
+            Assert.False(OcrPackLayout.VerifySha256(file, new string('0', 64)));
+            Assert.False(OcrPackLayout.VerifySha256(file, ""));
+            Assert.False(OcrPackLayout.VerifySha256(Path.Combine(root, "missing.zip"), expected));
+
+            File.WriteAllBytes(file, "pasteplus-ocr-tampered"u8.ToArray());
+            Assert.False(OcrPackLayout.VerifySha256(file, expected));
+        }
+        finally
+        {
+            TryDelete(root);
+        }
+    }
+
+    [Fact]
+    public void TryDeleteMarkerInvalidatesExistingInstallBeforeOverwrite()
+    {
+        var root = TempDirectory();
+        try
+        {
+            var directory = Path.Combine(root, "runtime");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "lw_ppocr_c.dll"), "dll");
+            OcrPackLayout.WriteMarker(directory, OcrPackLayout.RuntimeMarker, "r");
+            Assert.True(OcrPackLayout.IsInstalled(directory, OcrPackLayout.RuntimeFiles, OcrPackLayout.RuntimeMarker, "r"));
+
+            OcrPackLayout.TryDeleteMarker(directory, OcrPackLayout.RuntimeMarker);
+            Assert.False(OcrPackLayout.IsInstalled(directory, OcrPackLayout.RuntimeFiles, OcrPackLayout.RuntimeMarker, "r"));
+            // 再次删除不存在的标记也不抛异常。
+            OcrPackLayout.TryDeleteMarker(directory, OcrPackLayout.RuntimeMarker);
+        }
+        finally
+        {
+            TryDelete(root);
+        }
+    }
+
     private static string TempDirectory()
     {
         var path = Path.Combine(Path.GetTempPath(), "pasteplus-ocr-tests-" + Guid.NewGuid().ToString("N"));

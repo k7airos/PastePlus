@@ -395,10 +395,14 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         if (_shuttingDown) return;
         var previous = _appliedSettings;
-        // 换了引擎或档位就丢掉已建的离线识别引擎，下次识别重新加载对应模型。
+        // 换了引擎或档位就丢掉已建的离线识别引擎；只改空闲时间则刷新计时器。
         if (previous is null || settings.OcrEnginePreference != previous.OcrEnginePreference || settings.OcrModelVariant != previous.OcrModelVariant)
         {
             OcrService.Reset();
+        }
+        else if (settings.OcrIdleReleaseSeconds != previous.OcrIdleReleaseSeconds)
+        {
+            OcrService.UpdateIdlePolicy();
         }
         var languageChanged = previous is null || settings.Language != previous.Language;
         if (languageChanged)
@@ -1249,6 +1253,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         catch (Exception error) { Log.Error("停止卡顿检测失败", error); }
         try { _updates?.Dispose(); }
         catch (Exception error) { Log.Error("关闭更新服务失败", error); }
+        try { OcrService.Shutdown(); }
+        catch (Exception error) { Log.Error("关闭离线识别服务失败", error); }
         try { _history.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2)); }
         catch (Exception error) { Log.Error("关闭历史服务失败", error); }
         foreach (var disposable in Enumerable.Reverse(_disposables))

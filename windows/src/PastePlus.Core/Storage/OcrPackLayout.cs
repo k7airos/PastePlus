@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using PastePlus.Core.Settings;
 
 namespace PastePlus.Core.Storage;
@@ -19,8 +21,15 @@ public static class OcrPackLayout
     /// <summary>运行时目录名，与档位无关。</summary>
     public const string RuntimeId = "ppocr-v6";
 
-    /// <summary>与上游发布号绑定：换发布号就要整套重下，混用会初始化失败。</summary>
+    /// <summary>与上游发布号绑定：换发布号就要整套重下并同步更新下方 SHA-256，混用会初始化失败。</summary>
     public const string ReleaseVersion = "1.2.2";
+
+    /// <summary>当前上游仅提供 windows-x64 原生运行时，ARM64 设备保持使用系统 OCR。</summary>
+    public static bool IsCurrentArchitectureSupported =>
+        RuntimeInformation.ProcessArchitecture == Architecture.X64;
+
+    /// <summary>全部离线模型档位，用于检查是否仍有已安装模型。</summary>
+    public static readonly OcrModelVariant[] AllVariants = [OcrModelVariant.Tiny, OcrModelVariant.Small, OcrModelVariant.Medium];
 
     public const string RuntimeMarker = "runtime.id";
     public const string ModelMarker = "pack.id";
@@ -71,6 +80,38 @@ public static class OcrPackLayout
     public static string ModelUrl(OcrModelVariant variant) =>
         $"{ReleaseBase}{ReleaseVersion}/lw.PPOCR.C-{ReleaseVersion}-ppocrv6-{FolderTier(variant)}-runtime.zip";
 
+    /// <summary>运行时 zip 的官方 SHA-256（来自上游 v1.2.2 Release）；校验通过才允许解压和加载原生 DLL。</summary>
+    public const string RuntimeSha256 = "348dc8cd8a8e1e17eb71fafc5b623e5016b9238b7fdb8feda63096b8a10a2109";
+
+    /// <summary>各档模型 zip 的官方 SHA-256（来自上游 v1.2.2 Release）；校验通过才允许安装。</summary>
+    public static string ModelSha256(OcrModelVariant variant) => variant switch
+    {
+        OcrModelVariant.Medium => "d167876e6f930beb50b704720fe9e820f8f48d11401946f3da49768a9e1f7f4b",
+        OcrModelVariant.Tiny => "ba07cc227912990962b90ae494dd226953559a0fb93e875662f0eb7af12f3e55",
+        _ => "8a86d2abd77792e2147085d18ec7193bf4e36aa3a4069bd70bad6a99d1926239",
+    };
+
+    /// <summary>校验下载文件的 SHA-256，防止第三方镜像或传输中途篡改原生 DLL 与模型。</summary>
+    public static bool VerifySha256(string filePath, string expectedSha256)
+    {
+        if (string.IsNullOrWhiteSpace(expectedSha256)) return false;
+        try
+        {
+            if (!File.Exists(filePath)) return false;
+            using var stream = File.OpenRead(filePath);
+            var actual = Convert.ToHexString(SHA256.HashData(stream));
+            return string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static string FolderTier(OcrModelVariant variant) => variant switch
     {
         OcrModelVariant.Medium => "medium",
@@ -115,5 +156,21 @@ public static class OcrPackLayout
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, markerName), markerValue);
+    }
+
+    /// <summary>覆盖重装前先移除旧标记，防止拷贝中途失败后留下“旧标记 + 残缺文件”。</summary>
+    public static void TryDeleteMarker(string directory, string markerName)
+    {
+        try
+        {
+            var marker = Path.Combine(directory, markerName);
+            if (File.Exists(marker)) File.Delete(marker);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 }

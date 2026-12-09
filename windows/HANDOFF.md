@@ -79,15 +79,15 @@
     - 修复方案：移除 `_scene` 内冗余整屏底图；带标注导出改为按 `_region` 精确裁剪像素生成仅含选区像素的 `exportCanvas`（由 `CaptureExportLayout.ComputePadding` 为贴边图章/序号/弯箭头/荧光笔/波浪线自动扩出外边距并在渲染后用 `CropBgraPixels` 裁回选区），在临时宿主内经一帧布局稳定后渲染，同时在 `ImageRendering.RenderPixelsAsync` 容忍 ±2px 舍入并裁剪/补齐。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 454/454，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）；Windows x64 打包与实机截图标注双击复制 / 保存 / 贴图验收待完成。
 
-17. **可选离线 OCR 模型（PP-OCRv6 轻量 / 标准 / 高精度）**：
-    - **默认仍是 Windows 自带 OCR**；离线 PP-OCRv6 属于安装后的可选下载，不随安装包分发，安装包体积不变。
+17. **可选离线 OCR 模型（PP-OCRv6 轻量 / 标准 / 高精度，仅 Windows x64）**：
+    - **默认仍是 Windows 自带 OCR**；离线 PP-OCRv6 属于安装后的可选下载，不随安装包分发，安装包体积不变。非 x64 架构（如 Windows ARM64）保持使用系统 OCR。
     - 档位提供**三档**：轻量（约 7 MB）、标准（约 31 MB，默认）、高精度（约 133 MB）。切换只改偏好，不会自动下载；三档各自独立目录与标记，互不覆盖。
     - **注意一个容易误判的历史**：早期觉得「轻量档识别很差」其实是送图通道写错（BGRA 当 BGR）造成的，不是模型问题。修好通道后，用同一张 395×305 样图实测**轻量档**相似度 97.9%（62 ms），与官方绑定一致；2× 放大 98.5%（78 ms）。所以三档按体积/精度取舍即可，轻量档并不是"不能用"。
-    - `Core.Settings` 新增两个键：`ocrEngine`（`system` / `ppocrv6`）、`ocrModelVariant`（`tiny` / `small`），未知取值一律回落到系统 OCR + 轻量档。`Core.Storage.OcrPackLayout` 统一管安装位置与「装好没有」：运行时在 `<数据目录>\ocr\ocr-runtime\ppocr-v6\`（两档共用），模型在 `<数据目录>\ocr\ocr-models\ppocr-v6-tiny|ppocr-v6\`；两样都用「文件清单 + 标记文件（runtime.id / pack.id）」校验，半截下载不会显示成已安装，换档也不会出现 A 档模型配 B 档字典。
-    - `Native.Ocr.PpOcrEngine` 用 `NativeLibrary.Load` 按绝对路径加载 `lw_ppocr_c.dll`（上游 [lw.PPOCR.C](https://github.com/lxw112190/lw.PPOCR.C) v1.2.2，MIT），结构体逐字段对齐 `lw_infer.h`；引擎 create 一次常驻复用、识别串行化，释放时调 `lw_ocr_free` 真正归还内存（上游文档要求）。
-    - `App.Services.OcrService` 实现「偏好 vs 可用性」：选了离线但运行时/模型没装时**直接走系统 OCR**，不先失败一次；只有引擎自己起不来（文件损坏、初始化失败、推理报错）才回落系统 OCR，跑通但没认出字属于正常结论、不回落。`App.Services.OcrPackInstaller` 负责下载：先试 `gh-proxy.com` / `ghfast.top` / `ghproxy.net` 三个代理前缀，都失败才回落 GitHub 原始地址；解压到临时目录 → 补齐所需文件 → **最后**写标记。
-    - 设置 › 截图 新增「文字识别」分区：识别引擎（Windows 自带 / PP-OCRv6）、离线档位（轻量 / 标准）、当前档位模型的下载 / 删除（带百分比进度与 MB/s），并显示当前实际使用的引擎。**换引擎、换档位、下载完成、删除模型都就地重建这一分区**（不整页重建，保留滚动位置）——这些文字是构建页面时算好的，不重建就会出现「切了档位但「当前实际使用」还是旧的」。
-    - **验证状态**：`dotnet test` 通过（含新增的档位、标记与编解码用例）；用真实运行时（16.3 MB）+ 真实轻量模型（6.9 MB）跑通端到端识别，确认 interop 结构与上游 DLL 一致（临时校验程序在 `.tools/ocrcheck`，不进仓库）；x64 打包、设置页下载流程与实机识别效果待验收。
+    - `Core.Settings` 新增三个键：`ocrEngine`（`system` / `ppocrv6`）、`ocrModelVariant`（`tiny` / `small` / `medium`，未知取值回落标准档 `small`）、`ocrIdleReleaseSeconds`（默认 `30`，`0` 表示常驻）。`Core.Storage.OcrPackLayout` 统一管安装位置、SHA-256 摘要校验与「装好没有」：运行时在 `<数据目录>\ocr\ocr-runtime\ppocr-v6\`（三档共用），模型在 `<数据目录>\ocr\ocr-models\ppocr-v6-tiny|ppocr-v6|ppocr-v6-medium\`；两样都用「文件清单 + 标记文件（runtime.id / pack.id）」校验，覆盖重装前先清旧标记。
+    - `Native.Ocr.PpOcrEngine` 用 `LoadLibraryEx(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` 按绝对路径加载 `lw_ppocr_c.dll`（上游 [lw.PPOCR.C](https://github.com/lxw112190/lw.PPOCR.C) v1.2.2，MIT），确保未预装系统 VC++ 运行库的机器也能加载同目录依赖库；使用 `ArrayPool<byte>` 避免 4K 图 LOH 频繁分配，按 `Environment.NewLine` 拼接行结果与系统 OCR 一致，释放时通过 `FreeLibrarySafeHandle` 与 `lw_ocr_free` 归还资源。
+    - `App.Services.OcrService` 实现「偏好 vs 可用性」：在后台线程完成安装检查与 PNG 解码，选了离线但运行时/模型没装或架构不支持时**直接走系统 OCR**，不先失败一次；只有引擎自身异常才回落系统 OCR；进程退出时在 `App.Shutdown()` 调用 `OcrService.Shutdown()`，空闲释放后仅对该引擎调用 `WorkingSet.Trim()`（不在全局 `MemoryTrim.Run()` 裁剪整个进程工作集）。`App.Services.OcrPackInstaller` 并发测速并动态跟随系统代理，所有下载包必须通过固定 **SHA-256 完整性校验** 才允许解压安装，并在删除全部模型后自动清理孤立运行时目录。
+    - 设置 › 截图 新增「文字识别」分区：选中「Windows 自带」时收敛离线选项，切到「PP-OCRv6」后展开三档切换、模型下载/取消/删除（带测速、百分比与 MB/s）及引擎空闲释放时间；磁盘状态与目录体积全部在后台计算，不阻塞 UI 线程。顺带修复了 `TextResultDialog` 与 `UtilitiesWindow` 中 `TextBox.AcceptsReturn` 赋值顺序导致多行文本截断的既有问题。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh`（`PastePlus.Tests` 471/471，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）与 Release AOT/Trim 静态分析通过；Windows x64 Native AOT 打包、设置页下载/取消/删除流程与实机识别效果待验收。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。

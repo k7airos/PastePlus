@@ -1,5 +1,10 @@
+using System.Buffers;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.System.LibraryLoader;
 
 namespace PastePlus.Native.Ocr;
 
@@ -20,7 +25,7 @@ public sealed unsafe class PpOcrEngine : IDisposable
     private const int ErrorCodeOffset = 8; // struct_size(4) + code(4)
     private const int MaxRetries = 3;
 
-    private readonly nint _library;
+    private HMODULE _library;
     private readonly FreeFn _free;
     private readonly RunFn _run;
     private readonly InitResultFn _initResult;
@@ -34,7 +39,7 @@ public sealed unsafe class PpOcrEngine : IDisposable
     private nint _text;
     private ulong _textCapacity;
 
-    private PpOcrEngine(nint library, OcrInfo info, nint ocr, Exports exports)
+    private PpOcrEngine(HMODULE library, OcrInfo info, nint ocr, Exports exports)
     {
         _library = library;
         _free = exports.Free;
@@ -43,7 +48,15 @@ public sealed unsafe class PpOcrEngine : IDisposable
         _initError = exports.InitError;
         _statusString = exports.StatusString;
         _ocr = ocr;
-        EnsureCapacity((long)Math.Max(info.MaxLineCapacity, 1), (long)Math.Max(info.MaxTextCapacity, 1));
+        try
+        {
+            EnsureCapacity((long)Math.Max(info.MaxLineCapacity, 1), (long)Math.Max(info.MaxTextCapacity, 1));
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public static string RuntimeDllPath(string runtimeDirectory) => Path.Combine(runtimeDirectory, RuntimeDllName);
@@ -52,22 +65,40 @@ public sealed unsafe class PpOcrEngine : IDisposable
     public static PpOcrEngine? TryCreate(string runtimeDirectory, string modelDirectory, out string? error)
     {
         error = null;
-        var dllPath = RuntimeDllPath(runtimeDirectory);
-        if (!File.Exists(dllPath))
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
         {
-            error = $"找不到离线识别运行时：{dllPath}";
+            error = L("离线 PP-OCRv6 运行时目前仅支持 Windows x64。", "The offline PP-OCRv6 runtime currently supports Windows x64 only.");
             return null;
         }
-        nint library = 0;
+        var dllPath = Path.GetFullPath(RuntimeDllPath(runtimeDirectory));
+        if (!File.Exists(dllPath))
+        {
+            error = L($"找不到离线识别运行时：{dllPath}", $"Offline OCR runtime not found: {dllPath}");
+            return null;
+        }
+        HMODULE library = default;
         try
         {
-            // 发布包把 VC 运行库和主 DLL 放在同一目录；按绝对路径加载时该目录会一并进依赖搜索路径。
-            library = NativeLibrary.Load(dllPath);
-            var exports = Exports.Resolve(library);
+            // 把运行时目录加入依赖搜索路径，确保未预装系统 VC++ 运行库的机器也能加载同目录 msvcp140/vcruntime140，同时避免当前目录 DLL 劫持。
+            fixed (char* pathPtr = dllPath)
+            {
+                library = PInvoke.LoadLibraryEx(
+                    new PCWSTR(pathPtr),
+                    default,
+                    LOAD_LIBRARY_FLAGS.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_FLAGS.LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            }
+            if (library.IsNull)
+            {
+                var win32 = Marshal.GetLastWin32Error();
+                var detail = new Win32Exception(win32).Message;
+                error = L($"离线识别运行时加载失败：{detail}", $"Failed to load offline OCR runtime: {detail}");
+                return null;
+            }
+            var exports = Exports.Resolve((nint)library.Value);
             if (exports.Failure is { } failure)
             {
                 error = failure;
-                NativeLibrary.Free(library);
+                PInvoke.FreeLibrary(library);
                 return null;
             }
 
@@ -87,23 +118,26 @@ public sealed unsafe class PpOcrEngine : IDisposable
                 if (status != 0)
                 {
                     error = Describe(exports.StatusString, status, ref rawError, "初始化", "Initialization");
-                    NativeLibrary.Free(library);
+                    PInvoke.FreeLibrary(library);
                     return null;
                 }
                 var info = default(OcrInfo);
                 // lw_ocr_info_init 只填 struct_size；容量必须再问 lw_ocr_get_info，否则是 0。
                 if (exports.InitInfo is { } initInfo) initInfo(ref info);
-                else info.StructSize = (uint)Marshal.SizeOf<OcrInfo>();
+                else info.StructSize = (uint)sizeof(OcrInfo);
                 var infoStatus = exports.GetInfo(ocr, ref info);
                 if (infoStatus != 0 || info.MaxLineCapacity == 0 || info.MaxTextCapacity == 0
                     || info.MaxLineCapacity > int.MaxValue || info.MaxTextCapacity > int.MaxValue)
                 {
-                    error = $"离线识别引擎报告的行/文本容量无效（status {infoStatus}），模型可能与运行时版本不匹配。";
+                    error = L($"离线识别引擎报告的行/文本容量无效（status {infoStatus}），模型可能与运行时版本不匹配。",
+                        $"Offline OCR engine reported invalid buffer capacities (status {infoStatus}); the model pack may not match the runtime version.");
                     exports.Free(ocr);
-                    NativeLibrary.Free(library);
+                    PInvoke.FreeLibrary(library);
                     return null;
                 }
-                return new PpOcrEngine(library, info, ocr, exports);
+                var engine = new PpOcrEngine(library, info, ocr, exports);
+                library = default; // 所有权已移交实例
+                return engine;
             }
             finally
             {
@@ -113,10 +147,10 @@ public sealed unsafe class PpOcrEngine : IDisposable
                 Marshal.FreeCoTaskMem(dictionary);
             }
         }
-        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or IOException)
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or IOException or OutOfMemoryException)
         {
-            if (library != 0) NativeLibrary.Free(library);
-            error = $"离线识别运行时加载失败：{exception.Message}";
+            if (!library.IsNull) PInvoke.FreeLibrary(library);
+            error = L($"离线识别运行时加载失败：{exception.Message}", $"Failed to load offline OCR runtime: {exception.Message}");
             return null;
         }
     }
@@ -132,34 +166,40 @@ public sealed unsafe class PpOcrEngine : IDisposable
     public string Recognize(byte[] bgra, int width, int height, int stride)
     {
         if (width <= 0 || height <= 0) return "";
-        var bgrStride = width * 3;
-        var bgr = new byte[bgrStride * height];
-        for (var row = 0; row < height; row++)
+        if (stride < checked(width * 4) || bgra.Length < checked((long)stride * height))
+            throw new ArgumentException(L("图像像素缓冲区大小与尺寸不匹配。", "Image pixel buffer does not match the specified dimensions."), nameof(bgra));
+        var bgrStride = checked(width * 3);
+        var bgrLength = checked(bgrStride * height);
+        var bgr = ArrayPool<byte>.Shared.Rent(bgrLength);
+        try
         {
-            var source = row * stride;
-            var target = row * bgrStride;
-            for (var x = 0; x < width; x++)
+            for (var row = 0; row < height; row++)
             {
-                bgr[target + x * 3] = bgra[source + x * 4];
-                bgr[target + x * 3 + 1] = bgra[source + x * 4 + 1];
-                bgr[target + x * 3 + 2] = bgra[source + x * 4 + 2];
-            }
-        }
-
-        lock (_gate)
-        {
-            if (_ocr == 0) throw new ObjectDisposedException(nameof(PpOcrEngine));
-            for (var attempt = 0; attempt < MaxRetries; attempt++)
-            {
-                var rawError = default(RawError);
-                _initError(ref rawError);
-                var result = default(OcrResult);
-                _initResult(ref result);
-                var handle = GCHandle.Alloc(bgr, GCHandleType.Pinned);
-                try
+                var source = row * stride;
+                var target = row * bgrStride;
+                for (var x = 0; x < width; x++)
                 {
-                    var status = _run(_ocr, handle.AddrOfPinnedObject(), (nuint)bgr.Length, (uint)width, (uint)height, (uint)bgrStride,
-                        _lines, _lineCapacity, _text, (nuint)_textCapacity, ref result, ref rawError);
+                    bgr[target + x * 3] = bgra[source + x * 4];
+                    bgr[target + x * 3 + 1] = bgra[source + x * 4 + 1];
+                    bgr[target + x * 3 + 2] = bgra[source + x * 4 + 2];
+                }
+            }
+
+            lock (_gate)
+            {
+                if (_ocr == 0) throw new ObjectDisposedException(nameof(PpOcrEngine));
+                for (var attempt = 0; attempt < MaxRetries; attempt++)
+                {
+                    var rawError = default(RawError);
+                    _initError(ref rawError);
+                    var result = default(OcrResult);
+                    _initResult(ref result);
+                    int status;
+                    fixed (byte* bgrPtr = bgr)
+                    {
+                        status = _run(_ocr, (nint)bgrPtr, (nuint)bgrLength, (uint)width, (uint)height, (uint)bgrStride,
+                            _lines, _lineCapacity, _text, (nuint)_textCapacity, ref result, ref rawError);
+                    }
                     if (status != 0)
                     {
                         // 缓冲不够时引擎回报需要的容量，扩一次再试，不算失败。
@@ -170,14 +210,14 @@ public sealed unsafe class PpOcrEngine : IDisposable
                         }
                         throw new InvalidOperationException(Describe(_statusString, status, ref rawError, "识别", "Recognition"));
                     }
+                    return ReadLines(result);
                 }
-                finally
-                {
-                    handle.Free();
-                }
-                return ReadLines(result);
+                throw new InvalidOperationException(L("离线识别缓冲区不足。", "Offline OCR output buffer was insufficient."));
             }
-            throw new InvalidOperationException("离线识别缓冲区不足。");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bgr);
         }
     }
 
@@ -193,8 +233,8 @@ public sealed unsafe class PpOcrEngine : IDisposable
             var offset = (long)line.TextOffset;
             var length = (long)line.TextLength;
             if (offset < 0 || length <= 0 || offset >= capacity) continue;
-            if (offset + length > capacity) length = capacity - offset;
-            if (builder.Length > 0) builder.Append('\n');
+            if (length > capacity - offset) length = capacity - offset;
+            if (builder.Length > 0) builder.Append(Environment.NewLine);
             builder.Append(Encoding.UTF8.GetString(text + offset, (int)length));
         }
         return builder.ToString();
@@ -206,13 +246,23 @@ public sealed unsafe class PpOcrEngine : IDisposable
         textCapacity = Math.Max(textCapacity, 1024);
         if (lineCapacity > _lineCapacity)
         {
-            if (_lines != 0) Marshal.FreeHGlobal(_lines);
-            _lines = Marshal.AllocHGlobal((nint)(lineCapacity * sizeof(OcrLine)));
+            if (_lines != 0)
+            {
+                Marshal.FreeHGlobal(_lines);
+                _lines = 0;
+                _lineCapacity = 0;
+            }
+            _lines = Marshal.AllocHGlobal((nint)checked(lineCapacity * sizeof(OcrLine)));
             _lineCapacity = (uint)lineCapacity;
         }
         if ((ulong)textCapacity > _textCapacity)
         {
-            if (_text != 0) Marshal.FreeHGlobal(_text);
+            if (_text != 0)
+            {
+                Marshal.FreeHGlobal(_text);
+                _text = 0;
+                _textCapacity = 0;
+            }
             _text = Marshal.AllocHGlobal((nint)textCapacity);
             _textCapacity = (ulong)textCapacity;
         }
@@ -254,7 +304,11 @@ public sealed unsafe class PpOcrEngine : IDisposable
             }
             if (_lines != 0) { Marshal.FreeHGlobal(_lines); _lines = 0; _lineCapacity = 0; }
             if (_text != 0) { Marshal.FreeHGlobal(_text); _text = 0; _textCapacity = 0; }
-            if (_library != 0) NativeLibrary.Free(_library);
+            if (!_library.IsNull)
+            {
+                PInvoke.FreeLibrary(_library);
+                _library = default;
+            }
         }
     }
 
@@ -410,7 +464,8 @@ public sealed unsafe class PpOcrEngine : IDisposable
                 StatusString = Symbol<StatusStringFn>("lw_status_string"),
                 Failure = missing.Count == 0
                     ? null
-                    : $"离线识别运行时的接口不完整（缺少 {string.Join(" / ", missing)}），可能下载不完整或版本不匹配。",
+                    : L($"离线识别运行时的接口不完整（缺少 {string.Join(" / ", missing)}），可能下载不完整或版本不匹配。",
+                        $"Offline OCR runtime is missing required exports ({string.Join(" / ", missing)}); the download may be incomplete or mismatched."),
             };
         }
     }

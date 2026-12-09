@@ -9,10 +9,10 @@ using PastePlus.Native.Processes;
 namespace PastePlus.App.Services;
 
 /// <summary>
-/// 文字识别的唯一入口：按「偏好 + 是否已下载」挑引擎。
+/// 文字识别的唯一入口：按「偏好 + 架构 + 是否已下载」挑引擎。
 /// </summary>
 /// <remarks>
-/// 系统 OCR 始终在候选里；离线引擎只有当运行时与当前档位模型都装好时才进候选。
+/// 系统 OCR 始终在候选里；离线引擎只有当架构受支持且运行时与当前档位模型都装好时才进候选。
 /// 这样「偏好离线但没下载」会直接走系统识别，而不是先失败一次再回落，用户看不到多余的错误。
 /// 只有引擎自己起不来（文件损坏、初始化失败、推理报错）才回落系统 OCR；
 /// 跑通但没认出字属于正常结论，不回落——否则同一张图的结果会时好时坏。
@@ -29,6 +29,8 @@ public static class OcrService
     private static string? _engineKey;
     private static Timer? _idle;
 
+    public static bool IsSupportedArchitecture => OcrPackLayout.IsCurrentArchitectureSupported;
+
     public static void Initialize(SettingsService settings, AppPaths paths)
     {
         lock (Gate)
@@ -39,10 +41,20 @@ public static class OcrService
         }
     }
 
-    /// <summary>设置变了（换档位、卸载模型）后丢掉已建引擎，下次识别重新加载。</summary>
+    /// <summary>设置变了（换引擎、换档位、卸载模型）后丢掉已建引擎，下次识别重新加载。</summary>
     public static void Reset()
     {
         lock (Gate) DisposeEngine();
+    }
+
+    /// <summary>只改了空闲释放时间时刷新计时器，不销毁当前已在内存里的引擎。</summary>
+    public static void UpdateIdlePolicy()
+    {
+        lock (Gate)
+        {
+            if (_engine is null) return;
+            ScheduleIdleRelease();
+        }
     }
 
     public static void Shutdown()
@@ -50,15 +62,17 @@ public static class OcrService
         lock (Gate)
         {
             DisposeEngine();
+            _idle?.Dispose();
+            _idle = null;
             _settings = null;
             _paths = null;
         }
     }
 
-    /// <summary>离线引擎是否可用（运行时 + 指定档位模型都在）。</summary>
+    /// <summary>离线引擎是否可用（受支持架构 + 运行时 + 指定档位模型都在）。耗时涉及磁盘读取，应在后台线程调用。</summary>
     public static bool IsOfflineReady(OcrModelVariant variant)
     {
-        if (_paths is not { } paths) return false;
+        if (!IsSupportedArchitecture || _paths is not { } paths) return false;
         var root = paths.Root;
         return OcrPackLayout.IsInstalled(
                    OcrPackLayout.RuntimeDirectory(root), OcrPackLayout.RuntimeFiles,
@@ -68,31 +82,31 @@ public static class OcrService
                    OcrPackLayout.ModelMarker, OcrPackLayout.ModelMarkerValue(variant));
     }
 
-    /// <summary>当前实际会用的引擎（设置里选离线但没装好时是系统 OCR）。</summary>
-    public static OcrEngineKind EffectiveEngine
+    /// <summary>当前实际会用的引擎（设置里选离线但没装好或架构不支持时是系统 OCR）。应在后台线程调用。</summary>
+    public static OcrEngineKind ResolveEffectiveEngine()
     {
-        get
-        {
-            var settings = _settings?.Current;
-            if (settings is null) return OcrEngineKind.System;
-            return settings.OcrEnginePreference == OcrEngineKind.PpOcrV6 && IsOfflineReady(settings.OcrModelVariant)
-                ? OcrEngineKind.PpOcrV6
-                : OcrEngineKind.System;
-        }
+        var settings = _settings?.Current;
+        if (settings is null) return OcrEngineKind.System;
+        return settings.OcrEnginePreference == OcrEngineKind.PpOcrV6 && IsOfflineReady(settings.OcrModelVariant)
+            ? OcrEngineKind.PpOcrV6
+            : OcrEngineKind.System;
     }
 
     public static async Task<string> RecognizeAsync(byte[] png)
     {
         var settings = _settings?.Current;
-        if (settings is { OcrEnginePreference: OcrEngineKind.PpOcrV6 })
+        if (settings is { OcrEnginePreference: OcrEngineKind.PpOcrV6 } && IsSupportedArchitecture)
         {
             var variant = settings.OcrModelVariant;
-            if (IsOfflineReady(variant))
+            var ready = await Task.Run(() => IsOfflineReady(variant)).ConfigureAwait(false);
+            if (ready)
             {
                 try
                 {
                     Log.Info($"离线识别：{OcrPackLayout.Label(variant)}");
-                    return await Task.Run(() => RecognizeOffline(png, variant)).ConfigureAwait(false);
+                    var decoded = await PixelImages.DecodeAsync(png).ConfigureAwait(false);
+                    if (decoded.Width <= 0 || decoded.Height <= 0) return "";
+                    return await Task.Run(() => RecognizeOfflineDecoded(decoded.Pixels, decoded.Width, decoded.Height, variant)).ConfigureAwait(false);
                 }
                 catch (Exception error)
                 {
@@ -107,7 +121,7 @@ public static class OcrService
         return await PixelImages.RecognizeAsync(png).ConfigureAwait(false);
     }
 
-    private static string RecognizeOffline(byte[] png, OcrModelVariant variant)
+    private static string RecognizeOfflineDecoded(byte[] bgra, int width, int height, OcrModelVariant variant)
     {
         // 整个识别都在锁里：空闲计时器要释放引擎，必须等这次识别结束，不能在用着的时候 Dispose。
         lock (Gate)
@@ -115,9 +129,7 @@ public static class OcrService
             var engine = EnsureEngine(variant);
             try
             {
-                var decoded = PixelImages.DecodeAsync(png).GetAwaiter().GetResult();
-                if (decoded.Width <= 0 || decoded.Height <= 0) return "";
-                return engine.Recognize(decoded.Pixels, decoded.Width, decoded.Height, decoded.Width * 4);
+                return engine.Recognize(bgra, width, height, width * 4);
             }
             finally
             {
@@ -128,14 +140,14 @@ public static class OcrService
 
     private static PpOcrEngine EnsureEngine(OcrModelVariant variant)
     {
-        var paths = _paths ?? throw new InvalidOperationException("文字识别服务尚未初始化。");
+        var paths = _paths ?? throw new InvalidOperationException(L("文字识别服务尚未初始化。", "OCR service has not been initialized."));
         var key = $"{OcrPackLayout.FolderName(variant)}@{OcrPackLayout.ReleaseVersion}";
         if (_engine is not null && _engineKey == key) return _engine;
         DisposeEngine();
         _engine = PpOcrEngine.TryCreate(
             OcrPackLayout.RuntimeDirectory(paths.Root),
             OcrPackLayout.ModelDirectory(paths.Root, variant),
-            out var error) ?? throw new InvalidOperationException(error ?? "离线识别引擎初始化失败。");
+            out var error) ?? throw new InvalidOperationException(error ?? L("离线识别引擎初始化失败。", "Offline OCR engine failed to initialize."));
         _engineKey = key;
         return _engine;
     }
