@@ -29,7 +29,9 @@ internal sealed class CaptureChrome
         AppTheme.Brutalism => Palette.BgBase,
         AppTheme.Pixel => Palette.BgSidebar,
         AppTheme.Blueprint => Palette.Alpha(Palette.BgSidebar, 0.98),
-        AppTheme.Glass => Palette.Alpha(Color.FromArgb(255, 255, 255, 255), ThemeSurfaceOpacity.Alpha(0.78, Palette.SurfaceSolidity)),
+        AppTheme.Glass => Palette.Alpha(
+            Palette.OpaqueComposite(Palette.BgElevated, Palette.BgBase),
+            ThemeSurfaceOpacity.Alpha(0.78, Palette.SurfaceSolidity)),
         _ => Light ? Palette.Alpha(Palette.BgElevated, 0.96) : Color.FromArgb(245, 31, 33, 41),
     };
 
@@ -47,7 +49,7 @@ internal sealed class CaptureChrome
         AppTheme.Brutalism => Palette.TextPrimary,
         AppTheme.Pixel => Palette.Border,
         AppTheme.Blueprint => Palette.Alpha(Palette.AccentSecondary, 0.64),
-        AppTheme.Glass => Color.FromArgb(20, 0, 0, 0),
+        AppTheme.Glass => Light ? Color.FromArgb(20, 0, 0, 0) : Color.FromArgb(36, 255, 255, 255),
         _ => Light ? Color.FromArgb(26, 0, 0, 0) : Color.FromArgb(36, 255, 255, 255),
     };
 
@@ -55,7 +57,9 @@ internal sealed class CaptureChrome
     {
         AppTheme.Brutalism or AppTheme.Pixel => Palette.BgHighlight,
         AppTheme.Blueprint => Palette.Alpha(Palette.BgHighlight, 0.90),
-        AppTheme.Glass => Palette.Alpha(Color.FromArgb(255, 255, 255, 255), ThemeSurfaceOpacity.Alpha(0.50, Palette.SurfaceSolidity)),
+        AppTheme.Glass => Light
+            ? Palette.Alpha(Palette.OpaqueComposite(Palette.BgHighlight, Palette.BgBase), ThemeSurfaceOpacity.Alpha(0.50, Palette.SurfaceSolidity))
+            : Color.FromArgb(26, 255, 255, 255),
         _ => Light ? Palette.BgHighlight : Color.FromArgb(26, 255, 255, 255),
     };
 
