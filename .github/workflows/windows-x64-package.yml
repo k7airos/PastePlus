@@ -181,7 +181,13 @@ jobs:
           New-Item -ItemType Directory -Force $dist | Out-Null
           Copy-Item "releases/$channel/PastePlus-$channel-Installer.exe" (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Setup.exe")
           Copy-Item "releases/$channel/PastePlus-$channel-Portable.zip" (Join-Path $dist "PastePlus-Windows-$version-$build-x64-Portable.zip")
-          foreach ($name in @("PastePlus-$version-full.nupkg", "releases.$channel.json", 'BUILD.txt')) {
+          $feedPath = "releases/$channel/releases.$channel.json"
+          if (-not (Test-Path $feedPath)) { throw "缺少更新源文件 releases.$channel.json" }
+          $feedJson = Get-Content $feedPath -Raw | ConvertFrom-Json
+          $fullAssets = @($feedJson.Assets | Where-Object { $_.Type -eq 'Full' })
+          if ($fullAssets.Count -ne 1) { throw "releases.$channel.json 应包含 1 个 Full 包，实际 $($fullAssets.Count) 个" }
+          $nupkgName = $fullAssets[0].FileName
+          foreach ($name in @($nupkgName, "releases.$channel.json", 'BUILD.txt')) {
             if (-not (Test-Path "releases/$channel/$name")) { throw "缺少更新源文件 $name" }
             Copy-Item "releases/$channel/$name" $dist
           }
