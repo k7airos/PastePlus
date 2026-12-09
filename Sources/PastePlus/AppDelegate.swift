@@ -129,13 +129,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.hotKeyManager?.update(assignments) ?? false
             }
         }
-        appState.onSettingsChanged = { [weak self] change, _ in
+        appState.onSettingsChanged = { [weak self] change, nextSettings in
             if change.autoHideChanged {
                 self?.applyAutoHideSetting()
             }
             if change.themeChanged {
                 self?.applyThemeSetting()
             }
+            self?.historyPanel?.setVibrancySuppressed(nextSettings.panelBackdrop.isActive)
             if change.languageChanged {
                 self?.applyLanguageSetting()
             }
@@ -640,6 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func configureHistoryPanelContent() {
         let style = appState.settings.historyPanelStyle
         historyPanel?.setPresentation(historyPanelPresentation)
+        historyPanel?.setVibrancySuppressed(appState.settings.panelBackdrop.isActive)
 
         let onPaste: (ClipboardRecord) -> Void = { [weak self] record in
             let target = self?.resolvedPasteTarget
@@ -808,6 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyThemeSetting() {
+        historyPanel?.setVibrancySuppressed(appState.settings.panelBackdrop.isActive)
         historyPanel?.applyTheme()
         todoPanel?.applyTheme()
         settingsPanel?.applyTheme()

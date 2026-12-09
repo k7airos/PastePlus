@@ -139,7 +139,7 @@ struct CollagePanelView: View {
             }
         }
         .frame(minWidth: 940, minHeight: 600)
-        .premiumPanelBackground(usesVibrancy: false)
+        .premiumPanelBackground()
         .appColorScheme()
         .background {
             if isPanelVisible {

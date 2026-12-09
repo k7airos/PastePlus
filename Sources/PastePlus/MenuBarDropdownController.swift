@@ -58,6 +58,8 @@ final class MenuBarDropdownController: NSObject {
     private var statusButtonFrame: NSRect = .zero
     /// 最近一次同步到本窗口的主题版本号，用于跳过隐藏窗口的冗余重绘并在显示前补齐。
     private var appliedThemeRevision: UInt = .max
+    /// 下拉面板底层的原生毛玻璃容器（位于 NSHostingView 之下）。
+    private weak var vibrancyContainer: PanelVibrancyContainerView?
 
     var isVisible: Bool {
         panel.isVisible && !isAnimatingHide
@@ -134,7 +136,9 @@ final class MenuBarDropdownController: NSObject {
     func setContent<Content: View>(_ content: Content) {
         let hosting = NSHostingView(rootView: PanelVisibilityHost(visibility: contentVisibility, content: content))
         hosting.appearance = PanelTheme.nsAppearance
-        panel.contentView = hosting
+        let container = PanelVibrancyContainerView(hostingView: hosting, cornerRadiusOverride: 10)
+        vibrancyContainer = container
+        panel.contentView = container
     }
 
     func applyTheme(force: Bool = false) {
@@ -146,6 +150,7 @@ final class MenuBarDropdownController: NSObject {
         let nsAppearance = PanelTheme.nsAppearance
         panel.appearance = nsAppearance
         panel.contentView?.appearance = nsAppearance
+        vibrancyContainer?.applyTheme()
         panel.contentView?.needsLayout = true
         panel.contentView?.needsDisplay = true
         panel.invalidateShadow()
@@ -154,6 +159,8 @@ final class MenuBarDropdownController: NSObject {
     private func applyThemeIfNeeded() {
         if appliedThemeRevision != PanelThemeController.shared.revision {
             applyTheme(force: true)
+        } else {
+            vibrancyContainer?.applyTheme()
         }
     }
 

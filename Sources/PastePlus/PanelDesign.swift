@@ -2094,33 +2094,66 @@ struct PanelSurfaceFill: View {
 
 // MARK: - Native macOS frosted glass (non-clothesline panels)
 
-/// 非晾衣架浮窗面板的原生 macOS 系统毛玻璃层（`NSVisualEffectView` behindWindow 混合）。
+/// 非晾衣架浮窗面板的 AppKit 原生毛玻璃容器视图。
 ///
-/// 通过 `maskImage` 严格裁切到当前主题的几何轮廓（圆角 / 赛博 45° 斜切 / 像素直角），
-/// 且 `hitTest` 返回 `nil` 不拦截控件事件；由上层半透明主题着色层保证窗口命中不穿透。
-struct PanelVibrancyBackdrop: NSViewRepresentable {
-    let isDark: Bool
-    let shapeStyle: ThemeShapeStyle
-    let cornerRadius: CGFloat
+/// 将 `NSVisualEffectView` 作为最底层子视图直接放在 `NSHostingView` 之下，
+/// 从 AppKit 层级确保毛玻璃永远位于 SwiftUI 内容、自定义面板背景图与主题网格下方，
+/// 避免 SwiftUI `NSViewRepresentable` 反向覆盖背景图层。
+final class PanelVibrancyContainerView: NSView {
+    private let vibrancyView: PanelVibrancyNSView
+    private let hostingView: NSView
+    private let cornerOverride: CGFloat?
 
-    func makeNSView(context: Context) -> PanelVibrancyNSView {
-        let view = PanelVibrancyNSView()
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.isEmphasized = false
-        applyStyle(to: view)
-        return view
+    init(hostingView: NSView, cornerRadiusOverride: CGFloat? = nil) {
+        self.vibrancyView = PanelVibrancyNSView()
+        self.hostingView = hostingView
+        self.cornerOverride = cornerRadiusOverride
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        vibrancyView.blendingMode = .behindWindow
+        vibrancyView.state = .active
+        vibrancyView.isEmphasized = false
+        vibrancyView.translatesAutoresizingMaskIntoConstraints = false
+
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(vibrancyView)
+        addSubview(hostingView)
+        NSLayoutConstraint.activate([
+            vibrancyView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            vibrancyView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            vibrancyView.topAnchor.constraint(equalTo: topAnchor),
+            vibrancyView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        applyTheme()
     }
 
-    func updateNSView(_ nsView: PanelVibrancyNSView, context: Context) {
-        applyStyle(to: nsView)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 
-    private func applyStyle(to view: PanelVibrancyNSView) {
-        view.material = isDark ? .hudWindow : .popover
-        view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        view.shapeStyle = shapeStyle
-        view.cornerRadius = cornerRadius
+    @MainActor
+    func applyTheme(isSuppressed: Bool = false) {
+        let nsAppearance = PanelTheme.nsAppearance
+        appearance = nsAppearance
+        hostingView.appearance = nsAppearance
+        let shouldShow = !isSuppressed
+            && PanelTheme.isTranslucent
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        vibrancyView.isHidden = !shouldShow
+        guard shouldShow else { return }
+        let isDark = PanelDesign.isDark
+        vibrancyView.material = isDark ? .hudWindow : .popover
+        vibrancyView.appearance = nsAppearance
+        vibrancyView.shapeStyle = PanelDesign.recipe.shape
+        vibrancyView.cornerRadius = cornerOverride ?? PanelDesign.trayRadius
     }
 }
 
@@ -2204,35 +2237,23 @@ final class PanelVibrancyNSView: NSVisualEffectView {
 // MARK: - Surfaces
 
 struct PremiumPanelBackground: ViewModifier {
-    var usesVibrancy = true
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var themeRevision: UInt { themeController.revision }
 
     func body(content: Content) -> some View {
         let _ = themeRevision
-        let showVibrancy = usesVibrancy && PanelTheme.isTranslucent && !reduceTransparency
         content
             .background(
-                ZStack {
-                    if showVibrancy {
-                        PanelVibrancyBackdrop(
-                            isDark: PanelDesign.isDark,
-                            shapeStyle: PanelDesign.recipe.shape,
-                            cornerRadius: PanelDesign.trayRadius
-                        )
-                    }
-                    PanelBackdrop(level: .base)
-                }
-                .clipShape(PanelChromeShape(role: .panel))
-                .shadow(
-                    color: PanelDesign.trayShadow,
-                    radius: PanelDesign.trayShadowRadius,
-                    x: PanelDesign.usesHardShadow ? 6 : 0,
-                    y: PanelDesign.usesHardShadow ? 6 : 14
-                )
+                PanelBackdrop(level: .base)
+                    .clipShape(PanelChromeShape(role: .panel))
+                    .shadow(
+                        color: PanelDesign.trayShadow,
+                        radius: PanelDesign.trayShadowRadius,
+                        x: PanelDesign.usesHardShadow ? 6 : 0,
+                        y: PanelDesign.usesHardShadow ? 6 : 14
+                    )
             )
             .contentShape(PanelChromeShape(role: .panel))
             .overlay(
@@ -2523,8 +2544,8 @@ private struct PanelHoverSurface: ViewModifier {
 }
 
 extension View {
-    func premiumPanelBackground(usesVibrancy: Bool = true) -> some View {
-        modifier(PremiumPanelBackground(usesVibrancy: usesVibrancy))
+    func premiumPanelBackground() -> some View {
+        modifier(PremiumPanelBackground())
     }
 
     func premiumSurface(isSelected: Bool = false, isAttention: Bool = false) -> some View {

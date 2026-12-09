@@ -57,6 +57,10 @@ final class FloatingPanelController: NSObject {
     private var localMouseMoveMonitor: Any?
     /// 最近一次同步到本窗口的主题版本号，用于跳过隐藏窗口的冗余重绘并在显示前补齐。
     private var appliedThemeRevision: UInt = .max
+    /// 非晾衣架透明面板底层的原生毛玻璃容器（位于 NSHostingView 之下）。
+    private weak var vibrancyContainer: PanelVibrancyContainerView?
+    /// 自定义面板背景图启用时暂停系统毛玻璃，减少不必要的离屏混合开销。
+    private var isVibrancySuppressed = false
 
     var isVisible: Bool {
         panel.isVisible && !isAnimatingHide
@@ -152,7 +156,15 @@ final class FloatingPanelController: NSObject {
         panel.ignoresMouseEvents = false
         let hosting = NSHostingView(rootView: PanelVisibilityHost(visibility: contentVisibility, content: content))
         hosting.appearance = PanelTheme.nsAppearance
-        panel.contentView = hosting
+        if backgroundStyle == .clear {
+            let container = PanelVibrancyContainerView(hostingView: hosting)
+            container.applyTheme(isSuppressed: isVibrancySuppressed)
+            vibrancyContainer = container
+            panel.contentView = container
+        } else {
+            vibrancyContainer = nil
+            panel.contentView = hosting
+        }
         guard scrollsHorizontallyWithWheel else { return }
         scrollWheelForwarder = { [weak hosting] event in
             // 有横向增量说明是触控板横扫或带横向滚轮的鼠标，交给 SwiftUI。
@@ -185,6 +197,7 @@ final class FloatingPanelController: NSObject {
             regionStore: regionStore
         )
         hosting.appearance = PanelTheme.nsAppearance
+        vibrancyContainer = nil
         panel.contentView = hosting
         clickThroughHosting = hosting
         // 区域变化时光标可能已经移出可交互区域，需要重新判定。
@@ -209,6 +222,12 @@ final class FloatingPanelController: NSObject {
         panel.setFrame(drawerFrame(for: presentation, screenFrame: screenFrame), display: true)
     }
 
+    func setVibrancySuppressed(_ suppressed: Bool) {
+        guard isVibrancySuppressed != suppressed else { return }
+        isVibrancySuppressed = suppressed
+        vibrancyContainer?.applyTheme(isSuppressed: suppressed)
+    }
+
     func applyTheme(force: Bool = false) {
         let currentRevision = PanelThemeController.shared.revision
         if !force && !panel.isVisible {
@@ -218,6 +237,7 @@ final class FloatingPanelController: NSObject {
         let nsAppearance = PanelTheme.nsAppearance
         panel.appearance = nsAppearance
         panel.contentView?.appearance = nsAppearance
+        vibrancyContainer?.applyTheme(isSuppressed: isVibrancySuppressed)
         switch backgroundStyle {
         case .clear:
             panel.backgroundColor = .clear
@@ -235,6 +255,8 @@ final class FloatingPanelController: NSObject {
     private func applyThemeIfNeeded() {
         if appliedThemeRevision != PanelThemeController.shared.revision {
             applyTheme(force: true)
+        } else {
+            vibrancyContainer?.applyTheme(isSuppressed: isVibrancySuppressed)
         }
     }
 
