@@ -154,6 +154,18 @@ public sealed record AppSettings
     public string TranslationEndpoint { get; init; } = "https://api.openai.com/v1/chat/completions";
     public string TranslationModel { get; init; } = "gpt-4.1-mini";
     public HotKey OcrHotKey { get; init; } = new(0x4F, HotKey.ModControl | HotKey.ModAlt);
+    /// <summary>
+    /// 文字识别用哪个引擎。默认系统自带；选离线 PP-OCRv6 但运行时/模型没下载时，
+    /// 识别会静默落回系统 OCR，而不是把「未安装」当成识别结果抛出来。
+    /// </summary>
+    public OcrEngineKind OcrEnginePreference { get; init; } = OcrEngineKind.System;
+    /// <summary>离线模型档位（轻量 / 标准 / 高精度）。各档独立下载，切换不会自动下载。</summary>
+    public OcrModelVariant OcrModelVariant { get; init; } = OcrModelVariant.Small;
+    /// <summary>
+    /// 离线识别引擎的空闲释放窗口（秒）：最后一次识别后保留这么久，然后释放引擎内存。
+    /// 0 表示一直保留（识别最跟手，但标准档要常驻 300 MB 以上）。
+    /// </summary>
+    public int OcrIdleReleaseSeconds { get; init; } = OcrEngineRelease.DefaultSeconds;
     public HotKey CollageHotKey { get; init; } = new(0x50, HotKey.ModControl | HotKey.ModAlt);
     public HotKey TodoHotKey { get; init; } = new(0x54, HotKey.ModControl | HotKey.ModAlt);
     /// <summary>待办面板贴在屏幕右侧（默认）还是左侧（mac todoPanelPlacement）。</summary>

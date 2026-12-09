@@ -1,0 +1,348 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using PastePlus.App.Services;
+using PastePlus.Core.Diagnostics;
+using PastePlus.Core.Settings;
+using PastePlus.Core.Storage;
+using static PastePlus.App.Views.PanelControls;
+
+namespace PastePlus.App.Views;
+
+public sealed partial class SettingsWindow
+{
+    private readonly record struct OcrPackStatus(
+        OcrModelVariant Variant,
+        bool RuntimeInstalled,
+        bool ModelsInstalled,
+        long DirectoryBytes,
+        OcrEngineKind EffectiveEngine);
+
+    /// <summary>当前这一分区；换引擎/档位或装完模型后就地替换它，不必整页重建。</summary>
+    private StackPanel? _ocrGroup;
+    private OcrPackStatus? _ocrStatus;
+    private int _ocrStatusGeneration;
+    private CancellationTokenSource? _ocrDownloadCts;
+    private bool _ocrBusy;
+    private string? _ocrProgressText;
+    private string? _ocrErrorText;
+    private TextBlock? _ocrProgressLabel;
+
+    /// <summary>
+    /// 「文字识别」分区：默认仍是 Windows 自带 OCR，离线 PP-OCRv6 属于可选下载（仅 Windows x64）。
+    /// </summary>
+    /// <remarks>
+    /// 磁盘状态（是否安装、占用空间）一律在后台线程计算，不在 UI 线程同步扫盘；
+    /// 选中「Windows 自带」时收敛离线选项，避免截图页平铺冗余控件。
+    /// </remarks>
+    private FrameworkElement BuildOcrGroup()
+    {
+        _detachPage += DetachOcrSection;
+        var group = RenderOcrGroup();
+        ScheduleOcrStatusRefresh();
+        return group;
+    }
+
+    private void DetachOcrSection()
+    {
+        _ocrStatusGeneration++;
+        CancelOcrDownload();
+        _ocrGroup = null;
+        _ocrProgressLabel = null;
+    }
+
+    private StackPanel RenderOcrGroup()
+    {
+        var current = _settings.Current;
+        var supported = OcrService.IsSupportedArchitecture;
+        var engineOffline = supported && current.OcrEnginePreference == OcrEngineKind.PpOcrV6;
+        var status = _ocrStatus is { } cached && cached.Variant == current.OcrModelVariant ? cached : (OcrPackStatus?)null;
+        var rows = new List<FrameworkElement>();
+
+        if (!supported)
+        {
+            rows.Add(Row(
+                L("识别引擎", "Engine"),
+                L("当前设备使用 Windows 自带识别。离线 PP-OCRv6 模型目前仅支持 Windows x64 设备。",
+                  "This device uses built-in Windows OCR. Offline PP-OCRv6 models currently require Windows x64."),
+                Label(L("Windows 自带", "Windows OCR"), 12, _palette.TextSecondary)));
+        }
+        else
+        {
+            var engineSwitch = Segmented([L("Windows 自带", "Windows"), L("PP-OCRv6", "PP-OCRv6")],
+                engineOffline ? 1 : 0,
+                index =>
+                {
+                    if (_ocrBusy) return;
+                    _ocrErrorText = null;
+                    _settings.Update(settings => settings with
+                    {
+                        OcrEnginePreference = index == 1 ? OcrEngineKind.PpOcrV6 : OcrEngineKind.System,
+                    });
+                    ReplaceOcrGroupAndRefresh();
+                });
+            engineSwitch.IsHitTestVisible = !_ocrBusy;
+            engineSwitch.Opacity = _ocrBusy ? 0.55 : 1;
+
+            rows.Add(Row(L("识别引擎", "Engine"),
+                L("截图与贴图里的「识别文字」使用该引擎。离线 PP-OCRv6 在中英混排与小字场景更准；未下载时自动使用 Windows 自带识别。",
+                  "Used by Recognize Text in screenshots and pins. Offline PP-OCRv6 is more accurate on mixed CJK and small text; built-in Windows OCR is used until downloaded."),
+                engineSwitch));
+
+            if (engineOffline)
+            {
+                var tierSwitch = Segmented([L("轻量", "Tiny"), L("标准", "Small"), L("高精度", "Medium")],
+                    (int)current.OcrModelVariant,
+                    index =>
+                    {
+                        if (_ocrBusy) return;
+                        _ocrErrorText = null;
+                        _settings.Update(settings => settings with
+                        {
+                            OcrModelVariant = (OcrModelVariant)index,
+                        });
+                        ReplaceOcrGroupAndRefresh();
+                    });
+                tierSwitch.IsHitTestVisible = !_ocrBusy;
+                tierSwitch.Opacity = _ocrBusy ? 0.55 : 1;
+
+                rows.Add(Row(L("离线档位", "Offline Tier"),
+                    L("轻量约 7 MB 最快；标准约 31 MB 均衡（推荐）；高精度约 133 MB 更准也更慢。三档各自独立下载。",
+                      "Tiny (~7 MB) is fastest; Small (~31 MB, recommended) balances accuracy and speed; Medium (~133 MB) is most accurate and slower. Each tier downloads independently."),
+                    tierSwitch));
+
+                rows.Add(BuildOcrPackRow(current.OcrModelVariant, status));
+
+                var releaseChoice = OcrReleaseChoice(current.OcrIdleReleaseSeconds);
+                releaseChoice.IsEnabled = !_ocrBusy;
+                rows.Add(Row(L("引擎释放", "Engine Release"),
+                    L("离线识别引擎用完后在内存里保留多久；到时自动释放（标准档约 300–500 MB），下次识别重新加载。选「不释放」连续识别最快。",
+                      "How long the offline engine stays in memory after recognition before releasing (~300–500 MB for Small). Choosing Never keeps it resident for fastest repeat recognition."),
+                    releaseChoice));
+
+                if (!string.IsNullOrWhiteSpace(_ocrErrorText))
+                {
+                    rows.Add(Footnote(_ocrErrorText));
+                }
+                else if (status is null)
+                {
+                    rows.Add(Footnote(L("正在检查本地离线识别组件状态…", "Checking local offline OCR component status...")));
+                }
+                else
+                {
+                    rows.Add(Footnote(status.Value.EffectiveEngine == OcrEngineKind.System
+                        ? L("离线组件尚未安装，当前仍使用 Windows 自带识别。下载完成后会自动切换。",
+                            "Offline components are not installed yet, so built-in Windows OCR is currently in use. It switches over automatically once downloaded.")
+                        : L($"当前实际使用：{OcrPackLayout.Label(current.OcrModelVariant)}。",
+                            $"Currently in use: {OcrPackLayout.Label(current.OcrModelVariant)}.")));
+                }
+            }
+        }
+
+        var group = Group(L("文字识别", "Text Recognition"), null, rows.ToArray());
+        _ocrGroup = group;
+        return group;
+    }
+
+    private void ReplaceOcrGroup()
+    {
+        if (_closed || _ocrGroup?.Parent is not StackPanel host) return;
+        var index = host.Children.IndexOf(_ocrGroup);
+        if (index < 0) return;
+        host.Children.RemoveAt(index);
+        host.Children.Insert(index, RenderOcrGroup());
+    }
+
+    private void ReplaceOcrGroupAndRefresh()
+    {
+        ReplaceOcrGroup();
+        ScheduleOcrStatusRefresh();
+    }
+
+    private void ScheduleOcrStatusRefresh()
+    {
+        if (_closed || !OcrService.IsSupportedArchitecture) return;
+        var generation = ++_ocrStatusGeneration;
+        var variant = _settings.Current.OcrModelVariant;
+        var paths = _paths;
+        _ = Task.Run(() =>
+        {
+            var installer = new OcrPackInstaller(paths);
+            var runtimeInstalled = installer.RuntimeInstalled;
+            var modelsInstalled = installer.ModelsInstalled(variant);
+            var bytes = modelsInstalled ? DirectorySize(OcrPackLayout.ModelDirectory(paths.Root, variant)) : 0;
+            var effective = OcrService.ResolveEffectiveEngine();
+            return new OcrPackStatus(variant, runtimeInstalled, modelsInstalled, bytes, effective);
+        }).ContinueWith(task =>
+        {
+            if (task.IsFaulted || task.IsCanceled) return;
+            var status = task.Result;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closed || generation != _ocrStatusGeneration || _ocrGroup is null) return;
+                _ocrStatus = status;
+                ReplaceOcrGroup();
+            });
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>引擎空闲释放时间；不在预设里的旧值按默认档显示。</summary>
+    private Button OcrReleaseChoice(int seconds)
+    {
+        var options = OcrEngineRelease.Presets;
+        var index = Array.IndexOf(options, OcrEngineRelease.Normalize(seconds));
+        if (index < 0) index = Array.IndexOf(options, OcrEngineRelease.DefaultSeconds);
+        return Choice(
+            [L("10 秒", "10 s"), L("30 秒", "30 s"), L("1 分钟", "1 min"), L("5 分钟", "5 min"), L("不释放", "Never")],
+            index,
+            selected => _settings.Update(settings => settings with { OcrIdleReleaseSeconds = options[selected] }));
+    }
+
+    private FrameworkElement BuildOcrPackRow(OcrModelVariant variant, OcrPackStatus? status)
+    {
+        _ocrProgressLabel = null;
+        if (_ocrBusy)
+        {
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            _ocrProgressLabel = Label(_ocrProgressText ?? L("准备中…", "Preparing..."), 12, _palette.TextSecondary);
+            _ocrProgressLabel.VerticalAlignment = VerticalAlignment.Center;
+            var cancelButton = new Button { VerticalAlignment = VerticalAlignment.Center };
+            PanelControls.SetButtonText(cancelButton, L("取消", "Cancel"));
+            cancelButton.Click += (_, _) => CancelOcrDownload();
+            controls.Children.Add(_ocrProgressLabel);
+            controls.Children.Add(cancelButton);
+            return Row(
+                OcrPackLayout.Label(variant),
+                L("正在下载并校验完整性（SHA-256），完成后自动启用。", "Downloading and verifying integrity (SHA-256). It activates automatically when done."),
+                controls);
+        }
+
+        var installed = status?.ModelsInstalled == true;
+        var button = new Button { VerticalAlignment = VerticalAlignment.Center, IsEnabled = status is not null };
+        PanelControls.SetButtonText(button, installed
+            ? L("删除", "Remove")
+            : (!string.IsNullOrWhiteSpace(_ocrErrorText) ? L("重试", "Retry") : L("下载", "Download")));
+        button.Click += (_, _) => _ = HandleOcrPackActionAsync(variant, installed);
+
+        var description = status is null
+            ? L("正在检查本地安装状态…", "Checking local installation...")
+            : installed
+                ? L($"已安装，占用 {FormatMegabytes(status.Value.DirectoryBytes)}。",
+                    $"Installed, using {FormatMegabytes(status.Value.DirectoryBytes)}.")
+                : status.Value.RuntimeInstalled
+                    ? L($"{ApproximateSize(variant)}，尚未下载。", $"{ApproximateSize(variant)}, not downloaded yet.")
+                    : L($"{ApproximateSize(variant)}，尚未下载。首次下载会先安装识别运行时（约 16 MB），再装这一档模型。",
+                        $"{ApproximateSize(variant)}, not downloaded yet. The first download installs the OCR runtime (~16 MB) and then this tier's models.");
+
+        return Row(OcrPackLayout.Label(variant), description, button);
+    }
+
+    private void CancelOcrDownload()
+    {
+        var cts = _ocrDownloadCts;
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task HandleOcrPackActionAsync(OcrModelVariant variant, bool installed)
+    {
+        if (_ocrBusy || _closed) return;
+        _ocrErrorText = null;
+
+        if (installed)
+        {
+            _ocrBusy = true;
+            _ocrProgressText = L("删除中…", "Removing...");
+            ReplaceOcrGroup();
+            try
+            {
+                // 先释放引擎和 DLL 句柄再删目录，避免文件被占用删不干净。
+                OcrService.Reset();
+                var paths = _paths;
+                await Task.Run(() => new OcrPackInstaller(paths).RemoveModels(variant));
+            }
+            catch (Exception error)
+            {
+                Log.Error("删除离线识别模型失败", error);
+                _ocrErrorText = L($"删除失败：{error.Message}", $"Removal failed: {error.Message}");
+            }
+            finally
+            {
+                _ocrBusy = false;
+                _ocrProgressText = null;
+                _ocrStatus = null;
+                if (!_closed) ReplaceOcrGroupAndRefresh();
+            }
+            return;
+        }
+
+        using var cts = new CancellationTokenSource();
+        _ocrDownloadCts = cts;
+        _ocrBusy = true;
+        _ocrProgressText = L("测速中…", "Probing...");
+        ReplaceOcrGroup();
+
+        try
+        {
+            var installer = new OcrPackInstaller(_paths);
+            var progress = new Progress<OcrPackInstaller.OcrDownloadProgress>(value =>
+            {
+                if (_closed) return;
+                _ocrProgressText = value.Probing
+                    ? L("测速中…", "Probing...")
+                    : $"{value.Fraction * 100:0}% · {value.BytesPerSecond / 1024d / 1024d:0.0} MB/s";
+                if (_ocrProgressLabel is not null) _ocrProgressLabel.Text = _ocrProgressText;
+            });
+
+            var needRuntime = await Task.Run(() => !installer.RuntimeInstalled, cts.Token);
+            if (needRuntime) await installer.InstallRuntimeAsync(progress, cts.Token);
+            await installer.InstallModelsAsync(variant, progress, cts.Token);
+            OcrService.Reset();
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Info("用户取消了离线识别组件下载");
+        }
+        catch (Exception error)
+        {
+            Log.Error("下载离线识别组件失败", error);
+            _ocrErrorText = error.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_ocrDownloadCts, cts)) _ocrDownloadCts = null;
+            _ocrBusy = false;
+            _ocrProgressText = null;
+            _ocrStatus = null;
+            if (!_closed) ReplaceOcrGroupAndRefresh();
+        }
+    }
+
+    private static long DirectorySize(string directory)
+    {
+        try
+        {
+            if (!Directory.Exists(directory)) return 0;
+            return Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length);
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    private static string ApproximateSize(OcrModelVariant variant) => variant switch
+    {
+        OcrModelVariant.Medium => L("约 133 MB", "about 133 MB"),
+        OcrModelVariant.Tiny => L("约 7 MB", "about 7 MB"),
+        _ => L("约 31 MB", "about 31 MB"),
+    };
+
+    private static string FormatMegabytes(long bytes) => bytes >= 1024 * 1024
+        ? $"{bytes / 1024d / 1024d:0.#} MB"
+        : $"{Math.Max(bytes / 1024d, 0):0} KB";
+}

@@ -244,3 +244,9 @@ TreeScope
 AutomationElementMode
 UIA_PROPERTY_ID
 UIA_CONTROLTYPE_ID
+
+// 进程内存与离线 OCR 原生库加载
+SetProcessWorkingSetSize
+LoadLibraryEx
+FreeLibrary
+LOAD_LIBRARY_FLAGS

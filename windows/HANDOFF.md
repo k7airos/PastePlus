@@ -79,6 +79,16 @@
     - 修复方案：移除 `_scene` 内冗余整屏底图；带标注导出改为按 `_region` 精确裁剪像素生成仅含选区像素的 `exportCanvas`（由 `CaptureExportLayout.ComputePadding` 为贴边图章/序号/弯箭头/荧光笔/波浪线自动扩出外边距并在渲染后用 `CropBgraPixels` 裁回选区），在临时宿主内经一帧布局稳定后渲染，同时在 `ImageRendering.RenderPixelsAsync` 容忍 ±2px 舍入并裁剪/补齐。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 454/454，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）；Windows x64 打包与实机截图标注双击复制 / 保存 / 贴图验收待完成。
 
+17. **可选离线 OCR 模型（PP-OCRv6 轻量 / 标准 / 高精度，仅 Windows x64）**：
+    - **默认仍是 Windows 自带 OCR**；离线 PP-OCRv6 属于安装后的可选下载，不随安装包分发，安装包体积不变。非 x64 架构（如 Windows ARM64）保持使用系统 OCR。
+    - 档位提供**三档**：轻量（约 7 MB）、标准（约 31 MB，默认）、高精度（约 133 MB）。切换只改偏好，不会自动下载；三档各自独立目录与标记，互不覆盖。
+    - **注意一个容易误判的历史**：早期觉得「轻量档识别很差」其实是送图通道写错（BGRA 当 BGR）造成的，不是模型问题。修好通道后，用同一张 395×305 样图实测**轻量档**相似度 97.9%（62 ms），与官方绑定一致；2× 放大 98.5%（78 ms）。所以三档按体积/精度取舍即可，轻量档并不是"不能用"。
+    - `Core.Settings` 新增三个键：`ocrEngine`（`system` / `ppocrv6`）、`ocrModelVariant`（`tiny` / `small` / `medium`，未知取值回落标准档 `small`）、`ocrIdleReleaseSeconds`（默认 `30`，`0` 表示常驻）。`Core.Storage.OcrPackLayout` 统一管安装位置、SHA-256 摘要校验与「装好没有」：运行时在 `<数据目录>\ocr\ocr-runtime\ppocr-v6\`（三档共用），模型在 `<数据目录>\ocr\ocr-models\ppocr-v6-tiny|ppocr-v6|ppocr-v6-medium\`；两样都用「文件清单 + 标记文件（runtime.id / pack.id）」校验，覆盖重装前先清旧标记。
+    - `Native.Ocr.PpOcrEngine` 用 `LoadLibraryEx(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` 按绝对路径加载 `lw_ppocr_c.dll`（上游 [lw.PPOCR.C](https://github.com/lxw112190/lw.PPOCR.C) v1.2.2，MIT），确保未预装系统 VC++ 运行库的机器也能加载同目录依赖库；使用 `ArrayPool<byte>` 避免 4K 图 LOH 频繁分配，按 `Environment.NewLine` 拼接行结果与系统 OCR 一致，释放时通过 `FreeLibrarySafeHandle` 与 `lw_ocr_free` 归还资源。
+    - `App.Services.OcrService` 实现「偏好 vs 可用性」：在后台线程完成安装检查与 PNG 解码，选了离线但运行时/模型没装或架构不支持时**直接走系统 OCR**，不先失败一次；只有引擎自身异常才回落系统 OCR；进程退出时在 `App.Shutdown()` 调用 `OcrService.Shutdown()`，空闲释放后仅对该引擎调用 `WorkingSet.Trim()`（不在全局 `MemoryTrim.Run()` 裁剪整个进程工作集）。`App.Services.OcrPackInstaller` 并发测速并动态跟随系统代理，所有下载包必须通过固定 **SHA-256 完整性校验** 才允许解压安装，并在删除全部模型后自动清理孤立运行时目录。
+    - 设置 › 截图 新增「文字识别」分区：选中「Windows 自带」时收敛离线选项，切到「PP-OCRv6」后展开三档切换、模型下载/取消/删除（带测速、百分比与 MB/s）及引擎空闲释放时间；磁盘状态与目录体积全部在后台计算，不阻塞 UI 线程。顺带修复了 `TextResultDialog` 与 `UtilitiesWindow` 中 `TextBox.AcceptsReturn` 赋值顺序导致多行文本截断的既有问题。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh`（`PastePlus.Tests` 471/471，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）与 Release AOT/Trim 静态分析通过；Windows x64 Native AOT 打包、设置页下载/取消/删除流程与实机识别效果待验收。
+
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
 
@@ -139,6 +149,19 @@
 | 录屏声音比画面早 / 晚几百毫秒 | 音频时间轴的起点要和画面时钟同一刻定下：打开声卡、编码器都要时间，起点早于画面时钟就会整段错位。`_audioOrigin` 在画面时钟启动时才设，之前到达的音频包丢掉 |
 | 低级键盘 / 鼠标钩子线程偶发 `ObjectDisposedException` | 钩子线程启动慢时会晚于 `Dispose` 才 `Set` 就绪信号。`ManualResetEventSlim` 不释放（`InputMonitor`、`AudioCapture`） |
 | 读 GIF 像素颜色通道错位 | `BitmapDecoder.GetPixelDataAsync()` 不指定格式时 GIF 返回 RGBA。读像素时显式要 `BitmapPixelFormat.Bgra8`（MediaChecks） |
+
+### 离线 OCR（lw.PPOCR.C）
+
+| 现象 | 原因与做法 |
+| :--- | :--- |
+| 建完引擎后一调用就 `0xC0000005` 访问冲突 | 缓冲容量没问引擎：`lw_ocr_info_init` **只填 `struct_size`**，`max_line_capacity` / `max_text_capacity` 必须再调 `lw_ocr_get_info` 取；拿 0 当容量去分配，引擎会直接越界写。现在 `TryCreate` 里取不到有效容量就判失败，不硬跑 |
+| 同上，另一种踩法 | `lw_ocr_info_init` 的签名只有 `lw_ocr_info*` 一个参数。C# 委托多写一个 `nint ocr` 会让后续参数整体错位，同样表现为访问冲突。核对签名以发布包里的 `examples/csharp-common/NativeOcr.cs` 为准 |
+| 程序目录里塞了一百多个 `api-ms-win-*.dll` 和 `ucrtbase.dll` | 上游 zip 的 `bin` 目录是整套 MSVC 运行库，这些是系统组件，拷进程序目录会和系统那份冲突。只按白名单拷 `lw_ppocr_c.dll` + `msvcp140*` / `vcruntime140*` / `concrt140` |
+| GitHub 直连下载断流 | 依次试 `gh-proxy.com` / `ghfast.top` / `ghproxy.net` 前缀，最后才回落原始地址；下载完校验 zip 头（`PK\x03\x04`）与尾部 `PK\x05\x06`，1 MB 以下的当作错误页丢弃 |
+| 下载很慢，卡在个位数百分比 | 镜像之间速度能差四五倍（实测同一时刻 gh-proxy 0.20 MB/s、ghproxy.net 0.05 MB/s、GitHub 直连 0.04 MB/s），固定顺序「能通就用到底」会一直卡在最慢的那个。现在先让每个候选各下最多 512 KB / 2 秒做测速，按实测速度排序再下；按钮上同时显示百分比与 MB/s，便于判断是真慢还是卡死。并行多连接实测反而更差（0.09 vs 0.20 MB/s），不要加 |
+| 下载速度只有几十 KB/s，但浏览器/命令行很快 | .NET 的 `HttpClient` **默认不读 Windows 系统代理**（IE 设置里 ProxyEnable=1 也照样直连）。现在显式解析：先环境变量 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，没有再用 `WebRequest.GetSystemWebProxy()`，两者都没有才直连。实测同一时刻走代理 168 KB/s、直连 46 KB/s |
+| 识别出 9 行，结果对话框只显示第一行 | `TextBox` 的 `AcceptsReturn` 与 `Text` **赋值顺序敏感**：先赋带换行的 `Text`、后开 `AcceptsReturn`，第一个换行之后的内容会被丢掉（[microsoft-ui-xaml#10956](https://github.com/microsoft/microsoft-ui-xaml/issues/10956)）。对象初始化器里必须把 `AcceptsReturn` 写在 `Text` 前面。`UtilitiesWindow` 的待办详情输入框有同样的写法，一并改了 |
+| 识别结果"能认出来但错得很多"（`A.bout`、`推理里运行时`、`Tinw/Small`） | 上游是 `lw_ocr_run_bgr_u8`，只吃 **3 通道 BGR**；直接送 4 通道 BGRA 不报错、但引擎按 3 字节步进读像素，整幅图错位。同一张图（395×305）实测相似度 73.8% → 转成 BGR 后 **97.9%（轻量档，62 ms）**。`PpOcrEngine.Recognize` 现在统一在内部把 BGRA 转 BGR（`stride = width * 3`），调用方仍传 BGRA。另测 2× 放大只得 98.5%，却把耗时从 62 ms 拉到 78 ms、内存翻倍，暂不默认开启 |
 
 ### 工程约定
 
