@@ -1719,70 +1719,83 @@ struct PanelChromeBorder: View {
     }
 }
 
+/// 使用纯 SwiftUI `Shape` 绘制像素斜面边，避免 `Canvas` 为每张卡片额外分配 AppKit `_NSGraphicsView` 与离屏纹理。
 private struct PixelBevelEdges: View {
     let highlight: Color
     let shadow: Color
 
     var body: some View {
-        Canvas { context, size in
-            let thickness: CGFloat = 2
-
-            var lightEdges = Path()
-            lightEdges.addRect(CGRect(
-                x: 0,
-                y: 0,
-                width: size.width,
-                height: thickness
-            ))
-            lightEdges.addRect(CGRect(
-                x: 0,
-                y: thickness,
-                width: thickness,
-                height: max(0, size.height - thickness)
-            ))
-            context.fill(lightEdges, with: .color(highlight))
-
-            var darkEdges = Path()
-            darkEdges.addRect(CGRect(
-                x: thickness,
-                y: max(0, size.height - thickness),
-                width: max(0, size.width - thickness),
-                height: thickness
-            ))
-            darkEdges.addRect(CGRect(
-                x: max(0, size.width - thickness),
-                y: thickness,
-                width: thickness,
-                height: max(0, size.height - thickness)
-            ))
-            context.fill(darkEdges, with: .color(shadow))
+        ZStack {
+            PixelBevelLightShape()
+                .fill(highlight)
+            PixelBevelDarkShape()
+                .fill(shadow)
         }
     }
 }
 
+private struct PixelBevelLightShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let thickness: CGFloat = 2
+        var path = Path()
+        path.addRect(CGRect(x: 0, y: 0, width: rect.width, height: thickness))
+        path.addRect(CGRect(x: 0, y: thickness, width: thickness, height: max(0, rect.height - thickness)))
+        return path
+    }
+}
+
+private struct PixelBevelDarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let thickness: CGFloat = 2
+        var path = Path()
+        path.addRect(CGRect(x: thickness, y: max(0, rect.height - thickness), width: max(0, rect.width - thickness), height: thickness))
+        path.addRect(CGRect(x: max(0, rect.width - thickness), y: thickness, width: thickness, height: max(0, rect.height - thickness)))
+        return path
+    }
+}
+
+/// 使用纯 SwiftUI `Shape` 绘制赛博角标，避免 `Canvas` 带来的 `_NSGraphicsView` 膨胀。
 private struct CyberCornerSignals: View {
     let role: PanelShapeRole
     let hazard: Color
     let alert: Color
 
     var body: some View {
-        Canvas { context, size in
-            let available = max(0, size.width - 16)
-            let signalLength = min(role == .panel ? 34 : 20, available * 0.28)
-            guard signalLength > 2 else {
-                return
-            }
-
-            var hazardPath = Path()
-            hazardPath.move(to: CGPoint(x: 8, y: 1))
-            hazardPath.addLine(to: CGPoint(x: 8 + signalLength, y: 1))
-            context.stroke(hazardPath, with: .color(hazard.opacity(0.92)), lineWidth: role == .panel ? 2 : 1.4)
-
-            var alertPath = Path()
-            alertPath.move(to: CGPoint(x: size.width - 8 - signalLength * 0.58, y: size.height - 1))
-            alertPath.addLine(to: CGPoint(x: size.width - 8, y: size.height - 1))
-            context.stroke(alertPath, with: .color(alert.opacity(0.88)), lineWidth: role == .panel ? 2 : 1.4)
+        let strokeWidth: CGFloat = role == .panel ? 2 : 1.4
+        ZStack {
+            CyberCornerHazardShape(role: role)
+                .stroke(hazard.opacity(0.92), lineWidth: strokeWidth)
+            CyberCornerAlertShape(role: role)
+                .stroke(alert.opacity(0.88), lineWidth: strokeWidth)
         }
+    }
+}
+
+private struct CyberCornerHazardShape: Shape {
+    let role: PanelShapeRole
+
+    func path(in rect: CGRect) -> Path {
+        let available = max(0, rect.width - 16)
+        let signalLength = min(role == .panel ? 34 : 20, available * 0.28)
+        guard signalLength > 2 else { return Path() }
+        var path = Path()
+        path.move(to: CGPoint(x: 8, y: 1))
+        path.addLine(to: CGPoint(x: 8 + signalLength, y: 1))
+        return path
+    }
+}
+
+private struct CyberCornerAlertShape: Shape {
+    let role: PanelShapeRole
+
+    func path(in rect: CGRect) -> Path {
+        let available = max(0, rect.width - 16)
+        let signalLength = min(role == .panel ? 34 : 20, available * 0.28)
+        guard signalLength > 2 else { return Path() }
+        var path = Path()
+        path.move(to: CGPoint(x: rect.width - 8 - signalLength * 0.58, y: rect.height - 1))
+        path.addLine(to: CGPoint(x: rect.width - 8, y: rect.height - 1))
+        return path
     }
 }
 

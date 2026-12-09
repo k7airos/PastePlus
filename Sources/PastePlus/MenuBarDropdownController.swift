@@ -164,6 +164,12 @@ final class MenuBarDropdownController: NSObject {
         }
     }
 
+    func flushHiddenLayoutIfNeeded() {
+        guard !panel.isVisible else { return }
+        panel.contentView?.needsLayout = true
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
     func toggle(relativeTo statusButton: NSStatusBarButton?) {
         if isVisible {
             hide()

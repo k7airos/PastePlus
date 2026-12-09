@@ -1,6 +1,7 @@
 import AppKit
 import PastePlusCore
 import CoreGraphics
+import QuartzCore
 import SwiftUI
 
 /// 启动时接入的系统能力。正式版全部开启；调试版可以用启动参数关掉，避免和正式版抢快捷键、菜单栏图标或剪贴板。
@@ -147,6 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if change.panelPlacementChanged {
                 self?.applyPanelPlacementSettings()
             }
+        }
+        appState.onReclaimIdleMemory = { [weak self] in
+            self?.reclaimIdleCachesIfAllPanelsHidden()
         }
         #if PASTEPLUS_DEBUG_TOOLS
         debugTools.didFinishLaunching(appDelegate: self, appState: appState)
@@ -816,6 +820,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsPanel?.applyTheme()
         collagePanel?.applyTheme()
         menuBarDropdown?.applyTheme()
+    }
+
+    /// 所有预览型浮窗面板均隐藏后，主动释放缩略图、QuickLook 与悬挂件缓存，并冲刷 CoreAnimation 离屏图层。
+    private func reclaimIdleCachesIfAllPanelsHidden() {
+        let hasVisiblePreviewPanel = (historyPanel?.isVisible == true)
+            || (collagePanel?.isVisible == true)
+            || (menuBarDropdown?.isVisible == true)
+        guard !hasVisiblePreviewPanel else { return }
+        ImagePreviewCache.clear()
+        FileRecordSupport.clearThumbnails()
+        ClotheslineFastenerImageCache.clear()
+        Task { @MainActor [weak self] in
+            // 等 SwiftUI 将挂起态的空视图提交到 NSHostingView 后，立刻做一次离屏布局以卸载旧子视图和图层。
+            await Task.yield()
+            guard let self else { return }
+            self.historyPanel?.flushHiddenLayoutIfNeeded()
+            self.menuBarDropdown?.flushHiddenLayoutIfNeeded()
+            CATransaction.flush()
+        }
     }
 
     /// 粘贴目标：面板打开后用户切到过的外部应用优先。

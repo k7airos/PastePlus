@@ -236,6 +236,10 @@ final class DragSourceNSView: NSView {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             removeScrollObserver()
+            if let trackingArea {
+                removeTrackingArea(trackingArea)
+                self.trackingArea = nil
+            }
             isHovered = false
             // 收藏夹气泡自动关闭或列表滚动回收卡片时，源视图会先离开窗口，
             // 但 NSDraggingSession 仍在运行且结束时仍会回调 source。
@@ -565,7 +569,7 @@ enum ClotheslineDragPayload {
     static func dragImage(for record: ClipboardRecord) -> NSImage {
         if record.kind == .image {
             if let path = record.imagePath,
-               let preview = ImagePreviewCache.preview(at: path, maxPixelSize: 512) {
+               let preview = ImagePreviewCache.preview(at: path, maxPixelSize: 320) {
                 return preview
             }
         } else if let prepared = HistoryPinSupport.prepare(record) {

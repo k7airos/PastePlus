@@ -141,7 +141,8 @@ struct HistoryCardContent: View {
     private var preview: some View {
         switch record.kind {
         case .image:
-            AsyncImagePreview(path: record.imagePath) { image, didLoadPreview in
+            // 卡片图片区域在 2× Retina 下约 304×212 px，320px 既保持清晰又比 512px 省 2.5–4× 内存。
+            AsyncImagePreview(path: record.imagePath, maxPixelSize: 320) { image, didLoadPreview in
                 if let image {
                     Image(nsImage: image)
                         .resizable()

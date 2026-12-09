@@ -56,14 +56,18 @@ final class AppState: ObservableObject {
     @Published private(set) var historyTotalCount = 0
     @Published private(set) var historyHasMore = false
     @Published private(set) var historyRevision: UInt64 = 0
+    /// 历史面板单页条数：一屏晾衣架约 8–9 张卡片，每页 60 条兼顾首屏轻量化与顺滑翻页。
+    nonisolated static let historyPageSize = 60
     /// 已返回的查询条件，供面板在新结果到达后重置选择。
-    @Published private(set) var loadedHistoryQuery = HistoryQuery()
+    @Published private(set) var loadedHistoryQuery = HistoryQuery(limit: AppState.historyPageSize)
     #if PASTEPLUS_DEBUG_TOOLS
     let debugUIControl = DebugUIControl()
     #endif
 
     var onSettingsChanged: ((AppSettingsChange, AppSettings) -> Void)?
     var onHotKeysRequested: ((HotKeyAssignmentSet) -> Bool)?
+    /// 当所有预览型浮窗面板均处于隐藏状态时，通知宿主清理已解码的缩略图缓存。
+    var onReclaimIdleMemory: (() -> Void)?
 
     private let databasePersistence = DatabasePersistenceCoordinator(
         databaseURL: AppPaths.databaseURL
@@ -91,7 +95,7 @@ final class AppState: ObservableObject {
     }
     private var pendingTodoDeletion: PendingTodoDeletion?
     private var pendingQRCodeDeletion: PendingQRCodeDeletion?
-    private var activeHistoryQuery = HistoryQuery()
+    private var activeHistoryQuery = HistoryQuery(limit: AppState.historyPageSize)
     private var historyNextCursor: HistoryCursor?
     private var historyQueryGeneration: UInt64 = 0
     private var historyQueryTask: Task<Void, Never>?
@@ -1047,6 +1051,29 @@ final class AppState: ObservableObject {
         } catch {
             persistenceMessage = L("读取更多历史失败：\(error.localizedDescription)", "Failed to load more history: \(error.localizedDescription)")
         }
+    }
+
+    /// 面板长时间隐藏后，将内存中已滚出多页的记录裁回首页窗口，同时保持下一页游标精确衔接。
+    func trimHistoryWindow(maxCount: Int = AppState.historyPageSize) {
+        let limit = max(1, maxCount)
+        guard records.count > limit else { return }
+        let kept = Array(records.prefix(limit))
+        records = kept
+        historyHasMore = true
+        if let last = kept.last {
+            historyNextCursor = HistoryCursor(
+                createdAt: last.createdAt,
+                recordID: last.id,
+                matchedOffset: kept.count,
+                favoritedAt: activeHistoryQuery.favoritesOnly ? last.favoritedAt : nil
+            )
+        } else {
+            historyNextCursor = nil
+        }
+    }
+
+    func requestIdleMemoryReclaim() {
+        onReclaimIdleMemory?()
     }
 
     func loadHistoryUsage() async throws -> HistoryUsage {

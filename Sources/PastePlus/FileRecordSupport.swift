@@ -87,9 +87,15 @@ enum FileRecordSupport {
     @MainActor
     private static let thumbnails: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 200
+        cache.countLimit = 48
+        cache.totalCostLimit = 10 * 1024 * 1024
         return cache
     }()
+
+    @MainActor
+    static func clearThumbnails() {
+        thumbnails.removeAllObjects()
+    }
 
     @MainActor
     static func cachedThumbnail(for path: String, side: CGFloat) -> NSImage? {
@@ -123,7 +129,13 @@ enum FileRecordSupport {
                 return NSWorkspace.shared.icon(for: type)
             }.value
         }
-        thumbnails.setObject(image, forKey: key)
+        let cost: Int = {
+            if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                return max(1, cgImage.width * cgImage.height * 4)
+            }
+            return max(1, Int(side * side * 16))
+        }()
+        thumbnails.setObject(image, forKey: key, cost: cost)
         return image
     }
 }

@@ -9,7 +9,9 @@ enum ImagePreviewCache {
     private static let loader = PreviewLoader(maxConcurrentDecodes: 3)
     nonisolated(unsafe) private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
+        // 卡片预览统一解码为 320px 以内，20 MB / 80 张足以覆盖 8+ 屏连续滚动并避免常驻内存膨胀。
+        cache.totalCostLimit = 20 * 1024 * 1024
+        cache.countLimit = 80
         return cache
     }()
 

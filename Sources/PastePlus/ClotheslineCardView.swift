@@ -435,18 +435,76 @@ private struct ClotheslineRodFinial: View {
 
 // MARK: - 悬挂件（五套形态各自独立的物理挂法）
 
+/// 按 `(themeRevision, isSelected, displayScale)` 预栅格化悬挂件为共享 Retina `NSImage`。
+///
+/// 整条晾衣架上数百张卡片仅共享 2 张预烘焙位图（未选中 + 选中，约 120 KB），
+/// 彻底避免每张卡片各自创建 SwiftUI `Canvas`（AppKit `_NSGraphicsView` + 离屏阴影纹理）。
+@MainActor
+enum ClotheslineFastenerImageCache {
+    private struct Key: Hashable {
+        let themeRevision: UInt
+        let isSelected: Bool
+        let scaleBucket: Int
+    }
+
+    private static var lastThemeRevision: UInt = .max
+    private static var images: [Key: NSImage] = [:]
+
+    static let shadowBleed: CGFloat = 4
+
+    static func image(themeRevision: UInt, isSelected: Bool, displayScale: CGFloat) -> NSImage? {
+        if lastThemeRevision != themeRevision {
+            images.removeAll(keepingCapacity: true)
+            lastThemeRevision = themeRevision
+        }
+        let scale = max(1, min(displayScale, 3))
+        let key = Key(
+            themeRevision: themeRevision,
+            isSelected: isSelected,
+            scaleBucket: Int((scale * 10).rounded())
+        )
+        if let cached = images[key] {
+            return cached
+        }
+        let tokens = PanelDesign.Clothesline.fastenerTokens(isSelected: isSelected)
+        let contentWidth = CGFloat(ClotheslineLayout.cardWidth)
+        let contentHeight = ClotheslineFastener.canvasHeight
+        let renderedView = ClotheslineFastenerCanvas(isSelected: isSelected, tokens: tokens)
+            .frame(width: contentWidth, height: contentHeight)
+            .shadow(
+                color: tokens.shadowColor,
+                radius: tokens.shadowRadius,
+                x: tokens.shadowOffset.width,
+                y: tokens.shadowOffset.height
+            )
+            .padding(shadowBleed)
+        let renderer = ImageRenderer(content: renderedView)
+        renderer.scale = scale
+        guard let cgImage = renderer.cgImage else { return nil }
+        let pointSize = NSSize(
+            width: contentWidth + shadowBleed * 2,
+            height: contentHeight + shadowBleed * 2
+        )
+        let image = NSImage(cgImage: cgImage, size: pointSize)
+        images[key] = image
+        return image
+    }
+
+    static func clear() {
+        images.removeAll(keepingCapacity: false)
+        lastThemeRevision = .max
+    }
+}
+
 /// 卡片悬挂件：连接横杆与卡片顶部。
 ///
 /// 五套主题形态各自拥有截然不同的物理悬挂方式（绳子打扣 / 顶角双吊线 /
-/// 战术快拆吊带 / 8-bit 铁环挂钩 / 工业图钉），选中态与配色全部由
-/// `PanelDesign.Clothesline.FastenerTokens` 驱动。
+/// 战术快拆吊带 / 8-bit 铁环挂钩 / 工业图钉），渲染结果按主题与选中态缓存为共享位图。
 struct ClotheslineFastener: View {
     var isSelected: Bool
+    var themeRevision: UInt = 0
 
-    /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
-    /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
-    @ObservedObject private var themeController = PanelThemeController.shared
-    private var themeRevision: UInt { themeController.revision }
+    @Environment(\.displayScale) private var displayScale
 
     /// 悬挂件画布顶端高出横杆中线的距离（canvasY = 10 对应横杆中线 y = 0）。
     static let overhang: CGFloat = 10
@@ -454,17 +512,39 @@ struct ClotheslineFastener: View {
     static let canvasHeight: CGFloat = 42
 
     var body: some View {
-        let _ = themeRevision
-        let tokens = PanelDesign.Clothesline.fastenerTokens(isSelected: isSelected)
+        let bleed = ClotheslineFastenerImageCache.shadowBleed
+        Group {
+            if let image = ClotheslineFastenerImageCache.image(
+                themeRevision: themeRevision,
+                isSelected: isSelected,
+                displayScale: displayScale
+            ) {
+                Image(nsImage: image)
+                    .resizable()
+                    .frame(
+                        width: CGFloat(ClotheslineLayout.cardWidth) + bleed * 2,
+                        height: Self.canvasHeight + bleed * 2
+                    )
+                    .offset(y: -bleed)
+            } else {
+                let tokens = PanelDesign.Clothesline.fastenerTokens(isSelected: isSelected)
+                ClotheslineFastenerCanvas(isSelected: isSelected, tokens: tokens)
+                    .frame(width: CGFloat(ClotheslineLayout.cardWidth), height: Self.canvasHeight)
+            }
+        }
+        .frame(width: CGFloat(ClotheslineLayout.cardWidth), height: Self.canvasHeight, alignment: .top)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ClotheslineFastenerCanvas: View {
+    let isSelected: Bool
+    let tokens: PanelDesign.Clothesline.FastenerTokens
+
+    private static let overhang: CGFloat = ClotheslineFastener.overhang
+
+    var body: some View {
         fastenerBody(tokens: tokens)
-            .frame(width: CGFloat(ClotheslineLayout.cardWidth), height: Self.canvasHeight)
-            .shadow(
-                color: tokens.shadowColor,
-                radius: tokens.shadowRadius,
-                x: tokens.shadowOffset.width,
-                y: tokens.shadowOffset.height
-            )
-            .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -813,13 +893,10 @@ struct ClotheslineHangingCard<Content: View>: View {
     var viewportSag: CGFloat = 0
     var viewportWidth: CGFloat = 0
     var pressOffset: CGFloat = 0
+    var themeRevision: UInt = 0
     var content: Content
 
-    /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
-    /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
-    @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    private var themeRevision: UInt { themeController.revision }
 
     init(
         isSelected: Bool = false,
@@ -835,6 +912,7 @@ struct ClotheslineHangingCard<Content: View>: View {
         viewportSag: CGFloat = 0,
         viewportWidth: CGFloat = 0,
         pressOffset: CGFloat = 0,
+        themeRevision: UInt = 0,
         @ViewBuilder content: () -> Content
     ) {
         self.isSelected = isSelected
@@ -850,6 +928,7 @@ struct ClotheslineHangingCard<Content: View>: View {
         self.viewportSag = viewportSag
         self.viewportWidth = viewportWidth
         self.pressOffset = pressOffset
+        self.themeRevision = themeRevision
         self.content = content()
     }
 
@@ -874,7 +953,7 @@ struct ClotheslineHangingCard<Content: View>: View {
             }
             card
                 .padding(.top, cardTop)
-            ClotheslineFastener(isSelected: isSelected || checkState == true)
+            ClotheslineFastener(isSelected: isSelected || checkState == true, themeRevision: themeRevision)
                 .offset(y: -ClotheslineFastener.overhang)
         }
         .frame(width: ClotheslineLayout.cardWidth, height: Self.groupHeight(hangDropOffset: hangDrop), alignment: .top)
@@ -1177,7 +1256,8 @@ struct ClotheslineSlotView: View, Equatable {
                 backdrop: backdrop,
                 viewportSag: viewportSag,
                 viewportWidth: viewportWidth,
-                pressOffset: pressOffset
+                pressOffset: pressOffset,
+                themeRevision: themeRevision
             ) {
                 HistoryItemCardContent(item: item, colorInfo: info)
                     .environment(\.historyGroupExpanded, isFolderOpen)
@@ -1381,7 +1461,8 @@ struct ClotheslineEmptyCard: View {
             angle: -1.2,
             backdrop: backdrop,
             viewportSag: viewportSag,
-            viewportWidth: viewportWidth
+            viewportWidth: viewportWidth,
+            themeRevision: themeController.revision
         ) {
             VStack(spacing: 8) {
                 Image(appSymbol: symbol)

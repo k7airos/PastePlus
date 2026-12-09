@@ -184,6 +184,7 @@ struct CollagePanelView: View {
                 viewportPinchSession.baseZoom = nil
                 dragOverSlotID = nil
                 NSCursor.arrow.set()
+                appState.requestIdleMemoryReclaim()
             }
         }
         .onChange(of: selectedTemplateID) {

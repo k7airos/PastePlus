@@ -708,7 +708,7 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
                 try store.open()
                 try store.integrityCheck()
                 backend = .sqlite(store)
-                let loaded = try store.load()
+                let loaded = try store.load(page: HistoryQuery(limit: AppState.historyPageSize))
                 return PersistenceSnapshot(
                     settings: resolveSQLiteSettings(loaded.settings),
                     records: loaded.historyPage.records.map(resolveSQLiteRecordPaths),
@@ -837,7 +837,7 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         try store.open()
         backend = .sqlite(store)
         jsonDatabaseCache = nil
-        let loaded = try store.load()
+        let loaded = try store.load(page: HistoryQuery(limit: AppState.historyPageSize))
         return PersistenceSnapshot(
             settings: resolveSQLiteSettings(loaded.settings),
             records: loaded.historyPage.records.map(resolveSQLiteRecordPaths),

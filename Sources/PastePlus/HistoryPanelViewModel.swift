@@ -88,6 +88,8 @@ final class HistoryPanelViewModel: ObservableObject {
     /// 面板隐藏期间短防抖后再在后台同步列表，既合并连复重绘又保证下次打开即开即用。
     private var needsDisplayedRebuildWhenVisible = false
     private var needsFolderReloadWhenVisible = false
+    /// 面板长时间隐藏进入低内存挂起态时，暂停后台重建，等下次打开再一次性恢复。
+    private var isHiddenSuspended = false
 
     init(
         appState: AppState,
@@ -208,9 +210,12 @@ final class HistoryPanelViewModel: ObservableObject {
         guard !isDismissingAfterPaste else { return }
         guard isPanelVisible else {
             needsDisplayedRebuildWhenVisible = true
-            scheduleHiddenRebuild()
+            if !isHiddenSuspended {
+                scheduleHiddenRebuild()
+            }
             return
         }
+        isHiddenSuspended = false
         hiddenRebuildTask?.cancel()
         hiddenRebuildTask = nil
         needsDisplayedRebuildWhenVisible = false
@@ -230,6 +235,7 @@ final class HistoryPanelViewModel: ObservableObject {
     }
 
     func flushDeferredUpdatesIfNeeded() {
+        isHiddenSuspended = false
         hiddenRebuildTask?.cancel()
         hiddenRebuildTask = nil
         if needsDisplayedRebuildWhenVisible {
@@ -242,9 +248,26 @@ final class HistoryPanelViewModel: ObservableObject {
         }
     }
 
+    /// 面板长时间隐藏后挂起列表并释放多页缓存，避免数百张卡片的模型与颜色映射常驻内存。
+    func releaseMemoryWhileHidden() {
+        isHiddenSuspended = true
+        hiddenRebuildTask?.cancel()
+        hiddenRebuildTask = nil
+        needsDisplayedRebuildWhenVisible = true
+        appState.trimHistoryWindow(maxCount: AppState.historyPageSize)
+        if !displayedItems.isEmpty {
+            displayedItems = []
+        }
+        if !displayedGroupColors.isEmpty {
+            displayedGroupColors = [:]
+        }
+    }
+
     func deferFolderReload() {
         needsFolderReloadWhenVisible = true
-        scheduleHiddenRebuild()
+        if !isHiddenSuspended {
+            scheduleHiddenRebuild()
+        }
     }
 
     private func scheduleHiddenRebuild() {
@@ -300,7 +323,9 @@ final class HistoryPanelViewModel: ObservableObject {
         guard selectedFilter == .todos || selectedFilter == .qrCodes else { return }
         guard isPanelVisible else {
             needsDisplayedRebuildWhenVisible = true
-            scheduleHiddenRebuild()
+            if !isHiddenSuspended {
+                scheduleHiddenRebuild()
+            }
             return
         }
         rebuildDisplayedRecords(isPanelVisible: true)
@@ -353,7 +378,7 @@ final class HistoryPanelViewModel: ObservableObject {
             // 不搜索时，放进收藏夹的收藏只出现在收藏夹卡片里。
             excludingFolderMembers: selectedFilter == .favorites && debouncedSearchText.isEmpty,
             offset: 0,
-            limit: 200
+            limit: AppState.historyPageSize
         )
     }
 

@@ -25,6 +25,8 @@ struct HistoryPanelView: View {
     }
 
     @StateObject private var model: HistoryPanelViewModel
+    @State private var isRailSuspended = false
+    @State private var idleReclaimTask: Task<Void, Never>?
 
     init(
         appState: AppState,
@@ -103,10 +105,18 @@ struct HistoryPanelView: View {
             .onChange(of: isPanelVisible) {
                 // 面板收起时网格气泡跟着关掉，不留在屏幕上；打开时立即同步延迟的更新。
                 if isPanelVisible {
+                    idleReclaimTask?.cancel()
+                    idleReclaimTask = nil
+                    isRailSuspended = false
                     model.flushDeferredUpdatesIfNeeded()
                 } else {
                     model.closeFolder()
+                    scheduleIdleMemoryReclaim()
                 }
+            }
+            .onDisappear {
+                idleReclaimTask?.cancel()
+                idleReclaimTask = nil
             }
             .onChange(of: appState.groups) {
                 model.rebuildDisplayedRecords(isPanelVisible: isPanelVisible)
@@ -165,6 +175,9 @@ struct HistoryPanelView: View {
                 appState.rememberHistoryTab(model.selectedFilter)
             }
             .onChange(of: appState.historyPresentationID) {
+                idleReclaimTask?.cancel()
+                idleReclaimTask = nil
+                isRailSuspended = false
                 model.resetForPresentation(requestedTab: appState.consumePendingHistoryTab())
             }
             .onChange(of: appState.historyTabRequestID) {
@@ -228,7 +241,12 @@ struct HistoryPanelView: View {
                     .frame(height: HistoryPanelLayout.headerHeight)
                 Rectangle().fill(PanelDesign.hairline).frame(height: 1)
                 HStack(spacing: 0) {
-                    historyRail(height: HistoryPanelLayout.bodyHeight(totalHeight: geometry.size.height))
+                    if isPanelVisible || !isRailSuspended {
+                        historyRail(height: HistoryPanelLayout.bodyHeight(totalHeight: geometry.size.height))
+                    } else {
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                     if model.inspectorMode != nil {
                         Rectangle().fill(PanelDesign.hairline).frame(width: 1)
                         inspector
@@ -558,6 +576,17 @@ struct HistoryPanelView: View {
         onAutoHideSuspensionChange(
             model.inspectorMode != nil || model.deleteConfirmation != nil || model.openFolderID != nil
         )
+    }
+
+    private func scheduleIdleMemoryReclaim() {
+        idleReclaimTask?.cancel()
+        idleReclaimTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, !isPanelVisible else { return }
+            isRailSuspended = true
+            model.releaseMemoryWhileHidden()
+            appState.requestIdleMemoryReclaim()
+        }
     }
 
     @ViewBuilder

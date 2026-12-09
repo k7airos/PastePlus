@@ -41,6 +41,9 @@ struct ClotheslineHistoryPanelView: View {
     @State private var introTask: Task<Void, Never>?
     /// 是否正在请求下一页，避免卡片反复出现时重复请求。
     @State private var isLoadingMore = false
+    /// 面板隐藏超过宽限期后卸载横向列表子树，彻底回收 macOS `LazyHStack` 保留的图层与 AppKit 视图。
+    @State private var isRailSuspended = false
+    @State private var idleReclaimTask: Task<Void, Never>?
     /// 命中区域登记表，供宿主视图在 AppKit 层做命中测试。
     let hitRegionStore: ClotheslineHitRegionStore
 
@@ -130,6 +133,9 @@ struct ClotheslineHistoryPanelView: View {
                 scheduleIntroEnd()
             }
             .onChange(of: appState.historyPresentationID) {
+                idleReclaimTask?.cancel()
+                idleReclaimTask = nil
+                isRailSuspended = false
                 model.resumeForPresentation(requestedTab: appState.consumePendingHistoryTab())
                 setToolbarExpanded(false, animated: false)
                 scheduleIntroEnd()
@@ -204,11 +210,15 @@ struct ClotheslineHistoryPanelView: View {
             .onChange(of: dragState.isDragging) { updateAutoHideSuspension() }
             .onChange(of: isPanelVisible) {
                 if isPanelVisible {
+                    idleReclaimTask?.cancel()
+                    idleReclaimTask = nil
+                    isRailSuspended = false
                     model.flushDeferredUpdatesIfNeeded()
                 } else {
                     // 面板收起时网格气泡跟着关掉，不留在屏幕上；同时在离屏后补齐粘贴冻结的顺序。
                     model.closeFolder()
                     model.unfreezeAfterDismissIfNeeded()
+                    scheduleIdleMemoryReclaim()
                 }
             }
             .onChange(of: appState.groups) {
@@ -223,6 +233,8 @@ struct ClotheslineHistoryPanelView: View {
                 collapseTask = nil
                 introTask?.cancel()
                 introTask = nil
+                idleReclaimTask?.cancel()
+                idleReclaimTask = nil
                 // 视图消失说明面板被隐藏或形态被切换，进行中的拖放会话必须结束，
                 // 否则拖影会残留在屏幕上。
                 cancelActiveLift()
@@ -323,6 +335,19 @@ struct ClotheslineHistoryPanelView: View {
         introEndedPresentation = appState.historyPresentationID
     }
 
+    /// 面板隐藏 2 秒后进入低内存挂起态：卸载离屏卡片滚动列表并清理缩略图缓存；
+    /// 短时间内再次呼出则会取消该任务，保持秒开与原滚动位置。
+    private func scheduleIdleMemoryReclaim() {
+        idleReclaimTask?.cancel()
+        idleReclaimTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, !isPanelVisible else { return }
+            isRailSuspended = true
+            model.releaseMemoryWhileHidden()
+            appState.requestIdleMemoryReclaim()
+        }
+    }
+
     // MARK: - Rail
 
     /// 横杆与卡片。位于工具条预算区之下，只有这一块（加上工具条）会接收鼠标，
@@ -331,31 +356,39 @@ struct ClotheslineHistoryPanelView: View {
     /// 整条滚动区只登记一块命中区域：命中区域登记在滚动坐标系之外，
     /// 若每张卡片各登记一块，滚动时每帧所有卡片的位置都在变，
     /// 偏好值会逐帧刷新并反复触发窗口鼠标状态重算。
+    @ViewBuilder
     private var rail: some View {
-        let empty = model.selectedFilter.emptyState(isSearching: !model.searchText.isEmpty)
-        return ClotheslineRailView(
-            items: model.displayedItems,
-            selectedItemID: model.selectedItemID,
-            groupColors: model.displayedGroupColors,
-            checkedRecordIDs: model.isMultiSelecting ? Set(model.multiSelection) : nil,
-            openFolderID: model.openFolderID,
-            folderAnchorID: model.folderAnchorID,
-            liftedItemID: dragState.liftedItemID,
-            liftedRotation: dragState.liftedRotation,
-            playsIntro: isIntroPlaying,
-            resultsRevision: model.resultsRevision,
-            emptySymbol: empty.symbol,
-            emptyTitle: empty.title,
-            emptyDetail: empty.detail,
-            themeRevision: theme.revision,
-            backdrop: backdropDisplay.snapshot,
-            actions: slotActions
-        )
-        .equatable()
-        .frame(height: ClotheslineLayout.railHeight)
-        .clotheslineHitRegion(.content)
-        .padding(.top, CGFloat(ClotheslineLayout.toolbarZoneHeight))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        if isPanelVisible || !isRailSuspended {
+            let empty = model.selectedFilter.emptyState(isSearching: !model.searchText.isEmpty)
+            ClotheslineRailView(
+                items: model.displayedItems,
+                selectedItemID: model.selectedItemID,
+                groupColors: model.displayedGroupColors,
+                checkedRecordIDs: model.isMultiSelecting ? Set(model.multiSelection) : nil,
+                openFolderID: model.openFolderID,
+                folderAnchorID: model.folderAnchorID,
+                liftedItemID: dragState.liftedItemID,
+                liftedRotation: dragState.liftedRotation,
+                playsIntro: isIntroPlaying,
+                resultsRevision: model.resultsRevision,
+                emptySymbol: empty.symbol,
+                emptyTitle: empty.title,
+                emptyDetail: empty.detail,
+                themeRevision: theme.revision,
+                backdrop: backdropDisplay.snapshot,
+                actions: slotActions
+            )
+            .equatable()
+            .frame(height: ClotheslineLayout.railHeight)
+            .clotheslineHitRegion(.content)
+            .padding(.top, CGFloat(ClotheslineLayout.toolbarZoneHeight))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            Color.clear
+                .frame(height: ClotheslineLayout.railHeight)
+                .padding(.top, CGFloat(ClotheslineLayout.toolbarZoneHeight))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
     }
 
     private var slotActions: ClotheslineSlotActions {

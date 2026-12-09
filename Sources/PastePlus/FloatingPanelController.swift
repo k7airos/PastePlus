@@ -583,6 +583,13 @@ final class FloatingPanelController: NSObject {
         )
     }
 
+    /// 面板隐藏后进入低内存挂起态时，强制跑一次离屏布局以立刻卸载并释放已移除的子视图与图层。
+    func flushHiddenLayoutIfNeeded() {
+        guard !panel.isVisible else { return }
+        panel.contentView?.needsLayout = true
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
     /// 预热：在面板隐藏时按真实尺寸把内容布局一遍。
     ///
     /// SwiftUI 第一次建视图图很慢，放在启动后的空闲时间做，用户第一次打开面板时就不用等。

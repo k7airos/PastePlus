@@ -93,8 +93,14 @@ enum AppSymbols {
         "tray.and.arrow.down": "folder-input"
     ]
 
-    /// 缓存已解码的矢量模板图标；`NSCache` 本身线程安全，避免重复构建 PDF 数据。
+    /// 缓存已解码的原始矢量模板图标；`NSCache` 本身线程安全，避免重复构建 PDF 数据。
     private nonisolated(unsafe) static let iconCache = NSCache<NSString, NSImage>()
+    /// 缓存按 `(systemName, pointSize)` 设好尺寸的不可变模板图，避免每张卡片渲染时 `copy()` 复制整棵 `CGPDFDocument`。
+    private nonisolated(unsafe) static let sizedIconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 192
+        return cache
+    }()
 
     private static let resourceName = "LucideIcons"
     private static let resourceExtension = "dat"
@@ -180,14 +186,20 @@ enum AppSymbols {
         return image
     }
 
-    /// 复制后再调整尺寸和模板属性，避免污染资源缓存中的共享图像。
+    /// 返回按字号缓存好的不可变模板图标，避免每张卡片渲染都复制 `NSPDFImageRep` / `CGPDFDocument`。
     static func image(for systemName: String, pointSize: CGFloat = 13) -> NSImage {
+        let sizeKey = Int((pointSize * 10).rounded())
+        let cacheKey = "\(systemName)#\(sizeKey)" as NSString
+        if let cached = sizedIconCache.object(forKey: cacheKey) {
+            return cached
+        }
         let source = lucideNames[systemName].flatMap { loadVendoredIcon(named: $0) }
             ?? NSImage(systemSymbolName: systemName, accessibilityDescription: nil)
             ?? NSImage(size: NSSize(width: pointSize, height: pointSize))
-        let image = source.copy() as! NSImage
+        let image = (source.copy() as? NSImage) ?? source
         image.size = NSSize(width: pointSize, height: pointSize)
         image.isTemplate = true
+        sizedIconCache.setObject(image, forKey: cacheKey)
         return image
     }
 }

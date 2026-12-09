@@ -32,6 +32,7 @@ struct MenuBarDropdownView: View {
     @StateObject private var folderGrid: FolderGridState
     /// 新建 / 编辑收藏夹的表单，打开期间按键交给表单。
     @State private var folderEditor: FolderEditorDraft?
+    @State private var idleReclaimTask: Task<Void, Never>?
     @FocusState private var focusedField: Field?
 
     private struct FolderEditorDraft {
@@ -223,8 +224,24 @@ struct MenuBarDropdownView: View {
         }
         .onAppear(perform: configureFolderGrid)
         .onChange(of: isPanelVisible) {
-            // 面板收起时网格气泡跟着关掉。
-            if !isPanelVisible { folderGrid.close() }
+            // 面板收起时网格气泡跟着关掉；隐藏超过 2 秒后释放离屏分页与缩略图缓存。
+            if isPanelVisible {
+                idleReclaimTask?.cancel()
+                idleReclaimTask = nil
+            } else {
+                folderGrid.close()
+                idleReclaimTask?.cancel()
+                idleReclaimTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled, !isPanelVisible else { return }
+                    pages.removeAll(keepingCapacity: false)
+                    appState.requestIdleMemoryReclaim()
+                }
+            }
+        }
+        .onDisappear {
+            idleReclaimTask?.cancel()
+            idleReclaimTask = nil
         }
         .onReceive(session.$openRequest) { request in
             guard let request else { return }
