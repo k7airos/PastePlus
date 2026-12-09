@@ -79,7 +79,7 @@
     - 修复方案：移除 `_scene` 内冗余整屏底图；带标注导出改为按 `_region` 精确裁剪像素生成仅含选区像素的 `exportCanvas`（由 `CaptureExportLayout.ComputePadding` 为贴边图章/序号/弯箭头/荧光笔/波浪线自动扩出外边距并在渲染后用 `CropBgraPixels` 裁回选区），在临时宿主内经一帧布局稳定后渲染，同时在 `ImageRendering.RenderPixelsAsync` 容忍 ±2px 舍入并裁剪/补齐。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 454/454，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误）；Windows x64 打包与实机截图标注双击复制 / 保存 / 贴图验收待完成。
 
-17. **可选离线 OCR 模型（PP-OCRv6 轻量 / 标准 / 高精度，仅 Windows x64）**：
+17. **可选离线 OCR 模型（PP-OCRv6 轻量 / 标准 / 高精度，仅 Windows x64；已合并 `main` 并发布 `windows-v0.17.0` / build 33）**：
     - **默认仍是 Windows 自带 OCR**；离线 PP-OCRv6 属于安装后的可选下载，不随安装包分发，安装包体积不变。非 x64 架构（如 Windows ARM64）保持使用系统 OCR。
     - 档位提供**三档**：轻量（约 7 MB）、标准（约 31 MB，默认）、高精度（约 133 MB）。切换只改偏好，不会自动下载；三档各自独立目录与标记，互不覆盖。
     - **注意一个容易误判的历史**：早期觉得「轻量档识别很差」其实是送图通道写错（BGRA 当 BGR）造成的，不是模型问题。修好通道后，用同一张 395×305 样图实测**轻量档**相似度 97.9%（62 ms），与官方绑定一致；2× 放大 98.5%（78 ms）。所以三档按体积/精度取舍即可，轻量档并不是"不能用"。
