@@ -229,12 +229,10 @@ struct HistoryPanelView: View {
                 Rectangle().fill(PanelDesign.hairline).frame(height: 1)
                 HStack(spacing: 0) {
                     historyRail(height: HistoryPanelLayout.bodyHeight(totalHeight: geometry.size.height))
-                        .id(theme.theme)
                     if model.inspectorMode != nil {
                         Rectangle().fill(PanelDesign.hairline).frame(width: 1)
                         inspector
                             .frame(width: model.inspectorMode?.isGroupEditor == true ? 380 : 480)
-                            .id(theme.theme)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
@@ -333,6 +331,8 @@ struct HistoryPanelView: View {
                             reduceTransparency: reduceTransparency
                         )
                     )
+            } else if PanelTheme.isTranslucent && !reduceTransparency {
+                PanelDesign.bgElevated.opacity(0.32)
             } else {
                 PanelBackdrop(level: .elevated)
             }
@@ -722,13 +722,7 @@ private struct HistoryRailView: View, Equatable {
                     .padding(.vertical, HistoryPanelLayout.railVerticalPadding)
                 }
             }
-            .background {
-                if usesCustomBackdrop {
-                    Color.clear
-                } else {
-                    PanelBackdrop(level: .base)
-                }
-            }
+            .background(Color.clear)
             .onChange(of: resultsRevision) {
                 // 新结果从头开始看；首项没变时选中不会变化，也要回到起点。
                 guard let first = items.first?.id else { return }

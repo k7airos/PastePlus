@@ -33,7 +33,7 @@ struct QRCodeListContent: View {
             }
             .padding(16)
         }
-        .background(PanelBackdrop(level: .base))
+        .background(Color.clear)
         .overlay(alignment: .bottom) {
             if let feedback {
                 PanelFeedbackBanner(

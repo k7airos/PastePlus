@@ -156,7 +156,7 @@ final class AppState: ObservableObject {
             .persist,
             "load state=\(PersistenceLoadStateDiagnostic.label(for: persistenceLoadState)) writesAllowed=\(persistenceWritesAllowed)"
         )
-        PanelThemeController.shared.apply(settings.theme, surfaceSolidity: settings.themeSurfaceSolidity)
+        PanelThemeController.shared.apply(settings: settings)
         PanelBackdropImageStore.shared.updateSettings(settings.panelBackdrop)
         SoundFeedbackManager.shared.updateSettings(settings.soundFeedback)
         reconcileScreenshotSnapshots()
@@ -717,8 +717,13 @@ final class AppState: ObservableObject {
             next.lastHistoryTab = lastHistoryTab
         }
         // Apply theme and language before publishing so SwiftUI bodies read the new state.
-        if previous.theme != next.theme || previous.themeSurfaceSolidity != next.themeSurfaceSolidity {
-            PanelThemeController.shared.apply(next.theme, surfaceSolidity: next.themeSurfaceSolidity)
+        if previous.themeStyle != next.themeStyle
+            || previous.themeColorSelection != next.themeColorSelection
+            || previous.themeStyleSurfaceSolidity != next.themeStyleSurfaceSolidity
+            || previous.themeStyleSurfaceOpacity != next.themeStyleSurfaceOpacity
+            || previous.effectiveClotheslineRailSoftness != next.effectiveClotheslineRailSoftness
+        {
+            PanelThemeController.shared.apply(settings: next)
         }
         if previous.language != next.language {
             AppLocalization.setPreference(next.language)

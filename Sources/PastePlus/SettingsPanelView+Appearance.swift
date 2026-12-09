@@ -6,30 +6,101 @@ import UniformTypeIdentifiers
 extension SettingsPanelView {
     var appearanceSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
-            SettingsThemePicker(selection: themeBinding)
+            SettingsThemeStylePicker(
+                selectedStyle: appState.settings.themeStyle,
+                paletteSelectionForStyle: { appState.settings.colorSelection(for: $0) },
+                onSelectStyle: { style in
+                    appState.updateSettings { $0.themeStyle = style }
+                }
+            )
 
-            // 只有半透明主题才有这一项，值按主题分别保存，说明放在问号气泡里。
-            if PanelTheme.current.supportsTranslucency {
-                SettingsGroup {
-                    SettingsRow(
-                        title: L("不透明度", "Opacity"),
-                        help: L("背景太透时往右调实，仅影响「\(PanelTheme.current.name)」。", "Increase opacity for contrast. Applies only to \"\(PanelTheme.current.name)\".")
-                    ) {
-                        HStack(spacing: 8) {
-                            Slider(value: surfaceSolidityBinding, in: 0...1)
-                                .frame(width: 200)
-                                .accessibilityLabel(L("不透明度", "Opacity"))
-                                .accessibilityValue(surfaceSolidityDetail)
-                            Button {
-                                appState.updateSettings { $0.surfaceSolidity = 0 }
-                            } label: {
-                                Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+            if appState.settings.themeStyle.availablePalettes.count > 1 {
+                SettingsThemePalettePicker(
+                    style: appState.settings.themeStyle,
+                    selection: appState.settings.themeColorSelection,
+                    onSelect: { selection in
+                        appState.updateSettings { $0.themeColorSelection = selection }
+                    }
+                )
+            }
+
+            // 全主题形态通用的表面不透明度调节，每个形态各自记住数值。
+            SettingsGroup {
+                SettingsRow(
+                    title: L("不透明度", "Opacity"),
+                    help: L(
+                        "调节「\(PanelTheme.current.styleName)」浮窗与卡片的表面不透明度（50%–100%）。非晾衣架面板在半透明时自动启用系统毛玻璃，文字与内容始终清晰。",
+                        "Adjusts surface opacity (50%–100%) for \"\(PanelTheme.current.styleName)\" panels and cards. Non-clothesline panels enable native frosted glass when translucent."
+                    )
+                ) {
+                    HStack(spacing: 8) {
+                        Text(L("通透", "Clear"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PanelDesign.textMuted)
+                        Slider(
+                            value: surfaceOpacityBinding,
+                            in: ThemeSurfaceOpacity.minimumOpacity...ThemeSurfaceOpacity.maximumOpacity
+                        )
+                        .frame(width: 168)
+                        .accessibilityLabel(L("不透明度", "Opacity"))
+                        .accessibilityValue(surfaceOpacityDetail)
+                        Text(L("实色", "Solid"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PanelDesign.textMuted)
+                        Text("\(Int((appState.settings.surfaceOpacity * 100).rounded()))%")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PanelDesign.textMuted)
+                            .frame(width: 36, alignment: .trailing)
+                        Button {
+                            appState.updateSettings {
+                                $0.themeStyleSurfaceOpacity.removeValue(forKey: $0.themeStyle)
+                                if $0.themeStyle == .glass {
+                                    $0.themeStyleSurfaceSolidity.removeValue(forKey: .glass)
+                                }
                             }
-                            .buttonStyle(IconOnlyButtonStyle())
-                            .disabled(appState.settings.surfaceSolidity == 0)
-                            .help(L("恢复主题原样", "Reset"))
-                            .accessibilityLabel(L("恢复主题原样", "Reset"))
+                        } label: {
+                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
                         }
+                        .buttonStyle(IconOnlyButtonStyle())
+                        .disabled(!appState.settings.isCustomSurfaceOpacity)
+                        .help(L("恢复形态默认", "Reset to style default"))
+                        .accessibilityLabel(L("恢复形态默认", "Reset to style default"))
+                    }
+                }
+            }
+
+            SettingsGroup(title: L("晾衣架", "Clothesline")) {
+                SettingsRow(
+                    title: L("晾衣杆软硬度", "Rail Softness"),
+                    help: L(
+                        "数值越高横杆越易下垂，卡片随之自然倾斜并在拖起时回弹，不改变横杆本身材质。点击重置恢复当前主题形态默认。",
+                        "Higher values add natural sag, card tilt, and drag rebound without changing the rail material. Reset restores the active style's default."
+                    )
+                ) {
+                    HStack(spacing: 8) {
+                        Text(L("硬", "Firm"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PanelDesign.textMuted)
+                        Slider(value: clotheslineSoftnessBinding, in: 0...1)
+                            .frame(width: 168)
+                            .accessibilityLabel(L("晾衣杆软硬度", "Rail Softness"))
+                            .accessibilityValue(clotheslineSoftnessDetail)
+                        Text(L("软", "Soft"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PanelDesign.textMuted)
+                        Text("\(Int((appState.settings.effectiveClotheslineRailSoftness * 100).rounded()))%")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(PanelDesign.textMuted)
+                            .frame(width: 36, alignment: .trailing)
+                        Button {
+                            appState.updateSettings { $0.clotheslineRailSoftness = nil }
+                        } label: {
+                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+                        }
+                        .buttonStyle(IconOnlyButtonStyle())
+                        .disabled(appState.settings.clotheslineRailSoftness == nil)
+                        .help(L("恢复形态默认", "Reset to style default"))
+                        .accessibilityLabel(L("恢复形态默认", "Reset to style default"))
                     }
                 }
             }
@@ -220,14 +291,6 @@ extension SettingsPanelView {
         }
     }
 
-    private var themeBinding: Binding<AppTheme> {
-        Binding {
-            appState.settings.theme
-        } set: { value in
-            appState.updateSettings { $0.theme = value }
-        }
-    }
-
     private var panelBackdropImageDetail: String {
         guard appState.settings.panelBackdrop.hasImage else {
             return L("支持 PNG / JPG / WebP / HEIC", "PNG, JPG, WebP, or HEIC")
@@ -306,21 +369,42 @@ extension SettingsPanelView {
         }
     }
 
-    private var surfaceSolidityBinding: Binding<Double> {
+    private var surfaceOpacityBinding: Binding<Double> {
         Binding(
-            get: { appState.settings.surfaceSolidity },
+            get: { appState.settings.surfaceOpacity },
             set: { value in
-                // 滑动时按 5% 一档取整，避免每个像素都写一次设置。
-                let stepped = (value * 20).rounded() / 20
-                guard stepped != appState.settings.surfaceSolidity else { return }
-                appState.updateSettings { $0.surfaceSolidity = stepped }
+                // 滑动时按 2% 一档取整，兼顾细腻度与写入频率。
+                let stepped = (ThemeSurfaceOpacity.clampedOpacity(value) * 50).rounded() / 50
+                guard abs(stepped - appState.settings.surfaceOpacity) >= 0.001 else { return }
+                appState.updateSettings { $0.surfaceOpacity = stepped }
             }
         )
     }
 
-    private var surfaceSolidityDetail: String {
-        let value = appState.settings.surfaceSolidity
-        return value == 0 ? L("主题原样", "Theme Default") : L("调实 \(Int((value * 100).rounded()))%", "Opacity +\(Int((value * 100).rounded()))%")
+    private var surfaceOpacityDetail: String {
+        let pct = "\(Int((appState.settings.surfaceOpacity * 100).rounded()))%"
+        return appState.settings.isCustomSurfaceOpacity
+            ? pct
+            : L("形态默认（\(pct)）", "Style Default (\(pct))")
+    }
+
+    private var clotheslineSoftnessBinding: Binding<Double> {
+        Binding(
+            get: { appState.settings.effectiveClotheslineRailSoftness },
+            set: { value in
+                let stepped = (ClotheslineRailSoftness.clamped(value) * 20).rounded() / 20
+                guard abs(stepped - appState.settings.effectiveClotheslineRailSoftness) >= 0.001 else { return }
+                appState.updateSettings { $0.clotheslineRailSoftness = stepped }
+            }
+        )
+    }
+
+    private var clotheslineSoftnessDetail: String {
+        let value = appState.settings.effectiveClotheslineRailSoftness
+        let pct = "\(Int((value * 100).rounded()))%"
+        return appState.settings.clotheslineRailSoftness == nil
+            ? L("形态默认（\(pct)）", "Style Default (\(pct))")
+            : pct
     }
 }
 

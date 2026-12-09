@@ -30,6 +30,7 @@ struct ViewportBackdropSurface<ClipShape: Shape>: View {
     var secondaryTint: Color? = nil
     var counterRotation: Angle = .zero
     var counterScale: CGFloat = 1
+    var catenarySag: CGFloat = 0
 
     @Environment(\.panelBackdropViewportSize) private var viewportSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -58,10 +59,29 @@ struct ViewportBackdropSurface<ClipShape: Shape>: View {
                             .frame(width: panelSize.width, height: panelSize.height)
                             .visualEffect { content, proxy in
                                 let frame = proxy.frame(in: .named(spaceName))
-                                return content.offset(
-                                    x: panelSize.width * 0.5 - frame.midX,
-                                    y: panelSize.height * 0.5 - frame.midY
-                                )
+                                let sagY: CGFloat
+                                let slopeDeg: Double
+                                if catenarySag > 0.05 {
+                                    sagY = CGFloat(ClotheslineRailSoftness.catenaryOffsetY(
+                                        x: Double(frame.midX),
+                                        viewportWidth: Double(panelSize.width),
+                                        sag: Double(catenarySag)
+                                    ))
+                                    slopeDeg = ClotheslineRailSoftness.catenarySlopeDegrees(
+                                        x: Double(frame.midX),
+                                        viewportWidth: Double(panelSize.width),
+                                        sag: Double(catenarySag)
+                                    ) * ClotheslineRailSoftness.catenaryCardTiltFactor
+                                } else {
+                                    sagY = 0
+                                    slopeDeg = 0
+                                }
+                                return content
+                                    .offset(
+                                        x: panelSize.width * 0.5 - frame.midX,
+                                        y: panelSize.height * 0.5 - (frame.midY + sagY)
+                                    )
+                                    .rotationEffect(.degrees(-slopeDeg))
                             }
                             .rotationEffect(-counterRotation)
                             .scaleEffect(1 / safeScale)

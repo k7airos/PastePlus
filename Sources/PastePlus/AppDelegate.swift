@@ -66,6 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.cleanupExpiredRecords()
 
         configurePanels()
+        PanelThemeController.shared.startObservingSystemAppearance()
+        PanelThemeController.shared.onSystemAppearanceThemeChanged = { [weak self] in
+            self?.applyThemeSetting()
+        }
         applyThemeSetting()
         if integrations.statusItem {
             configureStatusItem()
@@ -804,12 +808,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyThemeSetting() {
-        let theme = appState.settings.theme
-        historyPanel?.applyTheme(theme)
-        todoPanel?.applyTheme(theme)
-        settingsPanel?.applyTheme(theme)
-        collagePanel?.applyTheme(theme)
-        menuBarDropdown?.applyTheme(theme)
+        historyPanel?.applyTheme()
+        todoPanel?.applyTheme()
+        settingsPanel?.applyTheme()
+        collagePanel?.applyTheme()
+        menuBarDropdown?.applyTheme()
     }
 
     /// 粘贴目标：面板打开后用户切到过的外部应用优先。

@@ -171,6 +171,10 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var markdownExportDirectoryPath: String
     public var screenRecordSettings: ScreenRecordSettings
     public var theme: AppTheme
+    /// 主题形态（第一层）；旧版本配置缺失时从 `theme` 迁移。
+    public var themeStyle: ThemeStyle
+    /// 每个主题形态对应的配色选择（第二层），键为 `ThemeStyle.rawValue`，值为 `ThemeColorSelection.rawValue`。
+    public var themePalettes: [String: String]
     /// 界面语言；旧版本配置缺失该字段时回落到跟随系统。
     public var language: AppLanguage
     /// 历史面板形态；旧版本配置缺失该字段时回落到标准卡片栏。
@@ -180,6 +184,12 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var todoPanelPlacement: TodoPanelPlacement
     /// 每个半透明主题的表面不透明度，键是主题的 rawValue；旧版本没有这个字段。
     public var themeSurfaceSolidity: [String: Double]
+    /// 每个半透明主题形态的表面不透明度，键是 `ThemeStyle.rawValue`；旧版本缺失时从 `themeSurfaceSolidity` 迁移。
+    public var themeStyleSurfaceSolidity: [String: Double]
+    /// 每个主题形态的通用表面不透明度（0.50–1.0），键是 `ThemeStyle.rawValue`。
+    public var themeStyleSurfaceOpacity: [String: Double]
+    /// 晾衣架横杆软硬度覆盖值（nil = 跟随形态默认）。
+    public var clotheslineRailSoftness: Double?
     /// 历史面板自定义背景图配置；旧版本缺失时默认关闭。
     public var panelBackdrop: PanelBackdropSettings
     /// 操作音效反馈配置；旧版本缺失时默认关闭。
@@ -238,11 +248,16 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         case markdownExportDirectoryPath
         case screenRecordSettings
         case theme
+        case themeStyle
+        case themePalettes
         case language
         case historyPanelStyle
         case historyPanelPlacement
         case todoPanelPlacement
         case themeSurfaceSolidity
+        case themeStyleSurfaceSolidity
+        case themeStyleSurfaceOpacity
+        case clotheslineRailSoftness
         case panelBackdrop
         case soundFeedback
         case historyTabs
@@ -297,6 +312,13 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         markdownExportDirectoryPath = settings.markdownExportDirectoryPath
         screenRecordSettings = settings.screenRecordSettings
         theme = settings.theme
+        themeStyle = settings.themeStyle
+        var encodedPalettes: [String: String] = [:]
+        for (style, selection) in settings.themePalettes {
+            encodedPalettes[style.rawValue] = style.normalizedSelection(selection).rawValue
+        }
+        encodedPalettes[settings.themeStyle.rawValue] = settings.themeColorSelection.rawValue
+        themePalettes = encodedPalettes
         language = settings.language
         historyPanelStyle = settings.historyPanelStyle
         historyPanelPlacement = settings.historyPanelPlacement
@@ -304,6 +326,13 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         themeSurfaceSolidity = Dictionary(
             uniqueKeysWithValues: settings.themeSurfaceSolidity.map { ($0.key.rawValue, ThemeSurfaceOpacity.clamped($0.value)) }
         )
+        themeStyleSurfaceSolidity = Dictionary(
+            uniqueKeysWithValues: settings.themeStyleSurfaceSolidity.map { ($0.key.rawValue, ThemeSurfaceOpacity.clamped($0.value)) }
+        )
+        themeStyleSurfaceOpacity = Dictionary(
+            uniqueKeysWithValues: settings.themeStyleSurfaceOpacity.map { ($0.key.rawValue, ThemeSurfaceOpacity.clampedOpacity($0.value)) }
+        )
+        clotheslineRailSoftness = settings.clotheslineRailSoftness.map { ClotheslineRailSoftness.clamped($0) }
         panelBackdrop = settings.panelBackdrop.clamped()
         soundFeedback = settings.soundFeedback.clamped()
         let normalizedHistoryTabs = settings.historyTabs.normalized()
@@ -394,8 +423,34 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         markdownExportDirectoryPath = try container.decodeIfPresent(String.self, forKey: .markdownExportDirectoryPath) ?? ""
         screenRecordSettings = try container.decodeIfPresent(ScreenRecordSettings.self, forKey: .screenRecordSettings) ?? .default
         let legacyAppearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .dark
-        theme = (try? container.decodeIfPresent(AppTheme.self, forKey: .theme))
-            ?? AppTheme(legacyAppearance: legacyAppearance)
+        let decodedLegacyTheme = try? container.decodeIfPresent(AppTheme.self, forKey: .theme)
+        let rawThemeStyle = try? container.decodeIfPresent(String.self, forKey: .themeStyle)
+        if let decodedStyle = rawThemeStyle.flatMap(ThemeStyle.init(rawValueOrAlias:)) {
+            themeStyle = decodedStyle
+            let decodedPalettes = (try? container.decodeIfPresent([String: String].self, forKey: .themePalettes)) ?? [:]
+            var normalizedPalettes: [String: String] = [:]
+            for (rawKey, rawValue) in decodedPalettes {
+                guard let style = ThemeStyle(rawValueOrAlias: rawKey),
+                      let selection = ThemeColorSelection(rawValue: rawValue)
+                else { continue }
+                normalizedPalettes[style.rawValue] = style.normalizedSelection(selection).rawValue
+            }
+            if normalizedPalettes[decodedStyle.rawValue] == nil {
+                normalizedPalettes[decodedStyle.rawValue] = decodedStyle.defaultSelection.rawValue
+            }
+            themePalettes = normalizedPalettes
+            let activeSelection = ThemeColorSelection(rawValue: normalizedPalettes[decodedStyle.rawValue] ?? "")
+            let resolvedPalette = decodedStyle.resolvedPalette(for: activeSelection, systemAppearance: .dark)
+            theme = AppTheme.legacyApproximation(style: decodedStyle, palette: resolvedPalette)
+            appearance = resolvedPalette.appearance
+        } else {
+            let migratedTheme = decodedLegacyTheme ?? AppTheme(legacyAppearance: legacyAppearance)
+            let components = migratedTheme.themeComponents
+            theme = migratedTheme
+            themeStyle = components.style
+            themePalettes = [components.style.rawValue: components.selection.rawValue]
+            appearance = migratedTheme.appearance
+        }
         language = (try? container.decodeIfPresent(AppLanguage.self, forKey: .language))
             ?? .system
         historyPanelStyle = (try? container.decodeIfPresent(HistoryPanelStyle.self, forKey: .historyPanelStyle))
@@ -405,6 +460,42 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         todoPanelPlacement = (try? container.decodeIfPresent(TodoPanelPlacement.self, forKey: .todoPanelPlacement))
             ?? .right
         themeSurfaceSolidity = (try? container.decodeIfPresent([String: Double].self, forKey: .themeSurfaceSolidity)) ?? [:]
+        if let decodedStyleSolidity = try? container.decodeIfPresent([String: Double].self, forKey: .themeStyleSurfaceSolidity) {
+            var migrated: [String: Double] = [:]
+            for (rawKey, value) in decodedStyleSolidity {
+                guard let style = ThemeStyle(rawValueOrAlias: rawKey) else { continue }
+                migrated[style.rawValue] = ThemeSurfaceOpacity.clamped(value)
+            }
+            themeStyleSurfaceSolidity = migrated
+        } else {
+            var migrated: [String: Double] = [:]
+            for (rawKey, value) in themeSurfaceSolidity {
+                guard let legacyTheme = AppTheme(rawValue: rawKey) else { continue }
+                migrated[legacyTheme.themeComponents.style.rawValue] = ThemeSurfaceOpacity.clamped(value)
+            }
+            themeStyleSurfaceSolidity = migrated
+        }
+        if let decodedStyleOpacity = try? container.decodeIfPresent([String: Double].self, forKey: .themeStyleSurfaceOpacity) {
+            var normalized: [String: Double] = [:]
+            for (rawKey, value) in decodedStyleOpacity {
+                guard let style = ThemeStyle(rawValueOrAlias: rawKey) else { continue }
+                normalized[style.rawValue] = ThemeSurfaceOpacity.clampedOpacity(value)
+            }
+            themeStyleSurfaceOpacity = normalized
+        } else {
+            var migratedOpacity: [String: Double] = [:]
+            if let legacyGlassSolidity = themeStyleSurfaceSolidity[ThemeStyle.glass.rawValue],
+               legacyGlassSolidity > 0.001
+            {
+                migratedOpacity[ThemeStyle.glass.rawValue] = ThemeSurfaceOpacity.opacityFromLegacySolidity(
+                    legacyGlassSolidity,
+                    for: .glass
+                )
+            }
+            themeStyleSurfaceOpacity = migratedOpacity
+        }
+        clotheslineRailSoftness = (try? container.decodeIfPresent(Double.self, forKey: .clotheslineRailSoftness))
+            .map { ClotheslineRailSoftness.clamped($0) }
         panelBackdrop = (try? container.decodeIfPresent(PanelBackdropSettings.self, forKey: .panelBackdrop))?.clamped() ?? .default
         soundFeedback = (try? container.decodeIfPresent(SoundFeedbackSettings.self, forKey: .soundFeedback))?.clamped() ?? .default
         historyTabs = (try? container.decodeIfPresent(HistoryTabSettings.self, forKey: .historyTabs))?.normalized() ?? .default
@@ -423,7 +514,30 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     }
 
     public var domainSettings: AppSettings {
-        AppSettings(
+        var decodedPalettes: [ThemeStyle: ThemeColorSelection] = [:]
+        for (rawKey, rawValue) in themePalettes {
+            guard let style = ThemeStyle(rawValueOrAlias: rawKey),
+                  let selection = ThemeColorSelection(rawValue: rawValue)
+            else { continue }
+            decodedPalettes[style] = style.normalizedSelection(selection)
+        }
+        var decodedStyleSolidity: [ThemeStyle: Double] = [:]
+        for (rawKey, value) in themeStyleSurfaceSolidity {
+            guard let style = ThemeStyle(rawValueOrAlias: rawKey) else { continue }
+            decodedStyleSolidity[style] = ThemeSurfaceOpacity.clamped(value)
+        }
+        if decodedStyleSolidity.isEmpty && !themeSurfaceSolidity.isEmpty {
+            for (rawKey, value) in themeSurfaceSolidity {
+                guard let legacyTheme = AppTheme(rawValue: rawKey) else { continue }
+                decodedStyleSolidity[legacyTheme.themeComponents.style] = ThemeSurfaceOpacity.clamped(value)
+            }
+        }
+        var decodedStyleOpacity: [ThemeStyle: Double] = [:]
+        for (rawKey, value) in themeStyleSurfaceOpacity {
+            guard let style = ThemeStyle(rawValueOrAlias: rawKey) else { continue }
+            decodedStyleOpacity[style] = ThemeSurfaceOpacity.clampedOpacity(value)
+        }
+        return AppSettings(
             retentionDays: historyLimits.retentionDays,
             isMonitoringPaused: isMonitoringPaused,
             autoHidePanels: autoHidePanels,
@@ -461,6 +575,12 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             markdownExportDirectoryPath: markdownExportDirectoryPath,
             screenRecordSettings: screenRecordSettings,
             theme: theme,
+            themeStyle: themeStyle,
+            themeColorSelection: decodedPalettes[themeStyle],
+            themePalettes: decodedPalettes,
+            themeStyleSurfaceSolidity: decodedStyleSolidity,
+            themeStyleSurfaceOpacity: decodedStyleOpacity,
+            clotheslineRailSoftness: clotheslineRailSoftness,
             language: language,
             historyPanelStyle: historyPanelStyle,
             historyPanelPlacement: historyPanelPlacement,
@@ -471,18 +591,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             openTodoInHistoryPanel: openTodoInHistoryPanel,
             lastHistoryTab: lastHistoryTab,
             settingsGuidance: settingsGuidance
-        ).withThemeSurfaceSolidity(themeSurfaceSolidity)
-    }
-}
-
-private extension AppSettings {
-    func withThemeSurfaceSolidity(_ stored: [String: Double]) -> AppSettings {
-        var settings = self
-        for (key, value) in stored {
-            guard let theme = AppTheme(rawValue: key) else { continue }
-            settings.themeSurfaceSolidity[theme] = ThemeSurfaceOpacity.clamped(value)
-        }
-        return settings
+        )
     }
 }
 

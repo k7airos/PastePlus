@@ -242,8 +242,183 @@ public enum AppAppearance: String, Codable, Equatable, Sendable, CaseIterable {
     case light
 }
 
-/// Stable theme identifiers persisted in user settings. Visual tokens live in the app target,
-/// so adding a skin does not couple the core domain to SwiftUI or AppKit.
+/// 第一层：主题形态（几何、边框、质感、字体、动效与晾衣架结构）。
+public enum ThemeStyle: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
+    case standard
+    case glass
+    case cyberpunk
+    case pixel
+    case brutalism
+
+    public init?(rawValueOrAlias: String) {
+        switch rawValueOrAlias {
+        case "blueprint":
+            self = .cyberpunk
+        default:
+            self.init(rawValue: rawValueOrAlias)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let value = Self(rawValueOrAlias: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown ThemeStyle: \(raw)"
+            )
+        }
+        self = value
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    public var availablePalettes: [ThemePaletteID] {
+        switch self {
+        case .standard: [.ink, .paper, .sakura]
+        case .glass: [.glassLight, .glassDark]
+        case .cyberpunk: [.cyberNight]
+        case .pixel: [.pixelNight]
+        case .brutalism: [.brutalDark, .brutalLight]
+        }
+    }
+
+    public var defaultPalette: ThemePaletteID {
+        switch self {
+        case .standard: .ink
+        case .glass: .glassLight
+        case .cyberpunk: .cyberNight
+        case .pixel: .pixelNight
+        case .brutalism: .brutalDark
+        }
+    }
+
+    public var defaultSelection: ThemeColorSelection {
+        .palette(defaultPalette)
+    }
+
+    public var systemPalettes: (light: ThemePaletteID, dark: ThemePaletteID)? {
+        switch self {
+        case .standard: (.paper, .ink)
+        case .glass: (.glassLight, .glassDark)
+        case .brutalism: (.brutalLight, .brutalDark)
+        case .cyberpunk, .pixel: nil
+        }
+    }
+
+    public var supportsSystemAppearance: Bool {
+        systemPalettes != nil
+    }
+
+    public var supportsTranslucency: Bool {
+        true
+    }
+
+    public func normalizedSelection(_ selection: ThemeColorSelection?) -> ThemeColorSelection {
+        switch selection {
+        case .system:
+            supportsSystemAppearance ? .system : defaultSelection
+        case .palette(let id):
+            availablePalettes.contains(id) ? .palette(id) : defaultSelection
+        case nil:
+            defaultSelection
+        }
+    }
+
+    public func resolvedPalette(
+        for selection: ThemeColorSelection?,
+        systemAppearance: AppAppearance
+    ) -> ThemePaletteID {
+        switch normalizedSelection(selection) {
+        case .system:
+            if let pair = systemPalettes {
+                return systemAppearance == .dark ? pair.dark : pair.light
+            }
+            return defaultPalette
+        case .palette(let id):
+            return id
+        }
+    }
+}
+
+/// 第二层：归属于某个主题形态的配色方案标识。
+public enum ThemePaletteID: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
+    case ink
+    case paper
+    case sakura
+    case glassLight
+    case glassDark
+    case cyberNight
+    case pixelNight
+    case brutalDark
+    case brutalLight
+
+    public var style: ThemeStyle {
+        switch self {
+        case .ink, .paper, .sakura: .standard
+        case .glassLight, .glassDark: .glass
+        case .cyberNight: .cyberpunk
+        case .pixelNight: .pixel
+        case .brutalDark, .brutalLight: .brutalism
+        }
+    }
+
+    public var appearance: AppAppearance {
+        switch self {
+        case .ink, .glassDark, .cyberNight, .pixelNight, .brutalDark:
+            .dark
+        case .paper, .sakura, .glassLight, .brutalLight:
+            .light
+        }
+    }
+}
+
+/// 单个主题形态下的配色选择：跟随系统或指定配色。
+public enum ThemeColorSelection: Codable, Equatable, Hashable, Sendable {
+    case system
+    case palette(ThemePaletteID)
+
+    public var rawValue: String {
+        switch self {
+        case .system: "system"
+        case .palette(let id): id.rawValue
+        }
+    }
+
+    public init?(rawValue: String) {
+        if rawValue == "system" {
+            self = .system
+            return
+        }
+        guard let id = ThemePaletteID(rawValue: rawValue) else {
+            return nil
+        }
+        self = .palette(id)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let value = Self(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown ThemeColorSelection: \(raw)"
+            )
+        }
+        self = value
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+/// Legacy flat theme identifier kept for settings compatibility and rollback.
+/// New code should prefer `ThemeStyle` + `ThemeColorSelection` / `ThemePaletteID`.
 public enum AppTheme: String, Codable, Equatable, Sendable, CaseIterable {
     case ink
     case paper
@@ -257,6 +432,33 @@ public enum AppTheme: String, Codable, Equatable, Sendable, CaseIterable {
         switch self {
         case .ink, .blueprint, .pixel, .brutalism: .dark
         case .paper, .sakura, .glass: .light
+        }
+    }
+
+    public var themeComponents: (style: ThemeStyle, selection: ThemeColorSelection) {
+        switch self {
+        case .ink: (.standard, .palette(.ink))
+        case .paper: (.standard, .palette(.paper))
+        case .sakura: (.standard, .palette(.sakura))
+        case .blueprint: (.cyberpunk, .palette(.cyberNight))
+        case .glass: (.glass, .palette(.glassLight))
+        case .pixel: (.pixel, .palette(.pixelNight))
+        case .brutalism: (.brutalism, .palette(.brutalDark))
+        }
+    }
+
+    public static func legacyApproximation(style: ThemeStyle, palette: ThemePaletteID) -> AppTheme {
+        switch style {
+        case .standard:
+            switch palette {
+            case .paper: .paper
+            case .sakura: .sakura
+            default: .ink
+            }
+        case .glass: .glass
+        case .cyberpunk: .blueprint
+        case .pixel: .pixel
+        case .brutalism: .brutalism
         }
     }
 
@@ -340,7 +542,16 @@ public struct AppSettings: Equatable, Sendable {
     public var markdownExportDirectoryPath: String
     /// Region recording defaults (duration, fps, overlays).
     public var screenRecordSettings: ScreenRecordSettings
-    public var theme: AppTheme
+    /// 主题形态（第一层）。
+    public var themeStyle: ThemeStyle
+    /// 每个形态记住的配色选择（第二层）。
+    public var themePalettes: [ThemeStyle: ThemeColorSelection] = [:]
+    /// 兼容旧配置：半透明主题形态的表面实度（0 = 主题原样，1 = 完全不透明）。
+    public var themeStyleSurfaceSolidity: [ThemeStyle: Double] = [:]
+    /// 每个主题形态的表面不透明度（0.50–1.0；未设置时跟随形态默认，流光玻璃默认 0.78，其余默认 1.0）。
+    public var themeStyleSurfaceOpacity: [ThemeStyle: Double] = [:]
+    /// 晾衣架横杆软硬度覆盖值（nil = 跟随当前主题形态默认；0 = 刚性直杆，1 = 最软挂绳）。
+    public var clotheslineRailSoftness: Double? = nil
     /// 界面语言（默认跟随系统，可手动切换中英文）。
     public var language: AppLanguage
     /// 历史面板的呈现形态（标准卡片栏 / 晾衣架）。
@@ -349,9 +560,6 @@ public struct AppSettings: Equatable, Sendable {
     public var historyPanelPlacement: HistoryPanelPlacement
     /// 待办面板贴靠的屏幕边缘（右侧 / 左侧）。
     public var todoPanelPlacement: TodoPanelPlacement
-    /// 半透明主题的表面不透明度，每个主题各存一份，见 `ThemeSurfaceOpacity`。
-    /// 没有记录的主题用主题自带的透明度。
-    public var themeSurfaceSolidity: [AppTheme: Double] = [:]
     /// 历史面板自定义背景图配置（晾衣架取景窗 / 标准卡片栏底图）。
     public var panelBackdrop: PanelBackdropSettings = .default
     /// 操作音效反馈配置（默认关闭）。
@@ -365,15 +573,115 @@ public struct AppSettings: Equatable, Sendable {
     /// 跨端同步的设置引导状态（新手卡、版本微横幅、角标已读）。
     public var settingsGuidance: SettingsGuidance = SettingsGuidance()
 
-    /// 当前主题的表面不透明度（0 = 主题原样，1 = 完全不透明）。
+    /// 当前主题形态下的配色选择。
+    public var themeColorSelection: ThemeColorSelection {
+        get { themeStyle.normalizedSelection(themePalettes[themeStyle]) }
+        set { themePalettes[themeStyle] = themeStyle.normalizedSelection(newValue) }
+    }
+
+    /// 指定形态下记住的配色选择。
+    public func colorSelection(for style: ThemeStyle) -> ThemeColorSelection {
+        style.normalizedSelection(themePalettes[style])
+    }
+
+    /// 解析当前生效的配色方案 ID。
+    public func resolvedThemePalette(systemAppearance: AppAppearance = .dark) -> ThemePaletteID {
+        themeStyle.resolvedPalette(for: themePalettes[themeStyle], systemAppearance: systemAppearance)
+    }
+
+    /// 兼容旧接口：映射到最接近的一维 `AppTheme`。
+    public var theme: AppTheme {
+        get {
+            AppTheme.legacyApproximation(
+                style: themeStyle,
+                palette: resolvedThemePalette(systemAppearance: .dark)
+            )
+        }
+        set {
+            let components = newValue.themeComponents
+            themeStyle = components.style
+            themePalettes[components.style] = components.selection
+        }
+    }
+
+    /// 兼容旧接口：按 `AppTheme` 读写表面不透明度。
+    public var themeSurfaceSolidity: [AppTheme: Double] {
+        get {
+            var mapped: [AppTheme: Double] = [:]
+            for (style, value) in themeStyleSurfaceSolidity {
+                let palette = style.resolvedPalette(for: themePalettes[style], systemAppearance: .dark)
+                mapped[AppTheme.legacyApproximation(style: style, palette: palette)] = ThemeSurfaceOpacity.clamped(value)
+            }
+            return mapped
+        }
+        set {
+            var updated: [ThemeStyle: Double] = [:]
+            for (legacyTheme, value) in newValue {
+                updated[legacyTheme.themeComponents.style] = ThemeSurfaceOpacity.clamped(value)
+            }
+            themeStyleSurfaceSolidity = updated
+        }
+    }
+
+    /// 兼容旧接口：当前主题形态的表面不透明度增量（0 = 主题原样，1 = 完全不透明）。
     public var surfaceSolidity: Double {
-        get { ThemeSurfaceOpacity.clamped(themeSurfaceSolidity[theme] ?? 0) }
-        set { themeSurfaceSolidity[theme] = ThemeSurfaceOpacity.clamped(newValue) }
+        get { ThemeSurfaceOpacity.clamped(themeStyleSurfaceSolidity[themeStyle] ?? 0) }
+        set {
+            let clamped = ThemeSurfaceOpacity.clamped(newValue)
+            themeStyleSurfaceSolidity[themeStyle] = clamped
+            if themeStyle == .glass {
+                let mapped = ThemeSurfaceOpacity.opacityFromLegacySolidity(clamped, for: .glass)
+                if abs(mapped - ThemeSurfaceOpacity.defaultOpacity(for: .glass)) < 0.001 {
+                    themeStyleSurfaceOpacity.removeValue(forKey: .glass)
+                } else {
+                    themeStyleSurfaceOpacity[.glass] = mapped
+                }
+            }
+        }
+    }
+
+    /// 当前主题形态的表面不透明度（0.50 = 最通透，1.0 = 完全实色）。
+    public var surfaceOpacity: Double {
+        get {
+            if let override = themeStyleSurfaceOpacity[themeStyle] {
+                return ThemeSurfaceOpacity.clampedOpacity(override)
+            }
+            return ThemeSurfaceOpacity.defaultOpacity(for: themeStyle)
+        }
+        set {
+            let clamped = ThemeSurfaceOpacity.clampedOpacity(newValue)
+            if abs(clamped - ThemeSurfaceOpacity.defaultOpacity(for: themeStyle)) < 0.001 {
+                themeStyleSurfaceOpacity.removeValue(forKey: themeStyle)
+            } else {
+                themeStyleSurfaceOpacity[themeStyle] = clamped
+            }
+            if themeStyle == .glass {
+                let legacy = ThemeSurfaceOpacity.legacySolidity(fromOpacity: clamped, for: .glass)
+                if legacy > 0.001 {
+                    themeStyleSurfaceSolidity[.glass] = legacy
+                } else {
+                    themeStyleSurfaceSolidity.removeValue(forKey: .glass)
+                }
+            }
+        }
+    }
+
+    /// 当前主题形态是否自定义了非默认的表面不透明度。
+    public var isCustomSurfaceOpacity: Bool {
+        themeStyleSurfaceOpacity[themeStyle] != nil
+    }
+
+    /// 当前生效的晾衣架横杆软硬度（0 = 刚性，1 = 最软）。
+    public var effectiveClotheslineRailSoftness: Double {
+        if let override = clotheslineRailSoftness {
+            return ClotheslineRailSoftness.clamped(override)
+        }
+        return ClotheslineRailSoftness.defaultSoftness(for: themeStyle)
     }
 
     /// Source-compatible bridge for integrations that still set a binary appearance.
     public var appearance: AppAppearance {
-        get { theme.appearance }
+        get { resolvedThemePalette(systemAppearance: .dark).appearance }
         set { theme = AppTheme(legacyAppearance: newValue) }
     }
 
@@ -415,6 +723,12 @@ public struct AppSettings: Equatable, Sendable {
         markdownExportDirectoryPath: String = "",
         screenRecordSettings: ScreenRecordSettings = .default,
         theme: AppTheme = .ink,
+        themeStyle: ThemeStyle? = nil,
+        themeColorSelection: ThemeColorSelection? = nil,
+        themePalettes: [ThemeStyle: ThemeColorSelection] = [:],
+        themeStyleSurfaceSolidity: [ThemeStyle: Double] = [:],
+        themeStyleSurfaceOpacity: [ThemeStyle: Double] = [:],
+        clotheslineRailSoftness: Double? = nil,
         language: AppLanguage = .system,
         historyPanelStyle: HistoryPanelStyle = .cards,
         historyPanelPlacement: HistoryPanelPlacement = .bottom,
@@ -464,7 +778,45 @@ public struct AppSettings: Equatable, Sendable {
         self.imageExportFormat = imageExportFormat
         self.markdownExportDirectoryPath = markdownExportDirectoryPath
         self.screenRecordSettings = screenRecordSettings
-        self.theme = appearance.map { AppTheme(legacyAppearance: $0) } ?? theme
+        var normalizedPalettes: [ThemeStyle: ThemeColorSelection] = [:]
+        for (style, selection) in themePalettes {
+            normalizedPalettes[style] = style.normalizedSelection(selection)
+        }
+        if let explicitStyle = themeStyle {
+            self.themeStyle = explicitStyle
+            if let explicitSelection = themeColorSelection {
+                normalizedPalettes[explicitStyle] = explicitStyle.normalizedSelection(explicitSelection)
+            } else if normalizedPalettes[explicitStyle] == nil {
+                normalizedPalettes[explicitStyle] = explicitStyle.defaultSelection
+            }
+        } else {
+            let legacyTheme = appearance.map { AppTheme(legacyAppearance: $0) } ?? theme
+            let components = legacyTheme.themeComponents
+            self.themeStyle = components.style
+            if let explicitSelection = themeColorSelection {
+                normalizedPalettes[components.style] = components.style.normalizedSelection(explicitSelection)
+            } else if normalizedPalettes[components.style] == nil {
+                normalizedPalettes[components.style] = components.selection
+            }
+        }
+        self.themePalettes = normalizedPalettes
+        let clampedSolidity = themeStyleSurfaceSolidity.mapValues { ThemeSurfaceOpacity.clamped($0) }
+        self.themeStyleSurfaceSolidity = clampedSolidity
+        var normalizedOpacity: [ThemeStyle: Double] = [:]
+        for (styleKey, value) in themeStyleSurfaceOpacity {
+            let clamped = ThemeSurfaceOpacity.clampedOpacity(value)
+            if abs(clamped - ThemeSurfaceOpacity.defaultOpacity(for: styleKey)) >= 0.001 {
+                normalizedOpacity[styleKey] = clamped
+            }
+        }
+        if normalizedOpacity[.glass] == nil,
+           let legacyGlassSolidity = clampedSolidity[.glass],
+           legacyGlassSolidity > 0.001
+        {
+            normalizedOpacity[.glass] = ThemeSurfaceOpacity.opacityFromLegacySolidity(legacyGlassSolidity, for: .glass)
+        }
+        self.themeStyleSurfaceOpacity = normalizedOpacity
+        self.clotheslineRailSoftness = clotheslineRailSoftness.map { ClotheslineRailSoftness.clamped($0) }
         self.language = language
         self.historyPanelStyle = historyPanelStyle
         self.historyPanelPlacement = historyPanelPlacement
@@ -552,8 +904,12 @@ public struct AppSettingsChange: Equatable, Sendable {
             || previous.previousScreenshotRegionHotKey != next.previousScreenshotRegionHotKey
             || previous.nextScreenshotRegionHotKey != next.nextScreenshotRegionHotKey
         autoHideChanged = previous.autoHidePanels != next.autoHidePanels
-        themeChanged = previous.theme != next.theme
+        themeChanged = previous.themeStyle != next.themeStyle
+            || previous.themeColorSelection != next.themeColorSelection
             || previous.surfaceSolidity != next.surfaceSolidity
+            || previous.surfaceOpacity != next.surfaceOpacity
+            || previous.themeStyleSurfaceOpacity != next.themeStyleSurfaceOpacity
+            || previous.effectiveClotheslineRailSoftness != next.effectiveClotheslineRailSoftness
         historyPanelStyleChanged = previous.historyPanelStyle != next.historyPanelStyle
         panelPlacementChanged =
             previous.historyPanelPlacement != next.historyPanelPlacement
@@ -643,7 +999,7 @@ public struct PanelPresentation: Codable, Equatable, Sendable {
     ///
     /// 最小高度必须容纳 `ClotheslineLayout.requiredHeight`（工具条预算 + 横杆 + 挂点 + 卡片 + 阴影余量），
     /// 上限只比它略高，避免面板过高时卡片悬在半空。
-    public static let historyClothesline = PanelPresentation(edge: .bottom, visibleFraction: 0.30, minimumLength: 280, maximumLength: 340)
+    public static let historyClothesline = PanelPresentation(edge: .bottom, visibleFraction: 0.30, minimumLength: ClotheslineLayout.requiredHeight, maximumLength: 340)
     public static let todoDefault = PanelPresentation(edge: .right, visibleFraction: 0.34, minimumLength: 380, maximumLength: 560)
 
     /// 尺寸不变，只换贴靠边缘。
@@ -873,20 +1229,174 @@ public enum HistoryPanelLayout {
     }
 }
 
-/// 半透明主题的表面不透明度。
+/// 主题表面不透明度策略（全形态通用，按形态独立保存）。
 ///
-/// 主题里半透明的表面（卡片、工具条、输入框底色）在晾衣架这类透明窗口里会直接透出桌面，
-/// 桌面花的时候看不清。用户可以把它们往实色调：0 保持主题原样，1 完全不透明。
+/// 浮窗面板与卡片仅调整表面背景 alpha（0.50–1.0），文字、图标、边框与图片内容始终保持 100% 清晰；
+/// 非晾衣架面板在半透明（< 1.0）时自动配合 macOS 原生系统毛玻璃（NSVisualEffectView）。
 public enum ThemeSurfaceOpacity {
+    /// 表面不透明度安全下限（50%），防止过度透明导致文字难以辨认。
+    public static let minimumOpacity: Double = 0.50
+    public static let maximumOpacity: Double = 1.0
+
+    /// 兼容旧版 solidity（0…1）的夹紧方法。
     public static func clamped(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
         return min(max(value, 0), 1)
     }
 
-    /// 按不透明度把原本的透明度往 1 推：`alpha + (1 - alpha) * solidity`。
+    /// 新版通用表面不透明度（0.50…1.0）夹紧方法。
+    public static func clampedOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return maximumOpacity }
+        return min(max(value, minimumOpacity), maximumOpacity)
+    }
+
+    /// 各主题形态的默认不透明度：流光玻璃自带 78% 通透感，其余形态默认 100% 实色。
+    public static func defaultOpacity(for style: ThemeStyle) -> Double {
+        switch style {
+        case .glass: 0.78
+        case .standard, .cyberpunk, .pixel, .brutalism: 1.0
+        }
+    }
+
+    /// 兼容旧接口：按 solidity 把原本的透明度往 1 推：`alpha + (1 - alpha) * solidity`。
     public static func alpha(_ alpha: Double, solidity: Double) -> Double {
         let alpha = min(max(alpha, 0), 1)
         return alpha + (1 - alpha) * clamped(solidity)
+    }
+
+    /// 旧版 `glass` 的 `solidity`（0 = 默认透，1 = 全实）迁移为新版 `opacity`（0.78…1.0）。
+    public static func opacityFromLegacySolidity(_ solidity: Double, for style: ThemeStyle) -> Double {
+        let s = clamped(solidity)
+        let base = defaultOpacity(for: style)
+        return clampedOpacity(base + (1.0 - base) * s)
+    }
+
+    /// 反向近似映射为旧版 `solidity`（用于写回兼容字段）。
+    public static func legacySolidity(fromOpacity opacity: Double, for style: ThemeStyle) -> Double {
+        let base = defaultOpacity(for: style)
+        let op = clampedOpacity(opacity)
+        guard base < 0.999, op > base else { return 0 }
+        return clamped((op - base) / (1.0 - base))
+    }
+
+    /// 计算单个表面颜色在目标不透明度下的最终 alpha。
+    /// - Parameters:
+    ///   - baseAlpha: 配色盘里该颜色原本的 alpha（非玻璃主题为 1.0；玻璃卡片/控件自带分层半透明）。
+    ///   - surfaceOpacity: 当前生效的形态不透明度（0.50…1.0）。
+    ///   - style: 当前主题形态。
+    ///   - isElevatedSurface: 卡片/悬浮表面略高于底板，保证半透明抽屉内的层次与晾衣架可读性。
+    public static func effectiveAlpha(
+        baseAlpha: Double,
+        surfaceOpacity: Double,
+        style: ThemeStyle,
+        isElevatedSurface: Bool = false
+    ) -> Double {
+        let alpha = min(max(baseAlpha, 0), 1)
+        let target = clampedOpacity(surfaceOpacity)
+        if style == .glass {
+            if alpha >= 0.999 {
+                return target
+            }
+            let defaultOp = defaultOpacity(for: .glass)
+            if target >= defaultOp {
+                let t = (target - defaultOp) / max(0.001, 1.0 - defaultOp)
+                return alpha + (1.0 - alpha) * t
+            } else {
+                let ratio = target / max(0.001, defaultOp)
+                return max(0.32, alpha * ratio)
+            }
+        }
+        guard target < 0.999 else { return alpha }
+        if isElevatedSurface {
+            return alpha * min(1.0, target + (1.0 - target) * 0.14)
+        }
+        return alpha * target
+    }
+}
+
+/// 晾衣架横杆的物理软硬度参数（视口级单根连续悬链 + 夹子切线/卡片重力分离）。
+///
+/// `0.0` 为完全刚性直杆，`1.0` 为最软挂绳。绳子横跨整个视口左右端帽，
+/// 滚动时绳子本身静止不重绘，可见卡片通过 GPU `.visualEffect` 沿悬链弧线滑动。
+public enum ClotheslineRailSoftness {
+    /// 视口中心在最软（1.0）时的最大垂度（pt）。
+    public static let maxSag: Double = 24
+    /// 左右端帽挂点距视口边缘的水平内边距（pt）。
+    public static let anchorInset: Double = 14
+    /// 卡片与夹子整体跟随绳索斜率的比例（保证顶边顺贴绳索且不过度夸张）。
+    public static let catenaryCardTiltFactor: Double = 0.90
+
+    public static func clamped(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1)
+    }
+
+    public static func defaultSoftness(for style: ThemeStyle) -> Double {
+        switch style {
+        case .standard: 0.25
+        case .glass: 0.15
+        case .cyberpunk: 0.0
+        case .pixel: 0.35
+        case .brutalism: 0.0
+        }
+    }
+
+    /// 计算当前视口下悬链中心垂度；拖起卡片时卸力回弹 18%。
+    public static func viewportSag(softness: Double, isAnyCardLifted: Bool = false) -> Double {
+        let s = clamped(softness)
+        guard s > 0.001 else { return 0 }
+        let base = maxSag * s
+        return isAnyCardLifted ? base * 0.82 : base
+    }
+
+    /// 给定视口横坐标 `x` 的悬链垂度：`4 * sag * u * (1 - u)`。
+    public static func catenaryOffsetY(x: Double, viewportWidth: Double, sag: Double) -> Double {
+        guard sag > 0.001, viewportWidth > anchorInset * 2 + 1 else { return 0 }
+        let span = viewportWidth - anchorInset * 2
+        let u = min(max((x - anchorInset) / span, 0), 1)
+        return sag * 4 * u * (1 - u)
+    }
+
+    /// 给定视口横坐标 `x` 处绳子的切线角度（度），供夹子与卡片顺应绳索倾斜。
+    public static func catenarySlopeDegrees(x: Double, viewportWidth: Double, sag: Double) -> Double {
+        guard sag > 0.001, viewportWidth > anchorInset * 2 + 1 else { return 0 }
+        let span = viewportWidth - anchorInset * 2
+        let u = min(max((x - anchorInset) / span, 0), 1)
+        let slope = 4 * sag * (1 - 2 * u) / span
+        return atan(slope) * 180 / .pi
+    }
+
+    public static func sagOffset(softness: Double, weight: Double = 1.0) -> Double {
+        let s = clamped(softness)
+        guard s > 0.001 else { return 0 }
+        let clampedWeight = min(max(weight, 0.75), 1.25)
+        return maxSag * s * clampedWeight
+    }
+
+    /// 静止随机微偏转角：保持轻度随手感，但不压过整条悬链的大趋势。
+    public static func restingAngle(seed: UInt32, softness: Double) -> Double {
+        let s = clamped(softness)
+        return ClotheslineLayout.restingAngle(seed: seed) * (0.35 + 0.55 * s)
+    }
+
+    /// 根据横向滚动峰值速度（pt/s）与位移距离计算停下时的惯性摆动角（度）。
+    /// 正速度（内容左移、向右滚）产生正角度（顺时针，卡片底部向左甩出）；负速度相反。
+    public static func scrollStopKickDegrees(
+        peakVelocity: Double,
+        totalTravel: Double,
+        softness: Double
+    ) -> Double {
+        guard peakVelocity.isFinite, totalTravel.isFinite else { return 0 }
+        let absTravel = abs(totalTravel)
+        let absSpeed = abs(peakVelocity)
+        guard absTravel >= 16, absSpeed >= 120 else { return 0 }
+        let direction = peakVelocity >= 0 ? 1.0 : -1.0
+        let speedFactor = min(1.0, pow((absSpeed - 120) / 2600.0, 0.72))
+        let travelFactor = min(1.0, absTravel / 110.0)
+        let s = clamped(softness)
+        let maxKick = 3.2 + 3.3 * s
+        let magnitude = max(0.9, maxKick * speedFactor) * travelFactor
+        return direction * min(maxKick, magnitude)
     }
 }
 
@@ -1098,9 +1608,9 @@ public enum ClotheslineLayout {
     public static let hangGap: Double = 4
     /// 卡片顶部给夹子预留的内边距，避免夹子盖住头部文字。
     public static let pegClearance: Double = 16
-    /// 滚动区底部给卡片阴影与悬停放大预留的高度。滚动区会裁剪溢出内容，
-    /// 不留余量时放大后的卡片与选中时加重的阴影（半径 14 + 下移 5）会被切掉。
-    public static let shadowAllowance: Double = 28
+    /// 滚动区底部给卡片下垂、阴影与悬停放大预留的高度。滚动区会裁剪溢出内容，
+    /// 不留余量时软绳下垂后的卡片与选中阴影会被切掉。
+    public static let shadowAllowance: Double = 48
     /// 卡片静止时偏离竖直方向的最大角度，单位度。
     public static let maxRestingAngle: Double = 1.6
 

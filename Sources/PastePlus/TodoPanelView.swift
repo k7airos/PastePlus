@@ -10,6 +10,7 @@ struct TodoPanelView: View {
 
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var selectedCategory: String? = nil
     @State private var selectedTab: TodoPanelTab = .todos
@@ -46,7 +47,6 @@ struct TodoPanelView: View {
                     QRCodeListContent(appState: appState)
                 }
             }
-            .id(theme.theme)
         }
         .premiumPanelBackground()
         .appColorScheme()
@@ -171,7 +171,13 @@ struct TodoPanelView: View {
             .padding(.vertical, PanelUI.headerVerticalPadding)
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
-        .background(PanelBackdrop(level: .elevated))
+        .background {
+            if PanelTheme.isTranslucent && !reduceTransparency {
+                PanelDesign.bgElevated.opacity(0.32)
+            } else {
+                PanelBackdrop(level: .elevated)
+            }
+        }
     }
 
     private func headerSubtitle(filteredCount: Int) -> String {
@@ -236,7 +242,13 @@ struct TodoPanelView: View {
             .padding(12)
         }
         .frame(minWidth: 188)
-        .background(PanelBackdrop(level: .sidebar))
+        .background {
+            if PanelTheme.isTranslucent && !reduceTransparency {
+                PanelDesign.bgSidebar.opacity(0.36)
+            } else {
+                PanelBackdrop(level: .sidebar)
+            }
+        }
         .contentShape(Rectangle())
     }
 
@@ -279,7 +291,7 @@ struct TodoPanelView: View {
                 }
                 .padding(14)
             }
-            .background(PanelBackdrop(level: .base))
+            .background(Color.clear)
             .onChange(of: selectedTodoID) {
                 guard let selectedTodoID else {
                     return

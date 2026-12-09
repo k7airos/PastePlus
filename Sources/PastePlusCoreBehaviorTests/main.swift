@@ -54,6 +54,8 @@ struct PastePlusCoreBehaviorTests {
         try sqliteGroupedRecordsAreProtectedFromCleanup()
         try sqliteCollectingUpsertAddsToGroupAndKeepsDuplicates()
         try themeSurfaceSolidityIsPerThemeAndPersists()
+        try twoLayerThemeStyleAndPalettePersistenceAndMigration()
+        try clotheslineRailSoftnessDefaultsAndPersistence()
         try panelBackdropSettingsDefaultAndPersistenceRoundTrip()
         panelBackdropCropRectAndScrimCalculations()
         try sqliteLargeHistoryOpensWithBoundedPage()
@@ -2873,6 +2875,220 @@ struct PastePlusCoreBehaviorTests {
         } catch {
             expectTrue(false, "Brutalism theme should persist across launches")
         }
+    }
+
+    private static func twoLayerThemeStyleAndPalettePersistenceAndMigration() throws {
+        // 1. Style & palette catalog invariants
+        for style in ThemeStyle.allCases {
+            expectTrue(!style.availablePalettes.isEmpty, "every theme style must define at least one palette")
+            expectTrue(style.availablePalettes.contains(style.defaultPalette), "default palette must belong to style")
+            for palette in style.availablePalettes {
+                expectEqual(palette.style, style)
+            }
+        }
+        expectTrue(ThemeStyle.standard.supportsSystemAppearance)
+        expectTrue(ThemeStyle.glass.supportsSystemAppearance)
+        expectTrue(ThemeStyle.brutalism.supportsSystemAppearance)
+        expectFalse(ThemeStyle.cyberpunk.supportsSystemAppearance)
+        expectFalse(ThemeStyle.pixel.supportsSystemAppearance)
+        expectTrue(ThemeStyle.allCases.allSatisfy(\.supportsTranslucency), "all 5 styles support surface opacity")
+
+        // 2. System appearance resolution & mismatch normalization
+        expectEqual(ThemeStyle.standard.resolvedPalette(for: .system, systemAppearance: .light), .paper)
+        expectEqual(ThemeStyle.standard.resolvedPalette(for: .system, systemAppearance: .dark), .ink)
+        expectEqual(ThemeStyle.glass.resolvedPalette(for: .system, systemAppearance: .light), .glassLight)
+        expectEqual(ThemeStyle.glass.resolvedPalette(for: .system, systemAppearance: .dark), .glassDark)
+        expectEqual(ThemeStyle.brutalism.resolvedPalette(for: .system, systemAppearance: .light), .brutalLight)
+        expectEqual(ThemeStyle.brutalism.resolvedPalette(for: .system, systemAppearance: .dark), .brutalDark)
+        expectEqual(ThemeStyle.cyberpunk.normalizedSelection(.system), .palette(.cyberNight))
+        expectEqual(ThemeStyle.cyberpunk.normalizedSelection(.palette(.sakura)), .palette(.cyberNight))
+
+        // 3. Per-style color memory & AppSettingsChange
+        var settings = AppSettings()
+        settings.themeStyle = .standard
+        settings.themeColorSelection = .palette(.sakura)
+        let sakuraStandard = settings
+
+        settings.themeStyle = .cyberpunk
+        expectEqual(settings.themeColorSelection, .palette(.cyberNight))
+        expectTrue(AppSettingsChange(previous: sakuraStandard, next: settings).themeChanged)
+
+        settings.themeStyle = .standard
+        expectEqual(settings.themeColorSelection, .palette(.sakura), "switching back preserves per-style color memory")
+
+        var systemGlass = settings
+        systemGlass.themeStyle = .glass
+        systemGlass.themeColorSelection = .system
+        expectTrue(AppSettingsChange(previous: settings, next: systemGlass).themeChanged)
+
+        var darkGlass = systemGlass
+        darkGlass.themeColorSelection = .palette(.glassDark)
+        expectTrue(AppSettingsChange(previous: systemGlass, next: darkGlass).themeChanged)
+
+        // 4. Round-trip persistence of two-layer settings (single-string selection encoding)
+        var multi = AppSettings()
+        multi.themeStyle = .glass
+        multi.themePalettes[.standard] = .palette(.sakura)
+        multi.themePalettes[.brutalism] = .palette(.brutalLight)
+        multi.themeColorSelection = .system
+        multi.surfaceSolidity = 0.45
+
+        let encodedData = try JSONEncoder().encode(PersistentSettings(settings: multi))
+        let encodedJSON = String(decoding: encodedData, as: UTF8.self)
+        expectTrue(encodedJSON.contains("\"system\""), "ThemeColorSelection should encode as a plain string")
+        expectTrue(encodedJSON.contains("\"brutalLight\""))
+        expectTrue(encodedJSON.contains("\"sakura\""))
+
+        let decodedMulti = try JSONDecoder().decode(PersistentSettings.self, from: encodedData).domainSettings
+        expectEqual(decodedMulti.themeStyle, .glass)
+        expectEqual(decodedMulti.themeColorSelection, .system)
+        expectEqual(decodedMulti.colorSelection(for: .standard), .palette(.sakura))
+        expectEqual(decodedMulti.colorSelection(for: .brutalism), .palette(.brutalLight))
+        expectEqual(decodedMulti.surfaceSolidity, 0.45)
+
+        // 5. Legacy JSON migration & blueprint alias
+        let legacySakura = try JSONDecoder().decode(
+            PersistentSettings.self,
+            from: Data(#"{"theme":"sakura"}"#.utf8)
+        ).domainSettings
+        expectEqual(legacySakura.themeStyle, .standard)
+        expectEqual(legacySakura.themeColorSelection, .palette(.sakura))
+
+        let legacyBlueprint = try JSONDecoder().decode(
+            PersistentSettings.self,
+            from: Data(#"{"theme":"blueprint"}"#.utf8)
+        ).domainSettings
+        expectEqual(legacyBlueprint.themeStyle, .cyberpunk)
+        expectEqual(legacyBlueprint.themeColorSelection, .palette(.cyberNight))
+
+        let legacyGlassOpacity = try JSONDecoder().decode(
+            PersistentSettings.self,
+            from: Data(#"{"theme":"glass","themeSurfaceSolidity":{"glass":0.5}}"#.utf8)
+        ).domainSettings
+        expectEqual(legacyGlassOpacity.themeStyle, .glass)
+        expectEqual(legacyGlassOpacity.themeColorSelection, .palette(.glassLight))
+        expectEqual(legacyGlassOpacity.surfaceSolidity, 0.5)
+        expectTrue(
+            abs(legacyGlassOpacity.surfaceOpacity - ThemeSurfaceOpacity.opacityFromLegacySolidity(0.5, for: .glass)) < 0.001,
+            "legacy glass solidity migrates to universal surfaceOpacity"
+        )
+
+        // 6. Universal per-style surface opacity (50%–100%) defaults, clamping, effectiveAlpha & persistence
+        expectEqual(ThemeSurfaceOpacity.defaultOpacity(for: .glass), 0.78)
+        expectEqual(ThemeSurfaceOpacity.defaultOpacity(for: .standard), 1.0)
+        expectEqual(ThemeSurfaceOpacity.defaultOpacity(for: .cyberpunk), 1.0)
+        expectEqual(ThemeSurfaceOpacity.clampedOpacity(0.1), ThemeSurfaceOpacity.minimumOpacity)
+        expectEqual(ThemeSurfaceOpacity.clampedOpacity(2.0), ThemeSurfaceOpacity.maximumOpacity)
+        expectEqual(
+            ThemeSurfaceOpacity.effectiveAlpha(baseAlpha: 1.0, surfaceOpacity: 0.70, style: .cyberpunk),
+            0.70
+        )
+        expectTrue(
+            ThemeSurfaceOpacity.effectiveAlpha(baseAlpha: 1.0, surfaceOpacity: 0.70, style: .cyberpunk, isElevatedSurface: true) > 0.70
+        )
+        expectEqual(
+            ThemeSurfaceOpacity.effectiveAlpha(baseAlpha: 0.58, surfaceOpacity: 0.78, style: .glass),
+            0.58
+        )
+        expectEqual(
+            ThemeSurfaceOpacity.effectiveAlpha(baseAlpha: 0.58, surfaceOpacity: 1.0, style: .glass),
+            1.0
+        )
+
+        var opacitySettings = AppSettings()
+        opacitySettings.themeStyle = .cyberpunk
+        expectEqual(opacitySettings.surfaceOpacity, 1.0)
+        expectFalse(opacitySettings.isCustomSurfaceOpacity)
+        opacitySettings.surfaceOpacity = 0.68
+        expectTrue(opacitySettings.isCustomSurfaceOpacity)
+        opacitySettings.themeStyle = .standard
+        expectEqual(opacitySettings.surfaceOpacity, 1.0, "opacity is stored per theme style")
+        opacitySettings.surfaceOpacity = 0.75
+        let encodedOpacity = try JSONEncoder().encode(PersistentSettings(settings: opacitySettings))
+        let decodedOpacity = try JSONDecoder().decode(PersistentSettings.self, from: encodedOpacity).domainSettings
+        expectEqual(decodedOpacity.themeStyleSurfaceOpacity[.cyberpunk], 0.68)
+        expectEqual(decodedOpacity.themeStyleSurfaceOpacity[.standard], 0.75)
+
+        let blueprintStyleAlias = try JSONDecoder().decode(
+            PersistentSettings.self,
+            from: Data(#"{"themeStyle":"blueprint"}"#.utf8)
+        ).domainSettings
+        expectEqual(blueprintStyleAlias.themeStyle, .cyberpunk)
+        expectEqual(blueprintStyleAlias.themeColorSelection, .palette(.cyberNight))
+    }
+
+    private static func clotheslineRailSoftnessDefaultsAndPersistence() throws {
+        expectEqual(ClotheslineRailSoftness.clamped(.nan), 0)
+        expectEqual(ClotheslineRailSoftness.clamped(-0.5), 0)
+        expectEqual(ClotheslineRailSoftness.clamped(2.0), 1)
+        expectEqual(ClotheslineRailSoftness.sagOffset(softness: 0), 0)
+        expectTrue(ClotheslineRailSoftness.sagOffset(softness: 1.0, weight: 1.0) == ClotheslineRailSoftness.maxSag)
+        expectTrue(
+            ClotheslineRailSoftness.sagOffset(softness: 0.8, weight: 1.15)
+                > ClotheslineRailSoftness.sagOffset(softness: 0.8, weight: 0.95)
+        )
+
+        let fullSag = ClotheslineRailSoftness.viewportSag(softness: 1.0, isAnyCardLifted: false)
+        let liftedSag = ClotheslineRailSoftness.viewportSag(softness: 1.0, isAnyCardLifted: true)
+        expectEqual(fullSag, ClotheslineRailSoftness.maxSag)
+        expectTrue(liftedSag > 0 && liftedSag < fullSag)
+
+        let anchor = ClotheslineRailSoftness.anchorInset
+        let vpWidth: Double = 1200
+        expectEqual(ClotheslineRailSoftness.catenaryOffsetY(x: anchor, viewportWidth: vpWidth, sag: 20), 0)
+        expectEqual(ClotheslineRailSoftness.catenaryOffsetY(x: vpWidth - anchor, viewportWidth: vpWidth, sag: 20), 0)
+        expectTrue(abs(ClotheslineRailSoftness.catenaryOffsetY(x: vpWidth / 2, viewportWidth: vpWidth, sag: 20) - 20) < 0.001)
+        expectTrue(
+            abs(
+                ClotheslineRailSoftness.catenaryOffsetY(x: 300, viewportWidth: vpWidth, sag: 20)
+                    - ClotheslineRailSoftness.catenaryOffsetY(x: vpWidth - 300, viewportWidth: vpWidth, sag: 20)
+            ) < 1e-9
+        )
+        expectTrue(ClotheslineRailSoftness.catenarySlopeDegrees(x: 200, viewportWidth: vpWidth, sag: 20) > 0)
+        expectTrue(abs(ClotheslineRailSoftness.catenarySlopeDegrees(x: vpWidth / 2, viewportWidth: vpWidth, sag: 20)) < 0.001)
+        expectTrue(ClotheslineRailSoftness.catenarySlopeDegrees(x: vpWidth - 200, viewportWidth: vpWidth, sag: 20) < 0)
+
+        expectEqual(
+            ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: 40, totalTravel: 50, softness: 0.5),
+            0,
+            "micro velocity should not trigger scroll-stop swing"
+        )
+        expectEqual(
+            ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: 500, totalTravel: 4, softness: 0.5),
+            0,
+            "micro travel should not trigger scroll-stop swing"
+        )
+        let slowRight = ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: 300, totalTravel: 120, softness: 0.5)
+        let fastRight = ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: 2000, totalTravel: 400, softness: 0.5)
+        let fastLeft = ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: -2000, totalTravel: -400, softness: 0.5)
+        let fastSoft = ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: 2400, totalTravel: 500, softness: 1.0)
+        let fastFirm = ClotheslineRailSoftness.scrollStopKickDegrees(peakVelocity: 2400, totalTravel: 500, softness: 0.0)
+        expectTrue(slowRight > 0 && slowRight <= 1.5, "slow scroll should produce a gentle, restrained swing")
+        expectTrue(fastRight > slowRight && fastSoft <= 6.5, "faster scroll should produce larger but restrained swing kick")
+        expectTrue(abs(fastRight + fastLeft) < 1e-9, "opposite scroll directions should produce symmetric opposite kicks")
+        expectTrue(fastSoft > fastFirm, "softer rail should allow larger max pendulum amplitude")
+
+        var settings = AppSettings()
+        settings.themeStyle = .cyberpunk
+        expectEqual(settings.effectiveClotheslineRailSoftness, 0.0)
+        settings.themeStyle = .pixel
+        expectEqual(settings.effectiveClotheslineRailSoftness, 0.35)
+
+        var overridden = settings
+        overridden.clotheslineRailSoftness = 0.85
+        expectEqual(overridden.effectiveClotheslineRailSoftness, 0.85)
+        expectTrue(AppSettingsChange(previous: settings, next: overridden).themeChanged)
+
+        let data = try JSONEncoder().encode(PersistentSettings(settings: overridden))
+        let decoded = try JSONDecoder().decode(PersistentSettings.self, from: data).domainSettings
+        expectEqual(decoded.clotheslineRailSoftness, 0.85)
+        expectEqual(decoded.effectiveClotheslineRailSoftness, 0.85)
+
+        let clampedJSON = try JSONDecoder().decode(
+            PersistentSettings.self,
+            from: Data(#"{"clotheslineRailSoftness":5.0}"#.utf8)
+        ).domainSettings
+        expectEqual(clampedJSON.clotheslineRailSoftness, 1.0)
     }
 
     private static func launchAtLoginStatusProvidesSwitchSemantics() {

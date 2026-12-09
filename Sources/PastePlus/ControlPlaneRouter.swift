@@ -196,6 +196,10 @@ final class ControlPlaneRouter {
             "isolated": .bool(DebugDataDirectory.isIsolated),
             "instanceID": .string(launchOptions.instanceID),
             "theme": .string(appState.settings.theme.rawValue),
+            "themeStyle": .string(appState.settings.themeStyle.rawValue),
+            "themePalette": .string(PanelTheme.paletteID.rawValue),
+            "themeColorSelection": .string(appState.settings.themeColorSelection.rawValue),
+            "clotheslineRailSoftness": .double(appState.settings.effectiveClotheslineRailSoftness),
             "language": .string(appState.settings.language.rawValue),
             "historyPanelStyle": .string(appState.settings.historyPanelStyle.rawValue),
             "historyTabs": .object([
@@ -224,6 +228,14 @@ final class ControlPlaneRouter {
             if let raw = params["theme"]?.stringValue, let theme = AppTheme(rawValue: raw) {
                 settings.theme = theme
             }
+            if let raw = params["themeStyle"]?.stringValue, let style = ThemeStyle(rawValueOrAlias: raw) {
+                settings.themeStyle = style
+            }
+            if let raw = params["themeColor"]?.stringValue ?? params["themePalette"]?.stringValue,
+               let selection = ThemeColorSelection(rawValue: raw)
+            {
+                settings.themeColorSelection = selection
+            }
             if let raw = params["language"]?.stringValue, let lang = AppLanguage(rawValue: raw) {
                 settings.language = lang
             }
@@ -249,7 +261,21 @@ final class ControlPlaneRouter {
                 settings.autoHidePanels = autoHide
             }
             if let opacity = params["glassOpacity"]?.doubleValue {
-                settings.themeSurfaceSolidity[settings.theme] = ThemeSurfaceOpacity.clamped(opacity)
+                settings.surfaceSolidity = opacity
+            }
+            if let opacityValue = params["surfaceOpacity"] {
+                if case .null = opacityValue {
+                    settings.themeStyleSurfaceOpacity.removeValue(forKey: settings.themeStyle)
+                } else if let opacity = opacityValue.doubleValue {
+                    settings.surfaceOpacity = opacity
+                }
+            }
+            if let softnessValue = params["clotheslineRailSoftness"] {
+                if case .null = softnessValue {
+                    settings.clotheslineRailSoftness = nil
+                } else if let softness = softnessValue.doubleValue {
+                    settings.clotheslineRailSoftness = ClotheslineRailSoftness.clamped(softness)
+                }
             }
             if let raw = params["recordingFormat"]?.stringValue, let fmt = ScreenRecordFileFormat(rawValue: raw) {
                 settings.screenRecordSettings.exportFormat = fmt

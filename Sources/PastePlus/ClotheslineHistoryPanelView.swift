@@ -529,14 +529,6 @@ struct ClotheslineHistoryPanelView: View {
                 if model.selectedFilter != model.defaultFilter {
                     activeFilterChip(model.selectedFilter)
                 }
-                if PanelDesign.isSakuraClothesline {
-                    SakuraBlossomMark(
-                        size: 11,
-                        petalFill: PanelDesign.SakuraClothesline.toolbarBlossomPetal,
-                        centerFill: PanelDesign.accent,
-                        coreFill: Color.white
-                    )
-                }
                 Text(model.itemCountText)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PanelDesign.textSecondary)
@@ -659,19 +651,22 @@ struct ClotheslineHistoryPanelView: View {
     /// 工具条的实色底。透明背景下必须保证控件可读；启用自定义背景图时作为视口取景窗显示对应切片。
     @ViewBuilder
     private var toolbarBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: PanelDesign.radius + 6, style: .continuous)
+        let corner = min(PanelDesign.trayRadius, PanelDesign.radius + 6)
+        let shape = PanelChromeShape(role: .panel, corner: corner)
         let backdrop = backdropDisplay.snapshot
+        let shadowRadius: CGFloat = PanelDesign.isBrutal || PanelDesign.usesHardShadow ? 0 : 10
+        let shadowX: CGFloat = PanelDesign.usesHardShadow ? 3 : 0
+        let shadowY: CGFloat = PanelDesign.isBrutal ? 0 : (PanelDesign.usesHardShadow ? 3 : 4)
+        let shadowColor: Color = PanelDesign.isBrutal ? .clear : PanelDesign.elevatedShadow
         if backdrop.isActive && !reduceTransparency {
             ZStack {
                 shape
                     .fill(PanelDesign.bgElevated)
                     .shadow(
-                        color: PanelDesign.isSakuraClothesline
-                            ? PanelDesign.SakuraClothesline.toolbarShadow
-                            : Color.black.opacity(0.22),
-                        radius: PanelDesign.isSakuraClothesline ? 12 : 10,
-                        x: 0,
-                        y: 4
+                        color: shadowColor,
+                        radius: shadowRadius,
+                        x: shadowX,
+                        y: shadowY
                     )
                 ViewportBackdropSurface(
                     shape: shape,
@@ -682,43 +677,34 @@ struct ClotheslineHistoryPanelView: View {
                 )
             }
             .overlay(
-                shape.stroke(
-                    PanelDesign.isSakuraClothesline
-                        ? PanelDesign.SakuraClothesline.toolbarBorder
-                        : PanelDesign.hairline,
-                    lineWidth: 1
+                PanelChromeBorder(
+                    role: .panel,
+                    color: PanelDesign.hairline,
+                    calibrationColor: PanelDesign.accent,
+                    corner: corner
                 )
             )
-        } else if PanelDesign.isSakuraClothesline {
-            shape
-                .fill(
-                    LinearGradient(
-                        colors: PanelDesign.SakuraClothesline.toolbarGradientColors,
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay(
-                    shape.stroke(PanelDesign.SakuraClothesline.toolbarBorder, lineWidth: 1)
-                )
-                .shadow(
-                    color: PanelDesign.SakuraClothesline.toolbarShadow,
-                    radius: 12,
-                    x: 0,
-                    y: 4
-                )
         } else {
-            shape
-                .fill(PanelDesign.bgElevated)
-                .overlay(
-                    shape.stroke(PanelDesign.hairline, lineWidth: 1)
+            PanelSurfaceFill(
+                role: .panel,
+                color: PanelDesign.bgElevated,
+                glassLayer: .control,
+                corner: corner
+            )
+            .overlay(
+                PanelChromeBorder(
+                    role: .panel,
+                    color: PanelDesign.hairline,
+                    calibrationColor: PanelDesign.accent,
+                    corner: corner
                 )
-                .shadow(
-                    color: Color.black.opacity(0.22),
-                    radius: 10,
-                    x: 0,
-                    y: 4
-                )
+            )
+            .shadow(
+                color: shadowColor,
+                radius: shadowRadius,
+                x: shadowX,
+                y: shadowY
+            )
         }
     }
 

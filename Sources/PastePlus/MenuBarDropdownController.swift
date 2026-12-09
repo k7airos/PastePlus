@@ -56,6 +56,8 @@ final class MenuBarDropdownController: NSObject {
     nonisolated private static let resignKeySettleNanoseconds: UInt64 = 120_000_000
     /// Frame of the status item button, excluded from outside-click dismissal.
     private var statusButtonFrame: NSRect = .zero
+    /// 最近一次同步到本窗口的主题版本号，用于跳过隐藏窗口的冗余重绘并在显示前补齐。
+    private var appliedThemeRevision: UInt = .max
 
     var isVisible: Bool {
         panel.isVisible && !isAnimatingHide
@@ -97,7 +99,7 @@ final class MenuBarDropdownController: NSObject {
         )
         super.init()
         panel.title = "PastePlus"
-        applyTheme(PanelTheme.theme)
+        applyTheme(force: true)
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.isReleasedWhenClosed = false
@@ -135,13 +137,24 @@ final class MenuBarDropdownController: NSObject {
         panel.contentView = hosting
     }
 
-    func applyTheme(_ theme: AppTheme) {
+    func applyTheme(force: Bool = false) {
+        let currentRevision = PanelThemeController.shared.revision
+        if !force && !panel.isVisible {
+            return
+        }
+        appliedThemeRevision = currentRevision
         let nsAppearance = PanelTheme.nsAppearance
         panel.appearance = nsAppearance
         panel.contentView?.appearance = nsAppearance
         panel.contentView?.needsLayout = true
         panel.contentView?.needsDisplay = true
         panel.invalidateShadow()
+    }
+
+    private func applyThemeIfNeeded() {
+        if appliedThemeRevision != PanelThemeController.shared.revision {
+            applyTheme(force: true)
+        }
     }
 
     func toggle(relativeTo statusButton: NSStatusBarButton?) {
@@ -153,6 +166,7 @@ final class MenuBarDropdownController: NSObject {
     }
 
     func show(relativeTo statusButton: NSStatusBarButton?) {
+        applyThemeIfNeeded()
         beginShowing()
         contentVisibility.isVisible = true
         updateAnchor(from: statusButton)
@@ -162,6 +176,7 @@ final class MenuBarDropdownController: NSObject {
 
     /// 跟随光标：在指针所在屏幕上，按上下左右的剩余空间放下整个面板。
     func show(atCursor cursor: NSPoint, targetTab: HistoryFilter? = nil) {
+        applyThemeIfNeeded()
         beginShowing()
         contentVisibility.isVisible = true
         statusButtonFrame = .zero

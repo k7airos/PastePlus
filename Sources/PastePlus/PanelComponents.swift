@@ -398,30 +398,42 @@ extension View {
     }
 }
 
-struct SettingsThemePicker: View {
-    @Binding var selection: AppTheme
+struct SettingsThemeStylePicker: View {
+    let selectedStyle: ThemeStyle
+    let paletteSelectionForStyle: (ThemeStyle) -> ThemeColorSelection
+    let onSelectStyle: (ThemeStyle) -> Void
+
+    @ObservedObject private var themeController = PanelThemeController.shared
 
     var body: some View {
+        let _ = themeController.revision
         LazyVGrid(
             columns: [GridItem(.adaptive(minimum: 145), spacing: PanelDesign.spacingM)],
             spacing: PanelDesign.spacingM
         ) {
-            ForEach(ThemeCatalog.all) { definition in
-                let isSelected = selection == definition.id
-                ThemeOptionButton(
-                    definition: definition,
+            ForEach(ThemeCatalog.styles) { styleDef in
+                let isSelected = selectedStyle == styleDef.id
+                let previewDefinition = ThemeCatalog.definition(
+                    for: styleDef.id,
+                    selection: paletteSelectionForStyle(styleDef.id),
+                    systemAppearance: PanelTheme.systemAppearance
+                )
+                ThemeStyleOptionButton(
+                    styleDefinition: styleDef,
+                    definition: previewDefinition,
                     isSelected: isSelected
                 ) {
-                    selection = definition.id
+                    onSelectStyle(styleDef.id)
                 }
             }
         }
     }
 }
 
-private struct ThemeOptionButton: View {
+private struct ThemeStyleOptionButton: View {
     /// 切换主题后立即重画，不等悬停。
     @ObservedObject private var themeController = PanelThemeController.shared
+    let styleDefinition: ThemeStyleDefinition
     let definition: ThemeDefinition
     let isSelected: Bool
     let action: () -> Void
@@ -430,12 +442,12 @@ private struct ThemeOptionButton: View {
     @State private var isHovering = false
 
     var body: some View {
+        let _ = themeController.revision
         let isPixel = definition.recipe.buttonChrome == .pixel
+        let isBrutal = definition.recipe.buttonChrome == .brutal
 
-        Button {
-            withAnimation(reduceMotion ? nil : PanelDesign.selectionAnimation, action)
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     swatch(definition.palette.accent)
                     swatch(definition.palette.accentSecondary)
@@ -464,9 +476,16 @@ private struct ThemeOptionButton: View {
                         )
                 }
 
-                Text(definition.name)
-                    .font(optionTitleFont)
-                    .foregroundStyle(definition.palette.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(styleDefinition.name)
+                        .font(optionTitleFont)
+                        .foregroundStyle(definition.palette.textPrimary)
+                        .lineLimit(1)
+                    Text(styleDefinition.subtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(definition.palette.textMuted)
+                        .lineLimit(1)
+                }
 
                 HStack(spacing: 4) {
                     PanelChromeShape(role: .control, corner: 2, definition: definition)
@@ -479,17 +498,17 @@ private struct ThemeOptionButton: View {
                 }
             }
             .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
             .background(
                 PanelBackdrop(level: .base, definition: definition)
                     .clipShape(PanelChromeShape(role: .card, definition: definition))
                     .shadow(
-                        color: isPixel
-                            ? definition.palette.border
-                            : Color.black.opacity(isHovering ? 0.14 : 0.07),
-                        radius: isPixel ? 0 : (isHovering ? 8 : 4),
+                        color: isBrutal
+                            ? .clear
+                            : (isPixel ? definition.palette.border : Color.black.opacity(isHovering ? 0.14 : 0.07)),
+                        radius: isBrutal || isPixel ? 0 : (isHovering ? 8 : 4),
                         x: isPixel ? 3 : 0,
-                        y: isPixel ? 3 : (isHovering ? 4 : 2)
+                        y: isBrutal ? 0 : (isPixel ? 3 : (isHovering ? 4 : 2))
                     )
             )
             .overlay(
@@ -503,7 +522,7 @@ private struct ThemeOptionButton: View {
                     definition: definition
                 )
             )
-            .scaleEffect(isPixel ? 1 : (isHovering ? 1.012 : 1))
+            .scaleEffect(isPixel || isBrutal ? 1 : (isHovering ? 1.012 : 1))
             .offset(y: isPixel && isHovering ? -2 : 0)
         }
         .buttonStyle(.plain)
@@ -512,8 +531,8 @@ private struct ThemeOptionButton: View {
                 isHovering = hovering
             }
         }
-        .help(isSelected ? L("当前主题", "Current theme") : L("切换到\(definition.name)", "Switch to \(definition.name)"))
-        .accessibilityLabel(isSelected ? L("\(definition.name)，当前主题", "\(definition.name), current theme") : definition.name)
+        .help(isSelected ? L("当前主题形态", "Current theme style") : L("切换到\(styleDefinition.name)", "Switch to \(styleDefinition.name)"))
+        .accessibilityLabel(isSelected ? L("\(styleDefinition.name)，当前主题形态", "\(styleDefinition.name), current theme style") : styleDefinition.name)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -539,6 +558,152 @@ private struct ThemeOptionButton: View {
             weight: definition.recipe.typography == .pixel ? .black : .semibold,
             design: design
         )
+    }
+}
+
+struct SettingsThemePalettePicker: View {
+    let style: ThemeStyle
+    let selection: ThemeColorSelection
+    let onSelect: (ThemeColorSelection) -> Void
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    var body: some View {
+        let _ = themeController.revision
+        let palettes = ThemeCatalog.palettes(for: style)
+        SettingsGroup(title: L("配色方案", "Color Scheme")) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 132), spacing: 8)],
+                spacing: 8
+            ) {
+                if let systemPair = style.systemPalettes {
+                    let lightDef = ThemeCatalog.paletteDefinition(for: systemPair.light)
+                    let darkDef = ThemeCatalog.paletteDefinition(for: systemPair.dark)
+                    ThemePaletteOptionChip(
+                        title: L("跟随系统", "System"),
+                        isSelected: selection == .system,
+                        swatch: .split(
+                            lightBg: lightDef.palette.bgBase,
+                            lightAccent: lightDef.palette.accent,
+                            darkBg: darkDef.palette.bgBase,
+                            darkAccent: darkDef.palette.accent
+                        )
+                    ) {
+                        onSelect(.system)
+                    }
+                }
+
+                ForEach(palettes) { paletteDef in
+                    ThemePaletteOptionChip(
+                        title: paletteDef.name,
+                        isSelected: selection == .palette(paletteDef.id),
+                        swatch: .solid(
+                            bg: paletteDef.palette.bgBase,
+                            accent: paletteDef.palette.accent,
+                            secondary: paletteDef.palette.accentSecondary
+                        )
+                    ) {
+                        onSelect(.palette(paletteDef.id))
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+}
+
+private struct ThemePaletteOptionChip: View {
+    enum SwatchKind {
+        case solid(bg: Color, accent: Color, secondary: Color)
+        case split(lightBg: Color, lightAccent: Color, darkBg: Color, darkAccent: Color)
+    }
+
+    let title: String
+    let isSelected: Bool
+    let swatch: SwatchKind
+    let action: () -> Void
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+
+    var body: some View {
+        let _ = themeController.revision
+        Button(action: action) {
+            HStack(spacing: 8) {
+                swatchView
+                Text(title)
+                    .font(PanelDesign.labelFont)
+                    .foregroundStyle(isSelected ? PanelDesign.textPrimary : PanelDesign.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if isSelected {
+                    Image(appSymbol: "checkmark", pointSize: 9)
+                        .foregroundStyle(PanelDesign.accent)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                PanelSurfaceFill(
+                    role: .control,
+                    color: isSelected
+                        ? PanelDesign.selectedFill
+                        : (isHovering ? PanelDesign.bgHover : PanelDesign.bgHighlight),
+                    glassLayer: .control
+                )
+            )
+            .overlay(
+                PanelChromeBorder(
+                    role: .control,
+                    color: isSelected
+                        ? PanelDesign.accent
+                        : (isHovering ? PanelDesign.border : PanelDesign.hairline),
+                    calibrationColor: PanelDesign.accentSecondary,
+                    lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
+                isHovering = hovering
+            }
+        }
+        .accessibilityLabel(isSelected ? L("\(title)，当前配色", "\(title), current color scheme") : title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private var swatchView: some View {
+        let shape = PanelChromeShape(role: .control, corner: 5)
+        switch swatch {
+        case .solid(let bg, let accent, let secondary):
+            ZStack {
+                shape.fill(bg)
+                HStack(spacing: 2) {
+                    Circle().fill(accent).frame(width: 7, height: 7)
+                    Circle().fill(secondary).frame(width: 5, height: 5)
+                }
+            }
+            .frame(width: 24, height: 18)
+            .overlay(shape.stroke(PanelDesign.border.opacity(0.65), lineWidth: 0.7))
+        case .split(let lightBg, let lightAccent, let darkBg, let darkAccent):
+            HStack(spacing: 0) {
+                ZStack {
+                    lightBg
+                    Circle().fill(lightAccent).frame(width: 5, height: 5)
+                }
+                ZStack {
+                    darkBg
+                    Circle().fill(darkAccent).frame(width: 5, height: 5)
+                }
+            }
+            .frame(width: 24, height: 18)
+            .clipShape(shape)
+            .overlay(shape.stroke(PanelDesign.border.opacity(0.65), lineWidth: 0.7))
+        }
     }
 }
 

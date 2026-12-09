@@ -33,6 +33,9 @@ struct ClotheslineDragSourceView: NSViewRepresentable {
     /// 鼠标按下与松开。按下时卡片轻微下压，松开或发起拖拽时复原。
     var onPressChange: (Bool) -> Void = { _ in }
     var onDragFailed: () -> Void = {}
+    var viewportSag: CGFloat = 0
+    var viewportWidth: CGFloat = 0
+    var hangDropOffset: CGFloat = 0
 
     func makeNSView(context: Context) -> DragSourceNSView {
         let view = DragSourceNSView()
@@ -46,10 +49,16 @@ struct ClotheslineDragSourceView: NSViewRepresentable {
         view.onHoverChange = onHoverChange
         view.onPressChange = onPressChange
         view.onDragFailed = onDragFailed
+        view.viewportSag = viewportSag
+        view.viewportWidth = viewportWidth
+        view.hangDropOffset = hangDropOffset
         return view
     }
 
     func updateNSView(_ nsView: DragSourceNSView, context: Context) {
+        let layoutChanged = abs(nsView.viewportSag - viewportSag) > 0.01
+            || abs(nsView.viewportWidth - viewportWidth) > 0.5
+            || abs(nsView.hangDropOffset - hangDropOffset) > 0.01
         nsView.record = record
         nsView.clickID = clickID
         nsView.onSelect = onSelect
@@ -60,6 +69,12 @@ struct ClotheslineDragSourceView: NSViewRepresentable {
         nsView.onHoverChange = onHoverChange
         nsView.onPressChange = onPressChange
         nsView.onDragFailed = onDragFailed
+        nsView.viewportSag = viewportSag
+        nsView.viewportWidth = viewportWidth
+        nsView.hangDropOffset = hangDropOffset
+        if layoutChanged {
+            nsView.reconcileHoverAfterLayoutChange()
+        }
     }
 }
 
@@ -82,6 +97,9 @@ final class DragSourceNSView: NSView {
     var onHoverChange: (Bool) -> Void = { _ in }
     /// 鼠标按下与松开。
     var onPressChange: (Bool) -> Void = { _ in }
+    var viewportSag: CGFloat = 0
+    var viewportWidth: CGFloat = 0
+    var hangDropOffset: CGFloat = 0
     /// 悬停追踪区域。
     private var trackingArea: NSTrackingArea?
     /// 最近一次上报的悬停状态，用于去重与滚动后校正。
@@ -108,6 +126,38 @@ final class DragSourceNSView: NSView {
     /// 上一次单击的按下。所有卡片共用：卡片视图在两次点击之间可能被重建。
     private static var lastPress: ClotheslineClickPolicy.Press?
 
+    private func currentVisualCardRect() -> NSRect {
+        let cardHeight = CGFloat(ClotheslineLayout.cardHeight)
+        guard viewportSag > 0.05, let window else {
+            return NSRect(
+                x: 0,
+                y: isFlipped ? 0 : max(0, bounds.height - cardHeight),
+                width: bounds.width,
+                height: cardHeight
+            )
+        }
+        let effectiveViewportWidth = viewportWidth > 1 ? viewportWidth : window.frame.width
+        let midInWindow = convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil)
+        let sagY = CGFloat(ClotheslineRailSoftness.catenaryOffsetY(
+            x: Double(midInWindow.x),
+            viewportWidth: Double(effectiveViewportWidth),
+            sag: Double(viewportSag)
+        ))
+        let clampedSag = min(max(0, sagY), max(0, bounds.height - cardHeight))
+        return NSRect(
+            x: 0,
+            y: isFlipped ? clampedSag : max(0, bounds.height - clampedSag - cardHeight),
+            width: bounds.width,
+            height: cardHeight
+        )
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let superview else { return super.hitTest(point) }
+        let local = convert(point, from: superview)
+        return currentVisualCardRect().contains(local) ? super.hitTest(point) : nil
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea {
@@ -115,7 +165,7 @@ final class DragSourceNSView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -124,7 +174,13 @@ final class DragSourceNSView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        setHovered(true)
+        let local = convert(event.locationInWindow, from: nil)
+        setHovered(currentVisualCardRect().contains(local))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        setHovered(currentVisualCardRect().contains(local))
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -137,6 +193,10 @@ final class DragSourceNSView: NSView {
         onHoverChange(hovered)
     }
 
+    func reconcileHoverAfterLayoutChange() {
+        reconcileHoverWithCursor()
+    }
+
     /// 滚动时卡片从静止的光标下滑过，追踪区域不一定补发进出事件，
     /// 卡片会停留在悬停外观上。滚动后按光标的实际位置重新判定。
     private func reconcileHoverWithCursor() {
@@ -146,7 +206,7 @@ final class DragSourceNSView: NSView {
             return
         }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        setHovered(bounds.contains(point))
+        setHovered(currentVisualCardRect().contains(point))
     }
 
     private func removeScrollObserver() {

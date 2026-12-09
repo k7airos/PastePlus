@@ -15,6 +15,7 @@ struct MenuBarDropdownView: View {
     @ObservedObject private var theme = PanelThemeController.shared
     @ObservedObject private var pinBoard = ScreenshotPinBoard.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.isPanelVisible) private var isPanelVisible
     @State private var selectedTab: HistoryFilter
     /// 各分页标签独立分页，避免受历史面板的筛选或已加载窗口影响。
@@ -138,7 +139,6 @@ struct MenuBarDropdownView: View {
             Divider().overlay(PanelDesign.hairline)
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .id(theme.theme)
         }
         .overlay {
             if deleteConfirmation != nil {
@@ -170,7 +170,18 @@ struct MenuBarDropdownView: View {
         }
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: deleteConfirmation != nil)
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: folderEditor != nil)
-        .background(PanelBackdrop(level: .elevated))
+        .background {
+            ZStack {
+                if PanelTheme.isTranslucent && !reduceTransparency {
+                    PanelVibrancyBackdrop(
+                        isDark: PanelDesign.isDark,
+                        shapeStyle: PanelDesign.recipe.shape,
+                        cornerRadius: 10
+                    )
+                }
+                PanelBackdrop(level: .elevated)
+            }
+        }
         .clipShape(PanelChromeShape(role: .panel, corner: 10))
         .contentShape(PanelChromeShape(role: .panel, corner: 10))
         .overlay(

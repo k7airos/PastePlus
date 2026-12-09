@@ -55,6 +55,8 @@ final class FloatingPanelController: NSObject {
     private var isMouseOverInteractiveRegion = false
     private var globalMouseMoveMonitor: Any?
     private var localMouseMoveMonitor: Any?
+    /// 最近一次同步到本窗口的主题版本号，用于跳过隐藏窗口的冗余重绘并在显示前补齐。
+    private var appliedThemeRevision: UInt = .max
 
     var isVisible: Bool {
         panel.isVisible && !isAnimatingHide
@@ -104,7 +106,7 @@ final class FloatingPanelController: NSObject {
         )
         super.init()
         panel.title = title
-        applyTheme(PanelTheme.theme)
+        applyTheme(force: true)
         panel.isReleasedWhenClosed = false
         panel.level = usesElevatedLevel ? .floating : .normal
         panel.collectionBehavior = usesElevatedLevel
@@ -207,14 +209,15 @@ final class FloatingPanelController: NSObject {
         panel.setFrame(drawerFrame(for: presentation, screenFrame: screenFrame), display: true)
     }
 
-    func applyTheme(_ theme: AppTheme) {
+    func applyTheme(force: Bool = false) {
+        let currentRevision = PanelThemeController.shared.revision
+        if !force && !panel.isVisible {
+            return
+        }
+        appliedThemeRevision = currentRevision
         let nsAppearance = PanelTheme.nsAppearance
         panel.appearance = nsAppearance
         panel.contentView?.appearance = nsAppearance
-        // Force AppKit/SwiftUI to composite again after palette swap.
-        panel.contentView?.needsLayout = true
-        panel.contentView?.needsDisplay = true
-        panel.invalidateShadow()
         switch backgroundStyle {
         case .clear:
             panel.backgroundColor = .clear
@@ -222,6 +225,16 @@ final class FloatingPanelController: NSObject {
         case .settings:
             panel.backgroundColor = PanelDesign.nsBgBase
             panel.isOpaque = true
+        }
+        // Force AppKit/SwiftUI to composite again after palette swap.
+        panel.contentView?.needsLayout = true
+        panel.contentView?.needsDisplay = true
+        panel.invalidateShadow()
+    }
+
+    private func applyThemeIfNeeded() {
+        if appliedThemeRevision != PanelThemeController.shared.revision {
+            applyTheme(force: true)
         }
     }
 
@@ -402,6 +415,7 @@ final class FloatingPanelController: NSObject {
     }
 
     func show(on preferredScreen: NSScreen? = nil, animated: Bool = true) {
+        applyThemeIfNeeded()
         let wasVisible = isVisible
         contentVisibility.isVisible = true
         guard showPolicy.shouldShow(isVisible: wasVisible) else {

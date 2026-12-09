@@ -84,12 +84,6 @@ enum ThemeBackdropStyle: Equatable {
     case draftingGrid
     case liquidGlass
     case pixelGrid
-    case sakuraWash
-}
-
-enum ThemeClotheslineStyle: Equatable {
-    case classic
-    case sakura
 }
 
 enum ThemeTypographyStyle: Equatable {
@@ -107,6 +101,28 @@ enum ThemeMotionStyle: Equatable {
     case brutal
 }
 
+enum ThemeClotheslineRailStyle: Equatable {
+    case brushedMetal
+    case glassTube
+    case cyberTrack
+    case pixelChain
+    case brutalBeam
+}
+
+/// 晾衣架悬挂件形态：五套主题各自采用不同的物理悬挂方式，而非同一种夹子的换色。
+enum ThemeClotheslineFastenerStyle: Equatable {
+    /// 编织绳绕杆打结 + 卡片顶部金属孔。
+    case knottedCord
+    /// 两根极细微光吊线分别挂住卡片左上/右上两顶角。
+    case dualCables
+    /// 战术织带绕轨 + 快拆机械锁扣 + 卡片顶部长条工牌孔。
+    case tacticalLanyard
+    /// 8-bit 像素铁环 + S 钩挂住卡片顶部像素铆孔。
+    case pixelHook
+    /// 粗野主义工业大帽图钉，直接将卡片钉在工字钢横梁上。
+    case brutalTack
+}
+
 struct ThemeMetrics {
     let panelCorner: CGFloat
     let cardCorner: CGFloat
@@ -122,42 +138,80 @@ struct ThemeRecipe {
     let typography: ThemeTypographyStyle
     let motion: ThemeMotionStyle
     let metrics: ThemeMetrics
-    var clothesline: ThemeClotheslineStyle = .classic
+    let clotheslineRail: ThemeClotheslineRailStyle
+    let clotheslineFastener: ThemeClotheslineFastenerStyle
 }
 
-struct ThemeDefinition: Identifiable {
-    let id: AppTheme
+struct ThemeStyleDefinition: Identifiable {
+    let id: ThemeStyle
+    let nameZh: String
+    let nameEn: String
+    let subtitleZh: String
+    let subtitleEn: String
+    let recipe: ThemeRecipe
+    var supportsTranslucency: Bool = false
+
+    var name: String { L(nameZh, nameEn) }
+    var subtitle: String { L(subtitleZh, subtitleEn) }
+}
+
+struct ThemePaletteDefinition: Identifiable {
+    let id: ThemePaletteID
+    let style: ThemeStyle
     let nameZh: String
     let nameEn: String
     let appearance: AppAppearance
     var palette: ThemePalette
-    let recipe: ThemeRecipe
-    /// 主题的表面是否半透明。半透明主题在设置里多一个「不透明度」滑块，每个主题各存一份。
-    var supportsTranslucency = false
 
     var name: String { L(nameZh, nameEn) }
+}
 
-    /// 把半透明的表面色往实色推。不透明的颜色保持不变，0 时返回原样。
+struct ThemeDefinition: Identifiable {
+    let style: ThemeStyle
+    let paletteID: ThemePaletteID
+    let styleNameZh: String
+    let styleNameEn: String
+    let paletteNameZh: String
+    let paletteNameEn: String
+    let appearance: AppAppearance
+    var palette: ThemePalette
+    let recipe: ThemeRecipe
+    /// 主题的表面是否半透明。半透明主题在设置里多一个「不透明度」滑块，每个形态各存一份。
+    var supportsTranslucency = false
+
+    var id: ThemePaletteID { paletteID }
+    var styleName: String { L(styleNameZh, styleNameEn) }
+    var paletteName: String { L(paletteNameZh, paletteNameEn) }
+    var name: String { styleName }
+
+    /// 按通用表面不透明度（0.50–1.0）调整全部表面背景色 alpha，文字、图标与边框不受影响。
     @MainActor
-    func applyingSurfaceSolidity(_ solidity: Double) -> ThemeDefinition {
-        let solidity = ThemeSurfaceOpacity.clamped(solidity)
-        guard supportsTranslucency, solidity > 0 else { return self }
-        func solidify(_ color: Color) -> Color {
-            guard let ns = NSColor(color).usingColorSpace(.sRGB), ns.alphaComponent < 1 else { return color }
-            let alpha = ThemeSurfaceOpacity.alpha(Double(ns.alphaComponent), solidity: solidity)
-            return Color(nsColor: ns.withAlphaComponent(CGFloat(alpha)))
+    func applyingSurfaceOpacity(_ opacity: Double) -> ThemeDefinition {
+        let target = ThemeSurfaceOpacity.clampedOpacity(opacity)
+        if style != .glass && target >= 0.999 {
+            return self
+        }
+        func adjust(_ color: Color, isElevated: Bool) -> Color {
+            guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return color }
+            let resolved = ThemeSurfaceOpacity.effectiveAlpha(
+                baseAlpha: Double(ns.alphaComponent),
+                surfaceOpacity: target,
+                style: style,
+                isElevatedSurface: isElevated
+            )
+            return Color(nsColor: ns.withAlphaComponent(CGFloat(resolved)))
         }
         var adjusted = self
-        adjusted.palette.bgBase = solidify(palette.bgBase)
-        adjusted.palette.bgElevated = solidify(palette.bgElevated)
-        adjusted.palette.bgHighlight = solidify(palette.bgHighlight)
-        adjusted.palette.bgHover = solidify(palette.bgHover)
-        adjusted.palette.bgSidebar = solidify(palette.bgSidebar)
+        adjusted.palette.bgBase = adjust(palette.bgBase, isElevated: false)
+        adjusted.palette.bgElevated = adjust(palette.bgElevated, isElevated: true)
+        adjusted.palette.bgHighlight = adjust(palette.bgHighlight, isElevated: false)
+        adjusted.palette.bgHover = adjust(palette.bgHover, isElevated: true)
+        adjusted.palette.bgSidebar = adjust(palette.bgSidebar, isElevated: false)
         return adjusted
     }
 }
 
-/// The single registry for installed skins. Add one identifier in Core and one definition here.
+/// 两层皮肤目录：第一层为形态（Style），第二层为归属该形态的配色（Palette）。
 enum ThemeCatalog {
     private static let softRecipe = ThemeRecipe(
         shape: .rounded,
@@ -171,11 +225,126 @@ enum ThemeCatalog {
             cardCorner: 12,
             controlCorner: 9,
             toolbarIconSize: 30
-        )
+        ),
+        clotheslineRail: .brushedMetal,
+        clotheslineFastener: .knottedCord
     )
 
-    static let ink = ThemeDefinition(
+    private static let glassRecipe = ThemeRecipe(
+        shape: .rounded,
+        border: .specular,
+        buttonChrome: .glass,
+        backdrop: .liquidGlass,
+        typography: .system,
+        motion: .fluid,
+        metrics: ThemeMetrics(
+            panelCorner: 22,
+            cardCorner: 16,
+            controlCorner: 12,
+            toolbarIconSize: 30
+        ),
+        clotheslineRail: .glassTube,
+        clotheslineFastener: .dualCables
+    )
+
+    private static let cyberpunkRecipe = ThemeRecipe(
+        shape: .chamfered,
+        border: .signalCorners,
+        buttonChrome: .technical,
+        backdrop: .draftingGrid,
+        typography: .technical,
+        motion: .precise,
+        metrics: ThemeMetrics(
+            panelCorner: 16,
+            cardCorner: 10,
+            controlCorner: 7,
+            toolbarIconSize: 30
+        ),
+        clotheslineRail: .cyberTrack,
+        clotheslineFastener: .tacticalLanyard
+    )
+
+    private static let pixelRecipe = ThemeRecipe(
+        shape: .square,
+        border: .pixelBevel,
+        buttonChrome: .pixel,
+        backdrop: .pixelGrid,
+        typography: .pixel,
+        motion: .stepped,
+        metrics: ThemeMetrics(
+            panelCorner: 0,
+            cardCorner: 0,
+            controlCorner: 0,
+            toolbarIconSize: 32
+        ),
+        clotheslineRail: .pixelChain,
+        clotheslineFastener: .pixelHook
+    )
+
+    private static let brutalismRecipe = ThemeRecipe(
+        shape: .square,
+        border: .single,
+        buttonChrome: .brutal,
+        backdrop: .plain,
+        typography: .brutal,
+        motion: .brutal,
+        metrics: ThemeMetrics(
+            panelCorner: 0,
+            cardCorner: 0,
+            controlCorner: 0,
+            toolbarIconSize: 32
+        ),
+        clotheslineRail: .brutalBeam,
+        clotheslineFastener: .brutalTack
+    )
+
+    static let styles: [ThemeStyleDefinition] = [
+        ThemeStyleDefinition(
+            id: .standard,
+            nameZh: "默认现代",
+            nameEn: "Standard",
+            subtitleZh: "柔和圆角",
+            subtitleEn: "Soft & Rounded",
+            recipe: softRecipe
+        ),
+        ThemeStyleDefinition(
+            id: .glass,
+            nameZh: "流光玻璃",
+            nameEn: "Liquid Glass",
+            subtitleZh: "透光镜面",
+            subtitleEn: "Translucent",
+            recipe: glassRecipe,
+            supportsTranslucency: true
+        ),
+        ThemeStyleDefinition(
+            id: .cyberpunk,
+            nameZh: "赛博朋克",
+            nameEn: "Cyberpunk",
+            subtitleZh: "切角网格",
+            subtitleEn: "Chamfered HUD",
+            recipe: cyberpunkRecipe
+        ),
+        ThemeStyleDefinition(
+            id: .pixel,
+            nameZh: "像素背包",
+            nameEn: "Pixel Pack",
+            subtitleZh: "像素硬边",
+            subtitleEn: "Retro Bevel",
+            recipe: pixelRecipe
+        ),
+        ThemeStyleDefinition(
+            id: .brutalism,
+            nameZh: "粗野主义",
+            nameEn: "Brutalism",
+            subtitleZh: "极简粗框",
+            subtitleEn: "Raw Sharp",
+            recipe: brutalismRecipe
+        ),
+    ]
+
+    static let inkPalette = ThemePaletteDefinition(
         id: .ink,
+        style: .standard,
         nameZh: "暗夜墨色",
         nameEn: "Midnight Ink",
         appearance: .dark,
@@ -207,12 +376,12 @@ enum ThemeCatalog {
             cardShadowNormalOpacity: 0.10,
             elevatedShadowOpacity: 0.32,
             nsBgBase: NSColor(srgbRed: 0x0B / 255, green: 0x0E / 255, blue: 0x14 / 255, alpha: 1)
-        ),
-        recipe: softRecipe
+        )
     )
 
-    static let paper = ThemeDefinition(
+    static let paperPalette = ThemePaletteDefinition(
         id: .paper,
+        style: .standard,
         nameZh: "晨雾微光",
         nameEn: "Morning Paper",
         appearance: .light,
@@ -244,14 +413,14 @@ enum ThemeCatalog {
             cardShadowNormalOpacity: 0.045,
             elevatedShadowOpacity: 0.11,
             nsBgBase: NSColor(srgbRed: 0xF2 / 255, green: 0xF4 / 255, blue: 0xF8 / 255, alpha: 1)
-        ),
-        recipe: softRecipe
+        )
     )
 
-    static let sakura = ThemeDefinition(
+    static let sakuraPalette = ThemePaletteDefinition(
         id: .sakura,
-        nameZh: "绯樱和纸",
-        nameEn: "Sakura Paper",
+        style: .standard,
+        nameZh: "绯樱粉",
+        nameEn: "Sakura Pink",
         appearance: .light,
         palette: ThemePalette(
             bgBase: Color(hex: 0xFFF7FA),
@@ -281,78 +450,14 @@ enum ThemeCatalog {
             cardShadowNormalOpacity: 0.035,
             elevatedShadowOpacity: 0.08,
             nsBgBase: NSColor(srgbRed: 0xFF / 255, green: 0xF7 / 255, blue: 0xFA / 255, alpha: 1)
-        ),
-        recipe: ThemeRecipe(
-            shape: .rounded,
-            border: .single,
-            buttonChrome: .soft,
-            backdrop: .sakuraWash,
-            typography: .rounded,
-            motion: .fluid,
-            metrics: ThemeMetrics(
-                panelCorner: 18,
-                cardCorner: 12,
-                controlCorner: 9,
-                toolbarIconSize: 30
-            ),
-            clothesline: .sakura
         )
     )
 
-    static let blueprint = ThemeDefinition(
-        id: .blueprint,
-        nameZh: "赛博朋克",
-        nameEn: "Cyberpunk",
-        appearance: .dark,
-        palette: ThemePalette(
-            bgBase: Color(hex: 0x08090B),
-            bgElevated: Color(hex: 0x12161C),
-            bgHighlight: Color(hex: 0x1B222B),
-            bgHover: Color(hex: 0x252E38),
-            bgSidebar: Color(hex: 0x0D1014),
-            textPrimary: Color(hex: 0xEAFBFF),
-            textSecondary: Color(hex: 0xC3D4D9),
-            textMuted: Color(hex: 0x82949B),
-            textDim: Color(hex: 0x536168),
-            border: Color(hex: 0x168D99),
-            borderSubtle: Color(hex: 0x00F0FF).opacity(0.24),
-            accent: Color(hex: 0xFCEE0A),
-            accentSecondary: Color(hex: 0x00F0FF),
-            accentForeground: Color(hex: 0x08090B),
-            danger: Color(hex: 0xFF2A4F),
-            success: Color(hex: 0x34F5A4),
-            warning: Color(hex: 0xFCEE0A),
-            kindText: Color(hex: 0x00F0FF),
-            kindLink: Color(hex: 0xB892FF),
-            kindImage: Color(hex: 0x34F5A4),
-            qrTint: Color(hex: 0xFF2A4F),
-            trayShadowOpacity: 0.46,
-            trayShadowRadius: 24,
-            cardShadowSelectedOpacity: 0.24,
-            cardShadowNormalOpacity: 0.11,
-            elevatedShadowOpacity: 0.34,
-            nsBgBase: NSColor(srgbRed: 0x08 / 255, green: 0x09 / 255, blue: 0x0B / 255, alpha: 1)
-        ),
-        recipe: ThemeRecipe(
-            shape: .chamfered,
-            border: .signalCorners,
-            buttonChrome: .technical,
-            backdrop: .draftingGrid,
-            typography: .technical,
-            motion: .precise,
-            metrics: ThemeMetrics(
-                panelCorner: 16,
-                cardCorner: 10,
-                controlCorner: 7,
-                toolbarIconSize: 30
-            )
-        )
-    )
-
-    static let glass = ThemeDefinition(
-        id: .glass,
-        nameZh: "流光玻璃",
-        nameEn: "Liquid Glass",
+    static let glassLightPalette = ThemePaletteDefinition(
+        id: .glassLight,
+        style: .glass,
+        nameZh: "冰蓝流光",
+        nameEn: "Frosted Ice",
         appearance: .light,
         palette: ThemePalette(
             bgBase: Color(hex: 0xEAF3FD),
@@ -382,28 +487,88 @@ enum ThemeCatalog {
             cardShadowNormalOpacity: 0.055,
             elevatedShadowOpacity: 0.13,
             nsBgBase: NSColor(srgbRed: 0xEA / 255, green: 0xF3 / 255, blue: 0xFD / 255, alpha: 1)
-        ),
-        recipe: ThemeRecipe(
-            shape: .rounded,
-            border: .specular,
-            buttonChrome: .glass,
-            backdrop: .liquidGlass,
-            typography: .system,
-            motion: .fluid,
-            metrics: ThemeMetrics(
-                panelCorner: 22,
-                cardCorner: 16,
-                controlCorner: 12,
-                toolbarIconSize: 30
-            )
-        ),
-        supportsTranslucency: true
+        )
     )
 
-    static let pixel = ThemeDefinition(
-        id: .pixel,
-        nameZh: "像素背包",
-        nameEn: "Pixel Pack",
+    static let glassDarkPalette = ThemePaletteDefinition(
+        id: .glassDark,
+        style: .glass,
+        nameZh: "曜石流光",
+        nameEn: "Obsidian Glass",
+        appearance: .dark,
+        palette: ThemePalette(
+            bgBase: Color(hex: 0x0D1420),
+            bgElevated: Color(hex: 0x182336, opacity: 0.62),
+            bgHighlight: Color(hex: 0x223047, opacity: 0.48),
+            bgHover: Color(hex: 0x2B3D59, opacity: 0.72),
+            bgSidebar: Color(hex: 0x101929, opacity: 0.66),
+            textPrimary: Color(hex: 0xEEF5FF),
+            textSecondary: Color(hex: 0xC1D1E6),
+            textMuted: Color(hex: 0x8498B3),
+            textDim: Color(hex: 0x5B6F8A),
+            border: Color.white.opacity(0.24),
+            borderSubtle: Color.white.opacity(0.14),
+            accent: Color(hex: 0x38A3FF),
+            accentSecondary: Color(hex: 0x8F7BFF),
+            accentForeground: Color.white,
+            danger: Color(hex: 0xFF6B8B),
+            success: Color(hex: 0x4ADE9B),
+            warning: Color(hex: 0xFBBF49),
+            kindText: Color(hex: 0x60B2FF),
+            kindLink: Color(hex: 0xA896FF),
+            kindImage: Color(hex: 0x4FD1C5),
+            qrTint: Color(hex: 0xA28BFF),
+            trayShadowOpacity: 0.44,
+            trayShadowRadius: 28,
+            cardShadowSelectedOpacity: 0.24,
+            cardShadowNormalOpacity: 0.12,
+            elevatedShadowOpacity: 0.34,
+            nsBgBase: NSColor(srgbRed: 0x0D / 255, green: 0x14 / 255, blue: 0x20 / 255, alpha: 1)
+        )
+    )
+
+    static let cyberNightPalette = ThemePaletteDefinition(
+        id: .cyberNight,
+        style: .cyberpunk,
+        nameZh: "夜城霓虹",
+        nameEn: "Night City",
+        appearance: .dark,
+        palette: ThemePalette(
+            bgBase: Color(hex: 0x08090B),
+            bgElevated: Color(hex: 0x12161C),
+            bgHighlight: Color(hex: 0x1B222B),
+            bgHover: Color(hex: 0x252E38),
+            bgSidebar: Color(hex: 0x0D1014),
+            textPrimary: Color(hex: 0xEAFBFF),
+            textSecondary: Color(hex: 0xC3D4D9),
+            textMuted: Color(hex: 0x82949B),
+            textDim: Color(hex: 0x536168),
+            border: Color(hex: 0x168D99),
+            borderSubtle: Color(hex: 0x00F0FF).opacity(0.24),
+            accent: Color(hex: 0xFCEE0A),
+            accentSecondary: Color(hex: 0x00F0FF),
+            accentForeground: Color(hex: 0x08090B),
+            danger: Color(hex: 0xFF2A4F),
+            success: Color(hex: 0x34F5A4),
+            warning: Color(hex: 0xFCEE0A),
+            kindText: Color(hex: 0x00F0FF),
+            kindLink: Color(hex: 0xB892FF),
+            kindImage: Color(hex: 0x34F5A4),
+            qrTint: Color(hex: 0xFF2A4F),
+            trayShadowOpacity: 0.46,
+            trayShadowRadius: 24,
+            cardShadowSelectedOpacity: 0.24,
+            cardShadowNormalOpacity: 0.11,
+            elevatedShadowOpacity: 0.34,
+            nsBgBase: NSColor(srgbRed: 0x08 / 255, green: 0x09 / 255, blue: 0x0B / 255, alpha: 1)
+        )
+    )
+
+    static let pixelNightPalette = ThemePaletteDefinition(
+        id: .pixelNight,
+        style: .pixel,
+        nameZh: "暗夜地牢",
+        nameEn: "Retro RPG",
         appearance: .dark,
         palette: ThemePalette(
             bgBase: Color(hex: 0x17182B),
@@ -433,27 +598,14 @@ enum ThemeCatalog {
             cardShadowNormalOpacity: 0.72,
             elevatedShadowOpacity: 0.78,
             nsBgBase: NSColor(srgbRed: 0x17 / 255, green: 0x18 / 255, blue: 0x2B / 255, alpha: 1)
-        ),
-        recipe: ThemeRecipe(
-            shape: .square,
-            border: .pixelBevel,
-            buttonChrome: .pixel,
-            backdrop: .pixelGrid,
-            typography: .pixel,
-            motion: .stepped,
-            metrics: ThemeMetrics(
-                panelCorner: 0,
-                cardCorner: 0,
-                controlCorner: 0,
-                toolbarIconSize: 32
-            )
         )
     )
 
-    static let brutalism = ThemeDefinition(
-        id: .brutalism,
-        nameZh: "粗野主义",
-        nameEn: "Brutalism",
+    static let brutalDarkPalette = ThemePaletteDefinition(
+        id: .brutalDark,
+        style: .brutalism,
+        nameZh: "暗黑工业",
+        nameEn: "Carbon Signal",
         appearance: .dark,
         palette: ThemePalette(
             bgBase: Color(hex: 0x0A0A0A),
@@ -467,66 +619,213 @@ enum ThemeCatalog {
             textDim: Color.white.opacity(0.46),
             border: Color.white.opacity(0.42),
             borderSubtle: Color.white.opacity(0.25),
-            accent: Color(hex: 0xFFFF00),
-            accentSecondary: Color(hex: 0xFF3366),
+            accent: Color(hex: 0xF25C2A),
+            accentSecondary: Color(hex: 0x38D9E8),
             accentForeground: Color(hex: 0x0A0A0A),
-            danger: Color(hex: 0xFF3366),
-            success: Color(hex: 0x00FFFF),
-            warning: Color(hex: 0xFFFF00),
-            kindText: Color(hex: 0x00FFFF),
-            kindLink: Color(hex: 0xFF3366),
-            kindImage: Color(hex: 0xFFFF00),
-            qrTint: Color(hex: 0x00FFFF),
+            danger: Color(hex: 0xFF3B5C),
+            success: Color(hex: 0x2CE59B),
+            warning: Color(hex: 0xF5A623),
+            kindText: Color(hex: 0x38D9E8),
+            kindLink: Color(hex: 0xFF6B8B),
+            kindImage: Color(hex: 0xF25C2A),
+            qrTint: Color(hex: 0x38D9E8),
             trayShadowOpacity: 0,
             trayShadowRadius: 0,
             cardShadowSelectedOpacity: 0,
             cardShadowNormalOpacity: 0,
             elevatedShadowOpacity: 0,
             nsBgBase: NSColor(srgbRed: 0x0A / 255, green: 0x0A / 255, blue: 0x0A / 255, alpha: 1)
-        ),
-        recipe: ThemeRecipe(
-            shape: .square,
-            border: .single,
-            buttonChrome: .brutal,
-            backdrop: .plain,
-            typography: .brutal,
-            motion: .brutal,
-            metrics: ThemeMetrics(
-                panelCorner: 0,
-                cardCorner: 0,
-                controlCorner: 0,
-                toolbarIconSize: 32
-            )
         )
     )
 
-    static let all: [ThemeDefinition] = [ink, paper, sakura, blueprint, glass, pixel, brutalism]
+    static let brutalLightPalette = ThemePaletteDefinition(
+        id: .brutalLight,
+        style: .brutalism,
+        nameZh: "报刊白纸",
+        nameEn: "Newsprint",
+        appearance: .light,
+        palette: ThemePalette(
+            bgBase: Color(hex: 0xF5F3EC),
+            bgElevated: Color(hex: 0xFFFFFF),
+            bgHighlight: Color(hex: 0xEAE6DC),
+            bgHover: Color(hex: 0xDDD7C9),
+            bgSidebar: Color(hex: 0xEFECE3),
+            textPrimary: Color(hex: 0x0A0A0A),
+            textSecondary: Color(hex: 0x1F1F1F),
+            textMuted: Color(hex: 0x525252),
+            textDim: Color(hex: 0x7A7A7A),
+            border: Color(hex: 0x0A0A0A),
+            borderSubtle: Color(hex: 0x0A0A0A, opacity: 0.45),
+            accent: Color(hex: 0xD9381E),
+            accentSecondary: Color(hex: 0x1D4ED8),
+            accentForeground: Color(hex: 0xFFFFFF),
+            danger: Color(hex: 0xC81E3A),
+            success: Color(hex: 0x0F7A53),
+            warning: Color(hex: 0xB85D00),
+            kindText: Color(hex: 0x1D4ED8),
+            kindLink: Color(hex: 0xB8255F),
+            kindImage: Color(hex: 0x0F7A53),
+            qrTint: Color(hex: 0x1D4ED8),
+            trayShadowOpacity: 0,
+            trayShadowRadius: 0,
+            cardShadowSelectedOpacity: 0,
+            cardShadowNormalOpacity: 0,
+            elevatedShadowOpacity: 0,
+            nsBgBase: NSColor(srgbRed: 0xF5 / 255, green: 0xF3 / 255, blue: 0xEC / 255, alpha: 1)
+        )
+    )
+
+    static let palettes: [ThemePaletteDefinition] = [
+        inkPalette,
+        paperPalette,
+        sakuraPalette,
+        glassLightPalette,
+        glassDarkPalette,
+        cyberNightPalette,
+        pixelNightPalette,
+        brutalDarkPalette,
+        brutalLightPalette,
+    ]
+
+    static let ink: ThemeDefinition = definition(for: ThemePaletteID.ink)
+
+    static func styleDefinition(for style: ThemeStyle) -> ThemeStyleDefinition {
+        styles.first { $0.id == style } ?? styles[0]
+    }
+
+    static func palettes(for style: ThemeStyle) -> [ThemePaletteDefinition] {
+        palettes.filter { $0.style == style }
+    }
+
+    static func paletteDefinition(for paletteID: ThemePaletteID) -> ThemePaletteDefinition {
+        palettes.first { $0.id == paletteID } ?? inkPalette
+    }
+
+    static func definition(for paletteID: ThemePaletteID) -> ThemeDefinition {
+        let paletteDef = paletteDefinition(for: paletteID)
+        let styleDef = styleDefinition(for: paletteDef.style)
+        return ThemeDefinition(
+            style: styleDef.id,
+            paletteID: paletteDef.id,
+            styleNameZh: styleDef.nameZh,
+            styleNameEn: styleDef.nameEn,
+            paletteNameZh: paletteDef.nameZh,
+            paletteNameEn: paletteDef.nameEn,
+            appearance: paletteDef.appearance,
+            palette: paletteDef.palette,
+            recipe: styleDef.recipe,
+            supportsTranslucency: true
+        )
+    }
+
+    static func definition(
+        for style: ThemeStyle,
+        selection: ThemeColorSelection?,
+        systemAppearance: AppAppearance
+    ) -> ThemeDefinition {
+        let paletteID = style.resolvedPalette(for: selection, systemAppearance: systemAppearance)
+        return definition(for: paletteID)
+    }
 
     static func definition(for theme: AppTheme) -> ThemeDefinition {
-        all.first { $0.id == theme } ?? ink
+        let components = theme.themeComponents
+        return definition(for: components.style, selection: components.selection, systemAppearance: .dark)
     }
 }
 
 /// Process-wide current theme for token lookups and AppKit bridges.
 /// Written only from the main actor via settings load/update; safe for UI token reads.
 enum PanelTheme {
-    nonisolated(unsafe) private(set) static var theme: AppTheme = .ink
+    nonisolated(unsafe) private(set) static var style: ThemeStyle = .standard
+    nonisolated(unsafe) private(set) static var colorSelection: ThemeColorSelection = .palette(.ink)
+    nonisolated(unsafe) private(set) static var paletteID: ThemePaletteID = .ink
+    nonisolated(unsafe) private(set) static var systemAppearance: AppAppearance = .dark
     nonisolated(unsafe) private(set) static var current: ThemeDefinition = ThemeCatalog.ink
-    /// 每个半透明主题的表面不透明度，来自设置。
-    nonisolated(unsafe) private(set) static var surfaceSolidityByTheme: [AppTheme: Double] = [:]
+    /// 兼容旧接口：每个半透明形态的实度增量。
+    nonisolated(unsafe) private(set) static var surfaceSolidityByStyle: [ThemeStyle: Double] = [:]
+    /// 每个主题形态的表面不透明度（0.50–1.0），来自设置。
+    nonisolated(unsafe) private(set) static var surfaceOpacityByStyle: [ThemeStyle: Double] = [:]
+    /// 当前生效的晾衣架横杆软硬度（0 = 刚性，1 = 最软）。
+    nonisolated(unsafe) private(set) static var clotheslineRailSoftness: Double = ClotheslineRailSoftness.defaultSoftness(for: .standard)
 
-    /// 当前主题生效的表面不透明度；不支持半透明的主题恒为 0。
+    /// 兼容旧调用方的一维主题标识。
+    static var theme: AppTheme {
+        AppTheme.legacyApproximation(style: style, palette: paletteID)
+    }
+
+    /// 当前主题生效的表面不透明度（0.50 = 最通透，1.0 = 完全实色）。
+    static var surfaceOpacity: Double {
+        if let override = surfaceOpacityByStyle[style] {
+            return ThemeSurfaceOpacity.clampedOpacity(override)
+        }
+        return ThemeSurfaceOpacity.defaultOpacity(for: style)
+    }
+
+    /// 当前主题是否处于半透明状态（非晾衣架面板据此启用系统毛玻璃）。
+    static var isTranslucent: Bool {
+        surfaceOpacity < 0.995
+    }
+
+    /// 兼容旧接口：当前主题生效的表面实度增量。
     static var surfaceSolidity: Double {
-        guard current.supportsTranslucency else { return 0 }
-        return ThemeSurfaceOpacity.clamped(surfaceSolidityByTheme[theme] ?? 0)
+        ThemeSurfaceOpacity.legacySolidity(fromOpacity: surfaceOpacity, for: style)
+    }
+
+    @MainActor
+    static func currentSystemAppearance() -> AppAppearance {
+        guard let app = NSApp else { return .dark }
+        return app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+    }
+
+    @MainActor
+    static func apply(
+        style: ThemeStyle,
+        colorSelection: ThemeColorSelection,
+        surfaceSolidity: [ThemeStyle: Double]? = nil,
+        surfaceOpacity: [ThemeStyle: Double]? = nil,
+        clotheslineRailSoftness: Double? = nil,
+        systemAppearance: AppAppearance? = nil
+    ) {
+        let resolvedAppearance = systemAppearance ?? currentSystemAppearance()
+        let normalized = style.normalizedSelection(colorSelection)
+        let resolvedPalette = style.resolvedPalette(for: normalized, systemAppearance: resolvedAppearance)
+        let resolvedSoftness = ClotheslineRailSoftness.clamped(
+            clotheslineRailSoftness ?? ClotheslineRailSoftness.defaultSoftness(for: style)
+        )
+
+        self.style = style
+        self.colorSelection = normalized
+        self.paletteID = resolvedPalette
+        self.systemAppearance = resolvedAppearance
+        self.clotheslineRailSoftness = resolvedSoftness
+        if let surfaceSolidity { surfaceSolidityByStyle = surfaceSolidity }
+        if let surfaceOpacity {
+            surfaceOpacityByStyle = surfaceOpacity
+        } else if let surfaceSolidity, let glassSolidity = surfaceSolidity[.glass], glassSolidity > 0.001 {
+            surfaceOpacityByStyle[.glass] = ThemeSurfaceOpacity.opacityFromLegacySolidity(glassSolidity, for: .glass)
+        }
+        let effectiveOpacity = surfaceOpacityByStyle[style]
+            .map(ThemeSurfaceOpacity.clampedOpacity)
+            ?? ThemeSurfaceOpacity.defaultOpacity(for: style)
+        let base = ThemeCatalog.definition(for: resolvedPalette)
+        current = base.applyingSurfaceOpacity(effectiveOpacity)
     }
 
     @MainActor
     static func apply(_ theme: AppTheme, surfaceSolidity: [AppTheme: Double]? = nil) {
-        self.theme = theme
-        if let surfaceSolidity { surfaceSolidityByTheme = surfaceSolidity }
-        let base = ThemeCatalog.definition(for: theme)
-        current = base.applyingSurfaceSolidity(surfaceSolidityByTheme[theme] ?? 0)
+        let components = theme.themeComponents
+        let styleSolidity: [ThemeStyle: Double]? = surfaceSolidity.map { dict in
+            var mapped: [ThemeStyle: Double] = [:]
+            for (legacyTheme, value) in dict {
+                mapped[legacyTheme.themeComponents.style] = ThemeSurfaceOpacity.clamped(value)
+            }
+            return mapped
+        }
+        apply(
+            style: components.style,
+            colorSelection: components.selection,
+            surfaceSolidity: styleSolidity
+        )
     }
 
     static var nsAppearance: NSAppearance? {
@@ -538,31 +837,120 @@ enum PanelTheme {
     }
 }
 
-/// Observable façade so SwiftUI trees re-render when the active theme changes.
+/// Observable façade so SwiftUI trees re-render when the active theme or system appearance changes.
 /// Static `PanelTheme` alone does not invalidate view bodies (lazy rows stay stale until hover).
 @MainActor
 final class PanelThemeController: ObservableObject {
     static let shared = PanelThemeController()
 
-    @Published private(set) var theme: AppTheme = .ink
-    /// Bumps on every apply so dependents always refresh even if appearance is set again.
+    private(set) var style: ThemeStyle = .standard
+    private(set) var paletteID: ThemePaletteID = .ink
+    /// Bumps once on every apply so dependents refresh in a single objectWillChange pass.
     @Published private(set) var revision: UInt = 0
-    private var hasAppliedInitialTheme = false
+    var onSystemAppearanceThemeChanged: (() -> Void)?
 
-    private init() {
-        theme = PanelTheme.theme
+    private var hasAppliedInitialTheme = false
+    private var appearanceObservation: NSKeyValueObservation?
+
+    var theme: AppTheme {
+        AppTheme.legacyApproximation(style: style, palette: paletteID)
     }
 
-    /// - Parameter surfaceSolidity: 各主题的表面不透明度；不传时沿用上一次设置的值。
-    func apply(_ theme: AppTheme, surfaceSolidity: [AppTheme: Double]? = nil) {
-        let solidityUnchanged = surfaceSolidity == nil || surfaceSolidity == PanelTheme.surfaceSolidityByTheme
-        if hasAppliedInitialTheme && self.theme == theme && solidityUnchanged {
+    private init() {
+        style = PanelTheme.style
+        paletteID = PanelTheme.paletteID
+    }
+
+    func startObservingSystemAppearance() {
+        guard appearanceObservation == nil, let app = NSApp else { return }
+        appearanceObservation = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemAppearanceChanged()
+            }
+        }
+    }
+
+    private func handleSystemAppearanceChanged() {
+        let nextAppearance = PanelTheme.currentSystemAppearance()
+        guard PanelTheme.colorSelection == .system,
+              nextAppearance != PanelTheme.systemAppearance
+        else { return }
+        apply(
+            style: PanelTheme.style,
+            colorSelection: PanelTheme.colorSelection,
+            surfaceSolidity: nil,
+            clotheslineRailSoftness: PanelTheme.clotheslineRailSoftness,
+            systemAppearance: nextAppearance
+        )
+        onSystemAppearanceThemeChanged?()
+    }
+
+    func apply(settings: AppSettings) {
+        apply(
+            style: settings.themeStyle,
+            colorSelection: settings.themeColorSelection,
+            surfaceSolidity: settings.themeStyleSurfaceSolidity,
+            surfaceOpacity: settings.themeStyleSurfaceOpacity,
+            clotheslineRailSoftness: settings.effectiveClotheslineRailSoftness
+        )
+    }
+
+    func apply(
+        style: ThemeStyle,
+        colorSelection: ThemeColorSelection,
+        surfaceSolidity: [ThemeStyle: Double]? = nil,
+        surfaceOpacity: [ThemeStyle: Double]? = nil,
+        clotheslineRailSoftness: Double? = nil,
+        systemAppearance: AppAppearance? = nil
+    ) {
+        let resolvedAppearance = systemAppearance ?? PanelTheme.currentSystemAppearance()
+        let normalizedSelection = style.normalizedSelection(colorSelection)
+        let resolvedPalette = style.resolvedPalette(for: normalizedSelection, systemAppearance: resolvedAppearance)
+        let resolvedSoftness = ClotheslineRailSoftness.clamped(
+            clotheslineRailSoftness ?? ClotheslineRailSoftness.defaultSoftness(for: style)
+        )
+        let solidityUnchanged = surfaceSolidity == nil || surfaceSolidity == PanelTheme.surfaceSolidityByStyle
+        let opacityUnchanged = surfaceOpacity == nil || surfaceOpacity == PanelTheme.surfaceOpacityByStyle
+        let softnessUnchanged = abs(resolvedSoftness - PanelTheme.clotheslineRailSoftness) < 0.0001
+        if hasAppliedInitialTheme
+            && self.style == style
+            && self.paletteID == resolvedPalette
+            && PanelTheme.colorSelection == normalizedSelection
+            && solidityUnchanged
+            && opacityUnchanged
+            && softnessUnchanged
+        {
             return
         }
         hasAppliedInitialTheme = true
-        PanelTheme.apply(theme, surfaceSolidity: surfaceSolidity)
-        self.theme = theme
+        PanelTheme.apply(
+            style: style,
+            colorSelection: normalizedSelection,
+            surfaceSolidity: surfaceSolidity,
+            surfaceOpacity: surfaceOpacity,
+            clotheslineRailSoftness: resolvedSoftness,
+            systemAppearance: resolvedAppearance
+        )
+        self.style = style
+        self.paletteID = resolvedPalette
         revision &+= 1
+    }
+
+    /// 兼容旧接口：按一维 `AppTheme` 应用主题。
+    func apply(_ theme: AppTheme, surfaceSolidity: [AppTheme: Double]? = nil) {
+        let components = theme.themeComponents
+        let styleSolidity: [ThemeStyle: Double]? = surfaceSolidity.map { dict in
+            var mapped: [ThemeStyle: Double] = [:]
+            for (legacyTheme, value) in dict {
+                mapped[legacyTheme.themeComponents.style] = ThemeSurfaceOpacity.clamped(value)
+            }
+            return mapped
+        }
+        apply(
+            style: components.style,
+            colorSelection: components.selection,
+            surfaceSolidity: styleSolidity
+        )
     }
 
     func notifyLanguageChanged() {
@@ -581,53 +969,311 @@ enum PanelDesign {
     static var isDark: Bool { PanelTheme.current.appearance == .dark }
     static var isPixel: Bool { recipe.buttonChrome == .pixel }
     static var isBrutal: Bool { recipe.buttonChrome == .brutal }
-    static var isSakuraClothesline: Bool { recipe.clothesline == .sakura }
     static var usesHardShadow: Bool { isPixel }
 
-    /// 樱枝和纸晾衣架的专用色彩令牌，集中收口于设计系统，避免视图散落硬编码色值。
-    enum SakuraClothesline {
-        static var rodGradientColors: [Color] {
-            [Color(hex: 0xFFF7FA), Color(hex: 0xFFD2E2), Color(hex: 0xF6A9C5)]
-        }
-        static var rodTopHighlight: Color { Color.white.opacity(0.95) }
-        static var rodBottomCrease: Color { Color(hex: 0xDF82A5, opacity: 0.28) }
-        static var rodShadow: Color { Color(hex: 0xE26A97, opacity: 0.14) }
+    /// 晾衣架形态专用语义令牌：完全由当前形态配方（`recipe`）与配色令牌（`palette`）驱动，不针对单配色写特判。
+    enum Clothesline {
+        static var railStyle: ThemeClotheslineRailStyle { recipe.clotheslineRail }
+        static var fastenerStyle: ThemeClotheslineFastenerStyle { recipe.clotheslineFastener }
+        static var railSoftness: Double { PanelTheme.clotheslineRailSoftness }
 
-        static var finialPetalFill: Color { Color(hex: 0xFFD7E6) }
-        static var finialPetalStroke: Color { Color(hex: 0xF59BB9) }
-        static var finialCenter: Color { Color(hex: 0xEE5E8F) }
-        static var finialCore: Color { Color.white }
-        static var finialShadow: Color { Color(hex: 0xE26A97, opacity: 0.20) }
-
-        static var gapPetalLight: Color { Color(hex: 0xFFC9DC) }
-        static var gapPetalDeep: Color { Color(hex: 0xFFA8C7) }
-
-        static var pegIdleColors: [Color] { [Color(hex: 0xFFE5EE), Color(hex: 0xFFC2D7)] }
-        static var pegIdleRing: Color { Color(hex: 0xCC6B8E) }
-        static var pegIdleCleft: Color { Color(hex: 0xB85C7E, opacity: 0.22) }
-        static var pegIdleBorder: Color { Color(hex: 0xE38EAB, opacity: 0.36) }
-        static var pegIdleShadow: Color { Color(hex: 0xD96A94, opacity: 0.18) }
-
-        static var pegSelectedColors: [Color] { [Color(hex: 0xF574A1), Color(hex: 0xE65285)] }
-        static var pegSelectedRing: Color { Color(hex: 0xFFF5F8) }
-        static var pegSelectedCore: Color { Color.white }
-        static var pegSelectedCleft: Color { Color(hex: 0x9C2853, opacity: 0.30) }
-        static var pegSelectedBorder: Color { Color(hex: 0xC93E70, opacity: 0.38) }
-        static var pegSelectedShadow: Color { Color(hex: 0xEE5E8F, opacity: 0.30) }
-
-        static var cardBorder: Color { Color(hex: 0xFAD1E0) }
-        static var cardSelectedHalo: Color { Color(hex: 0xEE5E8F, opacity: 0.16) }
-        static var cardWatermark: Color { PanelDesign.accent.opacity(0.09) }
-        static func cardShadow(isRaised: Bool) -> Color {
-            isRaised
-                ? Color(hex: 0xE05A8A, opacity: 0.18)
-                : Color(hex: 0xC9678E, opacity: 0.13)
+        /// 相对基准 `ClotheslineLayout.hangGap` 的额外悬垂偏移（pt）。
+        /// 绳结/双吊线/铁环需要露出悬挂结构故略微下垂；图钉则略微上提紧贴工字钢横梁。
+        static var hangDropOffset: CGFloat {
+            switch fastenerStyle {
+            case .knottedCord: 8
+            case .dualCables: 9
+            case .tacticalLanyard: 8
+            case .pixelHook: 7
+            case .brutalTack: -2
+            }
         }
 
-        static var toolbarGradientColors: [Color] { [Color(hex: 0xFFFFFF), Color(hex: 0xFFF5F9)] }
-        static var toolbarBorder: Color { Color(hex: 0xFAD1E0) }
-        static var toolbarShadow: Color { Color(hex: 0xD96A94, opacity: 0.14) }
-        static var toolbarBlossomPetal: Color { Color(hex: 0xFFBDD4) }
+        /// 统一对齐 `ClotheslineLayout` 横杆中心线（`rodInset + rodThickness / 2 = 13pt`）。
+        static var rodVisualThickness: CGFloat {
+            railStyle == .brushedMetal ? CGFloat(ClotheslineLayout.rodThickness) : 8
+        }
+
+        static var rodTopOffset: CGFloat {
+            CGFloat(ClotheslineLayout.rodInset + ClotheslineLayout.rodThickness / 2) - rodVisualThickness / 2
+        }
+
+        /// 端帽内缩偏移，避免横杆从端帽外侧冒头。
+        static var finialInset: CGFloat {
+            switch railStyle {
+            case .brushedMetal, .glassTube, .pixelChain: 11
+            case .cyberTrack: 12
+            case .brutalBeam: 10
+            }
+        }
+
+        /// 悬挂件视觉令牌：五套物理悬挂形态共用一套语义结构，视图层不硬编码颜色或阴影。
+        struct FastenerTokens {
+            let style: ThemeClotheslineFastenerStyle
+            let hangDropOffset: CGFloat
+            let primaryColor: Color
+            let secondaryColor: Color
+            let highlightColor: Color
+            let hardwareColor: Color
+            let hardwareAccentColor: Color
+            let borderColor: Color
+            let cavityColor: Color
+            let shadowColor: Color
+            let shadowRadius: CGFloat
+            let shadowOffset: CGSize
+        }
+
+        static func fastenerTokens(isSelected: Bool) -> FastenerTokens {
+            switch fastenerStyle {
+            case .knottedCord:
+                return FastenerTokens(
+                    style: .knottedCord,
+                    hangDropOffset: hangDropOffset,
+                    primaryColor: isSelected
+                        ? accent
+                        : (isDark
+                            ? Color(red: 0.78, green: 0.65, blue: 0.48)
+                            : Color(red: 0.68, green: 0.52, blue: 0.34)),
+                    secondaryColor: isSelected
+                        ? accent.opacity(0.68)
+                        : (isDark
+                            ? Color(red: 0.52, green: 0.41, blue: 0.28)
+                            : Color(red: 0.48, green: 0.35, blue: 0.21)),
+                    highlightColor: Color.white.opacity(isSelected ? 0.55 : (isDark ? 0.28 : 0.42)),
+                    hardwareColor: isSelected
+                        ? accent
+                        : (isDark ? Color(white: 0.74) : Color(white: 0.46)),
+                    hardwareAccentColor: isSelected ? accentForeground : Color.white.opacity(0.65),
+                    borderColor: Color.black.opacity(isDark ? 0.52 : 0.30),
+                    cavityColor: bgBase.opacity(0.92),
+                    shadowColor: Color.black.opacity(isSelected ? 0.34 : 0.24),
+                    shadowRadius: 1.6,
+                    shadowOffset: CGSize(width: 0, height: 1.2)
+                )
+
+            case .dualCables:
+                return FastenerTokens(
+                    style: .dualCables,
+                    hangDropOffset: hangDropOffset,
+                    primaryColor: isSelected
+                        ? accent
+                        : (isDark ? Color.white.opacity(0.58) : Color(white: 0.42).opacity(0.65)),
+                    secondaryColor: isSelected
+                        ? accentSecondary
+                        : (isDark ? Color.white.opacity(0.26) : Color.white.opacity(0.88)),
+                    highlightColor: Color.white.opacity(isSelected ? 0.85 : (isDark ? 0.65 : 0.96)),
+                    hardwareColor: isSelected
+                        ? accent
+                        : (isDark ? Color.white.opacity(0.45) : Color(white: 0.55)),
+                    hardwareAccentColor: isSelected ? accentSecondary : accent.opacity(0.55),
+                    borderColor: isSelected
+                        ? Color.white.opacity(0.75)
+                        : (isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.22)),
+                    cavityColor: isDark ? Color.black.opacity(0.55) : Color.black.opacity(0.22),
+                    shadowColor: Color.black.opacity(isSelected ? 0.26 : 0.16),
+                    shadowRadius: 2.0,
+                    shadowOffset: CGSize(width: 0, height: 1)
+                )
+
+            case .tacticalLanyard:
+                return FastenerTokens(
+                    style: .tacticalLanyard,
+                    hangDropOffset: hangDropOffset,
+                    primaryColor: isSelected ? accent : bgHover,
+                    secondaryColor: isSelected ? accent.opacity(0.76) : bgBase,
+                    highlightColor: isSelected ? accentForeground : accentSecondary,
+                    hardwareColor: isSelected ? accentForeground : accentSecondary,
+                    hardwareAccentColor: isSelected ? accentForeground : accent,
+                    borderColor: isSelected ? accent : accentSecondary.opacity(0.85),
+                    cavityColor: bgBase,
+                    shadowColor: Color.black.opacity(isSelected ? 0.44 : 0.34),
+                    shadowRadius: 2.0,
+                    shadowOffset: CGSize(width: 0, height: 1.5)
+                )
+
+            case .pixelHook:
+                return FastenerTokens(
+                    style: .pixelHook,
+                    hangDropOffset: hangDropOffset,
+                    primaryColor: isSelected ? accent : bgHover,
+                    secondaryColor: isSelected ? warning : bgHighlight,
+                    highlightColor: isSelected ? Color.white.opacity(0.55) : borderSubtle,
+                    hardwareColor: isSelected ? accentForeground : accentSecondary,
+                    hardwareAccentColor: isSelected ? accent : accentSecondary,
+                    borderColor: border,
+                    cavityColor: bgBase,
+                    shadowColor: border,
+                    shadowRadius: 0,
+                    shadowOffset: CGSize(width: 2, height: 2)
+                )
+
+            case .brutalTack:
+                return FastenerTokens(
+                    style: .brutalTack,
+                    hangDropOffset: hangDropOffset,
+                    primaryColor: isSelected ? accent : bgElevated,
+                    secondaryColor: isSelected ? accentForeground : bgHighlight,
+                    highlightColor: isSelected ? accentForeground : textPrimary,
+                    hardwareColor: isSelected ? accentForeground : textPrimary,
+                    hardwareAccentColor: accent,
+                    borderColor: textPrimary,
+                    cavityColor: textPrimary,
+                    shadowColor: Color.clear,
+                    shadowRadius: 0,
+                    shadowOffset: .zero
+                )
+            }
+        }
+
+        static var rodColors: [Color] {
+            switch railStyle {
+            case .brushedMetal:
+                return isDark
+                    ? [Color(white: 0.72), Color(white: 0.56), Color(white: 0.38)]
+                    : [Color(white: 0.97), Color(white: 0.80), Color(white: 0.56)]
+            case .glassTube:
+                return isDark
+                    ? [Color.white.opacity(0.24), bgElevated, Color.black.opacity(0.32)]
+                    : [Color.white.opacity(0.88), bgElevated, border.opacity(0.55)]
+            case .cyberTrack:
+                return [bgHover, bgElevated, bgBase]
+            case .pixelChain:
+                return [bgHover, bgElevated, border]
+            case .brutalBeam:
+                return [bgElevated, bgElevated]
+            }
+        }
+
+        static var railAccentDetail: Color {
+            switch railStyle {
+            case .brushedMetal: Color.white.opacity(isDark ? 0.45 : 0.85)
+            case .glassTube: Color.white.opacity(isDark ? 0.42 : 0.92)
+            case .cyberTrack: accentSecondary.opacity(0.85)
+            case .pixelChain: borderSubtle
+            case .brutalBeam: textPrimary
+            }
+        }
+
+        static var railSecondaryDetail: Color {
+            switch railStyle {
+            case .brushedMetal: Color.black.opacity(0.28)
+            case .glassTube: accentSecondary.opacity(isDark ? 0.24 : 0.16)
+            case .cyberTrack: accent
+            case .pixelChain: bgHighlight
+            case .brutalBeam: bgElevated
+            }
+        }
+
+        static var rodTopHighlight: Color {
+            switch railStyle {
+            case .brushedMetal: Color.white.opacity(isDark ? 0.45 : 0.85)
+            case .glassTube: Color.white.opacity(isDark ? 0.42 : 0.92)
+            case .cyberTrack: accentSecondary.opacity(0.75)
+            case .pixelChain: borderSubtle
+            case .brutalBeam: textPrimary
+            }
+        }
+
+        static var rodBottomCrease: Color {
+            switch railStyle {
+            case .brushedMetal: Color.black.opacity(0.28)
+            case .glassTube: isDark ? Color.black.opacity(0.40) : border.opacity(0.45)
+            case .cyberTrack: border.opacity(0.75)
+            case .pixelChain: border
+            case .brutalBeam: textPrimary
+            }
+        }
+
+        static var rodShadow: Color {
+            switch railStyle {
+            case .brutalBeam: Color.clear
+            case .pixelChain: border.opacity(0.65)
+            case .cyberTrack: Color.black.opacity(0.34)
+            case .brushedMetal, .glassTube: Color.black.opacity(0.20)
+            }
+        }
+
+        static var rodShadowHeight: CGFloat {
+            switch railStyle {
+            case .brutalBeam: 0
+            case .pixelChain: 2
+            case .cyberTrack: 7
+            case .brushedMetal: 8
+            case .glassTube: 9
+            }
+        }
+
+        static var finialColors: [Color] {
+            switch railStyle {
+            case .brushedMetal:
+                return isDark
+                    ? [Color(white: 0.76), Color(white: 0.44)]
+                    : [Color(white: 0.98), Color(white: 0.60)]
+            case .glassTube:
+                return isDark
+                    ? [Color.white.opacity(0.38), bgElevated]
+                    : [Color.white.opacity(0.96), border]
+            case .cyberTrack:
+                return [bgHover, bgBase]
+            case .pixelChain:
+                return [bgHighlight, bgElevated]
+            case .brutalBeam:
+                return [accent, accent]
+            }
+        }
+
+        static var finialBorder: Color {
+            switch railStyle {
+            case .brushedMetal: Color.black.opacity(0.25)
+            case .glassTube: border
+            case .cyberTrack: accentSecondary
+            case .pixelChain: border
+            case .brutalBeam: textPrimary
+            }
+        }
+
+        static var finialCoreColor: Color {
+            switch railStyle {
+            case .brushedMetal: Color.white.opacity(isDark ? 0.35 : 0.70)
+            case .glassTube: accent.opacity(isDark ? 0.55 : 0.35)
+            case .cyberTrack: danger
+            case .pixelChain: accent
+            case .brutalBeam: textPrimary
+            }
+        }
+
+        static var finialShadow: Color {
+            switch railStyle {
+            case .brutalBeam: Color.clear
+            case .pixelChain: border
+            case .brushedMetal, .glassTube, .cyberTrack: Color.black.opacity(0.25)
+            }
+        }
+
+        static var cardCorner: CGFloat {
+            switch recipe.shape {
+            case .square: 0
+            case .chamfered: min(cardRadius, 10)
+            case .rounded: min(cardRadius, 14)
+            }
+        }
+
+        static func cardShadowColor(isRaised: Bool) -> Color {
+            if isBrutal { return .clear }
+            if usesHardShadow { return border }
+            return Color.black.opacity(isRaised ? 0.34 : 0.24)
+        }
+
+        static func cardShadowRadius(isRaised: Bool) -> CGFloat {
+            if isBrutal || usesHardShadow { return 0 }
+            return isRaised ? 14 : 8
+        }
+
+        static var cardShadowOffset: CGSize {
+            if isBrutal { return .zero }
+            if usesHardShadow { return CGSize(width: 3, height: 3) }
+            return CGSize(width: 0, height: 5)
+        }
     }
 
     // MARK: - Backgrounds (theme-dependent)
@@ -663,8 +1309,16 @@ enum PanelDesign {
     static var border: Color { PanelTheme.current.palette.border }
     static var borderSubtle: Color { PanelTheme.current.palette.borderSubtle }
     static var hairline: Color { border }
-    static var accentSoft: Color { usesHardShadow ? bgHighlight : accent.opacity(0.14) }
-    static var pressedFill: Color { usesHardShadow ? bgHover : accent.opacity(0.20) }
+    static var accentSoft: Color {
+        if usesHardShadow { return bgHighlight }
+        if isBrutal { return accent.opacity(isDark ? 0.18 : 0.14) }
+        return accent.opacity(0.14)
+    }
+    static var pressedFill: Color {
+        if usesHardShadow { return bgHover }
+        if isBrutal { return accent.opacity(isDark ? 0.28 : 0.22) }
+        return accent.opacity(0.20)
+    }
     static var selectedFill: Color { accentSoft }
     static var technicalAccentGradient: LinearGradient {
         LinearGradient(
@@ -1029,16 +1683,24 @@ struct PanelChromeBorder: View {
             }
 
             if definition.recipe.border == .specular {
+                let isDarkGlass = definition.appearance == .dark
                 PanelChromeShape(role: role, corner: corner, definition: definition)
                     .inset(by: 0.5)
                     .stroke(
                         LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(0.95), location: 0),
-                                .init(color: Color.white.opacity(0.34), location: 0.38),
-                                .init(color: definition.palette.accent.opacity(0.18), location: 0.68),
-                                .init(color: definition.palette.accentSecondary.opacity(0.30), location: 1)
-                            ],
+                            stops: isDarkGlass
+                                ? [
+                                    .init(color: Color.white.opacity(0.34), location: 0),
+                                    .init(color: Color.white.opacity(0.10), location: 0.38),
+                                    .init(color: definition.palette.accent.opacity(0.22), location: 0.68),
+                                    .init(color: definition.palette.accentSecondary.opacity(0.28), location: 1)
+                                ]
+                                : [
+                                    .init(color: Color.white.opacity(0.95), location: 0),
+                                    .init(color: Color.white.opacity(0.34), location: 0.38),
+                                    .init(color: definition.palette.accent.opacity(0.18), location: 0.68),
+                                    .init(color: definition.palette.accentSecondary.opacity(0.30), location: 1)
+                                ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
@@ -1136,6 +1798,8 @@ struct PanelBackdrop: View {
     let level: PanelBackdropLevel
     let definition: ThemeDefinition
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     init(
         level: PanelBackdropLevel,
         definition: ThemeDefinition = PanelTheme.current
@@ -1146,7 +1810,7 @@ struct PanelBackdrop: View {
 
     var body: some View {
         ZStack {
-            fillColor
+            reduceTransparency ? ViewportBackdropColor.solid(fillColor) : fillColor
             switch definition.recipe.backdrop {
             case .plain:
                 EmptyView()
@@ -1164,8 +1828,6 @@ struct PanelBackdrop: View {
                     markerColor: definition.palette.accentSecondary,
                     opacity: pixelGridOpacity
                 )
-            case .sakuraWash:
-                SakuraWashBackdrop(level: level)
             }
         }
         .allowsHitTesting(false)
@@ -1199,43 +1861,6 @@ struct PanelBackdrop: View {
     }
 }
 
-private struct SakuraWashBackdrop: View {
-    let level: PanelBackdropLevel
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        if reduceTransparency || level != .base {
-            EmptyView()
-        } else {
-            GeometryReader { proxy in
-                let maxSide = max(proxy.size.width, proxy.size.height)
-                ZStack {
-                    RadialGradient(
-                        colors: [
-                            Color(hex: 0xFFD2E3, opacity: 0.24),
-                            Color(hex: 0xFFD2E3, opacity: 0)
-                        ],
-                        center: UnitPoint(x: 0.88, y: 0.12),
-                        startRadius: 0,
-                        endRadius: max(140, maxSide * 0.52)
-                    )
-
-                    RadialGradient(
-                        colors: [
-                            Color(hex: 0xFFE4EE, opacity: 0.22),
-                            Color(hex: 0xFFE4EE, opacity: 0)
-                        ],
-                        center: UnitPoint(x: 0.12, y: 0.88),
-                        startRadius: 0,
-                        endRadius: max(130, maxSide * 0.48)
-                    )
-                }
-            }
-        }
-    }
-}
-
 private struct LiquidGlassBackdrop: View {
     let level: PanelBackdropLevel
     let definition: ThemeDefinition
@@ -1243,52 +1868,76 @@ private struct LiquidGlassBackdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let isDark = definition.appearance == .dark
         GeometryReader { proxy in
             if reduceTransparency {
-                Color.white.opacity(level == .base ? 0.52 : 0.86)
+                if isDark {
+                    Color(hex: 0x121B2B, opacity: level == .base ? 0.92 : 0.96)
+                } else {
+                    Color.white.opacity(level == .base ? 0.52 : 0.86)
+                }
             } else if level == .base {
                 ZStack {
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.34),
-                            definition.palette.accent.opacity(0.08),
-                            definition.palette.accentSecondary.opacity(0.10),
-                            Color.white.opacity(0.28)
-                        ],
+                        colors: isDark
+                            ? [
+                                Color.white.opacity(0.08),
+                                definition.palette.accent.opacity(0.07),
+                                definition.palette.accentSecondary.opacity(0.08),
+                                Color.white.opacity(0.02)
+                            ]
+                            : [
+                                Color.white.opacity(0.34),
+                                definition.palette.accent.opacity(0.08),
+                                definition.palette.accentSecondary.opacity(0.10),
+                                Color.white.opacity(0.28)
+                            ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
 
-                    Circle()
-                        .fill(definition.palette.accent.opacity(0.18))
-                        .frame(
-                            width: max(180, proxy.size.width * 0.52),
-                            height: max(180, proxy.size.width * 0.52)
-                        )
-                        .blur(radius: 54)
-                        .offset(x: -proxy.size.width * 0.26, y: -proxy.size.height * 0.20)
+                    RadialGradient(
+                        colors: [
+                            definition.palette.accent.opacity(isDark ? 0.16 : 0.20),
+                            definition.palette.accent.opacity(0)
+                        ],
+                        center: UnitPoint(x: 0.24, y: 0.28),
+                        startRadius: 0,
+                        endRadius: max(160, proxy.size.width * 0.42)
+                    )
 
-                    Circle()
-                        .fill(definition.palette.accentSecondary.opacity(0.16))
-                        .frame(
-                            width: max(160, proxy.size.width * 0.44),
-                            height: max(160, proxy.size.width * 0.44)
-                        )
-                        .blur(radius: 58)
-                        .offset(x: proxy.size.width * 0.30, y: proxy.size.height * 0.24)
+                    RadialGradient(
+                        colors: [
+                            definition.palette.accentSecondary.opacity(isDark ? 0.15 : 0.18),
+                            definition.palette.accentSecondary.opacity(0)
+                        ],
+                        center: UnitPoint(x: 0.78, y: 0.74),
+                        startRadius: 0,
+                        endRadius: max(140, proxy.size.width * 0.36)
+                    )
                 }
             } else {
                 ZStack {
                     // SwiftUI Material punches a behind-window hole in a
                     // non-opaque NSPanel, so clicks miss controls and auto-hide.
                     Rectangle()
-                        .fill(Color.white.opacity(level == .elevated ? 0.42 : 0.28))
+                        .fill(
+                            isDark
+                                ? Color.white.opacity(level == .elevated ? 0.08 : 0.05)
+                                : Color.white.opacity(level == .elevated ? 0.42 : 0.28)
+                        )
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(level == .elevated ? 0.34 : 0.22),
-                            Color.white.opacity(0.05),
-                            definition.palette.accent.opacity(0.06)
-                        ],
+                        colors: isDark
+                            ? [
+                                Color.white.opacity(level == .elevated ? 0.10 : 0.06),
+                                Color.white.opacity(0.01),
+                                definition.palette.accent.opacity(0.08)
+                            ]
+                            : [
+                                Color.white.opacity(level == .elevated ? 0.34 : 0.22),
+                                Color.white.opacity(0.05),
+                                definition.palette.accent.opacity(0.06)
+                            ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -1409,23 +2058,30 @@ struct PanelSurfaceFill: View {
                 .fill(color)
 
             if PanelDesign.recipe.buttonChrome == .glass {
+                let isDark = PanelDesign.isDark
                 PanelChromeShape(role: role, corner: corner)
                     .fill(
                         Color.white.opacity(
-                            reduceTransparency
-                                ? (glassLayer == .control ? 0.78 : 0.52)
-                                : (glassLayer == .control ? 0.50 : 0.22)
+                            isDark
+                                ? (reduceTransparency ? (glassLayer == .control ? 0.14 : 0.08) : (glassLayer == .control ? 0.10 : 0.05))
+                                : (reduceTransparency ? (glassLayer == .control ? 0.78 : 0.52) : (glassLayer == .control ? 0.50 : 0.22))
                         )
                     )
                 if !reduceTransparency {
                     PanelChromeShape(role: role, corner: corner)
                         .fill(
                             LinearGradient(
-                                colors: [
-                                    Color.white.opacity(glassLayer == .control ? 0.42 : 0.24),
-                                    Color.white.opacity(0.04),
-                                    PanelDesign.accentSecondary.opacity(0.08)
-                                ],
+                                colors: isDark
+                                    ? [
+                                        Color.white.opacity(glassLayer == .control ? 0.12 : 0.07),
+                                        Color.white.opacity(0.01),
+                                        PanelDesign.accentSecondary.opacity(0.08)
+                                    ]
+                                    : [
+                                        Color.white.opacity(glassLayer == .control ? 0.42 : 0.24),
+                                        Color.white.opacity(0.04),
+                                        PanelDesign.accentSecondary.opacity(0.08)
+                                    ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -1436,26 +2092,147 @@ struct PanelSurfaceFill: View {
     }
 }
 
+// MARK: - Native macOS frosted glass (non-clothesline panels)
+
+/// 非晾衣架浮窗面板的原生 macOS 系统毛玻璃层（`NSVisualEffectView` behindWindow 混合）。
+///
+/// 通过 `maskImage` 严格裁切到当前主题的几何轮廓（圆角 / 赛博 45° 斜切 / 像素直角），
+/// 且 `hitTest` 返回 `nil` 不拦截控件事件；由上层半透明主题着色层保证窗口命中不穿透。
+struct PanelVibrancyBackdrop: NSViewRepresentable {
+    let isDark: Bool
+    let shapeStyle: ThemeShapeStyle
+    let cornerRadius: CGFloat
+
+    func makeNSView(context: Context) -> PanelVibrancyNSView {
+        let view = PanelVibrancyNSView()
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.isEmphasized = false
+        applyStyle(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: PanelVibrancyNSView, context: Context) {
+        applyStyle(to: nsView)
+    }
+
+    private func applyStyle(to view: PanelVibrancyNSView) {
+        view.material = isDark ? .hudWindow : .popover
+        view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        view.shapeStyle = shapeStyle
+        view.cornerRadius = cornerRadius
+    }
+}
+
+final class PanelVibrancyNSView: NSVisualEffectView {
+    var shapeStyle: ThemeShapeStyle = .rounded {
+        didSet {
+            if oldValue != shapeStyle {
+                updateMaskIfNeeded(force: true)
+            }
+        }
+    }
+
+    var cornerRadius: CGFloat = 18 {
+        didSet {
+            if abs(oldValue - cornerRadius) > 0.1 {
+                updateMaskIfNeeded(force: true)
+            }
+        }
+    }
+
+    private var lastMaskedSize: CGSize = .zero
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        updateMaskIfNeeded(force: false)
+    }
+
+    private func updateMaskIfNeeded(force: Bool) {
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        guard force
+            || abs(size.width - lastMaskedSize.width) > 0.5
+            || abs(size.height - lastMaskedSize.height) > 0.5
+        else { return }
+        lastMaskedSize = size
+
+        if shapeStyle == .square {
+            maskImage = nil
+            return
+        }
+
+        let rect = CGRect(origin: .zero, size: size)
+        let style = shapeStyle
+        let corner = cornerRadius
+        maskImage = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.setFill()
+            let cgPath: CGPath
+            switch style {
+            case .rounded:
+                let radius = min(corner, min(size.width, size.height) * 0.5)
+                cgPath = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            case .chamfered:
+                let cut = min(max(1, corner), min(size.width, size.height) * 0.5)
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: rect.minX + cut, y: rect.minY))
+                path.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.minY))
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + cut))
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cut))
+                path.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.maxY))
+                path.addLine(to: CGPoint(x: rect.minX + cut, y: rect.maxY))
+                path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - cut))
+                path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + cut))
+                path.closeSubpath()
+                cgPath = path
+            case .square:
+                cgPath = CGPath(rect: rect, transform: nil)
+            }
+            if let ctx = NSGraphicsContext.current?.cgContext {
+                ctx.addPath(cgPath)
+                ctx.fillPath()
+            }
+            return true
+        }
+    }
+}
+
 // MARK: - Surfaces
 
 struct PremiumPanelBackground: ViewModifier {
+    var usesVibrancy = true
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var themeRevision: UInt { themeController.revision }
 
     func body(content: Content) -> some View {
         let _ = themeRevision
+        let showVibrancy = usesVibrancy && PanelTheme.isTranslucent && !reduceTransparency
         content
             .background(
-                PanelBackdrop(level: .base)
-                    .clipShape(PanelChromeShape(role: .panel))
-                    .shadow(
-                        color: PanelDesign.trayShadow,
-                        radius: PanelDesign.trayShadowRadius,
-                        x: PanelDesign.usesHardShadow ? 6 : 0,
-                        y: PanelDesign.usesHardShadow ? 6 : 14
-                    )
+                ZStack {
+                    if showVibrancy {
+                        PanelVibrancyBackdrop(
+                            isDark: PanelDesign.isDark,
+                            shapeStyle: PanelDesign.recipe.shape,
+                            cornerRadius: PanelDesign.trayRadius
+                        )
+                    }
+                    PanelBackdrop(level: .base)
+                }
+                .clipShape(PanelChromeShape(role: .panel))
+                .shadow(
+                    color: PanelDesign.trayShadow,
+                    radius: PanelDesign.trayShadowRadius,
+                    x: PanelDesign.usesHardShadow ? 6 : 0,
+                    y: PanelDesign.usesHardShadow ? 6 : 14
+                )
             )
             .contentShape(PanelChromeShape(role: .panel))
             .overlay(
@@ -1746,8 +2523,8 @@ private struct PanelHoverSurface: ViewModifier {
 }
 
 extension View {
-    func premiumPanelBackground() -> some View {
-        modifier(PremiumPanelBackground())
+    func premiumPanelBackground(usesVibrancy: Bool = true) -> some View {
+        modifier(PremiumPanelBackground(usesVibrancy: usesVibrancy))
     }
 
     func premiumSurface(isSelected: Bool = false, isAttention: Bool = false) -> some View {
@@ -1770,13 +2547,12 @@ extension View {
 
 private struct AppColorSchemeModifier: ViewModifier {
     @ObservedObject private var theme = PanelThemeController.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
+        let _ = theme.revision
         content
             .preferredColorScheme(theme.preferredColorScheme)
             .tint(PanelDesign.accent)
-            .animation(reduceMotion ? nil : PanelDesign.themeAnimation, value: theme.theme)
     }
 }
 

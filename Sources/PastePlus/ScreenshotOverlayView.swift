@@ -3458,7 +3458,14 @@ enum ScreenshotToolbarChrome {
             return PanelDesign.bgSidebar.opacity(0.98)
         }
         if isGlass {
-            return Color.white.opacity(ThemeSurfaceOpacity.alpha(0.78, solidity: PanelTheme.surfaceSolidity))
+            let baseColor: Color = isLight ? Color.white : Color(red: 0.10, green: 0.14, blue: 0.22)
+            return baseColor.opacity(
+                ThemeSurfaceOpacity.effectiveAlpha(
+                    baseAlpha: 0.78,
+                    surfaceOpacity: PanelTheme.surfaceOpacity,
+                    style: .glass
+                )
+            )
         }
         if isLight {
             return PanelDesign.bgElevated.opacity(0.96)
