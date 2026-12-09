@@ -86,17 +86,29 @@ internal static class ImageRendering
         return bitmap;
     }
 
+    public static async Task WriteFileAtomicAsync(string path, byte[] data)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(directory)) directory = Path.GetTempPath();
+        var temporary = Path.Combine(directory, ".PastePlus-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await File.WriteAllBytesAsync(temporary, data).ConfigureAwait(false);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); } catch { }
+        }
+    }
+
     public static async Task<bool> SaveAsAsync(byte[] png, nint owner, string? initialDirectory = null, ImageExportFormat format = ImageExportFormat.Png)
     {
         var extension = ImageExport.FileExtension(format);
         var path = Native.Windowing.SaveFileDialog.Choose(owner, extension, L("保存图片", "Save Image"), initialDirectory);
         if (path is null) return false;
         var data = await ImageCodec.EncodeImageAsync(png, format);
-        var directory = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(directory)) directory = Path.GetTempPath();
-        var temporary = Path.Combine(directory, ".PastePlus-" + Guid.NewGuid().ToString("N"));
-        try { await File.WriteAllBytesAsync(temporary, data); File.Move(temporary, path, overwrite: true); }
-        finally { try { File.Delete(temporary); } catch { } }
+        await WriteFileAtomicAsync(path, data);
         return true;
     }
 }

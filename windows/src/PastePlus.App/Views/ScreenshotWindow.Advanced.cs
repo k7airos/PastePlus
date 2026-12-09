@@ -106,21 +106,6 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
-    private async Task<byte[]> ApplyOutputAsync(byte[] png, bool forPin = false)
-    {
-        var background = forPin ? 0u : _settings.Current.ScreenshotBackground;
-        var radius = _outputRadius;
-        var padding = forPin ? 0 : _outputPadding;
-        var shadow = !forPin && _outputShadow;
-        if (forPin && radius <= 0) return png;
-        var scale = _imageMode ? (_root.XamlRoot?.RasterizationScale ?? Scale) : Scale;
-        var decoded = await PixelImages.DecodeAsync(png);
-        if (_closing) return [];
-        var output = await Task.Run(() => new ScreenshotOutput(radius, padding, shadow, background).Apply(decoded.Pixels, decoded.Width, decoded.Height, scale));
-        if (_closing) return [];
-        return await PixelImages.EncodeAsync(output.Pixels, output.Width, output.Height);
-    }
-
     private (byte Red, byte Green, byte Blue) Sample(Point point)
     {
         if (_closing || _frame.Pixels.Length == 0 || _frame.Width <= 0 || _frame.Height <= 0) return (0, 0, 0);
@@ -268,34 +253,64 @@ internal sealed partial class ScreenshotWindow
         var outputPadding = _outputPadding;
         var outputShadow = _outputShadow;
         var defaultExportDir = ExportPaths.ResolveExportDirectory(settingsSnapshot);
+        var memoryFrame = settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0 ? frame : null;
         var copy = _copy;
         var copyText = _copyText;
         var pin = _pin;
         var notice = _notice;
+        var copyGeneration = action == ScreenshotPostSelectionAction.Copy ? CopyOrderGate.BeginCopy() : 0;
 
-        // 跳过工具条与背景解锁，立即隐藏遮罩并释放宿主池；所有裁剪与编解码放后台执行。
+        // 跳过工具条与背景解锁，立即隐藏遮罩并释放宿主池；所有裁剪、圆角阴影与编解码放后台执行。
         _finish();
 
+        await RunDetachedDirectActionAsync(
+            frame,
+            region,
+            scale,
+            displayKey,
+            settingsSnapshot,
+            action,
+            applyStyle,
+            saveDirectoryPath,
+            outputRadius,
+            outputPadding,
+            outputShadow,
+            defaultExportDir,
+            memoryFrame,
+            copyGeneration,
+            copy,
+            copyText,
+            pin,
+            notice);
+    }
+
+    private static async Task RunDetachedDirectActionAsync(
+        ScreenFrame frame,
+        CaptureRegion region,
+        double scale,
+        string displayKey,
+        AppSettings settingsSnapshot,
+        ScreenshotPostSelectionAction action,
+        bool applyStyle,
+        string? saveDirectoryPath,
+        double outputRadius,
+        int outputPadding,
+        bool outputShadow,
+        string defaultExportDir,
+        ScreenFrame? memoryFrame,
+        long copyGeneration,
+        Func<byte[], Task> copy,
+        Func<string, Task> copyText,
+        Func<PinCreationData, Task> pin,
+        Action<string> notice)
+    {
         try
         {
-            var basePng = await Task.Run(async () =>
-            {
-                var cropped = await frame.PngAsync(region).ConfigureAwait(false);
-                if (settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0)
-                {
-                    try
-                    {
-                        var fullPng = await frame.PngAsync(new(0, 0, frame.Width, frame.Height)).ConfigureAwait(false);
-                        Services.CaptureMemory.Save(new Services.CaptureSnapshot(displayKey, region, [], ""), fullPng);
-                    }
-                    catch (Exception error) { Log.Error("保存直接截图记忆失败", error); }
-                }
-                return cropped;
-            });
-
             if (action == ScreenshotPostSelectionAction.Ocr)
             {
+                var basePng = await Task.Run(() => frame.PngAsync(region));
                 var recognized = (await Task.Run(() => OcrService.RecognizeAsync(basePng))).Trim();
+                QueueMemorySave(memoryFrame, displayKey, region, Array.Empty<CaptureAnnotation>());
                 if (recognized.Length == 0)
                 {
                     notice(L("未识别到文字。", "No text recognized."));
@@ -306,31 +321,31 @@ internal sealed partial class ScreenshotWindow
                 return;
             }
 
-            var png = basePng;
-            if (applyStyle)
-            {
-                var forPin = action == ScreenshotPostSelectionAction.Pin;
-                var padding = forPin ? 0 : outputPadding;
-                var shadow = !forPin && outputShadow;
-                var background = forPin ? 0u : settingsSnapshot.ScreenshotBackground;
-                if ((forPin && outputRadius > 0) || (!forPin && (outputRadius > 0 || padding > 0 || shadow || (background >> 24) > 0)))
-                {
-                    png = await Task.Run(async () =>
-                    {
-                        var decoded = await PixelImages.DecodeAsync(basePng).ConfigureAwait(false);
-                        var styled = new ScreenshotOutput(outputRadius, padding, shadow, background).Apply(decoded.Pixels, decoded.Width, decoded.Height, scale);
-                        return await PixelImages.EncodeAsync(styled.Pixels, styled.Width, styled.Height).ConfigureAwait(false);
-                    });
-                }
-            }
-
             if (action == ScreenshotPostSelectionAction.Pin)
             {
                 var effectiveRadius = applyStyle ? outputRadius : 0;
+                var pinStyle = CaptureExportLayout.ResolveOutputStyle(forPin: true, effectiveRadius, outputPadding, outputShadow, settingsSnapshot.ScreenshotBackground);
+                var pinSnapshot = new CaptureExportSnapshot(
+                    SourceFrame: frame,
+                    CroppedPixels: null,
+                    AnnotatedPremultipliedPixels: null,
+                    Region: region,
+                    Annotations: Array.Empty<CaptureAnnotation>(),
+                    Scale: scale,
+                    DisplayKey: displayKey,
+                    OutputStyle: pinStyle,
+                    ExportFormat: ImageExportFormat.Png,
+                    MemoryFrame: memoryFrame);
+                var (basePng, displayPng) = await Task.Run(() => RenderPinBytesAsync(pinSnapshot));
                 var style = new PinStyleMetadata(effectiveRadius, outputPadding, outputShadow, settingsSnapshot.ScreenshotBackground, scale);
-                await pin(new PinCreationData(basePng, png, Array.Empty<CaptureAnnotation>(), style));
+                await pin(new PinCreationData(basePng, displayPng, Array.Empty<CaptureAnnotation>(), style));
+                QueueMemorySave(memoryFrame, displayKey, region, Array.Empty<CaptureAnnotation>());
                 return;
             }
+
+            var outputStyle = applyStyle
+                ? CaptureExportLayout.ResolveOutputStyle(forPin: false, outputRadius, outputPadding, outputShadow, settingsSnapshot.ScreenshotBackground)
+                : new ScreenshotOutput(Radius: 0, Padding: 0, Shadow: false, Background: 0);
 
             if (action == ScreenshotPostSelectionAction.Save)
             {
@@ -338,17 +353,43 @@ internal sealed partial class ScreenshotWindow
                 var targetDir = string.IsNullOrWhiteSpace(saveDirectoryPath)
                     ? defaultExportDir
                     : ExportDirectory.Resolve(saveDirectoryPath, defaultExportDir);
+                var saveSnapshot = new CaptureExportSnapshot(
+                    SourceFrame: frame,
+                    CroppedPixels: null,
+                    AnnotatedPremultipliedPixels: null,
+                    Region: region,
+                    Annotations: Array.Empty<CaptureAnnotation>(),
+                    Scale: scale,
+                    DisplayKey: displayKey,
+                    OutputStyle: outputStyle,
+                    ExportFormat: format,
+                    MemoryFrame: memoryFrame);
                 await Task.Run(async () =>
                 {
-                    var encoded = await ImageCodec.EncodeImageAsync(png, format).ConfigureAwait(false);
+                    var encoded = await RenderExportBytesAsync(saveSnapshot, CancellationToken.None).ConfigureAwait(false);
                     ClipboardRecordExport.SaveImage(encoded, targetDir, format);
                 });
+                QueueMemorySave(memoryFrame, displayKey, region, Array.Empty<CaptureAnnotation>());
                 notice(ExportPaths.SavedNotice(targetDir) + L("。", "."));
                 return;
             }
 
-            await copy(png);
-            notice(L("截图已复制到剪贴板。", "Screenshot copied to clipboard."));
+            var copySnapshot = new CaptureExportSnapshot(
+                SourceFrame: frame,
+                CroppedPixels: null,
+                AnnotatedPremultipliedPixels: null,
+                Region: region,
+                Annotations: Array.Empty<CaptureAnnotation>(),
+                Scale: scale,
+                DisplayKey: displayKey,
+                OutputStyle: outputStyle,
+                ExportFormat: ImageExportFormat.Png,
+                MemoryFrame: memoryFrame);
+            var png = await Task.Run(() => RenderExportBytesAsync(copySnapshot, CancellationToken.None));
+            var copied = await CopyOrderGate.RunOrderedAsync(copyGeneration, () => copy(png));
+            QueueMemorySave(memoryFrame, displayKey, region, Array.Empty<CaptureAnnotation>());
+            if (copied)
+                notice(L("截图已复制到剪贴板。", "Screenshot copied to clipboard."));
         }
         catch (Exception error)
         {

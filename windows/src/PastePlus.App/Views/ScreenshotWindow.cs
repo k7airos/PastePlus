@@ -11,9 +11,11 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
+using PastePlus.Core.Records;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Capture;
+using PastePlus.Native.Clipboard;
 using PastePlus.Native.Windowing;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -139,6 +141,8 @@ internal sealed partial class ScreenshotWindow
     private bool _annotationPrefsDirty;
     private bool _outputStyleDirty;
     private Action? _cancelReveal;
+    private static readonly CaptureCopyOrderGate CopyOrderGate = new();
+    private readonly CaptureSavePrerenderSlot _savePrerender = new();
     private bool _locked;
     private bool _saving;
     private bool _modalDialogOpen;
@@ -448,6 +452,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_closing) return;
         _closing = true;
+        _savePrerender.Cancel();
         _cancelReveal?.Invoke();
         _cancelReveal = null;
         _toolSizesDebouncer.Dispose();
@@ -1707,12 +1712,26 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
+    private sealed record CaptureExportSnapshot(
+        ScreenFrame? SourceFrame,
+        byte[]? CroppedPixels,
+        byte[]? AnnotatedPremultipliedPixels,
+        CaptureRegion Region,
+        CaptureAnnotation[] Annotations,
+        double Scale,
+        string DisplayKey,
+        ScreenshotOutput OutputStyle,
+        ImageExportFormat ExportFormat,
+        ScreenFrame? MemoryFrame);
+
     private async Task CompleteAsync(string action)
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || !_region.IsValid || _frame.Pixels.Length == 0) return;
         if (!CommitText()) return;
         _saving = true;
         _toolbar.IsHitTestVisible = false;
+        var handedOff = false;
+        var notice = _notice;
         try
         {
             FlushPendingSettings();
@@ -1722,58 +1741,298 @@ internal sealed partial class ScreenshotWindow
                 visual.StopAnimation("Opacity");
                 visual.Opacity = 1;
             }
-            var croppedPixels = _frame.CropPixels(_region);
-            var basePng = await ScreenFrame.EncodeOpaquePngAsync(croppedPixels, _region.Width, _region.Height);
-            if (_closing) return;
-            var png = _document.Annotations.Count == 0
-                ? basePng
-                : await RenderAnnotatedPngAsync(croppedPixels);
-            if (_closing) return;
-            if (!_imageMode && _settings.Current.ScreenshotMemory && _frame.Pixels.Length > 0)
+
+            var frame = _frame;
+            var region = _region;
+            var annotations = _document.Annotations.ToArray();
+            var scale = _imageMode ? (_root.XamlRoot?.RasterizationScale ?? Scale) : Scale;
+            var displayKey = DisplayKey;
+            var settingsSnapshot = _settings.Current;
+            var outputRadius = _outputRadius;
+            var outputPadding = _outputPadding;
+            var outputShadow = _outputShadow;
+            var forPin = action == "pin";
+            var outputStyle = CaptureExportLayout.ResolveOutputStyle(
+                forPin,
+                outputRadius,
+                outputPadding,
+                outputShadow,
+                settingsSnapshot.ScreenshotBackground);
+            var exportFormat = action == "save" ? settingsSnapshot.ImageExportFormat : ImageExportFormat.Png;
+            var memoryFrame = !_imageMode && settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0 ? frame : null;
+            var copy = _copy;
+            var pin = _pin;
+            var pinEdit = _pinEdit;
+
+            // WinUI RenderTargetBitmap 只能在 UI 线程且窗口未销毁前执行：仅在存在标注时先采集像素，
+            // 无标注时直接跳过此步，把裁剪、圆角阴影与最终格式编码全部移到后台线程单遍完成。
+            byte[]? croppedPixels = null;
+            byte[]? annotatedPixels = null;
+            if (annotations.Length > 0)
             {
-                try
-                {
-                    var fullPng = await _frame.PngAsync(new(0, 0, _frame.Width, _frame.Height));
-                    if (_closing) return;
-                    var snapshot = new Services.CaptureSnapshot(DisplayKey, _region, _document.Annotations.ToArray(), "");
-                    await Task.Run(() => Services.CaptureMemory.Save(snapshot, fullPng));
-                }
-                catch (Exception error) { Log.Error("保存截图记忆失败", error); }
+                croppedPixels = await Task.Run(() => frame.CropPixels(region));
+                if (_closing) return;
+                annotatedPixels = await RenderAnnotatedPixelsAsync(croppedPixels);
+                if (_closing || annotatedPixels is null) return;
             }
-            if (_closing) return;
-            png = await ApplyOutputAsync(png, forPin: action == "pin");
-            if (_closing) return;
+
+            var snapshot = new CaptureExportSnapshot(
+                SourceFrame: annotations.Length == 0 ? frame : null,
+                CroppedPixels: forPin ? croppedPixels : null,
+                AnnotatedPremultipliedPixels: annotatedPixels,
+                Region: region,
+                Annotations: annotations,
+                Scale: scale,
+                DisplayKey: displayKey,
+                OutputStyle: outputStyle,
+                ExportFormat: exportFormat,
+                MemoryFrame: memoryFrame);
+
             if (action == "save")
             {
-                var initialDirectory = ExportPaths.ResolveExportDirectory(_settings.Current);
-                if (!await ImageRendering.SaveAsAsync(png, Win32Interop.GetWindowFromWindowId(AppWindow.Id), initialDirectory, _settings.Current.ImageExportFormat)) return;
+                var extension = ImageExport.FileExtension(exportFormat);
+                var initialDirectory = ExportPaths.ResolveExportDirectory(settingsSnapshot);
+                var ownerHwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+
+                // 弹出系统保存框的同时启动后台预渲染（BGRA -> 样式 -> 目标格式单遍编码），
+                // 用户挑选目录与文件名期间后台即可完成渲染与编码。
+                _savePrerender.Start(token => Task.Run(() => RenderExportBytesAsync(snapshot, token), token));
+                _modalDialogOpen = true;
+                string? path;
+                try
+                {
+                    path = SaveFileDialog.Choose(ownerHwnd, extension, L("保存图片", "Save Image"), initialDirectory);
+                }
+                finally
+                {
+                    _modalDialogOpen = false;
+                }
+
+                if (_closing || path is null)
+                {
+                    _savePrerender.Cancel();
+                    if (!_closing) _overlay.Focus(FocusState.Programmatic);
+                    return;
+                }
+
+                var detachedPrerender = _savePrerender.Detach();
+                if (detachedPrerender is null) return;
+
+                // 确认路径后立即收起遮罩并归还复用宿主，后台落盘与截图记忆不再依赖本会话实例。
+                try { _finish(); }
+                catch { detachedPrerender.Abort(); throw; }
+                handedOff = true;
+                _ = CompleteDetachedSaveAsync(detachedPrerender, path, snapshot, notice);
+                return;
             }
-            else if (action == "pin")
+
+            if (forPin)
             {
-                var scale = _imageMode ? (_root.XamlRoot?.RasterizationScale ?? Scale) : Scale;
-                var style = new PinStyleMetadata(_outputRadius, _outputPadding, _outputShadow, _settings.Current.ScreenshotBackground, scale);
-                var payload = new PinCreationData(basePng, png, _document.Annotations.ToArray(), style);
-                if (_pinEdit is not null) await _pinEdit.OnSave(payload);
-                else await _pin(payload);
+                var style = new PinStyleMetadata(outputRadius, outputPadding, outputShadow, settingsSnapshot.ScreenshotBackground, scale);
+                _finish();
+                handedOff = true;
+                _ = CompleteDetachedPinAsync(snapshot, style, pin, pinEdit, notice);
+                return;
             }
-            else await _copy(png);
-            if (_closing) return;
+
+            // 复制：先登记单调代号再立即收起遮罩，后台单遍渲染并按最新顺序写入剪贴板。
+            var copyGeneration = CopyOrderGate.BeginCopy();
             _finish();
-            if (action == "save") _notice(L("截图已保存。", "Screenshot saved."));
+            handedOff = true;
+            _ = CompleteDetachedCopyAsync(snapshot, copyGeneration, copy, notice);
         }
         catch (Exception error)
         {
+            _savePrerender.Cancel();
             Log.Error("完成截图失败", error);
-            if (!_closing) _hint.Text = L("无法完成截图，请重试或按 Esc 取消", "Unable to finish screenshot. Retry or press Esc to cancel.");
+            if (!_closing) _hint.Text = error is InvalidOperationException ? error.Message : L("无法完成截图，请重试或按 Esc 取消", "Unable to finish screenshot. Retry or press Esc to cancel.");
+            else if (handedOff) notice(error is InvalidOperationException ? error.Message : L("无法完成截图，请重试。", "Unable to finish screenshot. Please try again."));
         }
         finally
         {
             _saving = false;
-            if (!_closing) _toolbar.IsHitTestVisible = true;
+            _modalDialogOpen = false;
+            if (!_closing && !handedOff) _toolbar.IsHitTestVisible = true;
         }
     }
 
-    private async Task<byte[]> RenderAnnotatedPngAsync(byte[] croppedPixels)
+    private static async Task<byte[]> RenderExportBytesAsync(CaptureExportSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] contentPixels;
+        bool sourceOpaque;
+        if (snapshot.AnnotatedPremultipliedPixels is { } annotated)
+        {
+            contentPixels = annotated;
+            sourceOpaque = CaptureExportLayout.UnpremultiplyBgraInPlace(contentPixels);
+        }
+        else
+        {
+            contentPixels = snapshot.CroppedPixels ?? snapshot.SourceFrame!.CropPixels(snapshot.Region);
+            CaptureExportLayout.SetOpaqueAlphaInPlace(contentPixels);
+            sourceOpaque = true;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var styled = CaptureExportLayout.ApplyOutputDirect(
+            contentPixels,
+            snapshot.Region.Width,
+            snapshot.Region.Height,
+            snapshot.OutputStyle,
+            snapshot.Scale,
+            sourceOpaque);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await ImageCodec.EncodePixelsAsync(
+            styled.Pixels,
+            styled.Width,
+            styled.Height,
+            premultipliedAlpha: false,
+            snapshot.ExportFormat).ConfigureAwait(false);
+    }
+
+    private static async Task<(byte[] BasePng, byte[] DisplayPng)> RenderPinBytesAsync(CaptureExportSnapshot snapshot)
+    {
+        var cropped = snapshot.CroppedPixels ?? snapshot.SourceFrame!.CropPixels(snapshot.Region);
+        CaptureExportLayout.SetOpaqueAlphaInPlace(cropped);
+        var basePng = await ImageCodec.EncodePixelsAsync(
+            cropped,
+            snapshot.Region.Width,
+            snapshot.Region.Height,
+            premultipliedAlpha: false,
+            ImageExportFormat.Png).ConfigureAwait(false);
+
+        byte[] displayPng;
+        if (snapshot.AnnotatedPremultipliedPixels is { } annotated)
+        {
+            var allOpaque = CaptureExportLayout.UnpremultiplyBgraInPlace(annotated);
+            var styled = CaptureExportLayout.ApplyOutputDirect(
+                annotated,
+                snapshot.Region.Width,
+                snapshot.Region.Height,
+                snapshot.OutputStyle,
+                snapshot.Scale,
+                sourceOpaque: allOpaque);
+            displayPng = await ImageCodec.EncodePixelsAsync(
+                styled.Pixels,
+                styled.Width,
+                styled.Height,
+                premultipliedAlpha: false,
+                ImageExportFormat.Png).ConfigureAwait(false);
+        }
+        else if (snapshot.OutputStyle.IsIdentity)
+        {
+            displayPng = basePng;
+        }
+        else
+        {
+            var styled = CaptureExportLayout.ApplyOutputDirect(
+                cropped,
+                snapshot.Region.Width,
+                snapshot.Region.Height,
+                snapshot.OutputStyle,
+                snapshot.Scale,
+                sourceOpaque: true);
+            displayPng = await ImageCodec.EncodePixelsAsync(
+                styled.Pixels,
+                styled.Width,
+                styled.Height,
+                premultipliedAlpha: false,
+                ImageExportFormat.Png).ConfigureAwait(false);
+        }
+
+        return (basePng, displayPng);
+    }
+
+    private static async Task CompleteDetachedCopyAsync(
+        CaptureExportSnapshot snapshot,
+        long copyGeneration,
+        Func<byte[], Task> copy,
+        Action<string> notice)
+    {
+        try
+        {
+            var png = await Task.Run(() => RenderExportBytesAsync(snapshot, CancellationToken.None));
+            await CopyOrderGate.RunOrderedAsync(copyGeneration, () => copy(png));
+            QueueMemorySave(snapshot.MemoryFrame, snapshot.DisplayKey, snapshot.Region, snapshot.Annotations);
+        }
+        catch (Exception error)
+        {
+            Log.Error("后台复制截图失败", error);
+            notice(error is InvalidOperationException
+                ? error.Message
+                : L("无法复制截图，请重试。", "Unable to copy screenshot. Please try again."));
+        }
+    }
+
+    private static async Task CompleteDetachedSaveAsync(
+        DetachedSavePrerender prerender,
+        string path,
+        CaptureExportSnapshot snapshot,
+        Action<string> notice)
+    {
+        try
+        {
+            var data = await prerender.Task;
+            await Task.Run(() => ImageRendering.WriteFileAtomicAsync(path, data));
+            QueueMemorySave(snapshot.MemoryFrame, snapshot.DisplayKey, snapshot.Region, snapshot.Annotations);
+            notice(L("截图已保存。", "Screenshot saved."));
+        }
+        catch (Exception error)
+        {
+            Log.Error("后台保存截图失败", error);
+            notice(error is InvalidOperationException
+                ? error.Message
+                : L("无法保存截图，请检查保存位置与权限后重试。", "Unable to save screenshot. Check the save location and permissions, then try again."));
+        }
+        finally
+        {
+            prerender.Dispose();
+        }
+    }
+
+    private static async Task CompleteDetachedPinAsync(
+        CaptureExportSnapshot snapshot,
+        PinStyleMetadata style,
+        Func<PinCreationData, Task> pin,
+        PinEditOptions? pinEdit,
+        Action<string> notice)
+    {
+        try
+        {
+            var (basePng, displayPng) = await Task.Run(() => RenderPinBytesAsync(snapshot));
+            var payload = new PinCreationData(basePng, displayPng, snapshot.Annotations, style);
+            if (pinEdit is not null) await pinEdit.OnSave(payload);
+            else await pin(payload);
+            QueueMemorySave(snapshot.MemoryFrame, snapshot.DisplayKey, snapshot.Region, snapshot.Annotations);
+        }
+        catch (Exception error)
+        {
+            Log.Error("后台创建贴图失败", error);
+            notice(error is InvalidOperationException
+                ? error.Message
+                : L("无法创建贴图，请重试。", "Unable to create pin. Please try again."));
+        }
+    }
+
+    private static void QueueMemorySave(ScreenFrame? memoryFrame, string displayKey, CaptureRegion region, CaptureAnnotation[] annotations)
+    {
+        if (memoryFrame is null || memoryFrame.Pixels.Length == 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var fullPng = await ScreenFrame.EncodeOpaquePngAsync(memoryFrame.Pixels, memoryFrame.Width, memoryFrame.Height).ConfigureAwait(false);
+                var snapshot = new Services.CaptureSnapshot(displayKey, region, annotations, "");
+                Services.CaptureMemory.Save(snapshot, fullPng);
+            }
+            catch (Exception error)
+            {
+                Log.Error("保存截图记忆失败", error);
+            }
+        });
+    }
+
+    private async Task<byte[]?> RenderAnnotatedPixelsAsync(byte[] croppedPixels)
     {
         var scale = Scale;
         var padding = CaptureExportLayout.ComputePadding(_document.Annotations, _region.Width, _region.Height);
@@ -1783,7 +2042,7 @@ internal sealed partial class ScreenshotWindow
         if (_closing)
         {
             (croppedSource as IDisposable)?.Dispose();
-            return [];
+            return null;
         }
 
         var exportImage = new Image
@@ -1831,15 +2090,14 @@ internal sealed partial class ScreenshotWindow
             _overlay.Children.Insert(0, exportHost);
             exportHost.UpdateLayout();
             await WaitForNextFrameAsync();
-            if (_closing) return [];
+            if (_closing) return null;
 
             var rendered = await ImageRendering.RenderPixelsAsync(exportCanvas, totalWidth, totalHeight);
-            if (_closing) return [];
+            if (_closing) return null;
 
-            var finalPixels = padding.HasAny
+            return padding.HasAny
                 ? CaptureExportLayout.CropBgraPixels(rendered.Pixels, rendered.Width, rendered.Height, padding.Left, padding.Top, _region.Width, _region.Height)
                 : rendered.Pixels;
-            return await ImageRendering.EncodePremultipliedPngAsync(finalPixels, _region.Width, _region.Height);
         }
         finally
         {

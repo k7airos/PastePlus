@@ -5,7 +5,12 @@ namespace PastePlus.Core.Presentation;
 /// <summary>输出长度使用屏幕有效像素，导出时按当前显示器缩放。</summary>
 public sealed record ScreenshotOutput(double Radius = 0, int Padding = 24, bool Shadow = false, uint Background = 0)
 {
-    public (byte[] Pixels, int Width, int Height) Apply(byte[] source, int width, int height, double scale)
+    public bool IsIdentity => Radius <= 0 && Padding <= 0 && !Shadow && (Background >> 24) == 0;
+
+    public (byte[] Pixels, int Width, int Height) Apply(byte[] source, int width, int height, double scale) =>
+        Apply(source, width, height, scale, sourceOpaque: false);
+
+    public (byte[] Pixels, int Width, int Height) Apply(byte[] source, int width, int height, double scale, bool sourceOpaque)
     {
         if (width < 1 || height < 1 || source.Length != checked(width * height * 4)) throw new ArgumentException("截图像素尺寸不匹配");
         if (scale <= 0 || !double.IsFinite(scale)) throw new ArgumentOutOfRangeException(nameof(scale), "缩放比例必须大于 0");
@@ -44,20 +49,29 @@ public sealed record ScreenshotOutput(double Radius = 0, int Padding = 24, bool 
 
             var srcRowBase = srcY * width * 4;
             var dstRowBase = row * outputWidth * 4;
-            for (var srcX = safeLeft; srcX < safeRight; srcX++)
+            if (sourceOpaque)
             {
-                var srcOff = srcRowBase + srcX * 4;
-                var dstOff = dstRowBase + (padding + srcX) * 4;
-                if (source[srcOff + 3] == 255)
+                var spanCount = safeRight - safeLeft;
+                if (spanCount > 0)
+                    Buffer.BlockCopy(source, srcRowBase + safeLeft * 4, pixels, dstRowBase + (padding + safeLeft) * 4, spanCount * 4);
+            }
+            else
+            {
+                for (var srcX = safeLeft; srcX < safeRight; srcX++)
                 {
-                    pixels[dstOff] = source[srcOff];
-                    pixels[dstOff + 1] = source[srcOff + 1];
-                    pixels[dstOff + 2] = source[srcOff + 2];
-                    pixels[dstOff + 3] = 255;
-                }
-                else
-                {
-                    BlendPixel(source, width, height, padding, scale, radius, backgroundAlpha, halfWidth, halfHeight, shadowOffset, twoSigmaSq, pixels, outputWidth, row, padding + srcX);
+                    var srcOff = srcRowBase + srcX * 4;
+                    var dstOff = dstRowBase + (padding + srcX) * 4;
+                    if (source[srcOff + 3] == 255)
+                    {
+                        pixels[dstOff] = source[srcOff];
+                        pixels[dstOff + 1] = source[srcOff + 1];
+                        pixels[dstOff + 2] = source[srcOff + 2];
+                        pixels[dstOff + 3] = 255;
+                    }
+                    else
+                    {
+                        BlendPixel(source, width, height, padding, scale, radius, backgroundAlpha, halfWidth, halfHeight, shadowOffset, twoSigmaSq, pixels, outputWidth, row, padding + srcX);
+                    }
                 }
             }
 
