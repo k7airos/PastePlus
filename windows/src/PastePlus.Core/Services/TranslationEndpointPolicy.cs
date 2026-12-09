@@ -56,6 +56,76 @@ public static class TranslationEndpointPolicy
     /// <summary>用于 Windows 凭据库索引的稳定服务键（按主机与端口区分）。</summary>
     public static string CredentialKey(Uri uri) => uri.Authority;
 
+    /// <summary>根据规范化后的对话接口地址推导 OpenAI 兼容的模型列表地址（/models）。</summary>
+    public static bool TryDeriveModelsEndpoint(Uri chatEndpoint, out Uri? modelsEndpoint)
+    {
+        modelsEndpoint = null;
+        if (chatEndpoint is null || !chatEndpoint.IsAbsoluteUri || string.IsNullOrEmpty(chatEndpoint.Host))
+            return false;
+
+        var builder = new UriBuilder(chatEndpoint) { Query = string.Empty, Fragment = string.Empty };
+        var trimmed = builder.Path.TrimEnd('/');
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            var prefix = trimmed[..^"/chat/completions".Length];
+            builder.Path = prefix + "/models";
+        }
+        else if (trimmed.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Path = trimmed;
+        }
+        else if (trimmed.Length == 0)
+        {
+            builder.Path = "/v1/models";
+        }
+        else
+        {
+            builder.Path = trimmed + "/models";
+        }
+
+        modelsEndpoint = builder.Uri;
+        return true;
+    }
+
+    /// <summary>解析 OpenAI 兼容 /models 响应中的可用模型 ID 列表（去重并排序）。</summary>
+    public static IReadOnlyList<string> ParseModelIds(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return [];
+        try
+        {
+            var root = JsonNode.Parse(body);
+            var array = root?["data"] as JsonArray ?? root?["models"] as JsonArray;
+            if (array is null || array.Count == 0) return [];
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ids = new List<string>(array.Count);
+            foreach (var item in array)
+            {
+                string? rawId = item switch
+                {
+                    JsonValue value => value.TryGetValue<string>(out var s) ? s : null,
+                    JsonObject obj => TryReadString(obj, "id") ?? TryReadString(obj, "name"),
+                    _ => null,
+                };
+                var id = rawId?.Trim();
+                if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                    ids.Add(id);
+            }
+            ids.Sort(StringComparer.OrdinalIgnoreCase);
+            return ids;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
+        {
+            return [];
+        }
+    }
+
+    private static string? TryReadString(JsonObject obj, string property)
+    {
+        if (!obj.TryGetPropertyValue(property, out var node) || node is not JsonValue value) return null;
+        return value.TryGetValue<string>(out var s) ? s : null;
+    }
+
     /// <summary>从 OpenAI 兼容错误响应体中提取可读错误信息；解析失败返回 null。</summary>
     public static string? TryExtractErrorMessage(string? body)
     {

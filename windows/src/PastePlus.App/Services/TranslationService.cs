@@ -153,6 +153,132 @@ internal static class TranslationService
         return translated;
     }
 
+    /// <summary>向当前填写的翻译服务发送极简探测请求，验证地址、模型与密钥是否可用（不强行覆盖已保存配置）。</summary>
+    public static async Task<(bool Success, Uri? Endpoint, string Message)> TestConnectionAsync(
+        string? rawEndpoint,
+        string? rawModel,
+        string? rawApiKey,
+        CancellationToken cancel)
+    {
+        if (!TranslationEndpointPolicy.TryNormalize(rawEndpoint, out var uri, out var endpointError) || uri is null)
+            return (false, null, endpointError ?? L("请输入有效的翻译 API 地址。", "Enter a valid translation API endpoint URL."));
+
+        var modelName = rawModel?.Trim() ?? string.Empty;
+        if (modelName.Length == 0)
+            return (false, uri, L("请先填写模型名称（例如 gpt-4.1-mini）。", "Enter a model name first (for example, gpt-4.1-mini)."));
+
+        var secret = rawApiKey?.Trim() ?? string.Empty;
+        if (secret.Length == 0 && !TryRetrieveKey(uri, out secret) && !uri.IsLoopback)
+            return (false, uri, L("请先填写 API Key。", "Enter an API key first."));
+
+        var payload = new JsonObject
+        {
+            ["model"] = modelName,
+            ["max_tokens"] = 8,
+            ["messages"] = new JsonArray(
+                new JsonObject { ["role"] = "user", ["content"] = "Reply with OK." }),
+        };
+
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, uri)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload, CaptureMemoryJson.Default.JsonObject), Encoding.UTF8, "application/json"),
+            };
+            if (secret.Length > 0)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+
+            var client = GetClient(uri);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+            if (response.Content.Headers.ContentLength > MaxResponseBytes)
+                return (false, uri, L("响应超过 2 MB 限制", "Response exceeded the 2 MB limit"));
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancel);
+            var body = await ReadUtf8WithLimitAsync(stream, MaxResponseBytes, cancel);
+            var elapsedMs = (int)Math.Round(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var detail = TranslationEndpointPolicy.TryExtractErrorMessage(body);
+                var statusCode = (int)response.StatusCode;
+                return (false, uri, detail is not null
+                    ? L($"连接失败（HTTP {statusCode}）：{detail}", $"Connection failed (HTTP {statusCode}): {detail}")
+                    : L($"连接失败（HTTP {statusCode} {response.ReasonPhrase}）", $"Connection failed (HTTP {statusCode} {response.ReasonPhrase})"));
+            }
+
+            var parsed = JsonNode.Parse(body);
+            if (parsed?["choices"] is not JsonArray choices || choices.Count == 0)
+                return (false, uri, L("接口已响应，但返回格式不是标准的 OpenAI 对话结果。", "Endpoint responded, but the payload is not a standard OpenAI chat completion response."));
+
+            return (true, uri, L($"连接成功（{elapsedMs} ms，模型 {modelName} 可用）", $"Connected ({elapsedMs} ms, model {modelName} ready)"));
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            return (false, uri, L($"连接失败：{error.Message}", $"Connection failed: {error.Message}"));
+        }
+    }
+
+    /// <summary>向 OpenAI 兼容的 /models 接口拉取当前服务可用模型列表。</summary>
+    public static async Task<(bool Success, Uri? Endpoint, IReadOnlyList<string> Models, string Message)> FetchModelsAsync(
+        string? rawEndpoint,
+        string? rawApiKey,
+        CancellationToken cancel)
+    {
+        if (!TranslationEndpointPolicy.TryNormalize(rawEndpoint, out var chatUri, out var endpointError) || chatUri is null)
+            return (false, null, [], endpointError ?? L("请输入有效的翻译 API 地址。", "Enter a valid translation API endpoint URL."));
+
+        if (!TranslationEndpointPolicy.TryDeriveModelsEndpoint(chatUri, out var modelsUri) || modelsUri is null)
+            return (false, chatUri, [], L("无法从当前地址推导模型列表接口，请手动输入模型名称。", "Cannot derive a models endpoint from this URL; enter the model name manually."));
+
+        var secret = rawApiKey?.Trim() ?? string.Empty;
+        if (secret.Length == 0 && !TryRetrieveKey(chatUri, out secret) && !chatUri.IsLoopback)
+            return (false, chatUri, [], L("请先填写 API Key 再获取模型列表。", "Enter an API key first to fetch models."));
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, modelsUri);
+            if (secret.Length > 0)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+
+            var client = GetClient(modelsUri);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+            if (response.Content.Headers.ContentLength > MaxResponseBytes)
+                return (false, chatUri, [], L("模型列表响应超过 2 MB 限制。", "Models response exceeded the 2 MB limit."));
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancel);
+            var body = await ReadUtf8WithLimitAsync(stream, MaxResponseBytes, cancel);
+            if (!response.IsSuccessStatusCode)
+            {
+                var statusCode = (int)response.StatusCode;
+                if (statusCode == 404)
+                    return (false, chatUri, [], L("该服务未提供 /models 接口，请手动输入模型名称。", "This endpoint does not expose /models; enter the model name manually."));
+                var detail = TranslationEndpointPolicy.TryExtractErrorMessage(body);
+                return (false, chatUri, [], detail is not null
+                    ? L($"获取模型失败（HTTP {statusCode}）：{detail}", $"Failed to fetch models (HTTP {statusCode}): {detail}")
+                    : L($"获取模型失败（HTTP {statusCode} {response.ReasonPhrase}）", $"Failed to fetch models (HTTP {statusCode} {response.ReasonPhrase})"));
+            }
+
+            var models = TranslationEndpointPolicy.ParseModelIds(body);
+            if (models.Count == 0)
+                return (false, chatUri, [], L("未返回可用模型列表，请手动输入模型名称。", "No models were returned; enter the model name manually."));
+
+            return (true, chatUri, models, L($"已获取 {models.Count} 个可用模型，请选择后保存配置。", $"Fetched {models.Count} models. Pick one and save settings."));
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            return (false, chatUri, [], L($"获取模型失败：{error.Message}", $"Failed to fetch models: {error.Message}"));
+        }
+    }
+
     private static bool TryRetrieveKey(Uri uri, out string secret)
     {
         try

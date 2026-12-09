@@ -360,32 +360,33 @@ internal sealed partial class ScreenshotWindow
     private async Task RecognizeAsync()
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
-        _saving = true;
-        string text;
-        try
-        {
-            var png = await _frame.PngAsync(_region);
-            if (_closing) return;
-            text = await OcrService.RecognizeAsync(png);
-            // 排查用：截图区域与识别结果的行数不对时，一眼能看出是裁小了还是 OCR 只出了一行。
-            Log.Info($"识别文字：裁剪 {_region.Width}×{_region.Height}，得到 {text.Length} 字符 / {text.Split('\n').Length} 行");
-        }
-        catch (Exception error)
-        {
-            Log.Error("识别文字失败", error);
-            if (!_closing) _hint.Text = error.Message;
-            return;
-        }
-        finally { _saving = false; }
-
-        if (_closing || _root.XamlRoot is not { } xamlRoot) return;
+        if (_root.XamlRoot is not { } xamlRoot) return;
+        var frame = _frame;
+        var region = _region;
         _modalDialogOpen = true;
         try
         {
             var hwnd = Win32Interop.GetWindowFromWindowId(Host.AppWindow.Id);
             Activate();
             WindowHelper.BringToForeground(hwnd);
-            await TextResultDialog.ShowAsync(xamlRoot, hwnd, Activate, text, _settings, _copyText);
+            // 立即弹出结果窗口显示识别中状态，避免离线模型冷加载或大图裁剪期间 1-2 秒无反馈导致用户重复点击。
+            await TextResultDialog.ShowAsync(
+                xamlRoot,
+                hwnd,
+                Activate,
+                async cancel =>
+                {
+                    var png = await frame.PngAsync(region);
+                    cancel.ThrowIfCancellationRequested();
+                    if (_closing) return "";
+                    var text = await OcrService.RecognizeAsync(png);
+                    cancel.ThrowIfCancellationRequested();
+                    // 排查用：截图区域与识别结果的行数不对时，一眼能看出是裁小了还是 OCR 只出了一行。
+                    Log.Info($"识别文字：裁剪 {region.Width}×{region.Height}，得到 {text.Length} 字符 / {text.Split('\n').Length} 行");
+                    return text;
+                },
+                _settings,
+                _copyText);
         }
         catch (Exception error)
         {

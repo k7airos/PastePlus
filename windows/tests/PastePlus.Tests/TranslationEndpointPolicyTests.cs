@@ -71,4 +71,33 @@ public sealed class TranslationEndpointPolicyTests
         Assert.True(extracted!.Length <= 241);
         Assert.EndsWith("…", extracted);
     }
+
+    [Theory]
+    [InlineData("https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models")]
+    [InlineData("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "https://dashscope.aliyuncs.com/compatible-mode/v1/models")]
+    [InlineData("https://open.bigmodel.cn/api/paas/v4/chat/completions", "https://open.bigmodel.cn/api/paas/v4/models")]
+    [InlineData("https://api.deepseek.com/chat/completions", "https://api.deepseek.com/models")]
+    [InlineData("http://127.0.0.1:11434/v1/chat/completions", "http://127.0.0.1:11434/v1/models")]
+    [InlineData("https://example.com/custom", "https://example.com/custom/models")]
+    public void DerivesModelsEndpointFromChatEndpoint(string chatUrl, string expectedModelsUrl)
+    {
+        Assert.True(TranslationEndpointPolicy.TryDeriveModelsEndpoint(new Uri(chatUrl), out var modelsUri));
+        Assert.NotNull(modelsUri);
+        Assert.Equal(expectedModelsUrl, modelsUri!.AbsoluteUri);
+    }
+
+    [Fact]
+    public void ParsesDeduplicatesAndSortsModelIds()
+    {
+        var openAiBody = """{"object":"list","data":[{"id":"gpt-4.1-mini"},{"id":"deepseek-chat"},{"id":"GPT-4.1-MINI"},{"id":"  "},{"id":"claude-sonnet-4"}]}""";
+        var openAiModels = TranslationEndpointPolicy.ParseModelIds(openAiBody);
+        Assert.Equal(["claude-sonnet-4", "deepseek-chat", "gpt-4.1-mini"], openAiModels);
+
+        var ollamaBody = """{"models":[{"name":"qwen2.5:7b"},{"name":"llama3.2:3b"}]}""";
+        var ollamaModels = TranslationEndpointPolicy.ParseModelIds(ollamaBody);
+        Assert.Equal(["llama3.2:3b", "qwen2.5:7b"], ollamaModels);
+
+        Assert.Empty(TranslationEndpointPolicy.ParseModelIds(""));
+        Assert.Empty(TranslationEndpointPolicy.ParseModelIds("not json"));
+    }
 }

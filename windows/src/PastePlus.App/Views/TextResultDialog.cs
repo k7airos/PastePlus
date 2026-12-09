@@ -14,12 +14,13 @@ internal static class TextResultDialog
 {
     private static readonly HashSet<XamlRoot> OpenDialogs = [];
 
+    /// <param name="recognizeAsync">异步执行文字识别；弹窗先立即显示加载态，识别完成后自动填入结果。</param>
     /// <param name="copyText">复制并记入历史（HistoryService.CopyTextAsync），与 mac 复制识别文字一致。</param>
     public static async Task ShowAsync(
         XamlRoot root,
         nint ownerHwnd,
         Action activateOwner,
-        string text,
+        Func<CancellationToken, Task<string>> recognizeAsync,
         SettingsService settings,
         Func<string, Task> copyText)
     {
@@ -27,7 +28,9 @@ internal static class TextResultDialog
         try
         {
             var palette = Palette.For(settings.Current);
-            var originalText = text;
+            var originalText = "";
+            var recognizing = true;
+            var statusOverridden = false;
             var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
 
             void EnsureForeground()
@@ -48,7 +51,9 @@ internal static class TextResultDialog
                 TextWrapping = TextWrapping.Wrap,
                 Height = 200,
                 MinWidth = 420,
-                Text = text,
+                IsReadOnly = true,
+                PlaceholderText = L("正在识别文字…", "Recognizing text..."),
+                Text = "",
             };
 
             var target = new TextBox
@@ -60,7 +65,7 @@ internal static class TextResultDialog
             };
             ToolTipService.SetToolTip(target, L("翻译目标语言（例如 简体中文 / English / 日本語）", "Target language for translation"));
 
-            var translate = new Button { Content = PanelControls.SingleLineContent(L("翻译", "Translate")), VerticalAlignment = VerticalAlignment.Center };
+            var translate = new Button { Content = PanelControls.SingleLineContent(L("翻译", "Translate")), VerticalAlignment = VerticalAlignment.Center, IsEnabled = false };
             ToolTipService.SetToolTip(translate, L("发送文字到配置的 OpenAI 兼容翻译服务", "Send text to the configured OpenAI-compatible translation API"));
 
             var restoreOriginal = new Button
@@ -71,7 +76,7 @@ internal static class TextResultDialog
             };
             ToolTipService.SetToolTip(restoreOriginal, L("恢复翻译前的识别原文", "Restore the original recognized text"));
 
-            var saveText = new Button { Content = PanelControls.SingleLineContent(L("保存 TXT", "Save TXT")), VerticalAlignment = VerticalAlignment.Center };
+            var saveText = new Button { Content = PanelControls.SingleLineContent(L("保存 TXT", "Save TXT")), VerticalAlignment = VerticalAlignment.Center, IsEnabled = false };
             ToolTipService.SetToolTip(saveText, L("保存识别文字为 TXT", "Save recognized text as TXT"));
 
             var configExpanded = false;
@@ -159,7 +164,23 @@ internal static class TextResultDialog
             SetConfigExpanded(false);
             toggleConfig.Click += (_, _) => SetConfigExpanded(!configExpanded);
 
-            var status = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+            var progressRing = new ProgressRing
+            {
+                IsActive = true,
+                Width = 16,
+                Height = 16,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var status = new TextBlock
+            {
+                Text = L("正在识别文字…", "Recognizing text..."),
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            statusRow.Children.Add(progressRing);
+            statusRow.Children.Add(status);
 
             using var dialogCts = new CancellationTokenSource();
             var cancelToken = dialogCts.Token;
@@ -196,6 +217,7 @@ internal static class TextResultDialog
                 if (saved.Endpoint is not null) endpoint.Text = saved.Endpoint.AbsoluteUri;
                 if (saved.Success) key.Password = "";
                 RefreshKeyPlaceholder();
+                statusOverridden = true;
                 status.Text = saved.Message;
             };
 
@@ -204,6 +226,7 @@ internal static class TextResultDialog
                 var (ok, message) = TranslationService.RemoveKey(endpoint.Text);
                 if (ok) key.Password = "";
                 RefreshKeyPlaceholder();
+                statusOverridden = true;
                 status.Text = message;
             };
 
@@ -259,7 +282,7 @@ internal static class TextResultDialog
             panel.Children.Add(editor);
             panel.Children.Add(actionBar);
             panel.Children.Add(configPanel);
-            panel.Children.Add(status);
+            panel.Children.Add(statusRow);
 
             var dialog = new ContentDialog
             {
@@ -268,6 +291,7 @@ internal static class TextResultDialog
                 Content = new ScrollViewer { Content = panel, MaxHeight = 560 },
                 PrimaryButtonText = L("复制文字", "Copy"),
                 CloseButtonText = L("关闭", "Close"),
+                IsPrimaryButtonEnabled = false,
             };
             dialog.Opened += (_, _) =>
             {
@@ -275,8 +299,51 @@ internal static class TextResultDialog
                 editor.Focus(FocusState.Programmatic);
             };
             dialog.Closed += (_, _) => { closed = true; dialogCts.Cancel(); };
+
+            async Task RunRecognitionAsync()
+            {
+                try
+                {
+                    var recognized = await recognizeAsync(cancelToken);
+                    if (closed) return;
+                    originalText = recognized;
+                    editor.Text = recognized;
+                    if (!statusOverridden)
+                    {
+                        status.Text = string.IsNullOrWhiteSpace(recognized)
+                            ? L("未识别到文字，可手动输入或关闭后重新框选。", "No text recognized. You can type manually or close and select again.")
+                            : "";
+                    }
+                }
+                catch (OperationCanceledException) when (closed || cancelToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception error)
+                {
+                    Log.Error("识别文字失败", error);
+                    if (closed) return;
+                    status.Text = L("识别失败：", "Recognition failed: ") + error.Message;
+                }
+                finally
+                {
+                    recognizing = false;
+                    if (!closed)
+                    {
+                        progressRing.IsActive = false;
+                        progressRing.Visibility = Visibility.Collapsed;
+                        editor.IsReadOnly = false;
+                        editor.PlaceholderText = "";
+                        dialog.IsPrimaryButtonEnabled = true;
+                        translate.IsEnabled = true;
+                        saveText.IsEnabled = true;
+                    }
+                }
+            }
+
+            _ = RunRecognitionAsync();
             EnsureForeground();
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && !recognizing)
             {
                 try { await copyText(editor.Text); }
                 catch (Exception error) { Log.Error("复制识别文字失败", error); }

@@ -22,6 +22,7 @@ public sealed partial class SettingsWindow
     private OcrPackStatus? _ocrStatus;
     private int _ocrStatusGeneration;
     private CancellationTokenSource? _ocrDownloadCts;
+    private CancellationTokenSource? _translationCts;
     private bool _ocrBusy;
     private string? _ocrProgressText;
     private string? _ocrErrorText;
@@ -346,9 +347,21 @@ public sealed partial class SettingsWindow
         ? $"{bytes / 1024d / 1024d:0.#} MB"
         : $"{Math.Max(bytes / 1024d, 0):0} KB";
 
+    private void DetachTranslationSection()
+    {
+        var cts = _translationCts;
+        _translationCts = null;
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        try { cts.Dispose(); }
+        catch (ObjectDisposedException) { }
+    }
+
     /// <summary>「OCR 翻译服务」分区：为截图识别文字结果提供可选 OpenAI 兼容翻译接口配置，与识别结果弹窗共用同一套存取逻辑。</summary>
     private StackPanel BuildTranslationGroup()
     {
+        _detachPage += DetachTranslationSection;
         var current = _settings.Current;
         var endpoint = new TextBox
         {
@@ -358,7 +371,7 @@ public sealed partial class SettingsWindow
         };
         var model = new TextBox
         {
-            Width = 260,
+            Width = 176,
             PlaceholderText = "gpt-4.1-mini",
             Text = current.TranslationModel,
         };
@@ -389,6 +402,139 @@ public sealed partial class SettingsWindow
         RefreshKeyState();
         endpoint.LostFocus += (_, _) => RefreshKeyState();
 
+        CancellationTokenSource BeginTranslationRequest()
+        {
+            DetachTranslationSection();
+            var cts = new CancellationTokenSource();
+            _translationCts = cts;
+            return cts;
+        }
+
+        Button fetchModelsButton = null!;
+        Button testButton = null!;
+
+        void SetBusy(bool busy, string? busyLabel = null)
+        {
+            fetchModelsButton.IsEnabled = !busy;
+            testButton.IsEnabled = !busy;
+            if (busy && busyLabel is not null)
+            {
+                RefreshKeyState(busyLabel, _palette.TextSecondary);
+            }
+        }
+
+        void ShowModelPicker(IReadOnlyList<string> models)
+        {
+            var flyout = new Flyout();
+            var container = new StackPanel { Spacing = 8, Width = 260 };
+            var filter = new TextBox { PlaceholderText = L("筛选模型…", "Filter models...") };
+            var list = new StackPanel { Spacing = 2 };
+            var empty = Label(L("没有匹配的模型", "No matching models"), 11, _palette.TextMuted);
+            empty.Padding = new Thickness(6, 8, 6, 8);
+
+            void Populate(string query)
+            {
+                list.Children.Clear();
+                var q = query.Trim();
+                var shown = 0;
+                foreach (var id in models)
+                {
+                    if (q.Length > 0 && !id.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
+                    var itemLabel = Label(id, 12, string.Equals(id, model.Text.Trim(), StringComparison.OrdinalIgnoreCase) ? _palette.Accent : _palette.TextPrimary);
+                    itemLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+                    var itemButton = new Button
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Padding = new Thickness(8, 5, 8, 5),
+                        Background = Palette.Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+                        BorderThickness = new Thickness(0),
+                        Content = itemLabel,
+                    };
+                    var chosen = id;
+                    ToolTipService.SetToolTip(itemButton, chosen);
+                    itemButton.Click += (_, _) =>
+                    {
+                        model.Text = chosen;
+                        flyout.Hide();
+                        RefreshKeyState(
+                            L($"已选择模型：{chosen}，点击「保存配置」生效。", $"Selected model: {chosen}. Click Save to persist."),
+                            _palette.TextSecondary);
+                    };
+                    list.Children.Add(itemButton);
+                    if (++shown >= 120) break;
+                }
+                if (shown == 0) list.Children.Add(empty);
+            }
+
+            Populate("");
+            filter.TextChanged += (_, _) => Populate(filter.Text);
+
+            var scroll = new ScrollViewer
+            {
+                MaxHeight = 260,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = list,
+            };
+            container.Children.Add(filter);
+            container.Children.Add(scroll);
+            flyout.Content = container;
+            flyout.ShowAt(fetchModelsButton);
+        }
+
+        fetchModelsButton = ActionButton(L("获取模型", "Models"), accent: false, () => _ = FetchModelsAsync());
+        ToolTipService.SetToolTip(fetchModelsButton, L("从当前服务的 /models 接口获取可用模型列表", "Fetch available models from this endpoint's /models API"));
+
+        async Task FetchModelsAsync()
+        {
+            var cts = BeginTranslationRequest();
+            SetBusy(true, L("正在获取可用模型列表…", "Fetching available models..."));
+            try
+            {
+                var (ok, normalizedUri, models, message) = await TranslationService.FetchModelsAsync(endpoint.Text, key.Password, cts.Token);
+                if (_closed || cts.IsCancellationRequested) return;
+                if (normalizedUri is not null) endpoint.Text = normalizedUri.AbsoluteUri;
+                RefreshKeyState(message, ok ? _palette.Success : _palette.Danger);
+                if (ok && models.Count > 0) ShowModelPicker(models);
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                if (!_closed && ReferenceEquals(_translationCts, cts))
+                {
+                    SetBusy(false);
+                }
+            }
+        }
+
+        var modelControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        modelControls.Children.Add(model);
+        modelControls.Children.Add(fetchModelsButton);
+
+        testButton = ActionButton(L("测试连接", "Test"), accent: false, () => _ = TestConnectionAsync());
+        ToolTipService.SetToolTip(testButton, L("向当前填写的接口和模型发送一次极简请求验证连通性", "Send a minimal probe request to verify endpoint, model, and API key"));
+
+        async Task TestConnectionAsync()
+        {
+            var cts = BeginTranslationRequest();
+            SetBusy(true, L("正在测试连接…", "Testing connection..."));
+            try
+            {
+                var (ok, normalizedUri, message) = await TranslationService.TestConnectionAsync(endpoint.Text, model.Text, key.Password, cts.Token);
+                if (_closed || cts.IsCancellationRequested) return;
+                if (normalizedUri is not null) endpoint.Text = normalizedUri.AbsoluteUri;
+                RefreshKeyState(message, ok ? _palette.Success : _palette.Danger);
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                if (!_closed && ReferenceEquals(_translationCts, cts))
+                {
+                    SetBusy(false);
+                }
+            }
+        }
+
         var removeButton = ActionButton(L("删除密钥", "Remove Key"), accent: false, () =>
         {
             var (ok, message) = TranslationService.RemoveKey(endpoint.Text);
@@ -403,11 +549,12 @@ public sealed partial class SettingsWindow
             RefreshKeyState(saved.Message, saved.Success ? _palette.Success : _palette.Danger);
         });
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(testButton);
         actions.Children.Add(removeButton);
         actions.Children.Add(saveButton);
 
-        var statusRow = new Grid { ColumnSpacing = 16, MinHeight = 46, Padding = new Thickness(14, 9, 14, 9) };
+        var statusRow = new Grid { ColumnSpacing = 12, MinHeight = 46, Padding = new Thickness(14, 9, 14, 9) };
         statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         statusLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -420,7 +567,7 @@ public sealed partial class SettingsWindow
             L("可选：配置 OpenAI 兼容的 HTTPS 接口（支持直接填写 Base URL 自动补全 /chat/completions，本机 localhost 允许 HTTP），仅在点击翻译时发送文字，支持跟随系统代理。",
                 "Optional: configure an OpenAI-compatible HTTPS API (base URLs auto-complete to /chat/completions; HTTP is allowed for localhost). Text is only sent when you click Translate, following system proxy settings."),
             Row(L("API 地址", "Endpoint"), L("支持完整地址或 /v1 Base URL。", "Full endpoint or /v1 base URL."), endpoint),
-            Row(L("模型", "Model"), L("例如 gpt-4.1-mini、deepseek-chat 等。", "For example, gpt-4.1-mini or deepseek-chat."), model),
+            Row(L("模型", "Model"), L("支持手动输入或点击「获取模型」选择。", "Enter manually or click Models to pick."), modelControls),
             Row(L("API Key", "API Key"), L("仅存本机 Windows 凭据库，不写入配置文件。", "Stored only in Windows Credential Manager."), key),
             statusRow);
     }
