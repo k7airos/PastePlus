@@ -88,6 +88,13 @@
     - `App.Services.OcrService` 实现「偏好 vs 可用性」：在后台线程完成安装检查与 PNG 解码，选了离线但运行时/模型没装或架构不支持时**直接走系统 OCR**，不先失败一次；只有引擎自身异常才回落系统 OCR；进程退出时在 `App.Shutdown()` 调用 `OcrService.Shutdown()`，空闲释放后仅对该引擎调用 `WorkingSet.Trim()`（不在全局 `MemoryTrim.Run()` 裁剪整个进程工作集）。`App.Services.OcrPackInstaller` 并发测速并动态跟随系统代理，所有下载包必须通过固定 **SHA-256 完整性校验** 才允许解压安装，并在删除全部模型后自动清理孤立运行时目录。
     - 设置 › 截图 新增「文字识别」分区：选中「Windows 自带」时收敛离线选项，切到「PP-OCRv6」后展开三档切换、模型下载/取消/删除（带测速、百分比与 MB/s）及引擎空闲释放时间；磁盘状态与目录体积全部在后台计算，不阻塞 UI 线程。顺带修复了 `TextResultDialog` 与 `UtilitiesWindow` 中 `TextBox.AcceptsReturn` 赋值顺序导致多行文本截断的既有问题。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh`（`PastePlus.Tests` 471/471，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）与 Release AOT/Trim 静态分析通过；Windows x64 Native AOT 打包、设置页下载/取消/删除流程与实机识别效果待验收。
+18. **Windows「快速异常检测失败」防御性修复（分支 `fix/windows-fastfail-hardening`）**：
+    - 针对用户反馈的 0.17.0 使用过程中弹出 `PastePlus.exe - 快速异常检测失败` 且点击确定后主程序仍正常运行（说明是辅助/重启/二次启动的 `PastePlus.exe` 触发了 `STATUS_FAIL_FAST_EXCEPTION`），排查并修复了以下高概率触发点：
+      - `SingleInstance.TryAcquire`：捕获 `new Mutex(...)` 的 `UnauthorizedAccessException`（主实例以更高权限运行、二次启动或通知激活以普通权限拉起时原先会未捕获抛出并在 Native AOT 下直接快速失败），改为通知已有实例后安静退出。
+      - `UpdateService.RestartToApply` 与 `App.RestartForUpdate`：不再在 WinUI 3 UI 回调里直接调用 Velopack 的 `ApplyUpdatesAndRestart`（内部直接 `Environment.Exit(0)` 强退，容易在 XAML/WinRT 线程未退出时触发进程销毁期快速失败），改为先 `WaitExitThenApplyUpdates(..., silent: true, restart: true, restartArgs: ...)` 再走正常 `Shutdown() + Exit()` 退出消息循环。
+      - `Program.Main`：补齐顶层 `try/catch` 与 `AppDomain.CurrentDomain.UnhandledException` 日志兜底（日志未初始化时回落默认 `Logs` 目录），避免早期/二次实例异常直接静默快速失败且无日志；卸载钩子 `OnBeforeUninstallFastCallback` 调用 `Notifier.RemoveRegistration()` 前先执行 `WinRT.ComWrappersSupport.InitializeComWrappers()`。
+      - `OcrService.ReleaseIdleEngine`：为 `System.Threading.Timer` 后台线程回调补 `try/catch` 日志兜底，避免闲置释放离线 OCR 引擎时异常逃逸。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 471/471，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机复测待完成。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
@@ -133,6 +140,7 @@
 | PowerShell 7 的 `Start-Process -Wait` 一直不返回 | 它会等整个进程树，Velopack 装完启动的 PastePlus 不会退出。用 `-PassThru` 再 `WaitForExit(毫秒)` |
 | Windows 11 23H2（22631）等系统启动即崩：`AppWindow.IsShownInSwitchers` 抛 `NotImplementedException`（`SetShownInSwitchers failed.`） | WinAppSDK 2.6.4 的 `AppWindow.IsShownInSwitchers` 在旧版 Windows 上可能返回 `E_NOTIMPL`。统一收口到 `WindowChrome.HideFromSwitchers`：首次失败捕获异常并缓存降级标记，回退到 Win32 `WindowHelper.HideFromSwitchers`（加 `WS_EX_TOOLWINDOW`、去 `WS_EX_APPWINDOW` 并 `SWP_FRAMECHANGED`） |
 | `RenderTargetBitmap.RenderAsync` 对含负偏移大子元素 + `Clip` 的 `Canvas` 渲染时，把整张子元素包围盒缩小进目标尺寸并产生透明偏移，偶发 1px 舍入差异 | WinUI `RenderTargetBitmap` 按未裁切视觉子树包围盒计算源尺寸后再按指定宽高缩放（Issue #9：1920×1080 底图在 913×430 选区被缩成 434×171）。导出容器绝不能依赖负偏移 + `Clip` 裁切大底图；改为预先按选区裁剪位图 + `CaptureExportLayout` 为贴边标注预留外边距渲染后再裁回选区，且 `ImageRendering.RenderPixelsAsync` 容忍 ±2px 舍入微调 |
+| 运行期间弹出 `PastePlus.exe - 快速异常检测失败`，点确定后主程序仍在运行 | 常见于二次启动 / 自动更新重启时另一个 `PastePlus.exe` 触发 Native AOT 快速失败：（1）主实例与二次实例权限不同时 `new Mutex` 抛 `UnauthorizedAccessException` 且 `Main` 无顶层捕获；（2）Velopack `ApplyUpdatesAndRestart` 在 WinUI 3 UI 回调中直接调用 `Environment.Exit(0)` 强退，打断 XAML/WinRT 正常退出。现在 `SingleInstance.TryAcquire` 捕获 `UnauthorizedAccessException`、`RestartForUpdate` 改用 `WaitExitThenApplyUpdates(..., restart: true)` + `Shutdown()` + `Exit()`、`Program.Main` 补顶层异常日志兜底 |
 
 ### Win32 / 系统行为
 

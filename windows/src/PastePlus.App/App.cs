@@ -1165,8 +1165,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         if (_updates is null) return;
         if (!CanEndMediaSession()) return;
+        if (!_updates.RestartToApply(automatic)) return;
         Shutdown();
-        _updates.RestartToApply(automatic); // Velopack 会结束当前进程，替换文件后重新启动
+        Exit();
     }
 
     /// <summary>

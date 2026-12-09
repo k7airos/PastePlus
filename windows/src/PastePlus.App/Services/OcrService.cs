@@ -167,11 +167,18 @@ public static class OcrService
 
     private static void ReleaseIdleEngine()
     {
-        lock (Gate)
+        try
         {
-            if (_engine is null) return;
-            DisposeEngine();
-            Log.Info("离线识别引擎闲置，已释放内存");
+            lock (Gate)
+            {
+                if (_engine is null) return;
+                DisposeEngine();
+                Log.Info("离线识别引擎闲置，已释放内存");
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Error("闲置释放离线识别引擎失败", error);
         }
     }
 

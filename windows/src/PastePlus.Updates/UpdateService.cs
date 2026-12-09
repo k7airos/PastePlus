@@ -192,15 +192,22 @@ public sealed class UpdateService : IDisposable
     }
 
     /// <summary>
-    /// 安装已下载的版本并重新打开。<paramref name="automatic"/>：空闲时自动安装，新进程带 <c>--updated</c> 启动，
-    /// 安静地回到托盘并发通知“已更新到 vX”（mac announceFinishedAutomaticUpdateIfNeeded）。
+    /// 安排在当前进程正常退出后安装已下载的版本并重新打开。<paramref name="automatic"/>：空闲时自动安装，
+    /// 新进程带 <c>--updated</c> 启动，安静地回到托盘并发通知“已更新到 vX”（mac announceFinishedAutomaticUpdateIfNeeded）。
+    /// 不直接调用 <c>ApplyUpdatesAndRestart</c>（其内部会立刻 <c>Environment.Exit(0)</c>，在 WinUI 3 UI 回调里强退容易触发快速失败），
+    /// 由调用方在返回 true 后走正常 <c>Shutdown() + Exit()</c> 退出消息循环。
     /// </summary>
-    public void RestartToApply(bool automatic = false)
+    public bool RestartToApply(bool automatic = false)
     {
         var pending = _pending;
-        if (pending is null) return;
+        if (pending is null) return false;
         Log.Info($"安装新版本 {pending.TargetFullRelease.Version}（{(automatic ? "空闲时自动" : "用户确认")}）");
-        _manager.ApplyUpdatesAndRestart(pending.TargetFullRelease, automatic ? ["--updated"] : null);
+        _manager.WaitExitThenApplyUpdates(
+            pending.TargetFullRelease,
+            silent: true,
+            restart: true,
+            restartArgs: automatic ? ["--updated"] : null);
+        return true;
     }
 
     /// <summary>程序退出前调用：有已下载的更新就在退出后静默应用，不自动重启。</summary>

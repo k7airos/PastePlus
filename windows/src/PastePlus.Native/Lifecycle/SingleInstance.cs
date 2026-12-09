@@ -38,7 +38,18 @@ public sealed class SingleInstance : IDisposable
     /// <summary>成功成为唯一实例时返回对象；已有实例在运行时把 <paramref name="command"/> 交给它并返回 null。</summary>
     public static SingleInstance? TryAcquire(string? command = null)
     {
-        var mutex = new Mutex(initiallyOwned: true, $@"Local\{Name}", out var createdNew);
+        Mutex mutex;
+        bool createdNew;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: true, $@"Local\{Name}", out createdNew);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // 已有更高权限（如管理员）实例持有同名互斥体：尝试通知它后安静退出，避免未捕获异常触发 Native AOT 快速失败。
+            NotifyRunningInstance(command);
+            return null;
+        }
         if (createdNew)
         {
             var instance = new SingleInstance(mutex);
