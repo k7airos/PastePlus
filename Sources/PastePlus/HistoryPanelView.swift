@@ -262,7 +262,7 @@ struct HistoryPanelView: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             .background {
-                if usesCustomBackdrop, let image = backdropDisplay.snapshot.image {
+                if (isPanelVisible || !isRailSuspended), usesCustomBackdrop, let image = backdropDisplay.snapshot.image {
                     let scrimOpacity = PanelBackdropPolicy.cardBarPanelScrimOpacity(
                         intensity: backdropDisplay.snapshot.imageIntensity,
                         isDark: PanelDesign.isDark,

@@ -12,10 +12,6 @@ private struct PanelBackdropRenderOutput: Sendable {
 
 /// Off-main-actor image decoder, aspect-fill cropper, scaler, and optional Gaussian blur baker.
 private enum PanelBackdropImageRenderer {
-    private static let ciContext = CIContext(options: [
-        .cacheIntermediates: false,
-    ])
-
     static func render(
         sourceURL: URL,
         targetPixelWidth: Int,
@@ -88,6 +84,10 @@ private enum PanelBackdropImageRenderer {
 
         var finalImage = scaled
         if blurRadiusPixels > 0.05 {
+            // 按需创建短生命周期 CIContext，烘焙完毕立即释放 CoreImage / Metal 上下文缓存，不在进程内常驻。
+            let ciContext = CIContext(options: [
+                .cacheIntermediates: false,
+            ])
             let input = CIImage(cgImage: scaled)
             let extent = input.extent
             let blurred = input
@@ -97,6 +97,7 @@ private enum PanelBackdropImageRenderer {
             if let baked = ciContext.createCGImage(blurred, from: extent) {
                 finalImage = baked
             }
+            ciContext.clearCaches()
         }
 
         return PanelBackdropRenderOutput(
@@ -411,6 +412,15 @@ final class PanelBackdropImageStore: ObservableObject {
         if displayState.snapshot != next {
             displayState.snapshot = next
         }
+    }
+
+    /// Releases the Settings-only appearance preview strip bitmap when Settings closes or leaves the tab.
+    func clearSettingsPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        previewInFlightKey = nil
+        previewCachedKey = nil
+        previewImage = nil
     }
 
     private func clearAllCaches() {

@@ -1,6 +1,7 @@
 import AppKit
 import PastePlusCore
 import CoreGraphics
+import Darwin
 import QuartzCore
 import SwiftUI
 
@@ -29,6 +30,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let externalApplicationTracker = ExternalApplicationTracker()
     private let screenshotController = ScreenshotCaptureController()
     private var historyPrewarmTask: Task<Void, Never>?
+    private var settingsTeardownTask: Task<Void, Never>?
+    private var collageTeardownTask: Task<Void, Never>?
+    private var todoTeardownTask: Task<Void, Never>?
+    private var allocatorReliefTask: Task<Void, Never>?
+    private var lastSettingsFrame: NSRect?
+    private var lastCollageFrame: NSRect?
     #if PASTEPLUS_DEBUG_TOOLS
     private let debugTools: DebugToolsSession
 
@@ -571,6 +578,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     private func ensureTodoPanel() -> FloatingPanelController {
+        todoTeardownTask?.cancel()
+        todoTeardownTask = nil
         if let existing = todoPanel { return existing }
         let panel = FloatingPanelController(
             title: L("待办", "Todos"),
@@ -583,6 +592,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 appState: appState,
                 onTogglePinned: { [weak self] isPinned in
                     self?.todoPanel?.setPinned(isPinned)
+                    if isPinned {
+                        self?.todoTeardownTask?.cancel()
+                        self?.todoTeardownTask = nil
+                    }
                 },
                 onClose: { [weak self] in self?.todoPanel?.hide() },
                 onAutoHideSuspensionChange: { [weak self] suspended in
@@ -590,6 +603,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
         )
+        panel.onVisibilityChanged = { [weak self] visible in
+            guard let self else { return }
+            if visible {
+                self.todoTeardownTask?.cancel()
+                self.todoTeardownTask = nil
+            } else {
+                self.scheduleTodoPanelTeardown()
+            }
+        }
         panel.applyTheme(force: true)
         todoPanel = panel
         return panel
@@ -597,18 +619,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     private func ensureSettingsPanel() -> FloatingPanelController {
+        settingsTeardownTask?.cancel()
+        settingsTeardownTask = nil
         if let existing = settingsPanel { return existing }
         let panel = FloatingPanelController(
             title: L("设置", "Settings"),
             size: NSSize(width: 760, height: 560),
             backgroundStyle: .settings
         )
+        if let lastSettingsFrame {
+            panel.restoreFrame(lastSettingsFrame)
+        }
         panel.setContent(
             SettingsPanelView(
                 appState: appState,
                 updates: updateManager
             )
         )
+        panel.onVisibilityChanged = { [weak self] visible in
+            guard let self else { return }
+            if visible {
+                self.settingsTeardownTask?.cancel()
+                self.settingsTeardownTask = nil
+            } else {
+                PanelBackdropImageStore.shared.clearSettingsPreview()
+                self.scheduleSettingsPanelTeardown()
+            }
+        }
         panel.applyTheme(force: true)
         settingsPanel = panel
         return panel
@@ -616,21 +653,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     private func ensureCollagePanel() -> FloatingPanelController {
+        collageTeardownTask?.cancel()
+        collageTeardownTask = nil
         if let existing = collagePanel { return existing }
         let panel = FloatingPanelController(
             title: L("拼图", "Collage"),
             size: NSSize(width: 1100, height: 720),
             backgroundStyle: .settings
         )
+        if let lastCollageFrame {
+            panel.restoreFrame(lastCollageFrame)
+        }
         panel.setContent(
             CollagePanelView(
                 appState: appState,
                 onClose: { [weak self] in self?.collagePanel?.hide() }
             )
         )
+        panel.onVisibilityChanged = { [weak self] visible in
+            guard let self else { return }
+            if visible {
+                self.collageTeardownTask?.cancel()
+                self.collageTeardownTask = nil
+            } else {
+                self.scheduleCollagePanelTeardown()
+            }
+        }
         panel.applyTheme(force: true)
         collagePanel = panel
         return panel
+    }
+
+    /// 设置窗口属于低频界面：关闭后静置 4 秒即销毁窗口与 SwiftUI ViewGraph，释放主题预览与 CoreAnimation 缓冲。
+    private func scheduleSettingsPanelTeardown() {
+        settingsTeardownTask?.cancel()
+        settingsTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !Task.isCancelled,
+                  let panel = self.settingsPanel,
+                  !panel.isVisible,
+                  NSApp.modalWindow == nil else { return }
+            self.lastSettingsFrame = panel.currentFrame
+            self.settingsPanel = nil
+            panel.tearDown()
+            PanelBackdropImageStore.shared.clearSettingsPreview()
+            CATransaction.flush()
+            self.reclaimIdleCachesIfAllPanelsHidden()
+        }
+    }
+
+    /// 拼图窗口画布缓冲较大（约 24 MB）：关闭后静置 4 秒即销毁释放，下次打开自动按需重建。
+    private func scheduleCollagePanelTeardown() {
+        collageTeardownTask?.cancel()
+        collageTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !Task.isCancelled,
+                  let panel = self.collagePanel,
+                  !panel.isVisible,
+                  NSApp.modalWindow == nil else { return }
+            self.lastCollageFrame = panel.currentFrame
+            self.collagePanel = nil
+            panel.tearDown()
+            CATransaction.flush()
+            self.reclaimIdleCachesIfAllPanelsHidden()
+        }
+    }
+
+    /// 未钉住的独立待办窗口关闭后静置 5 秒释放，钉住状态保持常驻。
+    private func scheduleTodoPanelTeardown() {
+        todoTeardownTask?.cancel()
+        todoTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled,
+                  let panel = self.todoPanel,
+                  !panel.isVisible,
+                  !panel.isPinned,
+                  NSApp.modalWindow == nil else { return }
+            self.todoPanel = nil
+            panel.tearDown()
+            CATransaction.flush()
+            self.reclaimIdleCachesIfAllPanelsHidden()
+        }
     }
 
     private func showTodoPanel() {
@@ -848,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarDropdown?.applyTheme()
     }
 
-    /// 所有预览型浮窗面板均隐藏后，主动释放缩略图、QuickLook 与悬挂件缓存，并冲刷 CoreAnimation 离屏图层。
+    /// 所有预览型浮窗面板均隐藏后，主动释放缩略图、QuickLook 与悬挂件缓存，并冲刷 CoreAnimation 离屏图层与堆碎片。
     private func reclaimIdleCachesIfAllPanelsHidden() {
         let hasVisiblePreviewPanel = (historyPanel?.isVisible == true)
             || (collagePanel?.isVisible == true)
@@ -857,6 +960,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ImagePreviewCache.clear()
         FileRecordSupport.clearThumbnails()
         ClotheslineFastenerImageCache.clear()
+        if settingsPanel?.isVisible != true {
+            PanelBackdropImageStore.shared.clearSettingsPreview()
+        }
+        let hasAnyVisiblePanel = (settingsPanel?.isVisible == true)
+            || (todoPanel?.isVisible == true)
+        if !hasAnyVisiblePanel {
+            AppSymbols.clearSizedIconCache()
+        }
         Task { @MainActor [weak self] in
             // 等 SwiftUI 将挂起态的空视图提交到 NSHostingView 后，立刻做一次离屏布局以卸载旧子视图和图层。
             await Task.yield()
@@ -864,6 +975,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.historyPanel?.flushHiddenLayoutIfNeeded()
             self.menuBarDropdown?.flushHiddenLayoutIfNeeded()
             CATransaction.flush()
+            self.scheduleAllocatorPressureRelief()
+        }
+    }
+
+    /// 面板与缓存释放后稍等片刻让自动释放池排空，再向 libmalloc 请求归还空闲碎片页给操作系统。
+    private func scheduleAllocatorPressureRelief() {
+        allocatorReliefTask?.cancel()
+        allocatorReliefTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled else { return }
+            let hasAnyVisiblePanel = (self.historyPanel?.isVisible == true)
+                || (self.collagePanel?.isVisible == true)
+                || (self.menuBarDropdown?.isVisible == true)
+                || (self.settingsPanel?.isVisible == true)
+                || (self.todoPanel?.isVisible == true)
+            guard !hasAnyVisiblePanel else { return }
+            _ = malloc_zone_pressure_relief(nil, 0)
         }
     }
 

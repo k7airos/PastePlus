@@ -98,9 +98,14 @@ enum AppSymbols {
     /// 缓存按 `(systemName, pointSize)` 设好尺寸的不可变模板图，避免每张卡片渲染时 `copy()` 复制整棵 `CGPDFDocument`。
     private nonisolated(unsafe) static let sizedIconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 192
+        cache.countLimit = 96
         return cache
     }()
+
+    /// 所有面板隐藏且闲置时清空按尺寸派生的 PDF 副本，释放设置页等低频字号持有的 `CGPDFDocument`。
+    static func clearSizedIconCache() {
+        sizedIconCache.removeAllObjects()
+    }
 
     private static let resourceName = "LucideIcons"
     private static let resourceExtension = "dat"

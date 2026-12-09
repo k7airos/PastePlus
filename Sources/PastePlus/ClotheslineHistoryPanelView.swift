@@ -691,7 +691,7 @@ struct ClotheslineHistoryPanelView: View {
         let shadowX: CGFloat = PanelDesign.usesHardShadow ? 3 : 0
         let shadowY: CGFloat = PanelDesign.isBrutal ? 0 : (PanelDesign.usesHardShadow ? 3 : 4)
         let shadowColor: Color = PanelDesign.isBrutal ? .clear : PanelDesign.elevatedShadow
-        if backdrop.isActive && !reduceTransparency {
+        if (isPanelVisible || !isRailSuspended) && backdrop.isActive && !reduceTransparency {
             ZStack {
                 shape
                     .fill(PanelDesign.bgElevated)

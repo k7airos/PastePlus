@@ -184,7 +184,7 @@ actor SourceApplicationIconCache {
     /// NSCache 本身线程安全；视图构建时同步查它，命中就不用先显示占位图再换。
     nonisolated(unsafe) private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 128
+        cache.countLimit = 64
         return cache
     }()
     private var missingBundleIdentifiers = Set<String>()
@@ -192,6 +192,39 @@ actor SourceApplicationIconCache {
     /// 只查内存，不读系统服务。
     nonisolated static func cachedIcon(for bundleIdentifier: String) -> NSImage? {
         cache.object(forKey: bundleIdentifier as NSString)
+    }
+
+    /// 将 `NSWorkspace` 返回的多分辨率 `NSISIconImageRep`（最高 1024px）降采样为 32×32px 独立位图，
+    /// 彻底脱离 IconServices / CoreUI 缓存（卡片来源徽标实际只绘制 13×13pt）。
+    private static func makeCompactBadgeIcon(from source: NSImage, pixelSize: Int = 32) -> NSImage {
+        let pointSize = NSSize(width: 16, height: 16)
+        var proposedRect = NSRect(origin: .zero, size: pointSize)
+        let scale = CGFloat(pixelSize) / pointSize.width
+        let hints: [NSImageRep.HintKey: Any] = [
+            .ctm: AffineTransform(scale: scale)
+        ]
+        guard let cgImage = source.cgImage(forProposedRect: &proposedRect, context: nil, hints: hints) else {
+            return source
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let context = CGContext(
+            data: nil,
+            width: pixelSize,
+            height: pixelSize,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return NSImage(cgImage: cgImage, size: pointSize)
+        }
+        context.interpolationQuality = .high
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+        guard let baked = context.makeImage() else {
+            return NSImage(cgImage: cgImage, size: pointSize)
+        }
+        return NSImage(cgImage: baked, size: pointSize)
     }
 
     func icon(for bundleIdentifier: String) -> NSImage? {
@@ -211,7 +244,8 @@ actor SourceApplicationIconCache {
             missingBundleIdentifiers.insert(bundleIdentifier)
             return nil
         }
-        let image = NSWorkspace.shared.icon(forFile: url.path)
+        let rawIcon = NSWorkspace.shared.icon(forFile: url.path)
+        let image = Self.makeCompactBadgeIcon(from: rawIcon)
         cache.setObject(image, forKey: key)
         return image
     }

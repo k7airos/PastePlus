@@ -519,6 +519,9 @@ private struct PanelBackdropSettingsPreviewBar: View {
             .onChange(of: settings) { _, _ in
                 backdropStore.prepareSettingsPreview(size: size, displayScale: displayScale)
             }
+            .onDisappear {
+                backdropStore.clearSettingsPreview()
+            }
         }
         .frame(height: 104)
         .clipShape(shape)

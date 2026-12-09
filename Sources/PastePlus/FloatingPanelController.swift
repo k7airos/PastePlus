@@ -61,9 +61,22 @@ final class FloatingPanelController: NSObject {
     private weak var vibrancyContainer: PanelVibrancyContainerView?
     /// 自定义面板背景图启用时暂停系统毛玻璃，减少不必要的离屏混合开销。
     private var isVibrancySuppressed = false
+    /// 面板可见状态变化回调（包含代码隐藏与用户点击关闭按钮 / ⌘W），供宿主安排闲置销毁。
+    var onVisibilityChanged: ((Bool) -> Void)?
+    private nonisolated(unsafe) var menuBeginObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var menuEndObserver: NSObjectProtocol?
 
     var isVisible: Bool {
         panel.isVisible && !isAnimatingHide
+    }
+
+    var currentFrame: NSRect {
+        panel.frame
+    }
+
+    func restoreFrame(_ frame: NSRect) {
+        guard frame.width > 0, frame.height > 0 else { return }
+        panel.setFrame(frame, display: false)
     }
 
     #if PASTEPLUS_DEBUG_TOOLS
@@ -118,7 +131,7 @@ final class FloatingPanelController: NSObject {
             : [.moveToActiveSpace]
         panel.hidesOnDeactivate = false
         panel.delegate = self
-        NotificationCenter.default.addObserver(
+        menuBeginObserver = NotificationCenter.default.addObserver(
             forName: NSMenu.didBeginTrackingNotification,
             object: nil,
             queue: nil
@@ -129,7 +142,7 @@ final class FloatingPanelController: NSObject {
                 self.isMenuTracking = true
             }
         }
-        NotificationCenter.default.addObserver(
+        menuEndObserver = NotificationCenter.default.addObserver(
             forName: NSMenu.didEndTrackingNotification,
             object: nil,
             queue: nil
@@ -142,6 +155,49 @@ final class FloatingPanelController: NSObject {
         if presentation == nil {
             panel.center()
         }
+    }
+
+    deinit {
+        if let menuBeginObserver {
+            NotificationCenter.default.removeObserver(menuBeginObserver)
+        }
+        if let menuEndObserver {
+            NotificationCenter.default.removeObserver(menuEndObserver)
+        }
+    }
+
+    /// 彻底销毁低频副窗口（设置、拼图、未钉住待办）：断开所有监听与 SwiftUI 宿主视图，立即释放 ViewGraph 与 CoreAnimation 缓冲。
+    func tearDown() {
+        onVisibilityChanged = nil
+        showProbe?.cancel()
+        showProbe = nil
+        transitionID = UUID()
+        isAnimatingHide = false
+        resetDragState()
+        removeOutsideClickMonitors()
+        removeMouseMoveMonitors()
+        removeScrollWheelMonitor()
+        scrollWheelForwarder = nil
+        if let menuBeginObserver {
+            NotificationCenter.default.removeObserver(menuBeginObserver)
+            self.menuBeginObserver = nil
+        }
+        if let menuEndObserver {
+            NotificationCenter.default.removeObserver(menuEndObserver)
+            self.menuEndObserver = nil
+        }
+        contentVisibility.isVisible = false
+        clickThroughHosting = nil
+        vibrancyContainer = nil
+        panel.delegate = nil
+        panel.contentView = nil
+        panel.close()
+    }
+
+    private func setContentVisible(_ visible: Bool) {
+        guard contentVisibility.isVisible != visible else { return }
+        contentVisibility.isVisible = visible
+        onVisibilityChanged?(visible)
     }
 
     /// - Parameter scrollsHorizontallyWithWheel: 内容是横向卡片列表时传 true，
@@ -422,7 +478,7 @@ final class FloatingPanelController: NSObject {
         resetDragState()
         removeMouseMoveMonitors()
         guard panel.isVisible else {
-            contentVisibility.isVisible = false
+            setContentVisible(false)
             return
         }
         removeOutsideClickMonitors()
@@ -432,14 +488,14 @@ final class FloatingPanelController: NSObject {
             transitionID = UUID()
             panel.orderOut(nil)
             isAnimatingHide = false
-            contentVisibility.isVisible = false
+            setContentVisible(false)
         }
     }
 
     func show(on preferredScreen: NSScreen? = nil, animated: Bool = true) {
         applyThemeIfNeeded()
         let wasVisible = isVisible
-        contentVisibility.isVisible = true
+        setContentVisible(true)
         guard showPolicy.shouldShow(isVisible: wasVisible) else {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
@@ -635,7 +691,7 @@ final class FloatingPanelController: NSObject {
             return
         }
         panel.orderOut(nil)
-        contentVisibility.isVisible = false
+        setContentVisible(false)
         panel.alphaValue = 1
         isAnimatingHide = false
         if let hideStartedAt {
@@ -746,7 +802,7 @@ extension FloatingPanelController: NSWindowDelegate {
             guard let self, !self.panel.isVisible else { return }
             self.transitionID = UUID()
             self.isAnimatingHide = false
-            self.contentVisibility.isVisible = false
+            self.setContentVisible(false)
             self.removeOutsideClickMonitors()
         }
     }
