@@ -95,7 +95,7 @@
       - `Program.Main`：补齐顶层 `try/catch` 与 `AppDomain.CurrentDomain.UnhandledException` 日志兜底（日志未初始化时回落默认 `Logs` 目录），避免早期/二次实例异常直接静默快速失败且无日志；卸载钩子 `OnBeforeUninstallFastCallback` 调用 `Notifier.RemoveRegistration()` 前先执行 `WinRT.ComWrappersSupport.InitializeComWrappers()`。
       - `OcrService.ReleaseIdleEngine`：为 `System.Threading.Timer` 后台线程回调补 `try/catch` 日志兜底，避免闲置释放离线 OCR 引擎时异常逃逸。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 471/471，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机复测待完成。
-19. **OCR 翻译服务配置入口、键盘焦点修复与可用性打磨（GitHub Issue #13，分支 `fix/windows-ocr-translation`）**：
+19. **OCR 翻译服务配置入口、键盘焦点修复与可用性打磨（GitHub Issue #13，已发布 Beta `windows-v0.17.1-beta.2` / build 35）**：
     - 定位原因：（1）`ScreenshotWindow.RecognizeAsync` 在整个 `TextResultDialog.ShowAsync` 期间保持 `_saving = true`，导致 `_root.PreviewKeyDown` 吞掉按键且输入放行列表漏掉 `PasswordBox`，同时无边框置顶 `CaptureHost` 在弹窗内点击或从外部切回时未主动抢回 Win32 前台激活，导致输入框大多无法键入；（2）设置页缺少独立配置入口，弹窗也缺少「保存配置」按钮与「已保存密钥」提示；（3）`TextResultDialog` 此前用裸 `HttpClientHandler` 未显式跟随 Windows 系统代理，且不支持填写 `/v1` Base URL 自动补全 `/chat/completions`。
     - 修复方案：
       - 新增 `Core.Services.TranslationEndpointPolicy`（支持 HTTPS 与本机 loopback HTTP、自动补齐 `/v1/chat/completions`、解析 OpenAI 兼容错误报文）及 `App.Services.TranslationService`（统一 `PasswordVault` 密钥存取、显式环境变量/Windows 系统代理切换与 2 MB 响应上限）。
