@@ -243,4 +243,265 @@ public class HdrToneMapperTests
         var above = HdrToneMapper.LinearToSrgb(0.0031309f);
         Assert.InRange(MathF.Abs(above - below), 0f, 0.0001f);
     }
+
+    private static (byte R, byte G, byte B) ReferenceToneMapPixel(
+        float rawR,
+        float rawG,
+        float rawB,
+        double sdrWhiteLevelNits = HdrToneMapper.DefaultSdrWhiteLevelNits,
+        float knee = HdrToneMapper.DefaultKnee)
+    {
+        static float Sanitize(float v) =>
+            float.IsNaN(v) || v <= 0f ? 0f : float.IsPositiveInfinity(v) ? 65504f : v;
+
+        static byte ExactQuantize(float linear)
+        {
+            if (float.IsNaN(linear) || linear <= 0f) return 0;
+            if (linear >= 1f) return 255;
+            var srgb = linear <= 0.0031308f
+                ? linear * 12.92f
+                : 1.055f * MathF.Pow(linear, 1f / 2.4f) - 0.055f;
+            return (byte)Math.Clamp((int)(srgb * 255f + 0.5f), 0, 255);
+        }
+
+        var invSdrScale = !double.IsFinite(sdrWhiteLevelNits) || sdrWhiteLevelNits <= 80.0
+            ? 1f
+            : (float)(1.0 / Math.Max(sdrWhiteLevelNits / 80.0, 1.0));
+        var clampedKnee = float.IsFinite(knee) ? Math.Clamp(knee, 0.01f, 0.999f) : HdrToneMapper.DefaultKnee;
+
+        var r = Sanitize(rawR) * invSdrScale;
+        var g = Sanitize(rawG) * invSdrScale;
+        var b = Sanitize(rawB) * invSdrScale;
+
+        var peak = MathF.Max(r, MathF.Max(g, b));
+        if (peak > clampedKnee)
+        {
+            var headroom = 1f - clampedKnee;
+            var excess = peak - clampedKnee;
+            var compressedPeak = clampedKnee + headroom * (excess / (excess + headroom));
+            var scale = compressedPeak / peak;
+            r *= scale;
+            g *= scale;
+            b *= scale;
+        }
+
+        return (ExactQuantize(r), ExactQuantize(g), ExactQuantize(b));
+    }
+
+    [Theory]
+    [InlineData(80.0)]
+    [InlineData(200.0)]
+    [InlineData(400.0)]
+    public void ExhaustiveAll65536HalfBitPatternsMatchReferenceBitExact(double sdrWhiteLevelNits)
+    {
+        const int width = 256;
+        const int height = 256;
+        const int totalPatterns = width * height; // 65,536
+
+        var srcBytes = new byte[totalPatterns * 8];
+        var srcU16 = MemoryMarshal.Cast<byte, ushort>(srcBytes.AsSpan());
+        for (var bits = 0; bits < totalPatterns; bits++)
+        {
+            var u = (ushort)bits;
+            var baseIdx = bits * 4;
+            srcU16[baseIdx] = u;
+            srcU16[baseIdx + 1] = u;
+            srcU16[baseIdx + 2] = u;
+            srcU16[baseIdx + 3] = 0x3C00; // 1.0h
+        }
+
+        var dstBgra = new byte[totalPatterns * 4];
+        HdrToneMapper.ConvertRgba16FToBgra8(
+            srcBytes,
+            width * 8,
+            dstBgra,
+            width * 4,
+            width,
+            height,
+            sdrWhiteLevelNits);
+
+        for (var bits = 0; bits < totalPatterns; bits++)
+        {
+            var f = (float)BitConverter.UInt16BitsToHalf((ushort)bits);
+            var expected = ReferenceToneMapPixel(f, f, f, sdrWhiteLevelNits);
+            var off = bits * 4;
+            Assert.True(
+                dstBgra[off] == expected.B
+                && dstBgra[off + 1] == expected.G
+                && dstBgra[off + 2] == expected.R
+                && dstBgra[off + 3] == 255,
+                $"Mismatch at half bits 0x{bits:X4} ({f}) for {sdrWhiteLevelNits} nits: got BGRA=({dstBgra[off]},{dstBgra[off + 1]},{dstBgra[off + 2]},{dstBgra[off + 3]}), expected BGRA=({expected.B},{expected.G},{expected.R},255)");
+        }
+    }
+
+    [Fact]
+    public void LutQuantizationMatchesExactPowAtBoundariesAndCustomKneesBitExact()
+    {
+        // 覆盖 255 个 sRGB 量化边界点及其 BitDecrement / BitIncrement 邻域，以及分段点 0.0031308 邻域。
+        var probeValues = new List<float>
+        {
+            float.NaN,
+            float.NegativeInfinity,
+            -1f,
+            -0f,
+            0f,
+            float.Epsilon,
+            MathF.BitDecrement(0.0031308f),
+            0.0031308f,
+            MathF.BitIncrement(0.0031308f),
+            MathF.BitDecrement(0.80f),
+            0.80f,
+            MathF.BitIncrement(0.80f),
+            MathF.BitDecrement(1f),
+            1f,
+            MathF.BitIncrement(1f),
+            2.5f,
+            12.5f,
+            65504f,
+            float.PositiveInfinity,
+        };
+
+        for (var q = 0; q < 255; q++)
+        {
+            var y = (q + 0.5f) / 255f;
+            var approx = y <= 0.04045f ? y / 12.92f : MathF.Pow((y + 0.055f) / 1.055f, 2.4f);
+            probeValues.Add(MathF.BitDecrement(MathF.BitDecrement(approx)));
+            probeValues.Add(MathF.BitDecrement(approx));
+            probeValues.Add(approx);
+            probeValues.Add(MathF.BitIncrement(approx));
+            probeValues.Add(MathF.BitIncrement(MathF.BitIncrement(approx)));
+        }
+
+        // 额外等步长采样 4097 个点覆盖整个 [0, 1] 区间
+        for (var i = 0; i <= 4096; i++)
+            probeValues.Add(i / 4096f);
+
+        float[] knees = [0.50f, HdrToneMapper.DefaultKnee, 0.95f, float.NaN, -1f, 2f];
+        double[] whiteLevels = [80.0, 200.0, 320.0, double.NaN];
+
+        foreach (var whiteLevel in whiteLevels)
+        {
+            foreach (var knee in knees)
+            {
+                foreach (var v in probeValues)
+                {
+                    var actual = HdrToneMapper.ToneMapPixel(v, v * 0.5f, v * 0.25f, whiteLevel, knee);
+                    var expected = ReferenceToneMapPixel(v, v * 0.5f, v * 0.25f, whiteLevel, knee);
+                    Assert.Equal(expected, actual);
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(512, 256, 80.0)]
+    [InlineData(512, 256, 200.0)]
+    [InlineData(1024, 300, 80.0)] // 多波次并行 + 尾部余数行
+    public void ParallelLargeStridedRgba16FAndRgbaFloatMatchReferenceBitExact(int width, int height, double sdrWhiteLevelNits)
+    {
+        var minHalfStride = width * 8;
+        var srcHalfStride = minHalfStride + 16;
+        var minDstStride = width * 4;
+        var dstStride = minDstStride + 12;
+
+        // 尾行故意不带 stride 对齐填充，验证多线程按行块拷贝也不会越界。
+        var paddedHalfSrc = new byte[(height - 1) * srcHalfStride + minHalfStride];
+        var paddedHalfDst = new byte[(height - 1) * dstStride + minDstStride];
+        Array.Fill(paddedHalfDst, (byte)0xA5);
+
+        var packedFloatSrc = new float[width * height * 4];
+        var packedFloatDst = new byte[width * height * 4];
+
+        (float R, float G, float B)[] palette =
+        [
+            (-0.5f, 0f, 0.001f),
+            (0.002f, 0.0031308f, 0.004f),
+            (0.18f, 0.5f, 0.799f),
+            (0.80f, 0.85f, 1.25f),
+            (2.4f, 1.2f, 0.6f),
+            (12.0f, 6.0f, 3.0f),
+            (float.NaN, float.NegativeInfinity, float.PositiveInfinity),
+        ];
+
+        for (var row = 0; row < height; row++)
+        {
+            var halfRow = MemoryMarshal.Cast<byte, Half>(paddedHalfSrc.AsSpan(row * srcHalfStride, minHalfStride));
+            var floatRowOffset = row * width * 4;
+            for (var col = 0; col < width; col++)
+            {
+                var sample = palette[(row * 7 + col) % palette.Length];
+                var hIdx = col * 4;
+                halfRow[hIdx] = (Half)sample.R;
+                halfRow[hIdx + 1] = (Half)sample.G;
+                halfRow[hIdx + 2] = (Half)sample.B;
+                halfRow[hIdx + 3] = (Half)1f;
+
+                var fIdx = floatRowOffset + hIdx;
+                packedFloatSrc[fIdx] = sample.R;
+                packedFloatSrc[fIdx + 1] = sample.G;
+                packedFloatSrc[fIdx + 2] = sample.B;
+                packedFloatSrc[fIdx + 3] = 1f;
+            }
+        }
+
+        HdrToneMapper.ConvertRgba16FToBgra8(
+            paddedHalfSrc,
+            srcHalfStride,
+            paddedHalfDst,
+            dstStride,
+            width,
+            height,
+            sdrWhiteLevelNits);
+
+        HdrToneMapper.ConvertRgbaFloatToBgra8(
+            packedFloatSrc,
+            packedFloatDst,
+            width,
+            height,
+            sdrWhiteLevelNits);
+
+        // 预先缓存调色板对应的期望值，逐像素比对整帧。
+        var expectedHalfPalette = new (byte R, byte G, byte B)[palette.Length];
+        var expectedFloatPalette = new (byte R, byte G, byte B)[palette.Length];
+        for (var i = 0; i < palette.Length; i++)
+        {
+            var s = palette[i];
+            expectedHalfPalette[i] = ReferenceToneMapPixel((float)(Half)s.R, (float)(Half)s.G, (float)(Half)s.B, sdrWhiteLevelNits);
+            expectedFloatPalette[i] = ReferenceToneMapPixel(s.R, s.G, s.B, sdrWhiteLevelNits);
+        }
+
+        for (var row = 0; row < height; row++)
+        {
+            var dstRowOffset = row * dstStride;
+            var floatDstRowOffset = row * width * 4;
+            for (var col = 0; col < width; col++)
+            {
+                var pIdx = (row * 7 + col) % palette.Length;
+                var eh = expectedHalfPalette[pIdx];
+                var ef = expectedFloatPalette[pIdx];
+                var off = dstRowOffset + col * 4;
+                Assert.True(
+                    paddedHalfDst[off] == eh.B
+                    && paddedHalfDst[off + 1] == eh.G
+                    && paddedHalfDst[off + 2] == eh.R
+                    && paddedHalfDst[off + 3] == 255,
+                    $"Parallel RGBA16F mismatch at ({row},{col})");
+
+                var fOff = floatDstRowOffset + col * 4;
+                Assert.True(
+                    packedFloatDst[fOff] == ef.B
+                    && packedFloatDst[fOff + 1] == ef.G
+                    && packedFloatDst[fOff + 2] == ef.R
+                    && packedFloatDst[fOff + 3] == 255,
+                    $"Parallel RGBA32F mismatch at ({row},{col})");
+            }
+
+            // 非尾行目标步长填充区保持 0xA5 未被污染。
+            if (row < height - 1)
+            {
+                for (var pad = minDstStride; pad < dstStride; pad++)
+                    Assert.Equal((byte)0xA5, paddedHalfDst[dstRowOffset + pad]);
+            }
+        }
+    }
 }
