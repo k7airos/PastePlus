@@ -91,7 +91,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private readonly List<CaptureHost> _captureHosts = [];
     private PinBoardManager _pinBoard = null!;
     private MultiMonitorCaptureSession? _captureSession;
-    private bool _startingCapture;
+    private readonly ScreenshotCaptureFlightState _captureFlight = new();
     private bool _shuttingDown;
     private AppSettings? _appliedSettings;
     private HistoryTab? _lastHistoryTab;
@@ -715,7 +715,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     private bool IsBusyForUpdate() =>
         _historyWindow.AppWindow.IsVisible || _trayWindow.AppWindow.IsVisible || _settingsWindow is not null
-        || _startingCapture || _captureWindows.Count > 0 || _pinBoard.OpenPinCount > 0 || _collageWindow is not null
+        || _captureFlight.IsInFlight || _captureWindows.Count > 0 || _pinBoard.OpenPinCount > 0 || _collageWindow is not null
         || _utilities.Count > 0 || _mediaWindows.Count > 0;
 
     private void ShowTrayMenu()
@@ -819,8 +819,15 @@ public sealed partial class App : Application, IXamlMetadataProvider
     /// <summary>先冻结所有屏幕，再显示遮罩，避免截到截图窗口自身。</summary>
     private async Task BeginScreenshotAsync(bool ocr = false, ScreenshotQuickPreset? preset = null)
     {
-        if (_shuttingDown || _startingCapture || _captureWindows.Count > 0) return;
-        _startingCapture = true;
+        if (_shuttingDown || _captureWindows.Count > 0) return;
+        var decision = _captureFlight.RequestStart(new ScreenshotCaptureIntent(ocr, preset));
+        if (decision.IsCoalesced)
+        {
+            Log.Info($"截图触发已合并到在途抓屏（ocr={ocr}，preset={preset?.DisplayTitle ?? "-"}）");
+            return;
+        }
+
+        var startToken = decision.Token;
         _trayWindow.Hide();
         try
         {
@@ -837,6 +844,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
             PrewarmCaptureElements(windows, spatialIndex);
             var frames = await framesTask;
             if (_shuttingDown) return;
+            if (_captureFlight.Complete(startToken) is not { } intent) return;
             var monitors = new MonitorSurface[frames.Length];
             for (var index = 0; index < frames.Length; index++)
             {
@@ -868,7 +876,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 try
                 {
                     var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, _history.CopyImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
-                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index) { OcrOnSelection = ocr, ActivePreset = preset };
+                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index) { OcrOnSelection = intent.AutoOpenOcr, ActivePreset = intent.Preset };
                     window.MediaWindowOpened += (_, media) => TrackMediaWindow(media);
                     session.RegisterWindow(window);
                     _captureWindows.Add(window);
@@ -901,7 +909,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 _notifier.Show("PastePlus", L("无法开始截图，请检查屏幕状态后重试。", "Unable to start screenshot. Check display state and try again."));
             }
         }
-        finally { _startingCapture = false; }
+        finally { _captureFlight.FinishIfMatching(startToken); }
     }
 
     private void TrackMediaWindow(Window media)
@@ -912,6 +920,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     private void EndScreenshot()
     {
+        _captureFlight.Cancel();
         _captureSession = null;
         foreach (var window in _captureWindows)
         {
