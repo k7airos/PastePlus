@@ -45,6 +45,7 @@ public sealed partial class HistoryWindow : Window
     private static readonly TimeSpan SlideIn = TimeSpan.FromMilliseconds(160);
     private static readonly TimeSpan SlideOut = TimeSpan.FromMilliseconds(125);
     private static readonly TimeSpan BannerDuration = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan ActionBannerDuration = TimeSpan.FromSeconds(6);
 
     private readonly HistoryService _history;
     private readonly SettingsService _settings;
@@ -263,7 +264,7 @@ public sealed partial class HistoryWindow : Window
 
     private void OnDeactivated()
     {
-        if (_folderGrid?.IsOpen == true || _groupEditor is not null || _deleteDialog is not null || _toolbarMenuOpen || _contextMenuOpen) return;
+        if (_folderGrid?.IsOpen == true || _groupEditor is not null || _deleteDialog is not null || _toolbarMenuOpen || _contextMenuOpen || _savingAs) return;
         if (_clothesline)
         {
             // 用户点穿面板进了下层应用：它就是之后的粘贴目标。焦点切换完成后再读前台窗口。
@@ -831,8 +832,8 @@ public sealed partial class HistoryWindow : Window
         };
     }
 
-    /// <summary>面板底部的提示条，4 秒后自动消失。</summary>
-    private void ShowBanner(string message, string glyph, Color tint)
+    /// <summary>面板底部的提示条，4 秒后自动消失（带操作按钮时为 6 秒）。</summary>
+    private void ShowBanner(string message, string glyph, Color tint, string? actionLabel = null, Action? action = null)
     {
         HideBanner();
         var badge = new Border
@@ -851,15 +852,35 @@ public sealed partial class HistoryWindow : Window
             e.Handled = true;
             HideBanner();
         };
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var content = new Grid { ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var hasAction = !string.IsNullOrWhiteSpace(actionLabel) && action is not null;
+        if (hasAction) content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        Grid.SetColumn(badge, 0);
+        Grid.SetColumn(text, 1);
         content.Children.Add(badge);
         content.Children.Add(text);
+        if (hasAction)
+        {
+            var actionButton = BuildBannerActionButton(_palette, actionLabel!, () =>
+            {
+                HideBanner();
+                action!();
+            });
+            Grid.SetColumn(actionButton, 2);
+            content.Children.Add(actionButton);
+        }
+        Grid.SetColumn(close, hasAction ? 3 : 2);
         content.Children.Add(close);
         _banner = new Border
         {
             Height = 34,
+            MaxWidth = 560,
             Padding = new Thickness(8, 0, 8, 0),
-            Margin = new Thickness(0, 0, 0, 12),
+            Margin = new Thickness(12, 0, 12, 12),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
             CornerRadius = new CornerRadius(_palette.CardCorner),
@@ -870,7 +891,41 @@ public sealed partial class HistoryWindow : Window
         };
         _banner.SizeChanged += (_, _) => UpdateHitRegion();
         _body.Children.Add(_banner);
-        _bannerTimer.Start();
+        _bannerTimer.Interval = hasAction ? ActionBannerDuration : BannerDuration;
+        _bannerTimer.Restart();
+    }
+
+    internal static Border BuildBannerActionButton(Palette palette, string label, Action onInvoke)
+    {
+        var text = Label(label, 12, palette.Accent, FontWeights.SemiBold);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var button = new Border
+        {
+            Padding = new Thickness(8, 3, 8, 3),
+            CornerRadius = new CornerRadius(Math.Min(6, palette.ControlCorner)),
+            Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = text,
+        };
+        AutomationProperties.SetName(button, label);
+        var hover = false;
+        var pressed = false;
+        void Paint() => button.Background = pressed
+            ? Palette.Brush(palette.PressedFill)
+            : hover
+                ? Palette.Brush(palette.SelectedFill)
+                : Palette.Brush(Color.FromArgb(0, 0, 0, 0));
+        button.PointerEntered += (_, _) => { hover = true; Paint(); };
+        button.PointerExited += (_, _) => { hover = false; pressed = false; Paint(); };
+        button.PointerPressed += (_, _) => { pressed = true; Paint(); };
+        button.PointerReleased += (_, _) => { pressed = false; Paint(); };
+        button.PointerCaptureLost += (_, _) => { pressed = false; Paint(); };
+        button.Tapped += (_, e) =>
+        {
+            e.Handled = true;
+            onInvoke();
+        };
+        return button;
     }
 
     private void HideBanner()
@@ -1486,8 +1541,9 @@ public sealed partial class HistoryWindow : Window
                 items.Add(openSub);
             }
         }
-        items.Add(MenuItem(L("下载", "Download"), Icons.Download, () => DownloadSelectedAsync()));
-        items.Add(MenuItem(L("钉到屏幕", "Pin to Screen") + Shortcut(_settings.Current.PinHotKey), Icons.Pin, PinSelected));
+        items.Add(MenuItem(L("下载", "Download"), Icons.Download, () => DownloadRecordAsync(record)));
+        items.Add(MenuItem(L("另存为…", "Save As…"), Icons.Save, () => SaveRecordAsAsync(record)));
+        items.Add(MenuItem(L("钉到屏幕", "Pin to Screen") + Shortcut(_settings.Current.PinHotKey), Icons.Pin, () => PinRecord(record)));
         if (record.Kind is ClipboardKind.Text or ClipboardKind.Link)
         {
             items.Add(MenuItem(L("转为待办", "Convert to Todo"), Icons.Check, () => TodoRequested?.Invoke(this, record)));

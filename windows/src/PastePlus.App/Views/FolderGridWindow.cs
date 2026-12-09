@@ -14,6 +14,7 @@ using PastePlus.Core.Models;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
+using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -57,6 +58,7 @@ internal sealed class FolderGridWindow : Window
     private bool _menuOpen;
     private bool _pendingReload;
     private bool _pendingRender;
+    private bool _savingAs;
     private bool _destroying;
     private Guid? _activeDragSessionId;
     private Border? _liftedTile;
@@ -117,7 +119,7 @@ internal sealed class FolderGridWindow : Window
     public Action<ClipboardRecord>? CollageRequested;
     public Action<ClipboardGroup>? EditRequested;
     public Action<IReadOnlyList<Guid>>? NewFolderRequested;
-    public Action<string, string, Color>? BannerRequested;
+    public Action<string, string, Color, string?, Action?>? BannerRequested;
     public Action<string>? NoticeRequested;
     public Action<bool>? OpenChanged;
     public Action? OutsideDeactivated;
@@ -248,10 +250,10 @@ internal sealed class FolderGridWindow : Window
 
     private void OnDeactivated()
     {
-        if (_destroying || !IsOpen || _menuOpen || _activeDragSessionId.HasValue) return;
+        if (_destroying || !IsOpen || _menuOpen || _savingAs || _activeDragSessionId.HasValue) return;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_destroying || !IsOpen || _menuOpen || _activeDragSessionId.HasValue) return;
+            if (_destroying || !IsOpen || _menuOpen || _savingAs || _activeDragSessionId.HasValue) return;
             var fg = WindowHelper.ForegroundWindow();
             if (fg == Hwnd) return;
             if (fg == _parentHwnd)
@@ -763,6 +765,8 @@ internal sealed class FolderGridWindow : Window
                 ClosePopup(refocusParent: false);
                 NewFolderRequested?.Invoke([record.Id]);
             }));
+        menu.Items.Add(TileMenuItem(L("下载", "Download"), Icons.Download, () => DownloadRecordAsync(record)));
+        menu.Items.Add(TileMenuItem(L("另存为…", "Save As…"), Icons.Save, () => SaveRecordAsAsync(record)));
         menu.Items.Add(TileMenuItem(L("钉到屏幕", "Pin to Screen"), Icons.Pin, () =>
         {
             ClosePopup(refocusParent: false);
@@ -808,7 +812,7 @@ internal sealed class FolderGridWindow : Window
             try
             {
                 await Task.Run(() => _history.Delete(record));
-                if (!_destroying) BannerRequested?.Invoke(L("复制记录已删除", "Item deleted"), Icons.Delete, _palette.Danger);
+                if (!_destroying) ShowBanner(L("复制记录已删除", "Item deleted"), Icons.Delete, _palette.Danger);
             }
             catch (Exception error)
             {
@@ -820,17 +824,64 @@ internal sealed class FolderGridWindow : Window
         return menu;
     }
 
+    private void ShowBanner(string message, string glyph, Color tint, string? actionLabel = null, Action? action = null)
+    {
+        if (BannerRequested is not null) BannerRequested(message, glyph, tint, actionLabel, action);
+        else NoticeRequested?.Invoke(message);
+    }
+
+    private async Task DownloadRecordAsync(ClipboardRecord record)
+    {
+        try
+        {
+            var (savedPath, notice) = await RecordExportActions.DownloadAsync(record, _history, _settings);
+            if (_destroying) return;
+            ShowBanner(notice, Icons.Download, _palette.Success, RecordExportActions.RevealLabel, () => FileExplorer.Reveal(savedPath));
+        }
+        catch (Exception error)
+        {
+            Log.Error("收藏夹下载记录失败", error);
+            if (!_destroying) ShowBanner(RecordExportActions.DownloadFailedMessage, Icons.Warning, _palette.Danger);
+        }
+    }
+
+    private async Task SaveRecordAsAsync(ClipboardRecord record)
+    {
+        if (_destroying || _savingAs) return;
+        try
+        {
+            var saved = await RecordExportActions.SaveAsAsync(
+                record,
+                Hwnd,
+                _history,
+                _settings,
+                open =>
+                {
+                    _savingAs = open;
+                    if (!open && !_destroying && IsOpen) WindowHelper.BringToForeground(Hwnd);
+                },
+                () => _destroying);
+            if (_destroying || saved is not { } result) return;
+            ShowBanner(result.Notice, Icons.Save, _palette.Success, RecordExportActions.RevealLabel, () => FileExplorer.Reveal(result.Path));
+        }
+        catch (Exception error)
+        {
+            Log.Error("收藏夹另存记录失败", error);
+            if (!_destroying) ShowBanner(RecordExportActions.DownloadFailedMessage, Icons.Warning, _palette.Danger);
+        }
+    }
+
     private void ToggleCollecting(ClipboardGroup group)
     {
         if (_history.CollectingGroupId == group.Id)
         {
             _history.StopCollecting();
-            BannerRequested?.Invoke(L($"已停止收集到「{group.Name}」", $"Stopped collecting into \"{group.Name}\""), Icons.Download, _palette.TextMuted);
+            ShowBanner(L($"已停止收集到「{group.Name}」", $"Stopped collecting into \"{group.Name}\""), Icons.Download, _palette.TextMuted);
         }
         else
         {
             _history.StartCollecting(group.Id);
-            BannerRequested?.Invoke(L($"正在收集到「{group.Name}」，之后复制的内容会自动放进去", $"Collecting into \"{group.Name}\" — new copies will be added automatically"), Icons.Download, _palette.Accent);
+            ShowBanner(L($"正在收集到「{group.Name}」，之后复制的内容会自动放进去", $"Collecting into \"{group.Name}\" — new copies will be added automatically"), Icons.Download, _palette.Accent);
         }
         DispatcherQueue.TryEnqueue(Render);
     }
@@ -840,7 +891,7 @@ internal sealed class FolderGridWindow : Window
         try
         {
             await Task.Run(() => _history.ToggleFavorite(record));
-            if (!_destroying) BannerRequested?.Invoke(record.IsFavorite ? L("已取消收藏", "Removed star") : L("已收藏", "Starred"), Icons.Favorite, _palette.Warning);
+            if (!_destroying) ShowBanner(record.IsFavorite ? L("已取消收藏", "Removed star") : L("已收藏", "Starred"), Icons.Favorite, _palette.Warning);
         }
         catch (Exception error)
         {
@@ -855,7 +906,7 @@ internal sealed class FolderGridWindow : Window
             await Task.Run(() => _history.SetGroupMembership([recordId], groupId, isMember));
             if (_destroying) return;
             var name = _groups.FirstOrDefault(g => g.Id == groupId)?.Group.Name ?? L("收藏夹", "Folder");
-            BannerRequested?.Invoke(
+            ShowBanner(
                 isMember ? L($"已收藏到「{name}」", $"Added to \"{name}\"") : L($"已移出「{name}」", $"Removed from \"{name}\""),
                 Icons.Folder,
                 isMember ? _palette.Accent : _palette.TextMuted);

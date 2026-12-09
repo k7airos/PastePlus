@@ -284,7 +284,7 @@ public sealed partial class HistoryWindow
     /// <summary>工具条里有正在进行的操作（搜索词、输入焦点、多选或浮层）时不能自动收起，否则会打断输入。</summary>
     private bool CanCollapseToolbar =>
         _search.Text.Length == 0 && !_searchFocused && _deleteDialog is null
-        && _groupEditor is null && !_isMultiSelecting && !_toolbarMenuOpen && !_contextMenuOpen;
+        && _groupEditor is null && !_isMultiSelecting && !_toolbarMenuOpen && !_contextMenuOpen && !_savingAs;
 
     private void UpdateCollapsedFilterChip()
     {

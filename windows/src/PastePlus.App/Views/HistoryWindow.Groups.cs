@@ -76,7 +76,7 @@ public sealed partial class HistoryWindow
             CollageRequested = record => CollageRequested?.Invoke(this, record),
             EditRequested = group => BeginEditGroup(group),
             NewFolderRequested = ids => BeginNewGroup(ids),
-            BannerRequested = (msg, glyph, tint) => ShowBanner(msg, glyph, tint),
+            BannerRequested = (msg, glyph, tint, actionLabel, action) => ShowBanner(msg, glyph, tint, actionLabel, action),
             NoticeRequested = msg => Notice?.Invoke(this, msg),
             OpenChanged = _ => UpdateOpenFolderCardIndicator(),
             OutsideDeactivated = () =>

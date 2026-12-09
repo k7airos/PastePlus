@@ -17,6 +17,7 @@ using PastePlus.Core.Search;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
+using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -37,6 +38,8 @@ internal sealed class TrayWindow : Window
     /// <summary>与历史面板一致的内存窗口上限（mac maxLoadedRecords）。</summary>
     private const int MaxLoadedRecords = 600;
     private const int ImageColumns = 2;
+    private static readonly TimeSpan BannerDuration = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan ActionBannerDuration = TimeSpan.FromSeconds(6);
 
     private readonly HistoryService _history;
     private readonly SettingsService _settings;
@@ -48,6 +51,7 @@ internal sealed class TrayWindow : Window
     private readonly Action? _disableAllClickThrough;
     private readonly Grid _root = new();
     private readonly Debouncer _searchDelay;
+    private readonly UiTimer _bannerTimer;
     private readonly List<Control> _items = [];
     private readonly List<Func<Task>> _activations = [];
     private readonly List<ClipboardRecord?> _itemRecords = [];
@@ -74,9 +78,11 @@ internal sealed class TrayWindow : Window
     private Border _deleteButton = null!;
     private TextBox _search = null!;
     private StackPanel _collectingHost = null!;
+    private Grid _listHost = null!;
     private ScrollViewer _scroller = null!;
     private StackPanel _list = null!;
     private StackPanel? _imageRow;
+    private Border? _banner;
     private DeleteConfirmationView? _deleteDialog;
     private GroupEditorView? _groupEditor;
     private FolderGridWindow? _folderGrid;
@@ -135,6 +141,7 @@ internal sealed class TrayWindow : Window
         {
             if (_search.Text != _appliedSearch) Reload();
         });
+        _bannerTimer = new UiTimer(DispatcherQueue, BannerDuration, HideBanner);
         // PreviewKeyDown 先于输入框处理按键，焦点在搜索框里时方向键、Tab、回车也能操作列表。
         _root.PreviewKeyDown += OnPreviewKeyDown;
         BuildChrome();
@@ -151,6 +158,7 @@ internal sealed class TrayWindow : Window
         CloseActiveMenu();
         _pendingReload = false;
         _pendingKeepSelection = false;
+        _bannerTimer.Dispose();
         _searchDelay.Dispose();
         _folderGrid?.Destroy();
         _folderGrid = null;
@@ -246,6 +254,7 @@ internal sealed class TrayWindow : Window
         _folderGrid?.ClosePopup(refocusParent: false);
         CloseGroupEditor(refocus: false);
         CloseDeleteConfirmation(refocus: false);
+        HideBanner();
         var tabs = _settings.Current.HistoryTabs;
         var previousTab = _tab;
         _tab = targetTab is { } requested && tabs.IsVisible(requested)
@@ -288,6 +297,7 @@ internal sealed class TrayWindow : Window
         _folderGrid?.ClosePopup(refocusParent: false);
         CloseGroupEditor(refocus: false);
         CloseDeleteConfirmation(refocus: false);
+        HideBanner();
         AppWindow.Hide();
     }
 
@@ -345,9 +355,80 @@ internal sealed class TrayWindow : Window
         _list = new StackPanel { Spacing = 8 };
         _scroller = new ScrollViewer { Content = _list, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(8, 0, 8, 8) };
         _scroller.ViewChanged += (_, _) => LoadMoreIfNeeded();
-        Grid.SetRow(_scroller, 3);
-        _root.Children.Add(_scroller);
+        _listHost = new Grid();
+        _listHost.Children.Add(_scroller);
+        _banner = null;
+        Grid.SetRow(_listHost, 3);
+        _root.Children.Add(_listHost);
         SetSearchTextSilently(text);
+    }
+
+    private void ShowBanner(string message, string glyph, Color tint, string? actionLabel = null, Action? action = null)
+    {
+        HideBanner();
+        if (_listHost is null) return;
+        var badge = new Border
+        {
+            Width = 20,
+            Height = 20,
+            CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
+            Background = Palette.Brush(tint, 0.14),
+            Child = Glyph(glyph, 11, tint),
+        };
+        var text = Label(message, 12, _palette.TextPrimary, FontWeights.SemiBold);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var close = new Border { Width = 20, Height = 20, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(Icons.Close, 9, _palette.TextMuted) };
+        close.Tapped += (_, e) =>
+        {
+            e.Handled = true;
+            HideBanner();
+        };
+        var hasAction = !string.IsNullOrWhiteSpace(actionLabel) && action is not null;
+        var content = new Grid { ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (hasAction) content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(badge, 0);
+        Grid.SetColumn(text, 1);
+        content.Children.Add(badge);
+        content.Children.Add(text);
+        if (hasAction)
+        {
+            var actionButton = HistoryWindow.BuildBannerActionButton(_palette, actionLabel!, () =>
+            {
+                HideBanner();
+                action!();
+            });
+            Grid.SetColumn(actionButton, 2);
+            content.Children.Add(actionButton);
+        }
+        Grid.SetColumn(close, hasAction ? 3 : 2);
+        content.Children.Add(close);
+        _banner = new Border
+        {
+            Height = 34,
+            Padding = new Thickness(8, 0, 6, 0),
+            Margin = new Thickness(8, 0, 8, 8),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            CornerRadius = new CornerRadius(_palette.CardCorner),
+            Background = Palette.Brush(_palette.BgElevated),
+            BorderBrush = Palette.Brush(_palette.Border),
+            BorderThickness = new Thickness(1),
+            Child = content,
+        };
+        _listHost.Children.Add(_banner);
+        _bannerTimer.Interval = hasAction ? ActionBannerDuration : BannerDuration;
+        _bannerTimer.Restart();
+    }
+
+    private void HideBanner()
+    {
+        _bannerTimer.Stop();
+        if (_banner is null) return;
+        _listHost?.Children.Remove(_banner);
+        _banner = null;
     }
 
     /// <summary>胶囊搜索框，外观同历史面板：放大镜 + 无边框输入框，聚焦时描边变成强调色。</summary>
@@ -910,6 +991,8 @@ internal sealed class TrayWindow : Window
                 items.Add(openSub);
             }
         }
+        items.Add(MenuItem(L("下载", "Download"), Icons.Download, () => DownloadRecordAsync(record)));
+        items.Add(MenuItem(L("另存为…", "Save As…"), Icons.Save, () => SaveRecordAsAsync(record)));
         items.Add(MenuItem(L("钉到屏幕", "Pin to Screen"), Icons.Pin, () => HandOff(PinRequested, record)));
         if (record.Kind is ClipboardKind.Text or ClipboardKind.Link)
         {
@@ -1264,6 +1347,11 @@ internal sealed class TrayWindow : Window
             CollageRequested = record => HandOff(CollageRequested, record),
             EditRequested = group => BeginEditGroup(group),
             NewFolderRequested = ids => BeginNewGroup(ids),
+            BannerRequested = (msg, glyph, tint, actionLabel, action) =>
+            {
+                if (AppWindow.IsVisible) ShowBanner(msg, glyph, tint, actionLabel, action);
+                else Notice?.Invoke(this, msg);
+            },
             NoticeRequested = msg => Notice?.Invoke(this, msg),
             OutsideDeactivated = () => Hide(),
         };
@@ -1289,6 +1377,65 @@ internal sealed class TrayWindow : Window
             summary, ScreenRectFor(anchor),
             FavoriteFolderPresentation.FolderGridPlacement.Side,
             _palette, _groups, _membership);
+    }
+
+    private async Task DownloadRecordAsync(ClipboardRecord record)
+    {
+        try
+        {
+            var (savedPath, notice) = await RecordExportActions.DownloadAsync(record, _history, _settings);
+            if (_destroying) return;
+            if (AppWindow.IsVisible)
+            {
+                ShowBanner(notice, Icons.Download, _palette.Success, RecordExportActions.RevealLabel, () => FileExplorer.Reveal(savedPath));
+            }
+            else
+            {
+                Notice?.Invoke(this, notice);
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Error("托盘下载记录失败", error);
+            if (_destroying) return;
+            if (AppWindow.IsVisible) ShowBanner(RecordExportActions.DownloadFailedMessage, Icons.Warning, _palette.Danger);
+            else Notice?.Invoke(this, RecordExportActions.DownloadFailedMessage);
+        }
+    }
+
+    private async Task SaveRecordAsAsync(ClipboardRecord record)
+    {
+        if (_destroying || _acting) return;
+        try
+        {
+            var saved = await RecordExportActions.SaveAsAsync(
+                record,
+                Hwnd,
+                _history,
+                _settings,
+                open =>
+                {
+                    _acting = open;
+                    if (!open && !_destroying && AppWindow.IsVisible) WindowHelper.BringToForeground(Hwnd);
+                },
+                () => _destroying);
+            if (_destroying || saved is not { } result) return;
+            if (AppWindow.IsVisible)
+            {
+                ShowBanner(result.Notice, Icons.Save, _palette.Success, RecordExportActions.RevealLabel, () => FileExplorer.Reveal(result.Path));
+            }
+            else
+            {
+                Notice?.Invoke(this, result.Notice);
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Error("托盘另存记录失败", error);
+            if (_destroying) return;
+            if (AppWindow.IsVisible) ShowBanner(RecordExportActions.DownloadFailedMessage, Icons.Warning, _palette.Danger);
+            else Notice?.Invoke(this, RecordExportActions.DownloadFailedMessage);
+        }
     }
 
     private async Task ToggleFavoriteAsync(ClipboardRecord record)

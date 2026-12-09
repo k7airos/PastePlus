@@ -1,3 +1,4 @@
+using PastePlus.Core.Models;
 using PastePlus.Core.Records;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
@@ -176,4 +177,242 @@ public class ClipboardRecordExportTests
         Assert.EndsWith("-1.jpg", imageSave2, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(Directory.GetFiles(directory.Path, "*.tmp"));
     }
+
+    [Fact]
+    public void SingleImageFileDetectionAndSaveAsExtensionHandleAllRecordKinds()
+    {
+        using var directory = new TestData.TempDirectory();
+        var pngPath = directory.File("photo.png");
+        var jpgPath = directory.File("photo.jpg");
+        var txtPath = directory.File("note.txt");
+        var pdfPath = directory.File("report.PDF");
+        var noExtPath = directory.File("README");
+        var folderNamedPng = Path.Combine(directory.Path, "folder.png");
+        File.WriteAllBytes(pngPath, TestData.Png(32, 32));
+        File.WriteAllBytes(jpgPath, [0xFF, 0xD8, 0xFF, 0xD9]);
+        File.WriteAllText(txtPath, "hello");
+        File.WriteAllText(pdfPath, "%PDF-1.4");
+        File.WriteAllText(noExtPath, "readme");
+        Directory.CreateDirectory(folderNamedPng);
+
+        var singlePngFile = MakeFileRecord($"  {pngPath}\r\n");
+        var singleTxtFile = MakeFileRecord(txtPath);
+        var singlePdfFile = MakeFileRecord(pdfPath);
+        var singleNoExtFile = MakeFileRecord(noExtPath);
+        var multiFile = MakeFileRecord($"{pngPath}\n{jpgPath}");
+        var missingFile = MakeFileRecord(directory.File("missing.png"));
+        var dirNamedPng = MakeFileRecord(folderNamedPng);
+        var imageRecord = ClipboardRecordFactory.Create(new ClipboardPayload.Image(TestData.Png(16, 16)), ClipboardHistoryLimits.Default, DateTimeOffset.UtcNow);
+        var textRecord = ClipboardRecordFactory.Create(new ClipboardPayload.Text("hello"), ClipboardHistoryLimits.Default, DateTimeOffset.UtcNow);
+        var linkRecord = ClipboardRecordFactory.Create(new ClipboardPayload.Text("https://example.com"), ClipboardHistoryLimits.Default, DateTimeOffset.UtcNow);
+
+        Assert.Equal(pngPath, ClipboardRecordExport.SingleImageFilePath(singlePngFile));
+        Assert.Null(ClipboardRecordExport.SingleImageFilePath(singleTxtFile));
+        Assert.Null(ClipboardRecordExport.SingleImageFilePath(multiFile));
+        Assert.Null(ClipboardRecordExport.SingleImageFilePath(missingFile));
+        Assert.Null(ClipboardRecordExport.SingleImageFilePath(dirNamedPng));
+        Assert.Null(ClipboardRecordExport.SingleImageFilePath(imageRecord));
+
+        Assert.True(ClipboardRecordExport.IsImageExportable(imageRecord));
+        Assert.True(ClipboardRecordExport.IsImageExportable(singlePngFile));
+        Assert.False(ClipboardRecordExport.IsImageExportable(singleTxtFile));
+        Assert.False(ClipboardRecordExport.IsImageExportable(multiFile));
+        Assert.False(ClipboardRecordExport.IsImageExportable(missingFile));
+        Assert.False(ClipboardRecordExport.IsImageExportable(dirNamedPng));
+        Assert.False(ClipboardRecordExport.IsImageExportable(textRecord));
+        Assert.False(ClipboardRecordExport.IsImageExportable(linkRecord));
+
+        Assert.Equal("png", ClipboardRecordExport.SuggestedSaveAsExtension(imageRecord, ImageExportFormat.Png));
+        Assert.Equal("jpg", ClipboardRecordExport.SuggestedSaveAsExtension(imageRecord, ImageExportFormat.Jpeg));
+        Assert.Equal("png", ClipboardRecordExport.SuggestedSaveAsExtension(singlePngFile, ImageExportFormat.Png));
+        Assert.Equal("jpg", ClipboardRecordExport.SuggestedSaveAsExtension(singlePngFile, ImageExportFormat.Jpeg));
+        Assert.Equal("pdf", ClipboardRecordExport.SuggestedSaveAsExtension(singlePdfFile, ImageExportFormat.Jpeg));
+        Assert.Equal("txt", ClipboardRecordExport.SuggestedSaveAsExtension(singleNoExtFile, ImageExportFormat.Png));
+        Assert.Equal("txt", ClipboardRecordExport.SuggestedSaveAsExtension(multiFile, ImageExportFormat.Png));
+        Assert.Equal("txt", ClipboardRecordExport.SuggestedSaveAsExtension(textRecord, ImageExportFormat.Jpeg));
+    }
+
+    [Fact]
+    public async Task SaveAsyncTranscodesSingleImageFileAndCopiesMultiOrNonImageFilesAsIs()
+    {
+        using var root = new TestData.TempDirectory();
+        var output = Path.Combine(root.Path, "downloads");
+        var png = TestData.Png(48, 32);
+        byte[] fakeJpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        var pngSource = root.File("clip.png");
+        var webpSource = root.File("clip.webp");
+        var txtSource = root.File("note.txt");
+        File.WriteAllBytes(pngSource, png);
+        File.WriteAllBytes(webpSource, [0x52, 0x49, 0x46, 0x46]);
+        File.WriteAllText(txtSource, "raw note content");
+
+        var singlePngRecord = MakeFileRecord(pngSource);
+        var singleWebpRecord = MakeFileRecord(webpSource);
+        var singleTxtRecord = MakeFileRecord(txtSource);
+        var multiImageRecord = MakeFileRecord($"{pngSource}\n{webpSource}");
+        var missingImageRecord = MakeFileRecord(root.File("gone.png"));
+
+        var transcoderCalls = 0;
+        var savedPng = await ClipboardRecordExport.SaveAsync(
+            singlePngRecord,
+            imagePath: null,
+            output,
+            ImageExportFormat.Png,
+            _ => { transcoderCalls++; return Task.FromResult(Array.Empty<byte>()); });
+        Assert.Equal(0, transcoderCalls);
+        Assert.EndsWith(".png", savedPng, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(png, File.ReadAllBytes(savedPng));
+
+        var savedJpg = await ClipboardRecordExport.SaveAsync(
+            singlePngRecord,
+            imagePath: null,
+            output,
+            ImageExportFormat.Jpeg,
+            path => { transcoderCalls++; Assert.Equal(pngSource, path); return Task.FromResult(fakeJpeg); });
+        Assert.Equal(1, transcoderCalls);
+        Assert.EndsWith(".jpg", savedJpg, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(fakeJpeg, File.ReadAllBytes(savedJpg));
+
+        var savedWebpAsPng = await ClipboardRecordExport.SaveAsync(
+            singleWebpRecord,
+            imagePath: null,
+            output,
+            ImageExportFormat.Png,
+            path => { transcoderCalls++; Assert.Equal(webpSource, path); return Task.FromResult(png); });
+        Assert.Equal(2, transcoderCalls);
+        Assert.EndsWith(".png", savedWebpAsPng, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(png, File.ReadAllBytes(savedWebpAsPng));
+
+        // 非图片文件与多文件保持原样复制进文件夹，不触发图片转码
+        var savedTxtDir = await ClipboardRecordExport.SaveAsync(
+            singleTxtRecord,
+            imagePath: null,
+            output,
+            ImageExportFormat.Jpeg,
+            _ => { transcoderCalls++; return Task.FromResult(Array.Empty<byte>()); });
+        Assert.Equal(2, transcoderCalls);
+        Assert.True(Directory.Exists(savedTxtDir));
+        Assert.Equal("raw note content", File.ReadAllText(Path.Combine(savedTxtDir, "note.txt")));
+
+        var savedMultiDir = await ClipboardRecordExport.SaveAsync(
+            multiImageRecord,
+            imagePath: null,
+            output,
+            ImageExportFormat.Jpeg,
+            _ => { transcoderCalls++; return Task.FromResult(Array.Empty<byte>()); });
+        Assert.Equal(2, transcoderCalls);
+        Assert.True(Directory.Exists(savedMultiDir));
+        Assert.Equal(png, File.ReadAllBytes(Path.Combine(savedMultiDir, "clip.png")));
+        Assert.True(File.Exists(Path.Combine(savedMultiDir, "clip.webp")));
+
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            ClipboardRecordExport.SaveAsync(missingImageRecord, null, output, ImageExportFormat.Png));
+        Assert.Empty(Directory.GetFiles(output, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task ExportToAsyncWritesExplicitPathCreatesParentAndOverwritesAtomically()
+    {
+        using var root = new TestData.TempDirectory();
+        var png = TestData.Png(64, 48);
+        byte[] fakeJpeg = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x12];
+        var pngSource = root.File("source.png");
+        var txtSource = root.File("memo.txt");
+        File.WriteAllBytes(pngSource, png);
+        File.WriteAllText(txtSource, "original file body");
+
+        var imageRecord = ClipboardRecordFactory.Create(new ClipboardPayload.Image(png), ClipboardHistoryLimits.Default, DateTimeOffset.UtcNow);
+        var singleImageFileRecord = MakeFileRecord(pngSource);
+        var singleTxtFileRecord = MakeFileRecord(txtSource);
+        var multiFileRecord = MakeFileRecord($"{pngSource}\n{txtSource}");
+        var textRecord = ClipboardRecordFactory.Create(new ClipboardPayload.Text("save-as-body"), ClipboardHistoryLimits.Default, DateTimeOffset.UtcNow);
+
+        // 1. 导出图片记录到嵌套子目录（格式匹配直接复制）
+        var nestedPng = Path.Combine(root.Path, "custom", "nested", "save-as.png");
+        var transcoderCalls = 0;
+        await ClipboardRecordExport.ExportToAsync(
+            imageRecord,
+            pngSource,
+            nestedPng,
+            ImageExportFormat.Png,
+            _ => { transcoderCalls++; return Task.FromResult(Array.Empty<byte>()); });
+        Assert.Equal(0, transcoderCalls);
+        Assert.Equal(png, File.ReadAllBytes(nestedPng));
+
+        // 2. 覆盖已有目标文件 + 单图文件记录按目标格式转码
+        var overwriteTarget = root.File("existing.jpg");
+        File.WriteAllText(overwriteTarget, "stale-content");
+        await ClipboardRecordExport.ExportToAsync(
+            singleImageFileRecord,
+            imagePath: null,
+            overwriteTarget,
+            ImageExportFormat.Jpeg,
+            path => { transcoderCalls++; Assert.Equal(pngSource, path); return Task.FromResult(fakeJpeg); });
+        Assert.Equal(1, transcoderCalls);
+        Assert.Equal(fakeJpeg, File.ReadAllBytes(overwriteTarget));
+
+        // 3. 覆盖源文件自身时走临时文件，不损坏原数据
+        await ClipboardRecordExport.ExportToAsync(imageRecord, pngSource, pngSource, ImageExportFormat.Png);
+        Assert.Equal(png, File.ReadAllBytes(pngSource));
+
+        // 4. 单非图片文件另存为原样复制文件内容
+        var copiedTxt = Path.Combine(root.Path, "exports", "memo-copy.txt");
+        await ClipboardRecordExport.ExportToAsync(singleTxtFileRecord, null, copiedTxt, ImageExportFormat.Jpeg);
+        Assert.Equal("original file body", File.ReadAllText(copiedTxt));
+
+        // 5. 多文件记录与纯文本记录另存为 UTF-8（无 BOM）
+        var multiTxt = Path.Combine(root.Path, "exports", "list.txt");
+        await ClipboardRecordExport.ExportToAsync(multiFileRecord, null, multiTxt, ImageExportFormat.Png);
+        Assert.Equal($"{pngSource}\n{txtSource}", File.ReadAllText(multiTxt));
+
+        var customText = Path.Combine(root.Path, "exports", "note.txt");
+        await ClipboardRecordExport.ExportToAsync(textRecord, null, customText, ImageExportFormat.Png);
+        var textBytes = File.ReadAllBytes(customText);
+        Assert.False(textBytes.Length >= 3 && textBytes[0] == 0xEF && textBytes[1] == 0xBB && textBytes[2] == 0xBF);
+        Assert.Equal("save-as-body", System.Text.Encoding.UTF8.GetString(textBytes));
+
+        // 6. 缺失图片源抛异常且不遗留临时文件
+        var missingDest = Path.Combine(root.Path, "exports", "missing.png");
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            ClipboardRecordExport.ExportToAsync(imageRecord, root.File("nope.png"), missingDest, ImageExportFormat.Png));
+        Assert.False(File.Exists(missingDest));
+        Assert.Empty(Directory.GetFiles(Path.Combine(root.Path, "exports"), "*.tmp"));
+    }
+
+    [Fact]
+    public void BuildExplorerRevealArgumentsSafelyQuotesAndHandlesFallbacks()
+    {
+        using var root = new TestData.TempDirectory();
+        var spacedDir = Path.Combine(root.Path, "my exports, (1)");
+        Directory.CreateDirectory(spacedDir);
+        var file = Path.Combine(spacedDir, "clip & copy.png");
+        File.WriteAllBytes(file, TestData.Png(8, 8));
+
+        Assert.Equal($"/select,\"{file}\"", ClipboardRecordExport.BuildExplorerRevealArguments(file));
+        // 目录尾随斜杠会被裁掉，避免 \" 转义闭合引号
+        Assert.Equal($"/select,\"{spacedDir}\"", ClipboardRecordExport.BuildExplorerRevealArguments(spacedDir + Path.DirectorySeparatorChar));
+
+        // 目标文件被删除时回退打开已存在的父目录
+        var goneFile = Path.Combine(spacedDir, "deleted.png");
+        Assert.Equal($"\"{spacedDir}\"", ClipboardRecordExport.BuildExplorerRevealArguments(goneFile));
+
+        // 目标与父目录都不存在时返回 null
+        Assert.Null(ClipboardRecordExport.BuildExplorerRevealArguments(Path.Combine(root.Path, "missing-dir", "a.png")));
+
+        // 含引号、空字符、换行或空白路径一律拒绝
+        Assert.Null(ClipboardRecordExport.BuildExplorerRevealArguments(null));
+        Assert.Null(ClipboardRecordExport.BuildExplorerRevealArguments("   "));
+        Assert.Null(ClipboardRecordExport.BuildExplorerRevealArguments(file + "\" /e"));
+        Assert.Null(ClipboardRecordExport.BuildExplorerRevealArguments(file + "\0"));
+        Assert.Null(ClipboardRecordExport.BuildExplorerRevealArguments(file + "\n/e"));
+    }
+
+    private static ClipboardRecord MakeFileRecord(string pathsText) => new()
+    {
+        Kind = ClipboardKind.File,
+        Preview = Path.GetFileName(pathsText.Split('\n')[0].Trim()),
+        Text = pathsText,
+        ContentHash = Guid.NewGuid().ToString("N"),
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
 }

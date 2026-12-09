@@ -1,16 +1,88 @@
 using PastePlus.Core.Diagnostics;
+using PastePlus.Core.Models;
 using PastePlus.Core.Records;
+using PastePlus.Core.Services;
 using PastePlus.Native.Clipboard;
+using PastePlus.Native.Shell;
+using PastePlus.Native.Windowing;
 using static PastePlus.App.Views.PanelControls;
 
 namespace PastePlus.App.Views;
 
+/// <summary>历史卡片栏、晾衣架、托盘与收藏夹网格共用的记录导出与资源管理器定位动作。</summary>
+internal static class RecordExportActions
+{
+    public static string RevealLabel => L("在资源管理器中显示", "Show in File Explorer");
+
+    public static string DownloadFailedMessage =>
+        L("无法保存记录，请检查文件和保存目录。", "Could not save item. Check the file and save folder.");
+
+    public static async Task<(string Path, string Notice)> DownloadAsync(
+        ClipboardRecord record,
+        HistoryService history,
+        SettingsService settings)
+    {
+        var directory = ExportPaths.ResolveExportDirectory(settings.Current);
+        var format = settings.Current.ImageExportFormat;
+        var savedPath = await ClipboardRecordExport.SaveAsync(
+            record,
+            history.ImageFilePath(record),
+            directory,
+            format,
+            path => ImageCodec.TranscodeFileAsync(path, format));
+        var savedDirectory = Path.GetDirectoryName(savedPath) is { Length: > 0 } parent ? parent : directory;
+        return (savedPath, ExportPaths.SavedNotice(savedDirectory));
+    }
+
+    public static async Task<(string Path, string Notice)?> SaveAsAsync(
+        ClipboardRecord record,
+        nint ownerHwnd,
+        HistoryService history,
+        SettingsService settings,
+        Action<bool>? setModalOpen = null,
+        Func<bool>? isCancelled = null)
+    {
+        var initialDirectory = ExportPaths.ResolveExportDirectory(settings.Current);
+        var format = settings.Current.ImageExportFormat;
+        string? destination;
+        setModalOpen?.Invoke(true);
+        try
+        {
+            var (extension, isImage) = await Task.Run(() => (
+                ClipboardRecordExport.SuggestedSaveAsExtension(record, format),
+                ClipboardRecordExport.IsImageExportable(record)));
+            if (isCancelled?.Invoke() == true) return null;
+
+            var title = isImage ? L("图片另存为", "Save Image As") : L("另存为", "Save As");
+            destination = SaveFileDialog.Choose(ownerHwnd, extension, title, initialDirectory);
+        }
+        finally
+        {
+            setModalOpen?.Invoke(false);
+        }
+        if (string.IsNullOrWhiteSpace(destination) || isCancelled?.Invoke() == true) return null;
+
+        await ClipboardRecordExport.ExportToAsync(
+            record,
+            history.ImageFilePath(record),
+            destination,
+            format,
+            path => ImageCodec.TranscodeFileAsync(path, format));
+        var savedDirectory = Path.GetDirectoryName(destination) is { Length: > 0 } parent ? parent : initialDirectory;
+        return (destination, ExportPaths.SavedNotice(savedDirectory));
+    }
+}
+
 public sealed partial class HistoryWindow
 {
+    private bool _savingAs;
+
     private void PinSelected()
     {
-        if (Selected is { } record) PinRequested?.Invoke(this, record);
+        if (Selected is { } record) PinRecord(record);
     }
+
+    private void PinRecord(ClipboardRecord record) => PinRequested?.Invoke(this, record);
 
     private async Task ToggleSelectedFavoriteAsync()
     {
@@ -28,26 +100,66 @@ public sealed partial class HistoryWindow
         }
     }
 
-    private async Task DownloadSelectedAsync()
+    private async Task DownloadRecordAsync(ClipboardRecord record)
     {
-        if (Selected is not { } record) return;
         try
         {
-            var directory = ExportPaths.ResolveExportDirectory(_settings.Current);
-            var format = _settings.Current.ImageExportFormat;
-            await ClipboardRecordExport.SaveAsync(
-                record,
-                _history.ImageFilePath(record),
-                directory,
-                format,
-                path => ImageCodec.TranscodeFileAsync(path, format));
+            var (savedPath, notice) = await RecordExportActions.DownloadAsync(record, _history, _settings);
             if (_destroying) return;
-            ShowBanner(ExportPaths.SavedNotice(directory), Icons.Download, _palette.Success);
+            if (AppWindow.IsVisible)
+            {
+                ShowBanner(notice, Icons.Download, _palette.Success, RecordExportActions.RevealLabel, () => FileExplorer.Reveal(savedPath));
+            }
+            else
+            {
+                Notice?.Invoke(this, notice);
+            }
         }
         catch (Exception error)
         {
             Log.Error("下载记录失败", error);
-            if (!_destroying) ShowBanner(L("无法保存记录，请检查文件和保存目录。", "Could not save item. Check the file and save folder."), Icons.Warning, _palette.Danger);
+            if (_destroying) return;
+            if (AppWindow.IsVisible) ShowBanner(RecordExportActions.DownloadFailedMessage, Icons.Warning, _palette.Danger);
+            else Notice?.Invoke(this, RecordExportActions.DownloadFailedMessage);
+        }
+    }
+
+    private async Task SaveRecordAsAsync(ClipboardRecord record)
+    {
+        if (_destroying || _savingAs) return;
+        try
+        {
+            var saved = await RecordExportActions.SaveAsAsync(
+                record,
+                Hwnd,
+                _history,
+                _settings,
+                open =>
+                {
+                    _savingAs = open;
+                    if (!open && !_destroying && AppWindow.IsVisible)
+                    {
+                        WindowHelper.BringToForeground(Hwnd);
+                        ScheduleToolbarCollapse();
+                    }
+                },
+                () => _destroying);
+            if (_destroying || saved is not { } result) return;
+            if (AppWindow.IsVisible)
+            {
+                ShowBanner(result.Notice, Icons.Save, _palette.Success, RecordExportActions.RevealLabel, () => FileExplorer.Reveal(result.Path));
+            }
+            else
+            {
+                Notice?.Invoke(this, result.Notice);
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Error("另存记录失败", error);
+            if (_destroying) return;
+            if (AppWindow.IsVisible) ShowBanner(RecordExportActions.DownloadFailedMessage, Icons.Warning, _palette.Danger);
+            else Notice?.Invoke(this, RecordExportActions.DownloadFailedMessage);
         }
     }
 }
