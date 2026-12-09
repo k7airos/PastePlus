@@ -102,7 +102,7 @@
       - `ScreenshotWindow` 引入 `_modalDialogOpen` 替代弹窗期 `_saving` 锁、`OnKeyDown` 放行 `_modalDialogOpen` 与 `PasswordBox`；`TextResultDialog` 补充打开/点击时强拉前台激活、独立「保存配置」按钮、「已保存密钥（留空沿用）」提示、可折叠翻译配置区与「恢复原文」按钮。
       - `SettingsWindow` 在「设置 › 截图」的「文字识别」下方新增「OCR 翻译服务」卡片，支持提前配置与保存 API 地址、模型与密钥（与截图弹窗完全共用 `TranslationService`）。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 493/493，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机 OCR 弹窗输入、配置保存及代理翻译验收待完成。
-20. **OCR 翻译测试连接、获取可用模型与识别弹窗即时呼出（GitHub Issue #13 续，分支 `feat/windows-ocr-ux`）**：
+20. **OCR 翻译测试连接、获取可用模型与识别弹窗即时呼出（GitHub Issue #13 续，已发布 Beta `windows-v0.17.1-beta.3` / build 36）**：
     - `Core.Services.TranslationEndpointPolicy` 新增 `TryDeriveModelsEndpoint`（从 `/chat/completions` 推导 `/models`）与 `ParseModelIds`（解析 OpenAI `data[].id` 及 Ollama `models[].name`，去重排序）。
     - `App.Services.TranslationService` 新增 `TestConnectionAsync`（极简 `max_tokens: 8` 探测请求并返回耗时 ms 或具体报错）与 `FetchModelsAsync`（走系统代理拉取可用模型列表）。
     - `SettingsWindow.Ocr.cs` 在「OCR 翻译服务」中新增「测试连接」按钮与「获取模型」按钮（带可筛选的 `Flyout` 模型选择器，支持百余模型快速搜索，切换/关闭设置页自动取消未完成请求）。
