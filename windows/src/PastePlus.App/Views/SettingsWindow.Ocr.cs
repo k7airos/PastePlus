@@ -345,4 +345,83 @@ public sealed partial class SettingsWindow
     private static string FormatMegabytes(long bytes) => bytes >= 1024 * 1024
         ? $"{bytes / 1024d / 1024d:0.#} MB"
         : $"{Math.Max(bytes / 1024d, 0):0} KB";
+
+    /// <summary>「OCR 翻译服务」分区：为截图识别文字结果提供可选 OpenAI 兼容翻译接口配置，与识别结果弹窗共用同一套存取逻辑。</summary>
+    private StackPanel BuildTranslationGroup()
+    {
+        var current = _settings.Current;
+        var endpoint = new TextBox
+        {
+            Width = 260,
+            PlaceholderText = "https://api.openai.com/v1/chat/completions",
+            Text = current.TranslationEndpoint,
+        };
+        var model = new TextBox
+        {
+            Width = 260,
+            PlaceholderText = "gpt-4.1-mini",
+            Text = current.TranslationModel,
+        };
+        var key = new PasswordBox { Width = 260 };
+
+        var statusLabel = Label("", 11, _palette.TextMuted);
+        statusLabel.TextWrapping = TextWrapping.Wrap;
+
+        void RefreshKeyState(string? overrideMessage = null, Windows.UI.Color? overrideColor = null)
+        {
+            var hasSaved = TranslationService.HasSavedKey(endpoint.Text);
+            key.PlaceholderText = hasSaved
+                ? L("已保存密钥（留空沿用）", "Saved (leave blank to keep)")
+                : L("仅保存在 Windows 凭据库", "Stored in Windows Credential Manager");
+            if (overrideMessage is not null)
+            {
+                statusLabel.Text = overrideMessage;
+                statusLabel.Foreground = Palette.Brush(overrideColor ?? _palette.TextSecondary);
+            }
+            else
+            {
+                statusLabel.Text = hasSaved
+                    ? L("当前服务已保存密钥，截图识别后可直接点「翻译」。", "API key saved for this endpoint. Click Translate after OCR.")
+                    : L("尚未保存密钥；配置后可在截图识别结果中一键翻译。", "No API key saved yet; configure to enable one-click translation after OCR.");
+                statusLabel.Foreground = Palette.Brush(hasSaved ? _palette.Success : _palette.TextMuted);
+            }
+        }
+        RefreshKeyState();
+        endpoint.LostFocus += (_, _) => RefreshKeyState();
+
+        var removeButton = ActionButton(L("删除密钥", "Remove Key"), accent: false, () =>
+        {
+            var (ok, message) = TranslationService.RemoveKey(endpoint.Text);
+            if (ok) key.Password = "";
+            RefreshKeyState(message, ok ? _palette.Success : _palette.Warning);
+        });
+        var saveButton = ActionButton(L("保存配置", "Save"), accent: true, () =>
+        {
+            var saved = TranslationService.SaveConfig(_settings, endpoint.Text, model.Text, key.Password);
+            if (saved.Endpoint is not null) endpoint.Text = saved.Endpoint.AbsoluteUri;
+            if (saved.Success) key.Password = "";
+            RefreshKeyState(saved.Message, saved.Success ? _palette.Success : _palette.Danger);
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(removeButton);
+        actions.Children.Add(saveButton);
+
+        var statusRow = new Grid { ColumnSpacing = 16, MinHeight = 46, Padding = new Thickness(14, 9, 14, 9) };
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        statusLabel.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(actions, 1);
+        statusRow.Children.Add(statusLabel);
+        statusRow.Children.Add(actions);
+
+        return Group(
+            L("OCR 翻译服务", "OCR Translation Service"),
+            L("可选：配置 OpenAI 兼容的 HTTPS 接口（支持直接填写 Base URL 自动补全 /chat/completions，本机 localhost 允许 HTTP），仅在点击翻译时发送文字，支持跟随系统代理。",
+                "Optional: configure an OpenAI-compatible HTTPS API (base URLs auto-complete to /chat/completions; HTTP is allowed for localhost). Text is only sent when you click Translate, following system proxy settings."),
+            Row(L("API 地址", "Endpoint"), L("支持完整地址或 /v1 Base URL。", "Full endpoint or /v1 base URL."), endpoint),
+            Row(L("模型", "Model"), L("例如 gpt-4.1-mini、deepseek-chat 等。", "For example, gpt-4.1-mini or deepseek-chat."), model),
+            Row(L("API Key", "API Key"), L("仅存本机 Windows 凭据库，不写入配置文件。", "Stored only in Windows Credential Manager."), key),
+            statusRow);
+    }
 }

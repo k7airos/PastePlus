@@ -1518,11 +1518,13 @@ public sealed partial class SettingsWindow : Window
 
         page.Children.Add(BuildOcrGroup());
 
+        page.Children.Add(BuildTranslationGroup());
+
         BuildQuickPresets(page);
 
         page.Children.Add(Footnote(L(
-            "圆角、外边距和阴影也可以在截图工具条里直接调。截图工具条提供取色、文字识别、长截图和录屏；OCR 需要安装 Windows 对应语言组件。翻译由你配置 API 并主动发起。",
-            "Corner radius, padding, and shadow can also be adjusted in the screenshot toolbar, alongside color picker, OCR, scrolling capture, and screen recording. OCR uses installed Windows language packs; translation runs only when you configure an API and invoke it.")));
+            "圆角、外边距和阴影也可以在截图工具条里直接调。截图工具条提供取色、文字识别、长截图和录屏；OCR 翻译仅在你配置 API 并点击翻译时发起。",
+            "Corner radius, padding, and shadow can also be adjusted in the screenshot toolbar, alongside color picker, OCR, scrolling capture, and screen recording. OCR translation runs only when you configure an API and click Translate.")));
 
         var defaults = new AppSettings();
         var screenshotCustomizedCount =

@@ -15,6 +15,7 @@ using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
 using PastePlus.Native.Capture;
 using PastePlus.Native.Clipboard;
+using PastePlus.Native.Windowing;
 using Windows.Foundation;
 using static PastePlus.App.Views.PanelControls;
 using Path = System.IO.Path;
@@ -71,7 +72,7 @@ internal sealed partial class ScreenshotWindow
 
     private async Task BeginScrollingCaptureAsync()
     {
-        if (_closing || _imageMode || _saving || !CommitText() || !_locked) return;
+        if (_closing || _imageMode || _saving || _modalDialogOpen || !CommitText() || !_locked) return;
         if (_region.Width < 8 || _region.Height < 16)
         {
             _hint.Text = L("长截图选区过小，至少需要 8 × 16 像素", "Selection is too small for scrolling capture (minimum 8 × 16 px).");
@@ -200,7 +201,7 @@ internal sealed partial class ScreenshotWindow
 
     private async Task RestoreMemoryAsync(int direction)
     {
-        if (_closing || _imageMode || _saving || !_settings.Current.ScreenshotMemory || !CommitText()) return;
+        if (_closing || _imageMode || _saving || _modalDialogOpen || !_settings.Current.ScreenshotMemory || !CommitText()) return;
         var loaded = await Task.Run(Services.CaptureMemory.Load);
         if (_closing || _frame.Pixels.Length == 0) return;
         var entries = loaded.Where(entry => entry.Display == DisplayKey).ToArray();
@@ -250,7 +251,7 @@ internal sealed partial class ScreenshotWindow
 
     private async Task ExecuteDirectActionAsync(ScreenshotPostSelectionAction action, bool applyStyle, string? saveDirectoryPath)
     {
-        if (_closing || _saving || !_region.IsValid || _frame.Pixels.Length == 0) return;
+        if (_closing || _saving || _modalDialogOpen || !_region.IsValid || _frame.Pixels.Length == 0) return;
         _saving = true;
         _locked = true;
         CancelElementDetection(global: true);
@@ -358,24 +359,40 @@ internal sealed partial class ScreenshotWindow
 
     private async Task RecognizeAsync()
     {
-        if (_closing || _saving || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
+        if (_closing || _saving || _modalDialogOpen || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
         _saving = true;
+        string text;
         try
         {
             var png = await _frame.PngAsync(_region);
             if (_closing) return;
-            var text = await OcrService.RecognizeAsync(png);
+            text = await OcrService.RecognizeAsync(png);
             // 排查用：截图区域与识别结果的行数不对时，一眼能看出是裁小了还是 OCR 只出了一行。
             Log.Info($"识别文字：裁剪 {_region.Width}×{_region.Height}，得到 {text.Length} 字符 / {text.Split('\n').Length} 行");
-            if (_closing || _root.XamlRoot is not { } xamlRoot) return;
-            await TextResultDialog.ShowAsync(xamlRoot, Win32Interop.GetWindowFromWindowId(Host.AppWindow.Id), text, _settings, _copyText);
         }
         catch (Exception error)
         {
             Log.Error("识别文字失败", error);
             if (!_closing) _hint.Text = error.Message;
+            return;
         }
         finally { _saving = false; }
+
+        if (_closing || _root.XamlRoot is not { } xamlRoot) return;
+        _modalDialogOpen = true;
+        try
+        {
+            var hwnd = Win32Interop.GetWindowFromWindowId(Host.AppWindow.Id);
+            Activate();
+            WindowHelper.BringToForeground(hwnd);
+            await TextResultDialog.ShowAsync(xamlRoot, hwnd, Activate, text, _settings, _copyText);
+        }
+        catch (Exception error)
+        {
+            Log.Error("打开识别文字窗口失败", error);
+            if (!_closing) _hint.Text = error.Message;
+        }
+        finally { _modalDialogOpen = false; }
     }
 
     private void DrawMosaic(CaptureAnnotation annotation, Canvas layer)

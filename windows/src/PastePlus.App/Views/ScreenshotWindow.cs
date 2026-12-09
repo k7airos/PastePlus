@@ -141,6 +141,7 @@ internal sealed partial class ScreenshotWindow
     private Action? _cancelReveal;
     private bool _locked;
     private bool _saving;
+    private bool _modalDialogOpen;
     private bool _closing;
     private double Scale => _imageMode ? _imageScale : _root.XamlRoot?.RasterizationScale ?? WindowHelper.ScaleFor(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
 
@@ -324,7 +325,7 @@ internal sealed partial class ScreenshotWindow
         _overlay.Children.Add(_loupe);
         _overlay.DoubleTapped += (_, args) =>
         {
-            if (_saving || !_locked || !CommitText()) return;
+            if (_saving || _modalDialogOpen || !_locked || !CommitText()) return;
             var position = args.GetPosition(_overlay);
             if (Hit(position) is { Tool: CaptureTool.Text } annotation) BeginText(annotation.Start, annotation);
             else if (_pinEdit is not null && Contains(position) && _tool != CaptureTool.Text && _tool != CaptureTool.Eraser) _ = CompleteAsync("pin");
@@ -515,7 +516,7 @@ internal sealed partial class ScreenshotWindow
     private void BeginSelection(object sender, PointerRoutedEventArgs args)
     {
         if (_picking) { _ = PickAsync(args.GetCurrentPoint(_overlay).Position); return; }
-        if (_saving || !args.GetCurrentPoint(_overlay).Properties.IsLeftButtonPressed) return;
+        if (_saving || _modalDialogOpen || !args.GetCurrentPoint(_overlay).Properties.IsLeftButtonPressed) return;
         if (!CommitText()) return;
         var point = args.GetCurrentPoint(_overlay).Position;
         Activate();
@@ -602,7 +603,7 @@ internal sealed partial class ScreenshotWindow
 
     private void MoveSelection(object sender, PointerRoutedEventArgs args)
     {
-        if (_saving) return;
+        if (_saving || _modalDialogOpen) return;
         var point = args.GetCurrentPoint(_overlay).Position;
         if (_picking) { PreviewColor(point); return; }
         if (_selectionMoveStart is { } moveStart)
@@ -697,7 +698,7 @@ internal sealed partial class ScreenshotWindow
 
     private void EndSelection(object sender, PointerRoutedEventArgs args)
     {
-        if (_saving) return;
+        if (_saving || _modalDialogOpen) return;
         if (_selectionMoveStart is not null) { _selectionMoveStart = null; _overlay.ReleasePointerCapture(args.Pointer); return; }
         if (_resizeEdges != 0) { _resizeEdges = 0; _overlay.ReleasePointerCapture(args.Pointer); return; }
         if (_erasingVector)
@@ -948,7 +949,7 @@ internal sealed partial class ScreenshotWindow
 
     private void OnOverlayPointerWheelChanged(object sender, PointerRoutedEventArgs args)
     {
-        if (_imageMode || _closing || _saving || _locked || _start is not null || _picking) return;
+        if (_imageMode || _closing || _saving || _modalDialogOpen || _locked || _start is not null || _picking) return;
         var pointerPoint = args.GetCurrentPoint(_overlay);
         var delta = pointerPoint.Properties.MouseWheelDelta;
         args.Handled = true;
@@ -1621,7 +1622,7 @@ internal sealed partial class ScreenshotWindow
     {
         try
         {
-            if (_closing) return;
+            if (_closing || _modalDialogOpen) return;
             if (_saving) { args.Handled = true; return; }
             var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
             var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
@@ -1633,7 +1634,7 @@ internal sealed partial class ScreenshotWindow
                 return;
             }
             var focused = _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
-            if (focused is TextBox focusedText && focusedText != _text || focused is ComboBox or NumberBox) return;
+            if (focused is TextBox focusedText && focusedText != _text || focused is PasswordBox or ComboBox or NumberBox) return;
             if (_text.Visibility == Visibility.Visible)
             {
                 if (_composing) return;
@@ -1708,7 +1709,7 @@ internal sealed partial class ScreenshotWindow
 
     private async Task CompleteAsync(string action)
     {
-        if (_closing || _saving || !_locked || !_region.IsValid || _frame.Pixels.Length == 0) return;
+        if (_closing || _saving || _modalDialogOpen || !_locked || !_region.IsValid || _frame.Pixels.Length == 0) return;
         if (!CommitText()) return;
         _saving = true;
         _toolbar.IsHitTestVisible = false;

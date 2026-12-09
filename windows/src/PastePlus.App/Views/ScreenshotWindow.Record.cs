@@ -307,7 +307,7 @@ internal sealed partial class ScreenshotWindow
 
     private async Task StartRecordingAsync()
     {
-        if (_recordPanel is null || _saving || _closing) return;
+        if (_recordPanel is null || _saving || _modalDialogOpen || _closing) return;
         _recordDraft = _recordDraft with { Duration = Core.Recording.RecordingQuality.NormalizeDuration(_recordDraft.Duration, _recordDraft.Gif) };
         try { _settings.Update(settings => settings with { Recording = _recordDraft }); }
         catch (Exception error) { Log.Error("保存录屏设置失败", error); }

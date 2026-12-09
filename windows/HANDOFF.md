@@ -95,6 +95,13 @@
       - `Program.Main`：补齐顶层 `try/catch` 与 `AppDomain.CurrentDomain.UnhandledException` 日志兜底（日志未初始化时回落默认 `Logs` 目录），避免早期/二次实例异常直接静默快速失败且无日志；卸载钩子 `OnBeforeUninstallFastCallback` 调用 `Notifier.RemoveRegistration()` 前先执行 `WinRT.ComWrappersSupport.InitializeComWrappers()`。
       - `OcrService.ReleaseIdleEngine`：为 `System.Threading.Timer` 后台线程回调补 `try/catch` 日志兜底，避免闲置释放离线 OCR 引擎时异常逃逸。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 471/471，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机复测待完成。
+19. **OCR 翻译服务配置入口、键盘焦点修复与可用性打磨（GitHub Issue #13，分支 `fix/windows-ocr-translation`）**：
+    - 定位原因：（1）`ScreenshotWindow.RecognizeAsync` 在整个 `TextResultDialog.ShowAsync` 期间保持 `_saving = true`，导致 `_root.PreviewKeyDown` 吞掉按键且输入放行列表漏掉 `PasswordBox`，同时无边框置顶 `CaptureHost` 在弹窗内点击或从外部切回时未主动抢回 Win32 前台激活，导致输入框大多无法键入；（2）设置页缺少独立配置入口，弹窗也缺少「保存配置」按钮与「已保存密钥」提示；（3）`TextResultDialog` 此前用裸 `HttpClientHandler` 未显式跟随 Windows 系统代理，且不支持填写 `/v1` Base URL 自动补全 `/chat/completions`。
+    - 修复方案：
+      - 新增 `Core.Services.TranslationEndpointPolicy`（支持 HTTPS 与本机 loopback HTTP、自动补齐 `/v1/chat/completions`、解析 OpenAI 兼容错误报文）及 `App.Services.TranslationService`（统一 `PasswordVault` 密钥存取、显式环境变量/Windows 系统代理切换与 2 MB 响应上限）。
+      - `ScreenshotWindow` 引入 `_modalDialogOpen` 替代弹窗期 `_saving` 锁、`OnKeyDown` 放行 `_modalDialogOpen` 与 `PasswordBox`；`TextResultDialog` 补充打开/点击时强拉前台激活、独立「保存配置」按钮、「已保存密钥（留空沿用）」提示、可折叠翻译配置区与「恢复原文」按钮。
+      - `SettingsWindow` 在「设置 › 截图」的「文字识别」下方新增「OCR 翻译服务」卡片，支持提前配置与保存 API 地址、模型与密钥（与截图弹窗完全共用 `TranslationService`）。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 通过（`PastePlus.Tests` 493/493，`PastePlus.Windows.sln` + `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows x64 打包与实机 OCR 弹窗输入、配置保存及代理翻译验收待完成。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
@@ -141,6 +148,7 @@
 | Windows 11 23H2（22631）等系统启动即崩：`AppWindow.IsShownInSwitchers` 抛 `NotImplementedException`（`SetShownInSwitchers failed.`） | WinAppSDK 2.6.4 的 `AppWindow.IsShownInSwitchers` 在旧版 Windows 上可能返回 `E_NOTIMPL`。统一收口到 `WindowChrome.HideFromSwitchers`：首次失败捕获异常并缓存降级标记，回退到 Win32 `WindowHelper.HideFromSwitchers`（加 `WS_EX_TOOLWINDOW`、去 `WS_EX_APPWINDOW` 并 `SWP_FRAMECHANGED`） |
 | `RenderTargetBitmap.RenderAsync` 对含负偏移大子元素 + `Clip` 的 `Canvas` 渲染时，把整张子元素包围盒缩小进目标尺寸并产生透明偏移，偶发 1px 舍入差异 | WinUI `RenderTargetBitmap` 按未裁切视觉子树包围盒计算源尺寸后再按指定宽高缩放（Issue #9：1920×1080 底图在 913×430 选区被缩成 434×171）。导出容器绝不能依赖负偏移 + `Clip` 裁切大底图；改为预先按选区裁剪位图 + `CaptureExportLayout` 为贴边标注预留外边距渲染后再裁回选区，且 `ImageRendering.RenderPixelsAsync` 容忍 ±2px 舍入微调 |
 | 运行期间弹出 `PastePlus.exe - 快速异常检测失败`，点确定后主程序仍在运行 | 常见于二次启动 / 自动更新重启时另一个 `PastePlus.exe` 触发 Native AOT 快速失败：（1）主实例与二次实例权限不同时 `new Mutex` 抛 `UnauthorizedAccessException` 且 `Main` 无顶层捕获；（2）Velopack `ApplyUpdatesAndRestart` 在 WinUI 3 UI 回调中直接调用 `Environment.Exit(0)` 强退，打断 XAML/WinRT 正常退出。现在 `SingleInstance.TryAcquire` 捕获 `UnauthorizedAccessException`、`RestartForUpdate` 改用 `WaitExitThenApplyUpdates(..., restart: true)` + `Shutdown()` + `Exit()`、`Program.Main` 补顶层异常日志兜底 |
+| 截图 OCR 弹窗（`TextResultDialog`）内 `TextBox`/`PasswordBox` 无法键入（Issue #13） | `RecognizeAsync` 在整个弹窗期间保持 `_saving = true` 使 `OnKeyDown` 直接吞键，且 `OnKeyDown` 放行控件漏了 `PasswordBox`；另 `CaptureHost` 是无边框置顶浮窗，`ContentDialog` 挂在 `PopupRoot` 上点击不触发 `_overlay.PointerPressed`。改为独立 `_modalDialogOpen` 状态放行 `OnKeyDown`，并在打开弹窗及 `panel` 任意 `PointerPressed`（`handledEventsToo: true`）时调用 `Activate()` + `WindowHelper.BringToForeground` 抢回前台焦点 |
 
 ### Win32 / 系统行为
 
