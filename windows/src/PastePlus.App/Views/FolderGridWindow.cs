@@ -191,6 +191,8 @@ internal sealed class FolderGridWindow : Window
         _summary = null;
         _members.Clear();
         _tiles.Clear();
+        _root.Children.Clear();
+        _scroller = null;
         ResetDragVisuals();
         AppWindow.Hide();
         OpenChanged?.Invoke(false);

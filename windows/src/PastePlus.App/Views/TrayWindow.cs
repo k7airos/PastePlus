@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Platform;
@@ -35,11 +36,12 @@ namespace PastePlus.App.Views;
 /// </summary>
 internal sealed class TrayWindow : Window
 {
-    /// <summary>与历史面板一致的内存窗口上限（mac maxLoadedRecords）。</summary>
-    private const int MaxLoadedRecords = 600;
+    /// <summary>托盘紧凑列表的内存窗口上限（收紧至 240 条，仍支持多页向下滚动加载）。</summary>
+    private const int MaxLoadedRecords = 240;
     private const int ImageColumns = 2;
     private static readonly TimeSpan BannerDuration = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ActionBannerDuration = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan IdleReclaimDelay = TimeSpan.FromSeconds(2);
 
     private readonly HistoryService _history;
     private readonly SettingsService _settings;
@@ -52,6 +54,7 @@ internal sealed class TrayWindow : Window
     private readonly Grid _root = new();
     private readonly Debouncer _searchDelay;
     private readonly UiTimer _bannerTimer;
+    private readonly UiTimer _idleReclaimTimer;
     private readonly List<Control> _items = [];
     private readonly List<Func<Task>> _activations = [];
     private readonly List<ClipboardRecord?> _itemRecords = [];
@@ -99,6 +102,7 @@ internal sealed class TrayWindow : Window
     private bool _showSelection;
     private string _appliedSearch = "";
     private bool _acting;
+    private bool _idleReclaimed;
     private bool _destroying;
     private DateTimeOffset _openedAt;
     private readonly EventHandler _changed;
@@ -142,6 +146,7 @@ internal sealed class TrayWindow : Window
             if (_search.Text != _appliedSearch) Reload();
         });
         _bannerTimer = new UiTimer(DispatcherQueue, BannerDuration, HideBanner);
+        _idleReclaimTimer = new UiTimer(DispatcherQueue, IdleReclaimDelay, ReclaimIdleMemoryIfHidden);
         // PreviewKeyDown 先于输入框处理按键，焦点在搜索框里时方向键、Tab、回车也能操作列表。
         _root.PreviewKeyDown += OnPreviewKeyDown;
         BuildChrome();
@@ -159,6 +164,7 @@ internal sealed class TrayWindow : Window
         _pendingReload = false;
         _pendingKeepSelection = false;
         _bannerTimer.Dispose();
+        _idleReclaimTimer.Dispose();
         _searchDelay.Dispose();
         _folderGrid?.Destroy();
         _folderGrid = null;
@@ -196,6 +202,8 @@ internal sealed class TrayWindow : Window
         var palette = Palette.For(theme, _settings.Current.SurfaceSolidityFor(theme));
         if (palette == _palette) return;
         _palette = palette;
+        _idleReclaimTimer.Stop();
+        if (AppWindow.IsVisible) _idleReclaimed = false;
         _folderGrid?.ClosePopup(refocusParent: false);
         BuildChrome();
         if (AppWindow.IsVisible) Reload();
@@ -204,6 +212,8 @@ internal sealed class TrayWindow : Window
     public void ApplyLanguage()
     {
         Title = L("PastePlus 托盘", "PastePlus Tray");
+        _idleReclaimTimer.Stop();
+        if (AppWindow.IsVisible) _idleReclaimed = false;
         _folderGrid?.ClosePopup(refocusParent: false);
         BuildChrome();
         if (AppWindow.IsVisible) Reload();
@@ -226,6 +236,8 @@ internal sealed class TrayWindow : Window
     /// <summary>只打开不切换：启动、重复启动和托盘菜单在「跟随光标」形态下使用。</summary>
     public void ShowAtCursor(WindowHandle lastExternalTarget, HistoryTab? targetTab = null)
     {
+        _idleReclaimTimer.Stop();
+        _idleReclaimed = false;
         if (!AppWindow.IsVisible)
         {
             Open(lastExternalTarget, atCursor: true, targetTab);
@@ -248,6 +260,8 @@ internal sealed class TrayWindow : Window
 
     private void Open(WindowHandle lastExternalTarget, bool atCursor, HistoryTab? targetTab = null)
     {
+        _idleReclaimTimer.Stop();
+        _idleReclaimed = false;
         _target = _pasteTarget.CaptureForeground();
         if (_target.IsEmpty) _target = lastExternalTarget;
         _openedAt = DateTimeOffset.UtcNow;
@@ -298,7 +312,32 @@ internal sealed class TrayWindow : Window
         CloseGroupEditor(refocus: false);
         CloseDeleteConfirmation(refocus: false);
         HideBanner();
+        var wasVisible = AppWindow.IsVisible;
         AppWindow.Hide();
+        if (!_destroying && !AppWindow.IsVisible && (wasVisible || !_idleReclaimed)) _idleReclaimTimer.Restart();
+    }
+
+    /// <summary>托盘面板隐藏满 2 秒后卸载列表视觉子树与缩略图缓存并触发内存回收；期间重新打开会取消。</summary>
+    private void ReclaimIdleMemoryIfHidden()
+    {
+        if (_destroying || AppWindow.IsVisible || _acting || _menuOpen || _folderGrid?.IsOpen == true) return;
+
+        _idleReclaimed = true;
+        _revision++;
+        _pendingReload = false;
+        _pendingKeepSelection = false;
+        _loadingMore = false;
+        HideBanner();
+        ResetListState(selected: 0, scrollToTop: true);
+        _groups.Clear();
+        _groupColorById.Clear();
+        _membership = [];
+        _renderedTab = null;
+        _renderedVersion = -1;
+        _renderedCollectingGroupId = null;
+
+        FileThumbnails.Clear();
+        MemoryTrim.Schedule();
     }
 
     private void CloseActiveMenu()
@@ -567,7 +606,7 @@ internal sealed class TrayWindow : Window
                 Groups: _history.Groups(),
                 Membership: _history.GroupMembershipIndex(),
                 Page: query is null ? null : _history.Query(query)));
-            if (_destroying || revision != _revision) return;
+            if (_destroying || _idleReclaimed || revision != _revision) return;
             if (_menuOpen)
             {
                 _pendingReload = true;
@@ -657,14 +696,14 @@ internal sealed class TrayWindow : Window
     /// <summary>滚到底部附近时加载下一页；新页仍填不满窗口时，布局完成后会继续加载。</summary>
     private async void LoadMoreIfNeeded()
     {
-        if (!_hasMore || _loadingMore || _scroller.VerticalOffset < _scroller.ScrollableHeight - 160) return;
+        if (_destroying || _idleReclaimed || !AppWindow.IsVisible || !_hasMore || _loadingMore || _scroller.VerticalOffset < _scroller.ScrollableHeight - 160) return;
         _loadingMore = true;
         var revision = _revision;
         try
         {
             var query = CurrentQuery(_loadedCount);
             var page = await Task.Run(() => _history.Query(query));
-            if (revision == _revision) Append(page);
+            if (!_destroying && !_idleReclaimed && AppWindow.IsVisible && revision == _revision) Append(page);
         }
         catch (Exception error)
         {

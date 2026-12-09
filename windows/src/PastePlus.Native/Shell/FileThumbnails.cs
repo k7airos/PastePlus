@@ -17,19 +17,34 @@ public sealed record FileThumbnail(byte[] Pixels, int Width, int Height);
 /// </summary>
 /// <remarks>
 /// 个别文件类型的缩略图扩展可能卡住：单次超过 4 秒就放弃那条线程、换一条新的，后面的请求不受影响。
-/// 最近 64 张按路径、修改时间和尺寸缓存。
+/// 最近 48 张且总字节数不超过 10 MB 的缩略图按路径、修改时间和尺寸缓存（对齐 macOS FileRecordSupport）。
 /// </remarks>
 public static class FileThumbnails
 {
-    private const int CacheSize = 64;
+    private const int CacheSize = 48;
+    private const long MaxCacheBytes = 10 * 1024 * 1024;
     private const int MaxAbandonedWorkers = 3;
     private const int MaxThumbnailDimension = 4096;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(4);
     private static readonly Lock Gate = new();
     private static readonly Dictionary<string, FileThumbnail> Cache = [];
     private static readonly LinkedList<string> Order = [];
+    private static long _cachedBytes;
+    private static int _clearGeneration;
     private static Worker? _worker;
     private static int _abandonedWorkers;
+
+    /// <summary>清空已缓存的文件缩略图字节，供面板隐藏空闲回收调用。</summary>
+    public static void Clear()
+    {
+        lock (Gate)
+        {
+            _clearGeneration++;
+            Cache.Clear();
+            Order.Clear();
+            _cachedBytes = 0;
+        }
+    }
 
     /// <summary>取 <paramref name="path"/> 的缩略图，边长不超过 <paramref name="size"/> 像素；取不到返回 null。</summary>
     public static async Task<FileThumbnail?> GetAsync(string path, int size)
@@ -49,8 +64,10 @@ public static class FileThumbnails
         }).ConfigureAwait(false);
         if (key is null) return null;
 
+        int clearGeneration;
         lock (Gate)
         {
+            clearGeneration = _clearGeneration;
             if (Cache.TryGetValue(key, out var cached))
             {
                 Order.Remove(key);
@@ -100,14 +117,24 @@ public static class FileThumbnails
         if (thumbnail is null) return null;
         lock (Gate)
         {
-            if (Cache.ContainsKey(key)) Order.Remove(key);
-            Cache[key] = thumbnail;
-            Order.AddFirst(key);
-            while (Order.Count > CacheSize)
+            // 提取期间若已触发空闲清空，不再把过期缩略图写回缓存。
+            if (clearGeneration != _clearGeneration) return thumbnail;
+            if (Cache.TryGetValue(key, out var existing))
             {
-                Cache.Remove(Order.Last!.Value);
+                _cachedBytes -= existing.Pixels.Length;
+                Order.Remove(key);
+            }
+            Cache[key] = thumbnail;
+            _cachedBytes += thumbnail.Pixels.Length;
+            Order.AddFirst(key);
+            while (Order.Count > CacheSize || (_cachedBytes > MaxCacheBytes && Order.Count > 1))
+            {
+                var oldest = Order.Last!.Value;
+                if (Cache.Remove(oldest, out var evicted))
+                    _cachedBytes -= evicted.Pixels.Length;
                 Order.RemoveLast();
             }
+            if (_cachedBytes < 0) _cachedBytes = 0;
         }
         return thumbnail;
     }

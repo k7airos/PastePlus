@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Platform;
@@ -15,6 +16,7 @@ using PastePlus.Core.Search;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
+using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -34,18 +36,20 @@ namespace PastePlus.App.Views;
 /// </summary>
 public sealed partial class HistoryWindow : Window
 {
-    private const int PageSize = 100;
+    /// <summary>单页条数对齐 macOS（60 条覆盖数屏且支持向右滚动无缝翻页）。</summary>
+    private const int PageSize = 60;
     /// <summary>
-    /// 复用卡片的上限。面板常驻（重开速度优先于省内存），换筛选、清空搜索时已有卡片直接拿来用；
-    /// 超过上限时丢掉最久没显示过的。
+    /// 复用卡片的上限（对齐 macOS 80 张缩略图上限）：换筛选、清空搜索时已有卡片直接拿来用；
+    /// 超过上限时丢掉最久没显示过的，隐藏超过 2 秒后统一卸载释放。
     /// </summary>
-    private const int CardCacheLimit = 240;
+    private const int CardCacheLimit = 80;
     private const double HeaderHeight = 44;
     private const double CardStripPadding = 12;
     private static readonly TimeSpan SlideIn = TimeSpan.FromMilliseconds(160);
     private static readonly TimeSpan SlideOut = TimeSpan.FromMilliseconds(125);
     private static readonly TimeSpan BannerDuration = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ActionBannerDuration = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan IdleReclaimDelay = TimeSpan.FromSeconds(2);
 
     private readonly HistoryService _history;
     private readonly SettingsService _settings;
@@ -61,6 +65,7 @@ public sealed partial class HistoryWindow : Window
     private readonly WindowSlide _slide;
     private readonly Debouncer _searchDelay;
     private readonly UiTimer _bannerTimer;
+    private readonly UiTimer _idleReclaimTimer;
     private readonly List<IPanelCard> _items = [];
     private readonly Dictionary<Guid, HistoryCard> _cardCache = [];
     private int _loadedRecordCount;
@@ -99,6 +104,7 @@ public sealed partial class HistoryWindow : Window
     private CancellationTokenSource? _query;
     private RectInt32 _frame;
     private bool _hiding;
+    private bool _idleReclaimed;
     private bool _destroying;
     private readonly EventHandler _historyChanged;
 
@@ -127,6 +133,7 @@ public sealed partial class HistoryWindow : Window
         _slide = new WindowSlide(AppWindow, DispatcherQueue);
         _searchDelay = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(120), () => Reload());
         _bannerTimer = new UiTimer(DispatcherQueue, BannerDuration, HideBanner);
+        _idleReclaimTimer = new UiTimer(DispatcherQueue, IdleReclaimDelay, ReclaimIdleMemoryIfHidden);
         _collapseTimer = new UiTimer(DispatcherQueue, ToolbarCollapseDelay, CollapseToolbarIfIdle);
         // 晾衣架显示期间，用户点穿面板进入的应用就是粘贴目标：跟随系统的前台切换通知，不再定时轮询。
         _foregroundChanged = (_, _) => { if (_trackingTarget) RememberExternalTarget(); };
@@ -210,6 +217,7 @@ public sealed partial class HistoryWindow : Window
         _query?.Dispose();
         _query = null;
         _bannerTimer.Dispose();
+        _idleReclaimTimer.Dispose();
         _collapseTimer.Dispose();
         _searchDelay.Dispose();
         _trackingTarget = false;
@@ -280,6 +288,8 @@ public sealed partial class HistoryWindow : Window
         var palette = Palette.For(theme, _settings.Current.SurfaceSolidityFor(theme));
         if (palette == _palette) return;
         _palette = palette;
+        _idleReclaimTimer.Stop();
+        if (AppWindow.IsVisible) _idleReclaimed = false;
         _folderGrid?.ClosePopup(refocusParent: false);
         BuildChrome();
         if (AppWindow.IsVisible)
@@ -291,6 +301,8 @@ public sealed partial class HistoryWindow : Window
 
     public void ApplyLanguage()
     {
+        _idleReclaimTimer.Stop();
+        if (AppWindow.IsVisible) _idleReclaimed = false;
         _folderGrid?.ClosePopup(refocusParent: false);
         ClearCardCache();
         _renderedVersion = -1;
@@ -312,6 +324,9 @@ public sealed partial class HistoryWindow : Window
     public void Show(HistoryTab? targetTab = null)
     {
         var started = System.Diagnostics.Stopwatch.StartNew();
+        _idleReclaimTimer.Stop();
+        var wasIdleReclaimed = _idleReclaimed;
+        _idleReclaimed = false;
         // 先记下当前前台窗口，粘贴时要切回去。
         _target = _pasteTarget.CaptureForeground();
         _recentTarget = default;
@@ -354,7 +369,7 @@ public sealed partial class HistoryWindow : Window
             Log.Info($"晾衣架显示：{WindowHelper.DescribeStyle(Hwnd)}");
         }
         FocusInput();
-        var keepView = _clothesline && !switchedTab;
+        var keepView = _clothesline && !switchedTab && !wasIdleReclaimed;
         Reload(keepSelection: keepView, preserveScroll: keepView);
         if (!wasVisible)
         {
@@ -423,8 +438,54 @@ public sealed partial class HistoryWindow : Window
 
     private void RefreshClotheslineAfterDismiss()
     {
-        if (!_clothesline || _destroying || AppWindow.IsVisible) return;
+        if (!_clothesline || _destroying || AppWindow.IsVisible || _idleReclaimed) return;
         Reload(keepSelection: true, preserveScroll: true);
+    }
+
+    /// <summary>面板隐藏满 2 秒后卸载卡片视觉子树与缓存并触发空闲内存回收；期间若重新呼出会取消。</summary>
+    private void ReclaimIdleMemoryIfHidden()
+    {
+        if (_destroying || AppWindow.IsVisible || _hiding || _savingAs
+            || _contextMenuOpen || _toolbarMenuOpen || IsDragging || _folderGrid?.IsOpen == true)
+        {
+            return;
+        }
+
+        _idleReclaimed = true;
+        _pendingReload = false;
+        _pendingKeepSelection = false;
+        _pendingPreserveScroll = false;
+        _pendingScrollOffset = null;
+        _loadingMore = false;
+        _hasMore = false;
+        ++_reloadGeneration;
+
+        _query?.Cancel();
+        _query?.Dispose();
+        _query = null;
+
+        HideBanner();
+        if (_empty is not null)
+        {
+            _body.Children.Remove(_empty);
+            _empty = null;
+        }
+        if (_selected >= 0 && _selected < _items.Count) SetCardSelected(_selected, false);
+        _items.Clear();
+        _loadedRecordCount = 0;
+        _slots.Clear();
+        _list.Children.Clear();
+        _selected = -1;
+        _groups.Clear();
+        _groupColorById.Clear();
+        _membership = [];
+        ClearCardCache();
+        _renderedVersion = -1;
+        _renderedCollectingGroupId = null;
+        _scroller.ChangeView(0, null, null, disableAnimation: true);
+
+        FileThumbnails.Clear();
+        MemoryTrim.Schedule();
     }
 
     /// <summary>滑出后隐藏。</summary>
@@ -447,9 +508,13 @@ public sealed partial class HistoryWindow : Window
             _hiding = false;
             _trackingTarget = false;
             AppWindow.Hide();
-            if (_clothesline && !_destroying && _renderedVersion != _history.Version)
+            if (!_destroying && !AppWindow.IsVisible)
             {
-                RefreshClotheslineAfterDismiss();
+                if (_clothesline && _renderedVersion != _history.Version)
+                {
+                    RefreshClotheslineAfterDismiss();
+                }
+                _idleReclaimTimer.Restart();
             }
         });
     }
@@ -470,7 +535,9 @@ public sealed partial class HistoryWindow : Window
         _slide.Stop();
         _hiding = false;
         _trackingTarget = false;
+        var wasVisible = AppWindow.IsVisible;
         AppWindow.Hide();
+        if (!_destroying && !AppWindow.IsVisible && (wasVisible || !_idleReclaimed)) _idleReclaimTimer.Restart();
     }
 
     private PointInt32 HiddenPosition => new(_frame.X, _settings.Current.HistoryPanelPlacement == HistoryPanelPlacement.Top
@@ -1018,7 +1085,7 @@ public sealed partial class HistoryWindow : Window
                 Page: _history.Query(query, token),
                 Groups: _history.Groups(),
                 Membership: _history.GroupMembershipIndex()), token);
-            if (_destroying || token.IsCancellationRequested) return;
+            if (_destroying || token.IsCancellationRequested || _idleReclaimed) return;
             if (_contextMenuOpen || _toolbarMenuOpen || IsDragging)
             {
                 _pendingReload = true;
@@ -1139,7 +1206,7 @@ public sealed partial class HistoryWindow : Window
                     return (IReadOnlyList<(QrRecord Qr, string ImageFilePath, bool HasImage)>)result;
                 }, token);
             }
-            if (_destroying || token.IsCancellationRequested || tab != _selectedTab) return;
+            if (_destroying || token.IsCancellationRequested || _idleReclaimed || tab != _selectedTab) return;
             if (_contextMenuOpen || _toolbarMenuOpen || IsDragging)
             {
                 _pendingReload = true;
@@ -1262,13 +1329,18 @@ public sealed partial class HistoryWindow : Window
 
     private async void LoadMoreIfNeeded()
     {
-        if (!_selectedTab.ShowsHistoryRecords() || !_hasMore || _loadingMore || _scroller.HorizontalOffset < _scroller.ScrollableWidth - 2 * HistoryCard.Size) return;
+        if (_destroying || _idleReclaimed || !AppWindow.IsVisible || _hiding
+            || !_selectedTab.ShowsHistoryRecords() || !_hasMore || _loadingMore
+            || _scroller.HorizontalOffset < _scroller.ScrollableWidth - 2 * HistoryCard.Size)
+        {
+            return;
+        }
         _loadingMore = true;
         try
         {
             var query = CurrentQuery(offset: _loadedRecordCount);
             var page = await Task.Run(() => _history.Query(query));
-            if (_destroying || query != CurrentQuery(offset: _loadedRecordCount)) return;
+            if (_destroying || _idleReclaimed || !AppWindow.IsVisible || _hiding || query != CurrentQuery(offset: _loadedRecordCount)) return;
             AppendCards(page.Records);
             _hasMore = page.HasMore;
             UpdateToolbarActionStates();
