@@ -7,16 +7,42 @@ using Windows.UI.ViewManagement;
 namespace PastePlus.App.Views;
 
 /// <summary>
-/// 界面配色，与 mac 版 PanelDesign 的 ThemeCatalog 6 套主题（ink / paper / blueprint / glass / pixel / brutalism）一一对应。
-/// 界面全部用代码构建，主题切换时各窗口按新的 Palette 重建可见部分。
+/// 两层主题的界面配色，与 mac 版 PanelDesign 的 5 套形态 + 9 套配色方案一一对应。
+/// 界面全部用代码构建，主题切换时各窗口按新的 Palette 刷新可见部分。
 /// </summary>
 internal sealed record Palette
 {
+    public sealed record StyleInfo(ThemeStyle Style, string NameZh, string NameEn, string SubtitleZh, string SubtitleEn)
+    {
+        public string DisplayName => L(NameZh, NameEn);
+        public string DisplaySubtitle => L(SubtitleZh, SubtitleEn);
+    }
+
+    public static IReadOnlyList<StyleInfo> Styles { get; } =
+    [
+        new(ThemeStyle.Standard, "默认现代", "Standard", "柔和圆角", "Soft & Rounded"),
+        new(ThemeStyle.Glass, "流光玻璃", "Liquid Glass", "透光镜面", "Translucent"),
+        new(ThemeStyle.Cyberpunk, "赛博朋克", "Cyberpunk", "切角网格", "Chamfered HUD"),
+        new(ThemeStyle.Pixel, "像素背包", "Pixel Pack", "像素硬边", "Retro Bevel"),
+        new(ThemeStyle.Brutalism, "粗野主义", "Brutalism", "极简粗框", "Raw Sharp"),
+    ];
+
+    public static StyleInfo StyleMetadata(ThemeStyle style)
+    {
+        foreach (var info in Styles)
+        {
+            if (info.Style == style) return info;
+        }
+        return Styles[0];
+    }
+
     public static Color AnnotationColor(uint rgb) => Hex(rgb);
 
     public static Color GroupColor(int index) =>
         Hex(Core.Models.ClipboardGroupPalette.ColorRgb[Core.Models.ClipboardGroupPalette.Normalize(index)]);
 
+    public required ThemeStyle Style { get; init; }
+    public required ThemePaletteId PaletteId { get; init; }
     public required AppTheme ThemeId { get; init; }
     public required string Code { get; init; }
     public required string NameZh { get; init; }
@@ -54,8 +80,14 @@ internal sealed record Palette
     public double SelectionBorderWidth { get; init; } = 1.5;
     public double AccentBarWidth { get; init; } = 3;
     public double ElevatedShadowOpacity { get; init; } = 0.32;
-    public bool SupportsTranslucency { get; init; }
-    public bool UsesWindowAcrylic { get; init; }
+    /// <summary>全部 5 套主题形态均支持 50%–100% 通用表面不透明度与系统毛玻璃。</summary>
+    public bool SupportsTranslucency { get; init; } = true;
+    /// <summary>当前生效的表面不透明度（0.50–1.00）。</summary>
+    public double SurfaceOpacity { get; init; } = ThemeSurfaceOpacity.MaximumOpacity;
+    /// <summary>当前是否处于半透明状态（低于 99.5% 时普通窗口自动启用系统毛玻璃）。</summary>
+    public bool IsTranslucent => ThemeSurfaceOpacity.IsTranslucent(SurfaceOpacity);
+    /// <summary>普通窗口在半透明时启用系统 DesktopAcrylicBackdrop（严禁覆盖晾衣架 TransparentBackdrop）。</summary>
+    public bool UsesWindowAcrylic => SupportsTranslucency && IsTranslucent;
     public bool UsesHardShadow { get; init; }
     public bool UsesMonospaceLabels { get; init; }
     public bool UsesFlatSelectionAccent { get; init; }
@@ -64,6 +96,8 @@ internal sealed record Palette
 
     public static readonly Palette Ink = new()
     {
+        Style = ThemeStyle.Standard,
+        PaletteId = ThemePaletteId.Ink,
         ThemeId = AppTheme.Ink,
         Code = "ink",
         NameZh = "暗夜墨色",
@@ -104,6 +138,8 @@ internal sealed record Palette
 
     public static readonly Palette Paper = new()
     {
+        Style = ThemeStyle.Standard,
+        PaletteId = ThemePaletteId.Paper,
         ThemeId = AppTheme.Paper,
         Code = "paper",
         NameZh = "晨雾微光",
@@ -142,12 +178,139 @@ internal sealed record Palette
         ShadowColor = Color.FromArgb(0xFF, 0, 0, 0),
     };
 
-    public static readonly Palette Blueprint = new()
+    public static readonly Palette Sakura = new()
     {
+        Style = ThemeStyle.Standard,
+        PaletteId = ThemePaletteId.Sakura,
+        ThemeId = AppTheme.Sakura,
+        Code = "sakura",
+        NameZh = "绯樱和纸",
+        NameEn = "Sakura Paper",
+        IsDark = false,
+        BgBase = Hex(0xFFF7FA),
+        BgElevated = Hex(0xFFFFFF),
+        BgHighlight = Hex(0xFFEBF2),
+        BgHover = Hex(0xFFE0EC),
+        BgSidebar = Hex(0xFFF2F7),
+        TextPrimary = Hex(0x2E2429),
+        TextSecondary = Hex(0x5C4D55),
+        TextMuted = Hex(0x877680),
+        TextDim = Hex(0xB3A2AC),
+        Border = Hex(0xFAD3E1),
+        BorderSubtle = Color.FromArgb(31, 0xEE, 0x5E, 0x8F), // 0xEE5E8F @0.12
+        Accent = Hex(0xEE5E8F),
+        AccentSecondary = Hex(0xE66E85),
+        AccentForeground = Hex(0xFFFFFF),
+        Danger = Hex(0xDF465B),
+        Success = Hex(0x2FA075),
+        Warning = Hex(0xC47E19),
+        KindText = Hex(0x4B84CE),
+        KindLink = Hex(0x8D6CD8),
+        KindImage = Hex(0x2F9E8F),
+        QrTint = Hex(0xE35D8D),
+        CardCorner = 12,
+        HangingCardCorner = 10,
+        ControlCorner = 9,
+        PillCorner = 14,
+        PanelCorner = 18,
+        SelectionBorderWidth = 1.5,
+        AccentBarWidth = 3,
+        ElevatedShadowOpacity = 0.08,
+        UsesHardShadow = false,
+        ShadowColor = Color.FromArgb(0xFF, 0, 0, 0),
+    };
+
+    public static readonly Palette GlassLight = new()
+    {
+        Style = ThemeStyle.Glass,
+        PaletteId = ThemePaletteId.GlassLight,
+        ThemeId = AppTheme.Glass,
+        Code = "glassLight",
+        NameZh = "冰蓝流光",
+        NameEn = "Frosted Ice",
+        IsDark = false,
+        SurfaceOpacity = ThemeSurfaceOpacity.GlassDefaultOpacity,
+        BgBase = Hex(0xEAF3FD),
+        BgElevated = Color.FromArgb(148, 255, 255, 255), // 白 @0.58
+        BgHighlight = Color.FromArgb(107, 255, 255, 255), // 白 @0.42
+        BgHover = Color.FromArgb(173, 255, 255, 255), // 白 @0.68
+        BgSidebar = Color.FromArgb(158, 0xED, 0xF6, 0xFF), // 0xEDF6FF @0.62
+        TextPrimary = Hex(0x102033),
+        TextSecondary = Hex(0x34475D),
+        TextMuted = Hex(0x64778D),
+        TextDim = Hex(0x8A9AAF),
+        // 与 mac 差异：mac 在真实毛玻璃上用 white@0.82 描边；WinUI 上部分表面无原生模糊，改用冰蓝描边保证控件边界清晰可读。
+        Border = Color.FromArgb(230, 0xC4, 0xD9, 0xF0), // 0xC4D9F0 @0.90
+        BorderSubtle = Color.FromArgb(31, 0x10, 0x20, 0x33), // 0x102033 @0.12
+        Accent = Hex(0x0A84FF),
+        AccentSecondary = Hex(0x6E5CF6),
+        AccentForeground = Hex(0xFFFFFF),
+        Danger = Hex(0xD92D55),
+        Success = Hex(0x16845B),
+        Warning = Hex(0xA96700),
+        KindText = Hex(0x0A72D8),
+        KindLink = Hex(0x6750C9),
+        KindImage = Hex(0x148072),
+        QrTint = Hex(0x735ACB),
+        CardCorner = 16,
+        HangingCardCorner = 14,
+        ControlCorner = 12,
+        PillCorner = 14,
+        PanelCorner = 20,
+        SelectionBorderWidth = 1.5,
+        AccentBarWidth = 3,
+        ElevatedShadowOpacity = 0.13,
+    };
+
+    public static readonly Palette GlassDark = new()
+    {
+        Style = ThemeStyle.Glass,
+        PaletteId = ThemePaletteId.GlassDark,
+        ThemeId = AppTheme.Glass,
+        Code = "glassDark",
+        NameZh = "曜石流光",
+        NameEn = "Obsidian Glass",
+        IsDark = true,
+        SurfaceOpacity = ThemeSurfaceOpacity.GlassDefaultOpacity,
+        BgBase = Hex(0x0D1420),
+        BgElevated = Color.FromArgb(158, 0x18, 0x23, 0x36), // 0x182336 @0.62
+        BgHighlight = Color.FromArgb(122, 0x22, 0x30, 0x47), // 0x223047 @0.48
+        BgHover = Color.FromArgb(184, 0x2B, 0x3D, 0x59), // 0x2B3D59 @0.72
+        BgSidebar = Color.FromArgb(168, 0x10, 0x19, 0x29), // 0x101929 @0.66
+        TextPrimary = Hex(0xEEF5FF),
+        TextSecondary = Hex(0xC1D1E6),
+        TextMuted = Hex(0x8498B3),
+        TextDim = Hex(0x5B6F8A),
+        Border = Color.FromArgb(61, 255, 255, 255), // 白 @0.24
+        BorderSubtle = Color.FromArgb(36, 255, 255, 255), // 白 @0.14
+        Accent = Hex(0x38A3FF),
+        AccentSecondary = Hex(0x8F7BFF),
+        AccentForeground = Hex(0xFFFFFF),
+        Danger = Hex(0xFF6B8B),
+        Success = Hex(0x4ADE9B),
+        Warning = Hex(0xFBBF49),
+        KindText = Hex(0x60B2FF),
+        KindLink = Hex(0xA896FF),
+        KindImage = Hex(0x4FD1C5),
+        QrTint = Hex(0xA28BFF),
+        CardCorner = 16,
+        HangingCardCorner = 14,
+        ControlCorner = 12,
+        PillCorner = 14,
+        PanelCorner = 20,
+        SelectionBorderWidth = 1.5,
+        AccentBarWidth = 3,
+        ElevatedShadowOpacity = 0.34,
+    };
+
+    public static readonly Palette CyberNight = new()
+    {
+        Style = ThemeStyle.Cyberpunk,
+        PaletteId = ThemePaletteId.CyberNight,
         ThemeId = AppTheme.Blueprint,
-        Code = "blueprint",
-        NameZh = "赛博朋克",
-        NameEn = "Cyberpunk",
+        Code = "cyberNight",
+        NameZh = "夜城霓虹",
+        NameEn = "Night City",
         IsDark = true,
         BgBase = Hex(0x08090B),
         BgElevated = Hex(0x12161C),
@@ -181,53 +344,14 @@ internal sealed record Palette
         UsesMonospaceLabels = true,
     };
 
-    public static readonly Palette Glass = new()
+    public static readonly Palette PixelNight = new()
     {
-        ThemeId = AppTheme.Glass,
-        Code = "glass",
-        NameZh = "流光玻璃",
-        NameEn = "Liquid Glass",
-        IsDark = false,
-        SupportsTranslucency = true,
-        UsesWindowAcrylic = true,
-        BgBase = Hex(0xEAF3FD),
-        BgElevated = Color.FromArgb(148, 255, 255, 255), // 白 @0.58
-        BgHighlight = Color.FromArgb(107, 255, 255, 255), // 白 @0.42
-        BgHover = Color.FromArgb(173, 255, 255, 255), // 白 @0.68
-        BgSidebar = Color.FromArgb(158, 0xED, 0xF6, 0xFF), // 0xEDF6FF @0.62
-        TextPrimary = Hex(0x102033),
-        TextSecondary = Hex(0x34475D),
-        TextMuted = Hex(0x64778D),
-        TextDim = Hex(0x8A9AAF),
-        // 与 mac 差异：mac 在真实毛玻璃上用 white@0.82 描边；WinUI 上部分表面无原生模糊，改用冰蓝描边保证控件边界清晰可读。
-        Border = Color.FromArgb(230, 0xC4, 0xD9, 0xF0), // 0xC4D9F0 @0.90
-        BorderSubtle = Color.FromArgb(31, 0x10, 0x20, 0x33), // 0x102033 @0.12
-        Accent = Hex(0x0A84FF),
-        AccentSecondary = Hex(0x6E5CF6),
-        AccentForeground = Hex(0xFFFFFF),
-        Danger = Hex(0xD92D55),
-        Success = Hex(0x16845B),
-        Warning = Hex(0xA96700),
-        KindText = Hex(0x0A72D8),
-        KindLink = Hex(0x6750C9),
-        KindImage = Hex(0x148072),
-        QrTint = Hex(0x735ACB),
-        CardCorner = 16,
-        HangingCardCorner = 14,
-        ControlCorner = 12,
-        PillCorner = 14,
-        PanelCorner = 20,
-        SelectionBorderWidth = 1.5,
-        AccentBarWidth = 3,
-        ElevatedShadowOpacity = 0.13,
-    };
-
-    public static readonly Palette Pixel = new()
-    {
+        Style = ThemeStyle.Pixel,
+        PaletteId = ThemePaletteId.PixelNight,
         ThemeId = AppTheme.Pixel,
-        Code = "pixel",
-        NameZh = "像素背包",
-        NameEn = "Pixel Pack",
+        Code = "pixelNight",
+        NameZh = "暗夜地牢",
+        NameEn = "Retro RPG",
         IsDark = true,
         UsesHardShadow = true,
         UsesMonospaceLabels = true,
@@ -264,12 +388,14 @@ internal sealed record Palette
         ShadowColor = Hex(0x0B0D18),
     };
 
-    public static readonly Palette Brutalism = new()
+    public static readonly Palette BrutalDark = new()
     {
+        Style = ThemeStyle.Brutalism,
+        PaletteId = ThemePaletteId.BrutalDark,
         ThemeId = AppTheme.Brutalism,
-        Code = "brutalism",
-        NameZh = "粗野主义",
-        NameEn = "Brutalism",
+        Code = "brutalDark",
+        NameZh = "暗黑工业",
+        NameEn = "Carbon Signal",
         IsDark = true,
         UsesMonospaceLabels = true,
         UsesFlatSelectionAccent = true,
@@ -304,47 +430,120 @@ internal sealed record Palette
         ElevatedShadowOpacity = 0,
     };
 
-    public static IReadOnlyList<Palette> All { get; } = [Ink, Paper, Blueprint, Glass, Pixel, Brutalism];
-
-    /// <summary>跟随系统时按 Windows 的应用深浅色模式取 ink 或 paper，并按需应用表面不透明度。</summary>
-    public static Palette For(AppTheme theme, double surfaceSolidity = 0)
+    public static readonly Palette BrutalLight = new()
     {
-        var resolved = theme switch
-        {
-            AppTheme.Ink => Ink,
-            AppTheme.Paper => Paper,
-            AppTheme.Blueprint => Blueprint,
-            AppTheme.Glass => Glass,
-            AppTheme.Pixel => Pixel,
-            AppTheme.Brutalism => Brutalism,
-            _ => SystemPrefersDark() ? Ink : Paper,
-        };
-        return resolved.ApplyingSurfaceSolidity(surfaceSolidity);
+        Style = ThemeStyle.Brutalism,
+        PaletteId = ThemePaletteId.BrutalLight,
+        ThemeId = AppTheme.Brutalism,
+        Code = "brutalLight",
+        NameZh = "报刊白纸",
+        NameEn = "Newsprint",
+        IsDark = false,
+        UsesMonospaceLabels = true,
+        UsesFlatSelectionAccent = true,
+        BgBase = Hex(0xF5F3EC),
+        BgElevated = Hex(0xFFFFFF),
+        BgHighlight = Hex(0xEAE6DC),
+        BgHover = Hex(0xDDD7C9),
+        BgSidebar = Hex(0xEFECE3),
+        TextPrimary = Hex(0x0A0A0A),
+        TextSecondary = Hex(0x1F1F1F),
+        TextMuted = Hex(0x525252),
+        TextDim = Hex(0x7A7A7A),
+        Border = Hex(0x0A0A0A),
+        BorderSubtle = Color.FromArgb(115, 0x0A, 0x0A, 0x0A), // 0x0A0A0A @0.45
+        Accent = Hex(0xD9381E),
+        AccentSecondary = Hex(0x1D4ED8),
+        AccentForeground = Hex(0xFFFFFF),
+        Danger = Hex(0xC81E3A),
+        Success = Hex(0x0F7A53),
+        Warning = Hex(0xB85D00),
+        KindText = Hex(0x1D4ED8),
+        KindLink = Hex(0xB8255F),
+        KindImage = Hex(0x0F7A53),
+        QrTint = Hex(0x1D4ED8),
+        CardCorner = 0,
+        HangingCardCorner = 0,
+        ControlCorner = 0,
+        PillCorner = 0,
+        PanelCorner = 0,
+        SelectionBorderWidth = 2.0,
+        AccentBarWidth = 6,
+        ElevatedShadowOpacity = 0,
+    };
+
+    // 兼容旧静态别名，保证外部未修改窗口文件无缝编译。
+    public static Palette Glass => GlassLight;
+    public static Palette Blueprint => CyberNight;
+    public static Palette Pixel => PixelNight;
+    public static Palette Brutalism => BrutalDark;
+
+    public static IReadOnlyList<Palette> All { get; } =
+    [
+        Ink, Paper, Sakura, GlassLight, GlassDark, CyberNight, PixelNight, BrutalDark, BrutalLight,
+    ];
+
+    public static Palette ForPalette(ThemePaletteId paletteId) => paletteId switch
+    {
+        ThemePaletteId.Ink => Ink,
+        ThemePaletteId.Paper => Paper,
+        ThemePaletteId.Sakura => Sakura,
+        ThemePaletteId.GlassLight => GlassLight,
+        ThemePaletteId.GlassDark => GlassDark,
+        ThemePaletteId.CyberNight => CyberNight,
+        ThemePaletteId.PixelNight => PixelNight,
+        ThemePaletteId.BrutalDark => BrutalDark,
+        ThemePaletteId.BrutalLight => BrutalLight,
+        _ => Ink,
+    };
+
+    /// <summary>按两层主题形态、形态内配色选择（含跟随系统）与通用表面不透明度（50%–100%）解析调色板。</summary>
+    public static Palette For(ThemeStyle style, ThemeColorSelection selection, double surfaceOpacity, bool? systemPrefersDark = null)
+    {
+        var paletteId = style.ResolvePalette(selection, systemPrefersDark ?? SystemPrefersDark());
+        return ForPalette(paletteId).ApplyingSurfaceOpacity(surfaceOpacity);
     }
 
-    public static Palette For(AppSettings settings) => For(settings.Theme, settings.CurrentSurfaceSolidity);
+    public static Palette For(AppSettings settings) =>
+        For(settings.ThemeStyle, settings.ThemeColorSelection, settings.CurrentSurfaceOpacity);
 
-    /// <summary>把半透明主题的表面色往实色推；不支持半透明或 solidity &lt;= 0 时返回原样。</summary>
-    public Palette ApplyingSurfaceSolidity(double solidity)
+    /// <summary>兼容旧接口：按一维 <see cref="AppTheme"/> 与旧版实度解析调色板。</summary>
+    public static Palette For(AppTheme theme, double surfaceSolidity = 0)
     {
-        var clamped = ThemeSurfaceOpacity.Clamped(solidity);
-        if (!SupportsTranslucency || clamped <= 0) return this;
-        Color Solidify(Color color)
+        var (style, selection) = theme.ToThemeComponents();
+        var opacity = ThemeSurfaceOpacity.OpacityFromLegacySolidity(surfaceSolidity, style);
+        return For(style, selection, opacity);
+    }
+
+    /// <summary>按通用表面不透明度（0.50–1.00）调整全部表面背景色 alpha；文字、图标与边框始终 100% 清晰。</summary>
+    public Palette ApplyingSurfaceOpacity(double opacity)
+    {
+        var target = ThemeSurfaceOpacity.ClampedOpacity(opacity);
+        var solidity = ThemeSurfaceOpacity.LegacySolidityFromOpacity(target, Style);
+        if (Style != ThemeStyle.Glass && target >= 0.999)
         {
-            if (color.A >= 255) return color;
-            var alpha = ThemeSurfaceOpacity.Alpha(color.A / 255.0, clamped);
-            return Color.FromArgb((byte)Math.Round(alpha * 255.0), color.R, color.G, color.B);
+            return this with { SurfaceOpacity = target, SurfaceSolidity = solidity };
+        }
+        Color Adjust(Color color, bool isElevated)
+        {
+            var resolved = ThemeSurfaceOpacity.EffectiveAlpha(color.A / 255.0, target, Style, isElevated);
+            return Color.FromArgb((byte)Math.Clamp(Math.Round(resolved * 255.0), 0, 255), color.R, color.G, color.B);
         }
         return this with
         {
-            BgBase = Solidify(BgBase),
-            BgElevated = Solidify(BgElevated),
-            BgHighlight = Solidify(BgHighlight),
-            BgHover = Solidify(BgHover),
-            BgSidebar = Solidify(BgSidebar),
-            SurfaceSolidity = clamped,
+            BgBase = Adjust(BgBase, isElevated: false),
+            BgElevated = Adjust(BgElevated, isElevated: true),
+            BgHighlight = Adjust(BgHighlight, isElevated: false),
+            BgHover = Adjust(BgHover, isElevated: true),
+            BgSidebar = Adjust(BgSidebar, isElevated: false),
+            SurfaceOpacity = target,
+            SurfaceSolidity = solidity,
         };
     }
+
+    /// <summary>兼容旧接口：按旧版 solidity（0..1）推进表面不透明度。</summary>
+    public Palette ApplyingSurfaceSolidity(double solidity) =>
+        ApplyingSurfaceOpacity(ThemeSurfaceOpacity.OpacityFromLegacySolidity(solidity, Style));
 
     public ElementTheme ElementTheme => IsDark ? ElementTheme.Dark : ElementTheme.Light;
 
@@ -371,53 +570,91 @@ internal sealed record Palette
         return Color.FromArgb(0xFF, Blend(foreground.R, background.R), Blend(foreground.G, background.G), Blend(foreground.B, background.B));
     }
 
-    /// <summary>流光玻璃主题的窗口底色渐变：有原生亚克力时半透明叠加，否则回退为不透明冰蓝渐变。</summary>
-    public static LinearGradientBrush GlassWindowBackdropBrush(Palette palette, bool hasNativeAcrylic, bool useElevatedRoot = false)
+    /// <summary>计算流光玻璃（冰蓝 / 曜石）的 3 段窗口渐变底色，供创建画刷与原地更新共用。</summary>
+    public static (Color Stop0, Color Stop1, Color Stop2) GlassWindowBackdropColors(
+        Palette palette,
+        bool hasNativeAcrylic,
+        bool useElevatedRoot = false)
     {
-        var alpha = hasNativeAcrylic
-            ? (byte)Math.Round(ThemeSurfaceOpacity.Alpha(useElevatedRoot ? 0.68 : 0.60, palette.SurfaceSolidity) * 255.0)
+        var translucent = hasNativeAcrylic && palette.IsTranslucent;
+        var alpha = translucent
+            ? (byte)Math.Clamp(
+                Math.Round(ThemeSurfaceOpacity.EffectiveAlpha(useElevatedRoot ? 0.68 : 0.60, palette.SurfaceOpacity, ThemeStyle.Glass) * 255.0),
+                0,
+                255)
             : (byte)0xFF;
         Color Tint(byte r, byte g, byte b) => Color.FromArgb(alpha, r, g, b);
+        if (palette.IsDark)
+        {
+            return (Tint(0x0D, 0x16, 0x26), Tint(0x11, 0x1C, 0x30), Tint(0x17, 0x1B, 0x33));
+        }
+        return (Tint(0xEC, 0xF5, 0xFF), Tint(0xE6, 0xF0, 0xFD), Tint(0xEC, 0xEA, 0xFD));
+    }
+
+    /// <summary>流光玻璃主题（亮色冰蓝 / 暗色曜石）的窗口底色渐变：有原生亚克力且半透明时叠加，否则回退不透明渐变。</summary>
+    public static LinearGradientBrush GlassWindowBackdropBrush(Palette palette, bool hasNativeAcrylic, bool useElevatedRoot = false)
+    {
+        var (stop0, stop1, stop2) = GlassWindowBackdropColors(palette, hasNativeAcrylic, useElevatedRoot);
         return new LinearGradientBrush
         {
             StartPoint = new Windows.Foundation.Point(0, 0),
             EndPoint = new Windows.Foundation.Point(1, 1),
             GradientStops =
             {
-                new GradientStop { Color = Tint(0xEC, 0xF5, 0xFF), Offset = 0 },
-                new GradientStop { Color = Tint(0xE6, 0xF0, 0xFD), Offset = 0.55 },
-                new GradientStop { Color = Tint(0xEC, 0xEA, 0xFD), Offset = 1 },
+                new GradientStop { Color = stop0, Offset = 0 },
+                new GradientStop { Color = stop1, Offset = 0.55 },
+                new GradientStop { Color = stop2, Offset = 1 },
             },
         };
     }
 
-    /// <summary>卡片表面画刷：流光玻璃未选中时带轻微磨砂高光，其余主题返回纯色画刷。</summary>
+    /// <summary>卡片表面画刷：流光玻璃未选中时带轻微磨砂高光，其余形态返回带当前表面不透明度的纯色画刷。</summary>
     public static Brush CardSurfaceBrush(Palette palette, bool selected)
     {
-        if (selected || !palette.SupportsTranslucency)
+        if (selected || palette.Style != ThemeStyle.Glass)
         {
             return Brush(selected ? palette.SelectedFill : palette.BgElevated);
         }
-        var topAlpha = (byte)Math.Round(ThemeSurfaceOpacity.Alpha(0.72, palette.SurfaceSolidity) * 255.0);
+        var topAlpha = (byte)Math.Clamp(
+            Math.Round(ThemeSurfaceOpacity.EffectiveAlpha(palette.IsDark ? 0.74 : 0.72, palette.SurfaceOpacity, ThemeStyle.Glass) * 255.0),
+            0,
+            255);
+        var topColor = palette.IsDark
+            ? Color.FromArgb(topAlpha, 0x24, 0x34, 0x4D)
+            : Color.FromArgb(topAlpha, 255, 255, 255);
         return new LinearGradientBrush
         {
             StartPoint = new Windows.Foundation.Point(0, 0),
             EndPoint = new Windows.Foundation.Point(0, 1),
             GradientStops =
             {
-                new GradientStop { Color = Color.FromArgb(topAlpha, 255, 255, 255), Offset = 0 },
+                new GradientStop { Color = topColor, Offset = 0 },
                 new GradientStop { Color = palette.BgElevated, Offset = 1 },
             },
         };
     }
 
-    /// <summary>卡片描边画刷：流光玻璃常态返回对角高光渐变，选中/悬停及其他主题返回纯色画刷。</summary>
+    /// <summary>卡片描边画刷：流光玻璃常态返回对角高光渐变，选中/悬停及其他形态返回纯色画刷。</summary>
     public static Brush CardBorderBrush(Palette palette, bool selected, bool hover)
     {
         if (selected) return Brush(palette.Accent);
         if (hover) return Brush(palette.Accent, 0.40);
-        if (palette.SupportsTranslucency)
+        if (palette.Style == ThemeStyle.Glass)
         {
+            if (palette.IsDark)
+            {
+                return new LinearGradientBrush
+                {
+                    StartPoint = new Windows.Foundation.Point(0, 0),
+                    EndPoint = new Windows.Foundation.Point(1, 1),
+                    GradientStops =
+                    {
+                        new GradientStop { Color = Color.FromArgb(72, 255, 255, 255), Offset = 0 },
+                        new GradientStop { Color = Color.FromArgb(107, 0x4C, 0x6B, 0x94), Offset = 0.52 },
+                        new GradientStop { Color = Alpha(palette.AccentSecondary, 0.32), Offset = 1 },
+                    },
+                };
+            }
             return new LinearGradientBrush
             {
                 StartPoint = new Windows.Foundation.Point(0, 0),
@@ -433,7 +670,7 @@ internal sealed record Palette
         return Brush(palette.Border);
     }
 
-    /// <summary>按主题特征把阴影应用到 <see cref="RoundedShadow"/>：粗野主义关闭、像素主题硬偏移、玻璃主题合成不透明底板。</summary>
+    /// <summary>按主题特征把阴影应用到 <see cref="RoundedShadow"/>：粗野主义关闭、像素主题硬偏移、半透明表面合成不透明底板。</summary>
     public static void ApplyShadow(RoundedShadow shadow, Palette palette, Color fill, double radius, double opacity, double offsetY)
     {
         if (opacity <= 0 || palette.ElevatedShadowOpacity <= 0)
@@ -446,7 +683,7 @@ internal sealed record Palette
             shadow.Update(fill, radius: 0, opacity: opacity, offsetY: 3, shadowColor: palette.ShadowColor, offsetX: 3);
             return;
         }
-        var hostFill = palette.SupportsTranslucency ? OpaqueComposite(fill, palette.BgBase) : fill;
+        var hostFill = fill.A < 255 ? OpaqueComposite(fill, palette.BgBase) : fill;
         shadow.Update(hostFill, radius, opacity, offsetY, shadowColor: palette.ShadowColor);
     }
 
@@ -469,7 +706,7 @@ internal sealed record Palette
         Color.FromArgb((byte)Math.Round(color.A * opacity), color.R, color.G, color.B);
 
     /// <summary>系统“应用模式”为深色时，系统前景色是白色。</summary>
-    private static bool SystemPrefersDark()
+    public static bool SystemPrefersDark()
     {
         var foreground = SystemSettings.GetColorValue(UIColorType.Foreground);
         return foreground.R + foreground.G + foreground.B > 3 * 128;
