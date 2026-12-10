@@ -287,6 +287,7 @@ public sealed partial class HistoryWindow : Window
     {
         var palette = Palette.For(theme, _settings.Current.SurfaceSolidityFor(theme));
         if (palette == _palette) return;
+        var onlySolidityChanged = palette.ThemeId == _palette.ThemeId && palette.IsDark == _palette.IsDark;
         _palette = palette;
         _idleReclaimTimer.Stop();
         if (AppWindow.IsVisible) _idleReclaimed = false;
@@ -295,7 +296,8 @@ public sealed partial class HistoryWindow : Window
         if (AppWindow.IsVisible)
         {
             Reload(keepSelection: true);
-            FocusInput();
+            // 仅调表面不透明度时不抢夺设置窗口的键盘焦点。
+            if (!onlySolidityChanged) FocusInput();
         }
     }
 

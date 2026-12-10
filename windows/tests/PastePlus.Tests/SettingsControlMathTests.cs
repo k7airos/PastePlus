@@ -1,0 +1,101 @@
+using PastePlus.Core.Presentation;
+using PastePlus.Core.Settings;
+using Xunit;
+
+namespace PastePlus.Tests;
+
+public sealed class SettingsControlMathTests
+{
+    [Fact]
+    public void SegmentedSlideMath_ClampsAndEasesMonotonically()
+    {
+        Assert.Equal(0.0, SegmentedSlideMath.CubicOut(-0.5), 6);
+        Assert.Equal(0.0, SegmentedSlideMath.CubicOut(0.0), 6);
+        Assert.Equal(1.0, SegmentedSlideMath.CubicOut(1.0), 6);
+        Assert.Equal(1.0, SegmentedSlideMath.CubicOut(2.0), 6);
+        Assert.Equal(1.0, SegmentedSlideMath.CubicOut(double.NaN), 6);
+
+        var prev = 0.0;
+        for (var i = 1; i <= 20; i++)
+        {
+            var value = SegmentedSlideMath.CubicOut(i / 20.0);
+            Assert.True(value > prev);
+            prev = value;
+        }
+        // Cubic-out starts fast: at t=0.5 it is 0.875.
+        Assert.Equal(0.875, SegmentedSlideMath.CubicOut(0.5), 6);
+    }
+
+    [Fact]
+    public void SegmentedSlideMath_InterpolatesUnequalSegmentWidths()
+    {
+        var start = SegmentedSlideMath.InterpolatePill(0, 72, 146, 58, 0.0);
+        Assert.Equal(0.0, start.X, 6);
+        Assert.Equal(72.0, start.Width, 6);
+
+        var mid = SegmentedSlideMath.InterpolatePill(0, 72, 146, 58, 0.5);
+        Assert.Equal(146 * 0.875, mid.X, 6);
+        Assert.Equal(72 + (58 - 72) * 0.875, mid.Width, 6);
+
+        var end = SegmentedSlideMath.InterpolatePill(0, 72, 146, 58, 1.0);
+        Assert.Equal(146.0, end.X, 6);
+        Assert.Equal(58.0, end.Width, 6);
+    }
+
+    [Fact]
+    public void SurfaceSolidityEditState_CoalescesRapidDragIntoSingleCommit()
+    {
+        var state = new SurfaceSolidityEditState();
+        Assert.True(state.SyncExternal(AppTheme.Glass, 0.0));
+
+        // Same 5% step deduplicates.
+        Assert.False(state.TryStagePercent(AppTheme.Glass, 1.0, out _));
+        Assert.False(state.HasPending);
+
+        // Rapid drag across several steps.
+        Assert.True(state.TryStagePercent(AppTheme.Glass, 20.0, out var s1));
+        Assert.Equal(0.20, s1, 6);
+        Assert.False(state.TryStagePercent(AppTheme.Glass, 21.0, out _));
+        Assert.True(state.TryStagePercent(AppTheme.Glass, 65.0, out var s2));
+        Assert.Equal(0.65, s2, 6);
+        Assert.True(state.HasPending);
+
+        // External sync for the same theme while dragging must not overwrite slider thumb.
+        Assert.False(state.SyncExternal(AppTheme.Glass, 0.0));
+        Assert.Equal(0.65, state.CurrentDisplaySolidity, 6);
+
+        // Single debounced commit takes only the latest value.
+        Assert.True(state.TryTakeCommit(out var theme, out var committed));
+        Assert.Equal(AppTheme.Glass, theme);
+        Assert.Equal(0.65, committed, 6);
+        Assert.False(state.HasPending);
+
+        // Second commit without further drag is a no-op.
+        Assert.False(state.TryTakeCommit(out _, out _));
+    }
+
+    [Fact]
+    public void SurfaceSolidityEditState_SuppressesNoOpCommitWhenDraggedBackToCommitted()
+    {
+        var state = new SurfaceSolidityEditState();
+        state.SyncExternal(AppTheme.Glass, 0.40);
+
+        Assert.True(state.TryStagePercent(AppTheme.Glass, 75.0, out _));
+        Assert.True(state.TryStagePercent(AppTheme.Glass, 40.0, out _));
+        Assert.False(state.TryTakeCommit(out _, out _));
+        Assert.False(state.HasPending);
+    }
+
+    [Fact]
+    public void SurfaceSolidityEditState_AllowsThemeSwitchToOverridePending()
+    {
+        var state = new SurfaceSolidityEditState();
+        state.SyncExternal(AppTheme.Glass, 0.20);
+        Assert.True(state.TryStagePercent(AppTheme.Glass, 55.0, out _));
+
+        Assert.True(state.SyncExternal(AppTheme.Ink, 0.0));
+        Assert.False(state.HasPending);
+        Assert.Equal(AppTheme.Ink, state.ActiveTheme);
+        Assert.Equal(0.0, state.CurrentDisplaySolidity, 6);
+    }
+}

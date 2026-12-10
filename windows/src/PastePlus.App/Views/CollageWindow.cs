@@ -72,8 +72,8 @@ internal sealed class CollageWindow : Window
     private readonly Dictionary<int, SlotImage> _slots = [];
     private readonly Dictionary<int, (double Zoom, double X, double Y)> _crops = [];
     private readonly List<ClipboardRecord> _records = [];
-    private StackPanel _aspectChoices = null!;
-    private StackPanel _scaleChoices = null!;
+    private SegmentedControl _aspectChoices = null!;
+    private SegmentedControl _scaleChoices = null!;
     private int _layout;
     private int _aspect;
     private int _scale;
@@ -189,17 +189,18 @@ internal sealed class CollageWindow : Window
         title.Children.Add(Glyph("", 14, _palette.Accent));
         title.Children.Add(Label(L("拼图", "Collage"), 15, _palette.TextPrimary, FontWeights.SemiBold));
         header.Children.Add(title);
-        _aspectChoices = Segmented(AspectTitles, _aspect, index => { _aspect = index; Changed(); });
-        ToolTipService.SetToolTip(_aspectChoices, L("画布比例（切换时保留当前版式）", "Canvas aspect ratio (keeps current layout)"));
-        var aspectHost = Segment(_aspectChoices);
-        Grid.SetColumn(aspectHost, 1);
-        header.Children.Add(aspectHost);
+        _aspectChoices = CreateSegmented(_palette, AspectTitles, _aspect, index => { _aspect = index; Changed(); }, minItemWidth: 40);
+        _aspectChoices.Root.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_aspectChoices.Root, L("画布比例（切换时保留当前版式）", "Canvas aspect ratio (keeps current layout)"));
+        Grid.SetColumn(_aspectChoices.Root, 1);
+        header.Children.Add(_aspectChoices.Root);
         var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         var export = Label(L("导出", "Export"), 11, _palette.TextMuted);
         export.VerticalAlignment = VerticalAlignment.Center;
         right.Children.Add(export);
-        _scaleChoices = Segmented(["1x", "2x", "3x"], _scale - 1, index => { _scale = index + 1; Changed(); });
-        right.Children.Add(Segment(_scaleChoices));
+        _scaleChoices = CreateSegmented(_palette, ["1x", "2x", "3x"], _scale - 1, index => { _scale = index + 1; Changed(); }, minItemWidth: 40);
+        _scaleChoices.Root.VerticalAlignment = VerticalAlignment.Center;
+        right.Children.Add(_scaleChoices.Root);
         right.Children.Add(_pixels);
         right.Children.Add(CommandButton(L("复制", "Copy"), Icons.Copy, L("复制拼图到剪贴板（Ctrl+C）", "Copy collage to clipboard (Ctrl+C)"), prominent: false, () => ExportAsync(save: false)));
         right.Children.Add(CommandButton(L("导出图片", "Export Image"), Icons.Download, L("保存拼图图片（Ctrl+S）", "Save collage image (Ctrl+S)"), prominent: true, () => ExportAsync(save: true)));
@@ -207,40 +208,6 @@ internal sealed class CollageWindow : Window
         header.Children.Add(right);
         return header;
     }
-
-    /// <summary>mac SettingsSegmentedPicker：外框 bgHighlight 圆角 9，选中块 bgElevated + accent@0.38 描边。</summary>
-    private StackPanel Segmented(string[] titles, int selected, Action<int> changed)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        for (var index = 0; index < titles.Length; index++)
-        {
-            var captured = index;
-            var item = new Border { MinWidth = 40, Height = 24, Padding = new Thickness(9, 0, 9, 0), CornerRadius = new CornerRadius(Math.Max(0, _palette.ControlCorner - 2)), BorderThickness = new Thickness(1) };
-            item.Child = new TextBlock { Text = titles[index], FontSize = 11, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-            item.Tapped += (_, args) => { args.Handled = true; PaintSegments(row, captured); changed(captured); };
-            row.Children.Add(item);
-        }
-        PaintSegments(row, selected);
-        return row;
-    }
-
-    private void PaintSegments(StackPanel row, int selected)
-    {
-        for (var index = 0; index < row.Children.Count; index++)
-        {
-            var item = (Border)row.Children[index];
-            var on = index == selected;
-            item.Background = Palette.Brush(on ? _palette.BgElevated : Color.FromArgb(0, 0, 0, 0));
-            item.BorderBrush = Palette.Brush(on ? Palette.Alpha(_palette.Accent, 0.38) : Color.FromArgb(0, 0, 0, 0));
-            ((TextBlock)item.Child).Foreground = Palette.Brush(on ? _palette.TextPrimary : _palette.TextMuted);
-        }
-    }
-
-    private Border Segment(UIElement content) => new()
-    {
-        Padding = new Thickness(2), CornerRadius = new CornerRadius(_palette.ControlCorner), Child = content, VerticalAlignment = VerticalAlignment.Center,
-        Background = Palette.Brush(_palette.BgHighlight), BorderBrush = Palette.Brush(_palette.BorderSubtle), BorderThickness = new Thickness(1),
-    };
 
     /// <summary>mac CollageCommandButton：图标 + 文字的胶囊，主操作填强调色。</summary>
     private Border CommandButton(string title, string glyph, string tooltip, bool prominent, Func<Task> action, bool compact = false)
@@ -1099,8 +1066,8 @@ internal sealed class CollageWindow : Window
     /// <summary>版式、比例、风格变化：重画画布和右栏，并延迟保存为下次的默认值。</summary>
     private void Changed()
     {
-        PaintSegments(_aspectChoices, _aspect);
-        PaintSegments(_scaleChoices, _scale - 1);
+        _aspectChoices.SetSelected(_aspect);
+        _scaleChoices.SetSelected(_scale - 1);
         Render();
         _persist.Restart();
     }

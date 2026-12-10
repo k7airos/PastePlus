@@ -72,6 +72,8 @@ public sealed partial class SettingsWindow : Window
     private TextBlock? _opacityValueLabel;
     private Border? _opacityResetButton;
     private bool _updatingOpacitySlider;
+    private readonly SurfaceSolidityEditState _opacityEditState = new();
+    private readonly Debouncer _opacityCommitDebouncer;
     private ScrollViewer _detail = null!;
     private int _section;
     private TextBlock? _usage;
@@ -92,6 +94,7 @@ public sealed partial class SettingsWindow : Window
         _history = history;
         _updates = updates;
         _paths = paths;
+        _opacityCommitDebouncer = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(150), CommitPendingOpacity);
         Content = _root;
         // 清空历史的确认框打开时，方向键、Tab、Enter、Esc 先交给它。
         _root.PreviewKeyDown += (_, args) =>
@@ -104,8 +107,9 @@ public sealed partial class SettingsWindow : Window
         _history.Changed += onHistoryChanged;
         this.WhenClosed(() =>
         {
-            DismissViewedBadges();
             _closed = true;
+            FlushPendingOpacity(allowWhenClosed: true);
+            DismissViewedBadges();
             _history.Changed -= onHistoryChanged;
             _detachPage?.Invoke();
             _detachPage = null;
@@ -115,6 +119,7 @@ public sealed partial class SettingsWindow : Window
             _opacitySlider = null;
             _opacityValueLabel = null;
             _opacityResetButton = null;
+            _opacityCommitDebouncer.Dispose();
             _versionTimer?.Dispose();
             _versionTimer = null;
         });
@@ -135,39 +140,68 @@ public sealed partial class SettingsWindow : Window
 
     public void ApplyTheme(AppTheme theme)
     {
-        var palette = Palette.For(theme, _settings.Current.SurfaceSolidityFor(theme));
+        if (_closed) return;
+        var committedSolidity = _settings.Current.SurfaceSolidityFor(theme);
+        if (!_opacityEditState.SyncExternal(theme, committedSolidity))
+        {
+            // 用户正在拖动同一主题的不透明度滑块，保留实时本地预览并避免回写拉扯滑块。
+            return;
+        }
+        var palette = Palette.For(theme, committedSolidity);
         if (_root.Children.Count > 0 && palette == _palette) return;
         if (_root.Children.Count > 0 && palette.ThemeId == _palette.ThemeId && palette.IsDark == _palette.IsDark)
         {
-            _palette = palette;
-            ApplyWindowBackdrop(this, _root, _palette);
-            if (_sidebar is not null) _sidebar.Background = Palette.Brush(_palette.BgSidebar);
-            var solidity = _palette.SurfaceSolidity;
-            if (_opacityValueLabel is not null) _opacityValueLabel.Text = FormatOpacitySolidity(solidity);
-            if (_opacityResetButton is not null)
-            {
-                _opacityResetButton.Opacity = solidity > 0 ? 1 : 0.42;
-                _opacityResetButton.IsHitTestVisible = solidity > 0;
-            }
-            if (_opacitySlider is not null)
-            {
-                var targetValue = Math.Round(solidity * 100);
-                if (Math.Abs(_opacitySlider.Value - targetValue) > 1e-6)
-                {
-                    _updatingOpacitySlider = true;
-                    try { _opacitySlider.Value = targetValue; }
-                    finally { _updatingOpacitySlider = false; }
-                }
-            }
+            ApplySolidityInPlace(palette, updateSliderValue: true);
             return;
         }
+        _opacityCommitDebouncer.Stop();
         _palette = palette;
         Build();
         WindowHelper.UseDarkTitleBar(Hwnd, _palette.IsDark);
     }
 
+    private void ApplySolidityInPlace(Palette palette, bool updateSliderValue)
+    {
+        _palette = palette;
+        ApplyWindowBackdrop(this, _root, _palette);
+        if (_sidebar is not null) SetSolidBackground(_sidebar, _palette.BgSidebar);
+        var solidity = _palette.SurfaceSolidity;
+        if (_opacityValueLabel is not null) _opacityValueLabel.Text = FormatOpacitySolidity(solidity);
+        if (_opacityResetButton is not null)
+        {
+            _opacityResetButton.Opacity = solidity > 0 ? 1 : 0.42;
+            _opacityResetButton.IsHitTestVisible = solidity > 0;
+        }
+        if (updateSliderValue && _opacitySlider is not null)
+        {
+            var targetValue = Math.Round(solidity * 100);
+            if (Math.Abs(_opacitySlider.Value - targetValue) > 1e-6)
+            {
+                _updatingOpacitySlider = true;
+                try { _opacitySlider.Value = targetValue; }
+                finally { _updatingOpacitySlider = false; }
+            }
+        }
+    }
+
+    private void CommitPendingOpacity() => CommitPendingOpacity(allowWhenClosed: false);
+
+    private void CommitPendingOpacity(bool allowWhenClosed)
+    {
+        if (_closed && !allowWhenClosed) return;
+        if (!_opacityEditState.TryTakeCommit(out var theme, out var solidity)) return;
+        _settings.Update(s => s with { ThemeSurfaceSolidity = s.ThemeSurfaceSolidity.With(theme, solidity) });
+    }
+
+    private void FlushPendingOpacity(bool allowWhenClosed = false)
+    {
+        _opacityCommitDebouncer.Stop();
+        CommitPendingOpacity(allowWhenClosed);
+    }
+
     public void ApplyLanguage()
     {
+        if (_closed) return;
         Title = L("PastePlus 设置", "PastePlus Settings");
         Build();
     }
@@ -424,6 +458,7 @@ public sealed partial class SettingsWindow : Window
         var sectionChanged = index != _section && _root.Children.Count > 0;
         if (sectionChanged)
         {
+            FlushPendingOpacity();
             DismissViewedBadges();
         }
         _section = index;
@@ -500,7 +535,8 @@ public sealed partial class SettingsWindow : Window
         page.Children.Add(Group(L("基本", "Basic"), null,
             Row(L("语言", "Language"), L("默认跟随系统语言，可随时切换中英文。", "Follows system language by default; switch anytime."),
                 Segmented([L("跟随系统", "System"), "简体中文", "English"], (int)current.Language,
-                    index => _settings.Update(s => s with { Language = (PastePlus.Core.Localization.AppLanguage)index }))),
+                    index => _settings.Update(s => s with { Language = (PastePlus.Core.Localization.AppLanguage)index }),
+                    commitAfterSlide: true)),
             Row(L("开机自动启动", "Launch at Startup"), L("登录 Windows 后在托盘中静默运行。", "Start silently in the system tray when you sign in to Windows."), Toggle(AutoStart.IsEnabled, on =>
             {
                 try { AutoStart.SetEnabled(on); }
@@ -837,7 +873,9 @@ public sealed partial class SettingsWindow : Window
             // 延后到下一次消息循环再写设置，避免在 ToggleSwitch.Toggled 处理期间同步重建整棵视觉树。
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!_closed) _settings.Update(s => s with { Theme = next });
+                if (_closed) return;
+                FlushPendingOpacity();
+                _settings.Update(s => s with { Theme = next });
             });
         });
         AutomationProperties.SetName(matchSystemToggle, L("跟随系统深浅色", "Match System Appearance"));
@@ -876,7 +914,8 @@ public sealed partial class SettingsWindow : Window
                 Grid.SetColumn(cardViews[index], index % columns);
             }
         }
-        LayoutCards(0);
+        var initialCardWidth = _detail.ActualWidth > 0 ? _detail.ActualWidth - 56 : WindowWidth - SidebarWidth - 56;
+        LayoutCards(initialCardWidth);
         cards.SizeChanged += (_, args) => LayoutCards(args.NewSize.Width);
 
         var group = new StackPanel { Spacing = 7 };
@@ -890,6 +929,7 @@ public sealed partial class SettingsWindow : Window
         if (_palette.SupportsTranslucency)
         {
             var solidity = _palette.SurfaceSolidity;
+            _opacityEditState.SyncExternal(theme, solidity);
             var slider = new Slider
             {
                 Minimum = 0,
@@ -904,13 +944,16 @@ public sealed partial class SettingsWindow : Window
             AutomationProperties.SetName(slider, L("不透明度", "Opacity"));
             slider.ValueChanged += (_, e) =>
             {
-                if (_updatingOpacitySlider) return;
-                var stepped = ThemeSurfaceOpacity.Step(e.NewValue / 100.0);
-                if (Math.Abs(stepped - _settings.Current.CurrentSurfaceSolidity) > 1e-6)
-                {
-                    _settings.Update(s => s with { ThemeSurfaceSolidity = s.ThemeSurfaceSolidity.With(s.Theme, stepped) });
-                }
+                if (_updatingOpacitySlider || _closed) return;
+                var activeTheme = _settings.Current.Theme;
+                if (!_opacityEditState.TryStagePercent(activeTheme, e.NewValue, out var stepped)) return;
+                // 拖动时只做本窗口原地画刷预览，避免高频落盘与跨窗口反复重建导致面板闪烁；
+                // 停顿 150ms 或松开鼠标/按键后再统一持久化并刷新其它面板。
+                ApplySolidityInPlace(Palette.For(activeTheme, stepped), updateSliderValue: false);
+                _opacityCommitDebouncer.Restart();
             };
+            slider.PointerCaptureLost += (_, _) => FlushPendingOpacity();
+            slider.KeyUp += (_, _) => FlushPendingOpacity();
             var valueLabel = Label(FormatOpacitySolidity(solidity), 11, _palette.TextMuted, FontWeights.Medium);
             valueLabel.MinWidth = 58;
             valueLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -919,7 +962,10 @@ public sealed partial class SettingsWindow : Window
             var resetButton = IconButton(_palette, Icons.Refresh, L("恢复主题原样", "Reset"), () =>
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (!_closed) _settings.Update(s => s with { ThemeSurfaceSolidity = s.ThemeSurfaceSolidity.With(s.Theme, 0) });
+                    if (_closed) return;
+                    _opacityCommitDebouncer.Stop();
+                    _opacityEditState.CancelPending();
+                    _settings.Update(s => s with { ThemeSurfaceSolidity = s.ThemeSurfaceSolidity.With(s.Theme, 0) });
                 }));
             AutomationProperties.SetName(resetButton, L("恢复主题原样", "Reset"));
             resetButton.Opacity = solidity > 0 ? 1 : 0.42;
@@ -1034,7 +1080,10 @@ public sealed partial class SettingsWindow : Window
             // 延后到下一次消息循环再切主题，避免在 Tapped 冒泡期间销毁被点击的卡片与父容器。
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!_closed) _settings.Update(s => s with { Theme = sample.ThemeId });
+                if (_closed) return;
+                if (_settings.Current.Theme == sample.ThemeId) return;
+                FlushPendingOpacity();
+                _settings.Update(s => s with { Theme = sample.ThemeId });
             });
         };
         return card;
@@ -1844,58 +1893,8 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    private Border Segmented(string[] titles, int selected, Action<int> changed, double minItemWidth = 56)
-    {
-        var segments = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        var items = new List<Button>();
-        var outerCorner = _palette.ControlCorner;
-        var innerCorner = Math.Max(0, outerCorner - 2);
-        var horizontalPad = minItemWidth < 56 ? 9 : 11;
-        void Paint()
-        {
-            for (var i = 0; i < items.Count; i++)
-            {
-                var on = i == selected;
-                items[i].Background = Palette.Brush(on ? _palette.BgElevated : Color.FromArgb(0, 0, 0, 0));
-                items[i].BorderBrush = Palette.Brush(on ? Palette.Alpha(_palette.Accent, 0.38) : Color.FromArgb(0, 0, 0, 0));
-                items[i].Foreground = Palette.Brush(on ? _palette.TextPrimary : _palette.TextMuted);
-            }
-        }
-        for (var i = 0; i < titles.Length; i++)
-        {
-            var index = i;
-            var item = new Button
-            {
-                MinWidth = minItemWidth,
-                Height = 24,
-                Padding = new Thickness(horizontalPad, 0, horizontalPad, 0),
-                CornerRadius = new CornerRadius(innerCorner),
-                BorderThickness = new Thickness(1),
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Content = SingleLineContent(titles[i]),
-            };
-            item.Click += (_, _) =>
-            {
-                if (selected == index) return;
-                selected = index;
-                Paint();
-                changed(index);
-            };
-            items.Add(item);
-            segments.Children.Add(item);
-        }
-        Paint();
-        return new Border
-        {
-            Padding = new Thickness(2),
-            CornerRadius = new CornerRadius(outerCorner),
-            Background = Palette.Brush(_palette.BgHighlight),
-            BorderBrush = Palette.Brush(_palette.BorderSubtle),
-            BorderThickness = new Thickness(1),
-            Child = segments,
-        };
-    }
+    private Border Segmented(string[] titles, int selected, Action<int> changed, double minItemWidth = 56, bool commitAfterSlide = false) =>
+        CreateSegmented(_palette, titles, selected, changed, minItemWidth, commitAfterSlide).Root;
 
     private static ToggleSwitch Toggle(bool value, Action<bool> changed)
     {

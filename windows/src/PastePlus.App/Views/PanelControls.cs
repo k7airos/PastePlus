@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Text;
@@ -12,6 +13,7 @@ using PastePlus.Core.Settings;
 using PastePlus.Native.Windowing;
 using Windows.UI;
 using Windows.UI.Text;
+using Windows.UI.ViewManagement;
 
 namespace PastePlus.App.Views;
 
@@ -152,10 +154,57 @@ internal static class PanelControls
             }
         }
 
-        Brush background = palette.UsesWindowAcrylic
-            ? Palette.GlassWindowBackdropBrush(palette, hasNativeAcrylic, useElevatedRoot)
-            : Palette.Brush(useElevatedRoot ? palette.BgElevated : palette.BgBase);
-        switch (root)
+        // 原地更新已有画刷颜色，避免拖动不透明度滑块时反复替换 Background 画刷触发亚克力单帧闪烁。
+        if (palette.UsesWindowAcrylic)
+        {
+            var currentBrush = GetBackground(root);
+            if (currentBrush is LinearGradientBrush existingGradient && existingGradient.GradientStops.Count == 3)
+            {
+                var alpha = hasNativeAcrylic
+                    ? (byte)Math.Round(ThemeSurfaceOpacity.Alpha(useElevatedRoot ? 0.68 : 0.60, palette.SurfaceSolidity) * 255.0)
+                    : (byte)0xFF;
+                existingGradient.GradientStops[0].Color = Color.FromArgb(alpha, 0xEC, 0xF5, 0xFF);
+                existingGradient.GradientStops[1].Color = Color.FromArgb(alpha, 0xE6, 0xF0, 0xFD);
+                existingGradient.GradientStops[2].Color = Color.FromArgb(alpha, 0xEC, 0xEA, 0xFD);
+            }
+            else
+            {
+                SetBackground(root, Palette.GlassWindowBackdropBrush(palette, hasNativeAcrylic, useElevatedRoot));
+            }
+        }
+        else
+        {
+            SetSolidBackground(root, useElevatedRoot ? palette.BgElevated : palette.BgBase);
+        }
+
+        if (manageWindowCorners)
+        {
+            var hwnd = Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
+            WindowHelper.SetRoundedCorners(hwnd, palette.PanelCorner > 0);
+        }
+    }
+
+    public static void SetSolidBackground(FrameworkElement element, Color color)
+    {
+        if (GetBackground(element) is SolidColorBrush existing)
+        {
+            if (existing.Color != color) existing.Color = color;
+            return;
+        }
+        SetBackground(element, Palette.Brush(color));
+    }
+
+    private static Brush? GetBackground(FrameworkElement element) => element switch
+    {
+        Panel panel => panel.Background,
+        Border border => border.Background,
+        Control control => control.Background,
+        _ => null,
+    };
+
+    private static void SetBackground(FrameworkElement element, Brush background)
+    {
+        switch (element)
         {
             case Panel panel:
                 panel.Background = background;
@@ -166,12 +215,6 @@ internal static class PanelControls
             case Control control:
                 control.Background = background;
                 break;
-        }
-
-        if (manageWindowCorners)
-        {
-            var hwnd = Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
-            WindowHelper.SetRoundedCorners(hwnd, palette.PanelCorner > 0);
         }
     }
 
@@ -616,6 +659,308 @@ internal static class PanelControls
             new MenuFlyoutSeparator(),
             delete,
         ];
+    }
+
+    /// <summary>
+    /// 滑块式分段选择器（对齐 macOS SettingsSegmentedPicker）：
+    /// 外框 bgHighlight + borderSubtle；底层单块带边框选中指示器（bgElevated + accent@0.38）在各选项间平滑滑动，
+    /// 选项采用纯 Border 承接交互，避免 WinUI Button 悬停/按下模板导致闪烁。
+    /// </summary>
+    public static SegmentedControl CreateSegmented(
+        Palette palette,
+        string[] titles,
+        int selected,
+        Action<int> changed,
+        double minItemWidth = 56,
+        bool commitAfterSlide = false) =>
+        new(palette, titles, selected, changed, minItemWidth, commitAfterSlide);
+
+    public sealed class SegmentedControl
+    {
+        private const double SegmentSpacing = 2.0;
+
+        private readonly Palette _palette;
+        private readonly Action<int> _changed;
+        private readonly bool _commitAfterSlide;
+        private readonly bool _animationsEnabled = new UISettings().AnimationsEnabled;
+        private readonly StackPanel _row;
+        private readonly Border _indicator;
+        private readonly TranslateTransform _indicatorTransform = new();
+        private readonly List<Border> _items = [];
+        private readonly List<TextBlock> _labels = [];
+        private int _selected;
+        private int _hovered = -1;
+        private bool _positioned;
+        private double _currentX;
+        private double _currentWidth;
+        private bool _animating;
+        private long _animStartTicks;
+        private double _fromX;
+        private double _fromWidth;
+        private double _toX;
+        private double _toWidth;
+        private Action? _pendingCommit;
+
+        public SegmentedControl(
+            Palette palette,
+            string[] titles,
+            int selected,
+            Action<int> changed,
+            double minItemWidth = 56,
+            bool commitAfterSlide = false)
+        {
+            _palette = palette;
+            _changed = changed;
+            _commitAfterSlide = commitAfterSlide;
+            _selected = titles.Length == 0 ? 0 : Math.Clamp(selected, 0, titles.Length - 1);
+
+            var outerCorner = palette.ControlCorner;
+            var innerCorner = Math.Max(0, outerCorner - 2);
+            var horizontalPad = minItemWidth < 56 ? 9 : 11;
+
+            _indicator = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Height = 24,
+                CornerRadius = new CornerRadius(innerCorner),
+                Background = Palette.Brush(palette.BgElevated),
+                BorderBrush = Palette.Brush(Palette.Alpha(palette.Accent, 0.38)),
+                BorderThickness = new Thickness(1),
+                IsHitTestVisible = false,
+                Opacity = 0,
+                RenderTransform = _indicatorTransform,
+            };
+
+            _row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = SegmentSpacing,
+            };
+
+            for (var i = 0; i < titles.Length; i++)
+            {
+                var index = i;
+                var label = new TextBlock
+                {
+                    Text = titles[i],
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                };
+                var item = new Border
+                {
+                    MinWidth = minItemWidth,
+                    Height = 24,
+                    Padding = new Thickness(horizontalPad, 0, horizontalPad, 0),
+                    CornerRadius = new CornerRadius(innerCorner),
+                    Background = Palette.Brush(Colors.Transparent),
+                    Child = label,
+                };
+                AutomationProperties.SetName(item, titles[i]);
+                item.PointerEntered += (_, _) =>
+                {
+                    if (_hovered == index) return;
+                    _hovered = index;
+                    PaintLabels();
+                };
+                item.PointerExited += (_, _) =>
+                {
+                    if (_hovered != index) return;
+                    _hovered = -1;
+                    PaintLabels();
+                };
+                item.Tapped += (_, args) =>
+                {
+                    args.Handled = true;
+                    SelectFromUser(index);
+                };
+                _items.Add(item);
+                _labels.Add(label);
+                _row.Children.Add(item);
+            }
+
+            var host = new Grid();
+            host.Children.Add(_indicator);
+            host.Children.Add(_row);
+
+            Root = new Border
+            {
+                Padding = new Thickness(2),
+                CornerRadius = new CornerRadius(outerCorner),
+                Background = Palette.Brush(palette.BgHighlight),
+                BorderBrush = Palette.Brush(palette.BorderSubtle),
+                BorderThickness = new Thickness(1),
+                Child = host,
+            };
+
+            _row.Loaded += (_, _) => SnapIndicatorToSelected();
+            _row.SizeChanged += (_, _) =>
+            {
+                if (_animating)
+                {
+                    if (TryMeasureSegment(_selected, out var targetX, out var targetWidth))
+                    {
+                        _toX = targetX;
+                        _toWidth = targetWidth;
+                    }
+                    return;
+                }
+                SnapIndicatorToSelected();
+            };
+            Root.Unloaded += (_, _) => StopAnimation(runPendingCommit: false);
+
+            PaintLabels();
+        }
+
+        public Border Root { get; }
+
+        public int SelectedIndex => _selected;
+
+        public void SetSelected(int index, bool animate = true)
+        {
+            if (_items.Count == 0) return;
+            var clamped = Math.Clamp(index, 0, _items.Count - 1);
+            if (_selected == clamped && _positioned) return;
+            _selected = clamped;
+            PaintLabels();
+            MoveIndicatorToSelected(animate, onCompleted: null);
+        }
+
+        private void SelectFromUser(int index)
+        {
+            if (index < 0 || index >= _items.Count || index == _selected) return;
+            _selected = index;
+            PaintLabels();
+
+            if (_commitAfterSlide)
+            {
+                MoveIndicatorToSelected(animate: true, onCompleted: () => _changed(index));
+            }
+            else
+            {
+                MoveIndicatorToSelected(animate: true, onCompleted: null);
+                _changed(index);
+            }
+        }
+
+        private void PaintLabels()
+        {
+            for (var i = 0; i < _labels.Count; i++)
+            {
+                var color = i == _selected
+                    ? _palette.TextPrimary
+                    : i == _hovered
+                        ? _palette.TextSecondary
+                        : _palette.TextMuted;
+                if (_labels[i].Foreground is SolidColorBrush brush)
+                {
+                    if (brush.Color != color) brush.Color = color;
+                }
+                else
+                {
+                    _labels[i].Foreground = Palette.Brush(color);
+                }
+            }
+        }
+
+        private bool TryMeasureSegment(int index, out double x, out double width)
+        {
+            x = 0;
+            width = 0;
+            if (index < 0 || index >= _items.Count) return false;
+            var targetWidth = _items[index].ActualWidth;
+            if (targetWidth <= 0) return false;
+            double offset = 0;
+            for (var i = 0; i < index; i++)
+            {
+                var itemWidth = _items[i].ActualWidth;
+                if (itemWidth <= 0) return false;
+                offset += itemWidth + SegmentSpacing;
+            }
+            x = offset;
+            width = targetWidth;
+            return true;
+        }
+
+        private void SnapIndicatorToSelected()
+        {
+            if (!TryMeasureSegment(_selected, out var x, out var width)) return;
+            ApplyIndicatorBounds(x, width);
+            _positioned = true;
+            _indicator.Opacity = 1;
+        }
+
+        private void MoveIndicatorToSelected(bool animate, Action? onCompleted)
+        {
+            if (!TryMeasureSegment(_selected, out var targetX, out var targetWidth))
+            {
+                StopAnimation(runPendingCommit: false);
+                onCompleted?.Invoke();
+                return;
+            }
+
+            if (!animate || !_animationsEnabled || !_positioned || _currentWidth <= 0)
+            {
+                StopAnimation(runPendingCommit: false);
+                ApplyIndicatorBounds(targetX, targetWidth);
+                _positioned = true;
+                _indicator.Opacity = 1;
+                onCompleted?.Invoke();
+                return;
+            }
+
+            _fromX = _currentX;
+            _fromWidth = _currentWidth;
+            _toX = targetX;
+            _toWidth = targetWidth;
+            _animStartTicks = Stopwatch.GetTimestamp();
+            _pendingCommit = onCompleted;
+            if (!_animating)
+            {
+                _animating = true;
+                CompositionTarget.Rendering += OnSlideRendering;
+            }
+        }
+
+        private void OnSlideRendering(object? sender, object e)
+        {
+            if (!_animating) return;
+            var elapsedMs = Stopwatch.GetElapsedTime(_animStartTicks).TotalMilliseconds;
+            var progress = elapsedMs / SegmentedSlideMath.DurationMilliseconds;
+            if (progress >= 1.0)
+            {
+                ApplyIndicatorBounds(_toX, _toWidth);
+                StopAnimation(runPendingCommit: true);
+                return;
+            }
+
+            var (x, width) = SegmentedSlideMath.InterpolatePill(_fromX, _fromWidth, _toX, _toWidth, progress);
+            ApplyIndicatorBounds(x, width);
+        }
+
+        private void ApplyIndicatorBounds(double x, double width)
+        {
+            _currentX = x;
+            _currentWidth = width;
+            _indicatorTransform.X = x;
+            _indicator.Width = width;
+        }
+
+        private void StopAnimation(bool runPendingCommit)
+        {
+            if (_animating)
+            {
+                _animating = false;
+                CompositionTarget.Rendering -= OnSlideRendering;
+            }
+            var commit = _pendingCommit;
+            _pendingCommit = null;
+            if (runPendingCommit) commit?.Invoke();
+        }
     }
 
     private static class Colors

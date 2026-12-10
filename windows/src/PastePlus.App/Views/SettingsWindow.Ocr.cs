@@ -80,7 +80,8 @@ public sealed partial class SettingsWindow
                         OcrEnginePreference = index == 1 ? OcrEngineKind.PpOcrV6 : OcrEngineKind.System,
                     });
                     ReplaceOcrGroupAndRefresh();
-                });
+                },
+                commitAfterSlide: true);
             engineSwitch.IsHitTestVisible = !_ocrBusy;
             engineSwitch.Opacity = _ocrBusy ? 0.55 : 1;
 
@@ -102,7 +103,8 @@ public sealed partial class SettingsWindow
                             OcrModelVariant = (OcrModelVariant)index,
                         });
                         ReplaceOcrGroupAndRefresh();
-                    });
+                    },
+                    commitAfterSlide: true);
                 tierSwitch.IsHitTestVisible = !_ocrBusy;
                 tierSwitch.Opacity = _ocrBusy ? 0.55 : 1;
 
