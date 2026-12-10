@@ -20,12 +20,335 @@ public sealed record RecordingPreferences
     public string Directory { get; init; } = "";
 }
 
-/// <summary>主题。ink / paper / blueprint / glass / pixel / brutalism 沿用 mac 版的取值，system 是 Windows 独有的“跟随系统”。</summary>
+/// <summary>第一层：主题形态（几何、边框、质感、字体与动效），与 macOS ThemeStyle 严格对齐。</summary>
+public enum ThemeStyle
+{
+    Standard,
+    Glass,
+    Cyberpunk,
+    Pixel,
+    Brutalism,
+}
+
+/// <summary>第二层：归属于某个主题形态的配色方案标识，与 macOS ThemePaletteID 严格对齐。</summary>
+public enum ThemePaletteId
+{
+    Ink,
+    Paper,
+    Sakura,
+    GlassLight,
+    GlassDark,
+    CyberNight,
+    PixelNight,
+    BrutalDark,
+    BrutalLight,
+}
+
+/// <summary>单个主题形态下的配色选择：跟随系统明暗（system）或指定配色方案。</summary>
+public readonly record struct ThemeColorSelection
+{
+    private ThemeColorSelection(bool isSystem, ThemePaletteId? palette)
+    {
+        IsSystem = isSystem;
+        Palette = palette;
+    }
+
+    public bool IsSystem { get; }
+    public ThemePaletteId? Palette { get; }
+
+    public static ThemeColorSelection System { get; } = new(true, null);
+
+    public static ThemeColorSelection Of(ThemePaletteId palette) => new(false, palette);
+
+    public string RawValue => IsSystem
+        ? "system"
+        : (Palette ?? ThemePaletteId.Ink).RawValue();
+
+    public static bool TryParse(string? raw, out ThemeColorSelection selection)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            selection = default;
+            return false;
+        }
+        var trimmed = raw.Trim();
+        if (trimmed.Equals("system", StringComparison.OrdinalIgnoreCase))
+        {
+            selection = System;
+            return true;
+        }
+        if (ThemeStyles.TryParsePalette(trimmed, out var palette))
+        {
+            selection = Of(palette);
+            return true;
+        }
+        selection = default;
+        return false;
+    }
+}
+
+/// <summary>两层主题形态与配色方案的元信息、解析与旧版一维 AppTheme 双向映射（对齐 macOS DomainModels.swift）。</summary>
+public static class ThemeStyles
+{
+    public static readonly ThemeStyle[] All =
+    [
+        ThemeStyle.Standard,
+        ThemeStyle.Glass,
+        ThemeStyle.Cyberpunk,
+        ThemeStyle.Pixel,
+        ThemeStyle.Brutalism,
+    ];
+
+    private static readonly ThemePaletteId[] StandardPalettes = [ThemePaletteId.Ink, ThemePaletteId.Paper, ThemePaletteId.Sakura];
+    private static readonly ThemePaletteId[] GlassPalettes = [ThemePaletteId.GlassLight, ThemePaletteId.GlassDark];
+    private static readonly ThemePaletteId[] CyberpunkPalettes = [ThemePaletteId.CyberNight];
+    private static readonly ThemePaletteId[] PixelPalettes = [ThemePaletteId.PixelNight];
+    private static readonly ThemePaletteId[] BrutalismPalettes = [ThemePaletteId.BrutalDark, ThemePaletteId.BrutalLight];
+
+    public static string RawValue(this ThemeStyle style) => style switch
+    {
+        ThemeStyle.Standard => "standard",
+        ThemeStyle.Glass => "glass",
+        ThemeStyle.Cyberpunk => "cyberpunk",
+        ThemeStyle.Pixel => "pixel",
+        ThemeStyle.Brutalism => "brutalism",
+        _ => "standard",
+    };
+
+    public static bool TryParseStyle(string? raw, out ThemeStyle style)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            style = ThemeStyle.Standard;
+            return false;
+        }
+        switch (raw.Trim().ToLowerInvariant())
+        {
+            case "standard":
+                style = ThemeStyle.Standard;
+                return true;
+            case "glass":
+                style = ThemeStyle.Glass;
+                return true;
+            case "cyberpunk":
+            case "blueprint":
+                style = ThemeStyle.Cyberpunk;
+                return true;
+            case "pixel":
+                style = ThemeStyle.Pixel;
+                return true;
+            case "brutalism":
+                style = ThemeStyle.Brutalism;
+                return true;
+            default:
+                style = ThemeStyle.Standard;
+                return false;
+        }
+    }
+
+    public static string RawValue(this ThemePaletteId palette) => palette switch
+    {
+        ThemePaletteId.Ink => "ink",
+        ThemePaletteId.Paper => "paper",
+        ThemePaletteId.Sakura => "sakura",
+        ThemePaletteId.GlassLight => "glassLight",
+        ThemePaletteId.GlassDark => "glassDark",
+        ThemePaletteId.CyberNight => "cyberNight",
+        ThemePaletteId.PixelNight => "pixelNight",
+        ThemePaletteId.BrutalDark => "brutalDark",
+        ThemePaletteId.BrutalLight => "brutalLight",
+        _ => "ink",
+    };
+
+    public static bool TryParsePalette(string? raw, out ThemePaletteId palette)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            palette = ThemePaletteId.Ink;
+            return false;
+        }
+        switch (raw.Trim().ToLowerInvariant())
+        {
+            case "ink":
+                palette = ThemePaletteId.Ink;
+                return true;
+            case "paper":
+                palette = ThemePaletteId.Paper;
+                return true;
+            case "sakura":
+                palette = ThemePaletteId.Sakura;
+                return true;
+            case "glasslight":
+            case "glass":
+                palette = ThemePaletteId.GlassLight;
+                return true;
+            case "glassdark":
+                palette = ThemePaletteId.GlassDark;
+                return true;
+            case "cybernight":
+            case "blueprint":
+                palette = ThemePaletteId.CyberNight;
+                return true;
+            case "pixelnight":
+            case "pixel":
+                palette = ThemePaletteId.PixelNight;
+                return true;
+            case "brutaldark":
+            case "brutalism":
+                palette = ThemePaletteId.BrutalDark;
+                return true;
+            case "brutallight":
+                palette = ThemePaletteId.BrutalLight;
+                return true;
+            default:
+                palette = ThemePaletteId.Ink;
+                return false;
+        }
+    }
+
+    public static IReadOnlyList<ThemePaletteId> AvailablePalettes(this ThemeStyle style) => style switch
+    {
+        ThemeStyle.Standard => StandardPalettes,
+        ThemeStyle.Glass => GlassPalettes,
+        ThemeStyle.Cyberpunk => CyberpunkPalettes,
+        ThemeStyle.Pixel => PixelPalettes,
+        ThemeStyle.Brutalism => BrutalismPalettes,
+        _ => StandardPalettes,
+    };
+
+    public static ThemePaletteId DefaultPalette(this ThemeStyle style) => style switch
+    {
+        ThemeStyle.Standard => ThemePaletteId.Ink,
+        ThemeStyle.Glass => ThemePaletteId.GlassLight,
+        ThemeStyle.Cyberpunk => ThemePaletteId.CyberNight,
+        ThemeStyle.Pixel => ThemePaletteId.PixelNight,
+        ThemeStyle.Brutalism => ThemePaletteId.BrutalDark,
+        _ => ThemePaletteId.Ink,
+    };
+
+    public static ThemeColorSelection DefaultSelection(this ThemeStyle style) =>
+        ThemeColorSelection.Of(style.DefaultPalette());
+
+    public static bool TryGetSystemPalettes(this ThemeStyle style, out ThemePaletteId light, out ThemePaletteId dark)
+    {
+        switch (style)
+        {
+            case ThemeStyle.Standard:
+                light = ThemePaletteId.Paper;
+                dark = ThemePaletteId.Ink;
+                return true;
+            case ThemeStyle.Glass:
+                light = ThemePaletteId.GlassLight;
+                dark = ThemePaletteId.GlassDark;
+                return true;
+            case ThemeStyle.Brutalism:
+                light = ThemePaletteId.BrutalLight;
+                dark = ThemePaletteId.BrutalDark;
+                return true;
+            default:
+                light = default;
+                dark = default;
+                return false;
+        }
+    }
+
+    public static bool SupportsSystemAppearance(this ThemeStyle style) =>
+        TryGetSystemPalettes(style, out _, out _);
+
+    public static bool SupportsTranslucency(this ThemeStyle _) => true;
+
+    public static ThemeStyle StyleOf(this ThemePaletteId palette) => palette switch
+    {
+        ThemePaletteId.Ink or ThemePaletteId.Paper or ThemePaletteId.Sakura => ThemeStyle.Standard,
+        ThemePaletteId.GlassLight or ThemePaletteId.GlassDark => ThemeStyle.Glass,
+        ThemePaletteId.CyberNight => ThemeStyle.Cyberpunk,
+        ThemePaletteId.PixelNight => ThemeStyle.Pixel,
+        ThemePaletteId.BrutalDark or ThemePaletteId.BrutalLight => ThemeStyle.Brutalism,
+        _ => ThemeStyle.Standard,
+    };
+
+    public static bool IsDark(this ThemePaletteId palette) => palette switch
+    {
+        ThemePaletteId.Ink or ThemePaletteId.GlassDark or ThemePaletteId.CyberNight
+            or ThemePaletteId.PixelNight or ThemePaletteId.BrutalDark => true,
+        _ => false,
+    };
+
+    public static ThemeColorSelection NormalizeSelection(this ThemeStyle style, ThemeColorSelection? selection)
+    {
+        if (selection is not { } value) return style.DefaultSelection();
+        if (value.IsSystem) return style.SupportsSystemAppearance() ? ThemeColorSelection.System : style.DefaultSelection();
+        if (value.Palette is { } id && style.AvailablePalettes().Contains(id)) return ThemeColorSelection.Of(id);
+        return style.DefaultSelection();
+    }
+
+    public static ThemePaletteId ResolvePalette(this ThemeStyle style, ThemeColorSelection? selection, bool systemPrefersDark)
+    {
+        var normalized = style.NormalizeSelection(selection);
+        if (normalized.IsSystem && style.TryGetSystemPalettes(out var light, out var dark))
+        {
+            return systemPrefersDark ? dark : light;
+        }
+        return normalized.Palette ?? style.DefaultPalette();
+    }
+
+    public static (ThemeStyle Style, ThemeColorSelection Selection) ToThemeComponents(this AppTheme theme) => theme switch
+    {
+        AppTheme.System => (ThemeStyle.Standard, ThemeColorSelection.System),
+        AppTheme.Ink => (ThemeStyle.Standard, ThemeColorSelection.Of(ThemePaletteId.Ink)),
+        AppTheme.Paper => (ThemeStyle.Standard, ThemeColorSelection.Of(ThemePaletteId.Paper)),
+        AppTheme.Sakura => (ThemeStyle.Standard, ThemeColorSelection.Of(ThemePaletteId.Sakura)),
+        AppTheme.Blueprint => (ThemeStyle.Cyberpunk, ThemeColorSelection.Of(ThemePaletteId.CyberNight)),
+        AppTheme.Glass => (ThemeStyle.Glass, ThemeColorSelection.Of(ThemePaletteId.GlassLight)),
+        AppTheme.Pixel => (ThemeStyle.Pixel, ThemeColorSelection.Of(ThemePaletteId.PixelNight)),
+        AppTheme.Brutalism => (ThemeStyle.Brutalism, ThemeColorSelection.Of(ThemePaletteId.BrutalDark)),
+        _ => (ThemeStyle.Standard, ThemeColorSelection.System),
+    };
+
+    public static AppTheme LegacyApproximation(ThemeStyle style, ThemeColorSelection selection)
+    {
+        var normalized = style.NormalizeSelection(selection);
+        return style switch
+        {
+            ThemeStyle.Standard => normalized.IsSystem
+                ? AppTheme.System
+                : normalized.Palette switch
+                {
+                    ThemePaletteId.Paper => AppTheme.Paper,
+                    ThemePaletteId.Sakura => AppTheme.Sakura,
+                    _ => AppTheme.Ink,
+                },
+            ThemeStyle.Glass => AppTheme.Glass,
+            ThemeStyle.Cyberpunk => AppTheme.Blueprint,
+            ThemeStyle.Pixel => AppTheme.Pixel,
+            ThemeStyle.Brutalism => AppTheme.Brutalism,
+            _ => AppTheme.Ink,
+        };
+    }
+
+    public static AppTheme LegacyApproximation(ThemeStyle style, ThemePaletteId palette) => style switch
+    {
+        ThemeStyle.Standard => palette switch
+        {
+            ThemePaletteId.Paper => AppTheme.Paper,
+            ThemePaletteId.Sakura => AppTheme.Sakura,
+            _ => AppTheme.Ink,
+        },
+        ThemeStyle.Glass => AppTheme.Glass,
+        ThemeStyle.Cyberpunk => AppTheme.Blueprint,
+        ThemeStyle.Pixel => AppTheme.Pixel,
+        ThemeStyle.Brutalism => AppTheme.Brutalism,
+        _ => AppTheme.Ink,
+    };
+}
+
+/// <summary>兼容旧版一维主题标识；新代码优先使用 <see cref="ThemeStyle"/> + <see cref="ThemeColorSelection"/>。</summary>
 public enum AppTheme
 {
     System,
     Ink,
     Paper,
+    Sakura,
     Blueprint,
     Glass,
     Pixel,
@@ -190,10 +513,127 @@ public sealed record AppSettings
     /// <summary>截图标注：上一个 / 下一个记住的截图区域。</summary>
     public HotKey PreviousRegionHotKey { get; init; } = HotKey.PreviousRegionDefault;
     public HotKey NextRegionHotKey { get; init; } = HotKey.NextRegionDefault;
-    public AppTheme Theme { get; init; } = AppTheme.System;
-    public ThemeSurfaceSolidityMap ThemeSurfaceSolidity { get; init; } = ThemeSurfaceSolidityMap.Empty;
-    public double SurfaceSolidityFor(AppTheme theme) => ThemeSurfaceSolidity.Get(theme);
-    public double CurrentSurfaceSolidity => ThemeSurfaceSolidity.Get(Theme);
+    /// <summary>第一层：当前主题形态（默认现代 / 流光玻璃 / 赛博朋克 / 像素背包 / 粗野主义）。</summary>
+    public ThemeStyle ThemeStyle { get; init; } = ThemeStyle.Standard;
+    /// <summary>第二层：各主题形态独立记住的配色方案选择（Windows 默认在 Standard 下跟随系统）。</summary>
+    public ThemePaletteMap ThemePalettes { get; init; } = ThemePaletteMap.WindowsDefault;
+    /// <summary>全主题形态通用的表面不透明度映射（0.50–1.00；未设置时流光玻璃默认 0.78，其余默认 1.00）。</summary>
+    public ThemeStyleOpacityMap ThemeStyleSurfaceOpacity { get; init; } = ThemeStyleOpacityMap.Empty;
+    /// <summary>兼容旧配置：按形态保存的表面实度增量（0 = 主题原样，1 = 完全实色）。</summary>
+    public ThemeStyleSolidityMap ThemeStyleSurfaceSolidity { get; init; } = ThemeStyleSolidityMap.Empty;
+    /// <summary>自定义面板背景图配置（与 macOS panelBackdrop JSON 对齐）。</summary>
+    public Presentation.PanelBackdropSettings PanelBackdrop { get; init; } = Presentation.PanelBackdropSettings.Default;
+
+    /// <summary>当前主题形态下的配色选择。</summary>
+    public ThemeColorSelection ThemeColorSelection => (ThemePalettes ?? ThemePaletteMap.Empty).Get(ThemeStyle);
+
+    /// <summary>指定主题形态下记住的配色选择。</summary>
+    public ThemeColorSelection ColorSelectionFor(ThemeStyle style) => (ThemePalettes ?? ThemePaletteMap.Empty).Get(style);
+
+    /// <summary>解析当前生效的配色方案 ID。</summary>
+    public ThemePaletteId ResolveThemePalette(bool systemPrefersDark) =>
+        ThemeStyle.ResolvePalette(ThemeColorSelection, systemPrefersDark);
+
+    /// <summary>指定主题形态的生效表面不透明度（0.50–1.00）。</summary>
+    public double SurfaceOpacityFor(ThemeStyle style) =>
+        (ThemeStyleSurfaceOpacity ?? ThemeStyleOpacityMap.Empty).Get(style);
+
+    /// <summary>当前主题形态的生效表面不透明度（0.50–1.00）。</summary>
+    public double CurrentSurfaceOpacity => SurfaceOpacityFor(ThemeStyle);
+
+    /// <summary>当前主题形态是否自定义了非默认的表面不透明度。</summary>
+    public bool IsCustomSurfaceOpacity => (ThemeStyleSurfaceOpacity ?? ThemeStyleOpacityMap.Empty).HasCustom(ThemeStyle);
+
+    /// <summary>兼容旧版一维主题读写：读取返回最接近的一维主题，写入同步更新两层主题字段。</summary>
+    public AppTheme Theme
+    {
+        get => ThemeStyles.LegacyApproximation(ThemeStyle, ThemeColorSelection);
+        init
+        {
+            var (style, selection) = value.ToThemeComponents();
+            ThemeStyle = style;
+            ThemePalettes = (ThemePalettes ?? ThemePaletteMap.Empty).With(style, selection);
+        }
+    }
+
+    /// <summary>兼容旧版按 <see cref="AppTheme"/> 读写表面实度；同步维护两层不透明度与实度映射。</summary>
+    public ThemeSurfaceSolidityMap ThemeSurfaceSolidity
+    {
+        get
+        {
+            var map = ThemeSurfaceSolidityMap.Empty;
+            var solidityMap = ThemeStyleSurfaceSolidity ?? ThemeStyleSolidityMap.Empty;
+            foreach (var (style, solidity) in solidityMap.Entries)
+            {
+                var palette = style.ResolvePalette(ColorSelectionFor(style), systemPrefersDark: true);
+                map = map.With(ThemeStyles.LegacyApproximation(style, palette), solidity);
+            }
+            return map;
+        }
+        init
+        {
+            var styleSolidity = ThemeStyleSolidityMap.Empty;
+            if (value is not null)
+            {
+                foreach (var (legacyTheme, solidity) in value.Entries)
+                {
+                    if (legacyTheme == AppTheme.System) continue;
+                    styleSolidity = styleSolidity.With(legacyTheme.ToThemeComponents().Style, solidity);
+                }
+            }
+            ThemeStyleSurfaceSolidity = styleSolidity;
+            var opacityMap = ThemeStyleSurfaceOpacity ?? ThemeStyleOpacityMap.Empty;
+            var glassSolidity = styleSolidity.Get(ThemeStyle.Glass);
+            ThemeStyleSurfaceOpacity = glassSolidity > 0.001
+                ? opacityMap.With(ThemeStyle.Glass, ThemeSurfaceOpacity.OpacityFromLegacySolidity(glassSolidity, ThemeStyle.Glass))
+                : opacityMap.Without(ThemeStyle.Glass);
+        }
+    }
+
+    public double SurfaceSolidityFor(AppTheme theme)
+    {
+        if (theme == AppTheme.System) return 0;
+        return (ThemeStyleSurfaceSolidity ?? ThemeStyleSolidityMap.Empty).Get(theme.ToThemeComponents().Style);
+    }
+
+    public double CurrentSurfaceSolidity => (ThemeStyleSurfaceSolidity ?? ThemeStyleSolidityMap.Empty).Get(ThemeStyle);
+
+    public AppSettings WithThemeColorSelection(ThemeColorSelection selection) =>
+        this with { ThemePalettes = (ThemePalettes ?? ThemePaletteMap.Empty).With(ThemeStyle, selection) };
+
+    public AppSettings WithSurfaceOpacity(ThemeStyle style, double opacity)
+    {
+        var clamped = ThemeSurfaceOpacity.ClampedOpacity(opacity);
+        var nextOpacity = (ThemeStyleSurfaceOpacity ?? ThemeStyleOpacityMap.Empty).With(style, clamped);
+        var nextSolidity = ThemeStyleSurfaceSolidity ?? ThemeStyleSolidityMap.Empty;
+        if (style == ThemeStyle.Glass)
+        {
+            var legacy = ThemeSurfaceOpacity.LegacySolidityFromOpacity(clamped, ThemeStyle.Glass);
+            nextSolidity = legacy > 0.001
+                ? nextSolidity.With(ThemeStyle.Glass, legacy)
+                : nextSolidity.Without(ThemeStyle.Glass);
+        }
+        return this with
+        {
+            ThemeStyleSurfaceOpacity = nextOpacity,
+            ThemeStyleSurfaceSolidity = nextSolidity,
+        };
+    }
+
+    public AppSettings ResetSurfaceOpacity(ThemeStyle style)
+    {
+        var nextOpacity = (ThemeStyleSurfaceOpacity ?? ThemeStyleOpacityMap.Empty).Without(style);
+        var nextSolidity = ThemeStyleSurfaceSolidity ?? ThemeStyleSolidityMap.Empty;
+        if (style == ThemeStyle.Glass)
+        {
+            nextSolidity = nextSolidity.Without(ThemeStyle.Glass);
+        }
+        return this with
+        {
+            ThemeStyleSurfaceOpacity = nextOpacity,
+            ThemeStyleSurfaceSolidity = nextSolidity,
+        };
+    }
     public Localization.AppLanguage Language { get; init; } = Localization.AppLanguage.System;
     public HistoryPanelStyle HistoryPanelStyle { get; init; } = HistoryPanelStyle.Cards;
     public HistoryPanelPlacement HistoryPanelPlacement { get; init; } = HistoryPanelPlacement.Bottom;

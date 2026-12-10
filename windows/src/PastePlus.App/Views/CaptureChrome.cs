@@ -23,68 +23,82 @@ internal sealed class CaptureChrome
 
     private bool Light => !Palette.IsDark;
 
-    /// <summary>mac ScreenshotToolbarChrome.panelFill。</summary>
-    public Color PanelFill => Palette.ThemeId switch
+    private static Color Opaque(Color color) => Color.FromArgb(0xFF, color.R, color.G, color.B);
+
+    /// <summary>mac ScreenshotToolbarChrome.panelFill（覆盖亮/暗流光玻璃、报刊白纸、绯樱和纸等全部 9 套配色）。</summary>
+    public Color PanelFill => Palette.Style switch
     {
-        AppTheme.Brutalism => Palette.BgBase,
-        AppTheme.Pixel => Palette.BgSidebar,
-        AppTheme.Blueprint => Palette.Alpha(Palette.BgSidebar, 0.98),
-        AppTheme.Glass => Palette.Alpha(
-            Palette.OpaqueComposite(Palette.BgElevated, Palette.BgBase),
-            ThemeSurfaceOpacity.Alpha(0.78, Palette.SurfaceSolidity)),
-        _ => Light ? Palette.Alpha(Palette.BgElevated, 0.96) : Color.FromArgb(245, 31, 33, 41),
+        ThemeStyle.Brutalism => Opaque(Palette.BgBase),
+        ThemeStyle.Pixel => Opaque(Palette.BgSidebar),
+        ThemeStyle.Cyberpunk => Palette.Alpha(Opaque(Palette.BgSidebar), 0.98),
+        ThemeStyle.Glass => Palette.Alpha(
+            Light
+                ? Palette.OpaqueComposite(Palette.BgElevated, Palette.BgBase)
+                : Color.FromArgb(0xFF, 0x1A, 0x24, 0x38),
+            ThemeSurfaceOpacity.EffectiveAlpha(0.78, Palette.SurfaceOpacity, ThemeStyle.Glass)),
+        _ => Light ? Palette.Alpha(Opaque(Palette.BgElevated), 0.96) : Color.FromArgb(245, 31, 33, 41),
     };
 
     /// <summary>录屏设置面板底色。</summary>
-    public Color SettingsFill => Palette.ThemeId switch
+    public Color SettingsFill => Palette.Style switch
     {
-        AppTheme.Brutalism => Palette.BgBase,
-        AppTheme.Pixel or AppTheme.Blueprint => Palette.BgElevated,
-        AppTheme.Glass => Palette.OpaqueComposite(Palette.BgElevated, Palette.BgBase),
-        _ => Light ? Palette.BgElevated : Color.FromArgb(255, 36, 38, 46),
+        ThemeStyle.Brutalism => Opaque(Palette.BgBase),
+        ThemeStyle.Pixel or ThemeStyle.Cyberpunk => Opaque(Palette.BgElevated),
+        ThemeStyle.Glass => Light
+            ? Palette.OpaqueComposite(Palette.BgElevated, Palette.BgBase)
+            : Color.FromArgb(0xFF, 0x18, 0x23, 0x36),
+        _ => Light ? Opaque(Palette.BgElevated) : Color.FromArgb(255, 36, 38, 46),
     };
 
-    public Color PanelStroke => Palette.ThemeId switch
+    public Color PanelStroke => Palette.Style switch
     {
-        AppTheme.Brutalism => Palette.TextPrimary,
-        AppTheme.Pixel => Palette.Border,
-        AppTheme.Blueprint => Palette.Alpha(Palette.AccentSecondary, 0.64),
-        AppTheme.Glass => Light ? Color.FromArgb(20, 0, 0, 0) : Color.FromArgb(36, 255, 255, 255),
-        _ => Light ? Color.FromArgb(26, 0, 0, 0) : Color.FromArgb(36, 255, 255, 255),
+        ThemeStyle.Brutalism => Palette.TextPrimary,
+        ThemeStyle.Pixel => Palette.Border,
+        ThemeStyle.Cyberpunk => Palette.Alpha(Palette.AccentSecondary, 0.64),
+        ThemeStyle.Glass => Light ? Color.FromArgb(20, 0, 0, 0) : Color.FromArgb(36, 255, 255, 255),
+        _ => Light ? Palette.Alpha(Palette.Border, 0.85) : Color.FromArgb(36, 255, 255, 255),
     };
 
-    public Color ChipFill => Palette.ThemeId switch
+    public Color ChipFill => Palette.Style switch
     {
-        AppTheme.Brutalism or AppTheme.Pixel => Palette.BgHighlight,
-        AppTheme.Blueprint => Palette.Alpha(Palette.BgHighlight, 0.90),
-        AppTheme.Glass => Light
-            ? Palette.Alpha(Palette.OpaqueComposite(Palette.BgHighlight, Palette.BgBase), ThemeSurfaceOpacity.Alpha(0.50, Palette.SurfaceSolidity))
+        ThemeStyle.Brutalism or ThemeStyle.Pixel => Opaque(Palette.BgHighlight),
+        ThemeStyle.Cyberpunk => Palette.Alpha(Opaque(Palette.BgHighlight), 0.90),
+        ThemeStyle.Glass => Light
+            ? Palette.Alpha(
+                Palette.OpaqueComposite(Palette.BgHighlight, Palette.BgBase),
+                ThemeSurfaceOpacity.EffectiveAlpha(0.50, Palette.SurfaceOpacity, ThemeStyle.Glass))
             : Color.FromArgb(26, 255, 255, 255),
-        _ => Light ? Palette.BgHighlight : Color.FromArgb(26, 255, 255, 255),
+        _ => Light ? Opaque(Palette.BgHighlight) : Color.FromArgb(26, 255, 255, 255),
     };
 
-    public Color LabelColor => Palette.ThemeId switch
+    public Color LabelColor => Palette.Style switch
     {
-        AppTheme.Brutalism or AppTheme.Pixel or AppTheme.Blueprint or AppTheme.Glass => Palette.TextPrimary,
+        ThemeStyle.Brutalism or ThemeStyle.Pixel or ThemeStyle.Cyberpunk or ThemeStyle.Glass => Palette.TextPrimary,
         _ => Light ? Palette.TextPrimary : Color.FromArgb(235, 255, 255, 255),
     };
 
-    public Color LabelMuted => Palette.ThemeId switch
+    public Color LabelMuted => Palette.Style switch
     {
-        AppTheme.Brutalism or AppTheme.Pixel or AppTheme.Blueprint or AppTheme.Glass => Palette.TextMuted,
+        ThemeStyle.Brutalism or ThemeStyle.Pixel or ThemeStyle.Cyberpunk or ThemeStyle.Glass => Palette.TextMuted,
         _ => Light ? Palette.TextMuted : Color.FromArgb(184, 255, 255, 255),
     };
 
-    public Color ButtonFill => Palette.ThemeId switch
+    public Color ButtonFill => Palette.Style switch
     {
-        AppTheme.Brutalism or AppTheme.Pixel or AppTheme.Blueprint => Palette.BgHighlight,
-        _ => Light ? Palette.BgHighlight : Color.FromArgb(31, 255, 255, 255),
+        ThemeStyle.Brutalism or ThemeStyle.Pixel or ThemeStyle.Cyberpunk => Opaque(Palette.BgHighlight),
+        ThemeStyle.Glass => Light
+            ? Palette.Alpha(Palette.OpaqueComposite(Palette.BgHighlight, Palette.BgBase), 0.62)
+            : Color.FromArgb(31, 255, 255, 255),
+        _ => Light ? Opaque(Palette.BgHighlight) : Color.FromArgb(31, 255, 255, 255),
     };
 
-    public Color ButtonPressed => Palette.ThemeId switch
+    public Color ButtonPressed => Palette.Style switch
     {
-        AppTheme.Brutalism or AppTheme.Pixel or AppTheme.Blueprint => Palette.BgHover,
-        _ => Light ? Palette.BgHover : Color.FromArgb(51, 255, 255, 255),
+        ThemeStyle.Brutalism or ThemeStyle.Pixel or ThemeStyle.Cyberpunk => Opaque(Palette.BgHover),
+        ThemeStyle.Glass => Light
+            ? Palette.Alpha(Palette.OpaqueComposite(Palette.BgHover, Palette.BgBase), 0.82)
+            : Color.FromArgb(51, 255, 255, 255),
+        _ => Light ? Opaque(Palette.BgHover) : Color.FromArgb(51, 255, 255, 255),
     };
 
     public Color TrackIdle => Light ? Color.FromArgb(31, 0, 0, 0) : Color.FromArgb(41, 255, 255, 255);
@@ -96,7 +110,7 @@ internal sealed class CaptureChrome
     /// <summary>浮层底板：按主题圆角，描边 panelStroke，带主题阴影。</summary>
     public Grid Panel(UIElement content, Thickness padding, double radius = 12, Color? fill = null)
     {
-        var effectiveRadius = Palette.ThemeId == AppTheme.Blueprint
+        var effectiveRadius = Palette.Style == ThemeStyle.Cyberpunk
             ? Math.Min(radius, Palette.CardCorner)
             : (Palette.CardCorner == 0 ? 0 : radius);
         var panelFill = fill ?? PanelFill;

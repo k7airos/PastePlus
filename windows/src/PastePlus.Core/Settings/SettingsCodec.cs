@@ -45,6 +45,7 @@ public static class SettingsCodec
         var screenshot = root["screenshotStyle"] as JsonObject;
         var recording = root["screenRecordSettings"] as JsonObject ?? new JsonObject();
         var recordGif = ReadString(recording, "exportFormat") == "gif";
+        var (themeStyle, themePalettes, themeStyleOpacity, themeStyleSolidity) = DecodeTwoLayerTheme(root);
         return new AppSettings
         {
             Recording = new RecordingPreferences
@@ -126,8 +127,11 @@ public static class SettingsCodec
             ScreenshotColorPickerHotKey = DecodeHotKey(root["screenshotColorPickerHotKey"] as JsonObject) ?? defaults.ScreenshotColorPickerHotKey,
             PreviousRegionHotKey = DecodeHotKey(root["previousScreenshotRegionHotKey"] as JsonObject) ?? defaults.PreviousRegionHotKey,
             NextRegionHotKey = DecodeHotKey(root["nextScreenshotRegionHotKey"] as JsonObject) ?? defaults.NextRegionHotKey,
-            Theme = DecodeTheme(ReadString(root, "theme")) ?? defaults.Theme,
-            ThemeSurfaceSolidity = DecodeThemeSurfaceSolidity(root["themeSurfaceSolidity"] as JsonObject),
+            ThemeStyle = themeStyle,
+            ThemePalettes = themePalettes,
+            ThemeStyleSurfaceOpacity = themeStyleOpacity,
+            ThemeStyleSurfaceSolidity = themeStyleSolidity,
+            PanelBackdrop = Presentation.PanelBackdropCodec.Decode(root[Presentation.PanelBackdropCodec.JsonKey]),
             Language = Localization.AppLocalization.Decode(ReadString(root, "language")),
             HistoryPanelStyle = DecodePanelStyle(ReadString(root, "historyPanelStyle")) ?? defaults.HistoryPanelStyle,
             HistoryPanelPlacement = ReadString(root, "historyPanelPlacement") == "top" ? HistoryPanelPlacement.Top : HistoryPanelPlacement.Bottom,
@@ -220,8 +224,8 @@ public static class SettingsCodec
         root["previousScreenshotRegionHotKey"] = EncodeHotKey(settings.PreviousRegionHotKey);
         root["nextScreenshotRegionHotKey"] = EncodeHotKey(settings.NextRegionHotKey);
         if (root["screenshotStyle"] is not JsonObject) root["screenshotStyle"] = screenshot;
-        root["theme"] = EncodeTheme(settings.Theme);
-        EncodeThemeSurfaceSolidity(root, settings.ThemeSurfaceSolidity);
+        EncodeTwoLayerTheme(root, settings);
+        root[Presentation.PanelBackdropCodec.JsonKey] = Presentation.PanelBackdropCodec.Encode(settings.PanelBackdrop);
         root["language"] = Localization.AppLocalization.Encode(settings.Language);
         root["historyPanelStyle"] = settings.HistoryPanelStyle switch
         {
@@ -477,12 +481,185 @@ public static class SettingsCodec
         ["modifierFlags"] = hotKey.Modifiers,
     };
 
+    private static (ThemeStyle Style, ThemePaletteMap Palettes, ThemeStyleOpacityMap Opacity, ThemeStyleSolidityMap Solidity) DecodeTwoLayerTheme(JsonObject root)
+    {
+        ThemeStyle style;
+        ThemePaletteMap palettes;
+        var rawStyle = ReadString(root, "themeStyle");
+        if (ThemeStyles.TryParseStyle(rawStyle, out var decodedStyle))
+        {
+            style = decodedStyle;
+            palettes = DecodeThemePalettes(root["themePalettes"] as JsonObject);
+        }
+        else
+        {
+            var legacyTheme = DecodeTheme(ReadString(root, "theme")) ?? AppTheme.System;
+            var components = legacyTheme.ToThemeComponents();
+            style = components.Style;
+            palettes = ThemePaletteMap.Empty.With(components.Style, components.Selection);
+        }
+
+        ThemeStyleSolidityMap styleSolidity;
+        if (root["themeStyleSurfaceSolidity"] is JsonObject styleSolidityNode)
+        {
+            styleSolidity = DecodeThemeStyleSurfaceSolidity(styleSolidityNode);
+        }
+        else
+        {
+            var legacySolidity = DecodeThemeSurfaceSolidity(root["themeSurfaceSolidity"] as JsonObject);
+            styleSolidity = ThemeStyleSolidityMap.Empty;
+            foreach (var (legacyTheme, value) in legacySolidity.Entries)
+            {
+                if (legacyTheme == AppTheme.System) continue;
+                styleSolidity = styleSolidity.With(legacyTheme.ToThemeComponents().Style, value);
+            }
+        }
+
+        ThemeStyleOpacityMap styleOpacity;
+        if (root["themeStyleSurfaceOpacity"] is JsonObject styleOpacityNode)
+        {
+            styleOpacity = DecodeThemeStyleSurfaceOpacity(styleOpacityNode);
+        }
+        else
+        {
+            styleOpacity = ThemeStyleOpacityMap.Empty;
+            var legacyGlassSolidity = styleSolidity.Get(ThemeStyle.Glass);
+            if (legacyGlassSolidity > 0.001)
+            {
+                styleOpacity = styleOpacity.With(
+                    ThemeStyle.Glass,
+                    ThemeSurfaceOpacity.OpacityFromLegacySolidity(legacyGlassSolidity, ThemeStyle.Glass));
+            }
+        }
+
+        return (style, palettes, styleOpacity, styleSolidity);
+    }
+
+    private static void EncodeTwoLayerTheme(JsonObject root, AppSettings settings)
+    {
+        root["theme"] = EncodeTheme(settings.Theme);
+        root["themeStyle"] = settings.ThemeStyle.RawValue();
+        EncodeThemePalettes(root, settings);
+        EncodeThemeStyleSurfaceOpacity(root, settings.ThemeStyleSurfaceOpacity ?? ThemeStyleOpacityMap.Empty);
+        EncodeThemeStyleSurfaceSolidity(root, settings.ThemeStyleSurfaceSolidity ?? ThemeStyleSolidityMap.Empty);
+        EncodeThemeSurfaceSolidity(root, settings.ThemeSurfaceSolidity);
+    }
+
+    private static ThemePaletteMap DecodeThemePalettes(JsonObject? node)
+    {
+        if (node is null || node.Count == 0) return ThemePaletteMap.Empty;
+        var map = ThemePaletteMap.Empty;
+        foreach (var (rawKey, rawNode) in node)
+        {
+            if (!ThemeStyles.TryParseStyle(rawKey, out var style)) continue;
+            if (rawNode is not JsonValue value || !value.TryGetValue(out string? rawSelection)) continue;
+            if (!ThemeColorSelection.TryParse(rawSelection, out var selection)) continue;
+            map = map.With(style, selection);
+        }
+        return map;
+    }
+
+    private static void EncodeThemePalettes(JsonObject root, AppSettings settings)
+    {
+        var node = root["themePalettes"] as JsonObject ?? new JsonObject();
+        var knownKeys = new List<string>();
+        foreach (var (key, _) in node)
+        {
+            if (ThemeStyles.TryParseStyle(key, out _)) knownKeys.Add(key);
+        }
+        foreach (var key in knownKeys) node.Remove(key);
+
+        var palettes = settings.ThemePalettes ?? ThemePaletteMap.Empty;
+        foreach (var (style, selection) in palettes.Entries)
+        {
+            node[style.RawValue()] = style.NormalizeSelection(selection).RawValue;
+        }
+        node[settings.ThemeStyle.RawValue()] = settings.ThemeColorSelection.RawValue;
+        root["themePalettes"] = node;
+    }
+
+    private static ThemeStyleOpacityMap DecodeThemeStyleSurfaceOpacity(JsonObject? node)
+    {
+        if (node is null || node.Count == 0) return ThemeStyleOpacityMap.Empty;
+        var map = ThemeStyleOpacityMap.Empty;
+        foreach (var (key, raw) in node)
+        {
+            if (!ThemeStyles.TryParseStyle(key, out var style) || !TryReadFiniteDouble(raw, out var numeric)) continue;
+            map = map.With(style, numeric);
+        }
+        return map;
+    }
+
+    private static void EncodeThemeStyleSurfaceOpacity(JsonObject root, ThemeStyleOpacityMap map)
+    {
+        var node = root["themeStyleSurfaceOpacity"] as JsonObject ?? new JsonObject();
+        var knownKeys = new List<string>();
+        foreach (var (key, _) in node)
+        {
+            if (ThemeStyles.TryParseStyle(key, out _)) knownKeys.Add(key);
+        }
+        foreach (var key in knownKeys) node.Remove(key);
+
+        foreach (var (style, value) in map.Entries)
+        {
+            var clamped = ThemeSurfaceOpacity.ClampedOpacity(value);
+            if (Math.Abs(clamped - ThemeSurfaceOpacity.DefaultOpacity(style)) >= 0.001)
+            {
+                node[style.RawValue()] = clamped;
+            }
+        }
+        if (node.Count > 0) root["themeStyleSurfaceOpacity"] = node;
+        else root.Remove("themeStyleSurfaceOpacity");
+    }
+
+    private static ThemeStyleSolidityMap DecodeThemeStyleSurfaceSolidity(JsonObject? node)
+    {
+        if (node is null || node.Count == 0) return ThemeStyleSolidityMap.Empty;
+        var map = ThemeStyleSolidityMap.Empty;
+        foreach (var (key, raw) in node)
+        {
+            if (!ThemeStyles.TryParseStyle(key, out var style) || !TryReadFiniteDouble(raw, out var numeric)) continue;
+            map = map.With(style, numeric);
+        }
+        return map;
+    }
+
+    private static void EncodeThemeStyleSurfaceSolidity(JsonObject root, ThemeStyleSolidityMap map)
+    {
+        var node = root["themeStyleSurfaceSolidity"] as JsonObject ?? new JsonObject();
+        var knownKeys = new List<string>();
+        foreach (var (key, _) in node)
+        {
+            if (ThemeStyles.TryParseStyle(key, out _)) knownKeys.Add(key);
+        }
+        foreach (var key in knownKeys) node.Remove(key);
+
+        foreach (var (style, value) in map.Entries)
+        {
+            var clamped = ThemeSurfaceOpacity.Clamped(value);
+            if (clamped > 0) node[style.RawValue()] = clamped;
+        }
+        if (node.Count > 0) root["themeStyleSurfaceSolidity"] = node;
+        else root.Remove("themeStyleSurfaceSolidity");
+    }
+
+    private static bool TryReadFiniteDouble(JsonNode? raw, out double numeric)
+    {
+        numeric = 0;
+        if (raw is not JsonValue value) return false;
+        if (value.TryGetValue(out double d)) numeric = d;
+        else if (value.TryGetValue(out long l)) numeric = l;
+        else return false;
+        return double.IsFinite(numeric);
+    }
+
     private static AppTheme? DecodeTheme(string? value)
     {
         if (string.IsNullOrEmpty(value)) return null;
         if (value.Equals("system", StringComparison.OrdinalIgnoreCase)) return AppTheme.System;
         if (value.Equals("ink", StringComparison.OrdinalIgnoreCase)) return AppTheme.Ink;
         if (value.Equals("paper", StringComparison.OrdinalIgnoreCase)) return AppTheme.Paper;
+        if (value.Equals("sakura", StringComparison.OrdinalIgnoreCase)) return AppTheme.Sakura;
         if (value.Equals("blueprint", StringComparison.OrdinalIgnoreCase)) return AppTheme.Blueprint;
         if (value.Equals("glass", StringComparison.OrdinalIgnoreCase)) return AppTheme.Glass;
         if (value.Equals("pixel", StringComparison.OrdinalIgnoreCase)) return AppTheme.Pixel;
@@ -494,6 +671,7 @@ public static class SettingsCodec
     {
         AppTheme.Ink => "ink",
         AppTheme.Paper => "paper",
+        AppTheme.Sakura => "sakura",
         AppTheme.Blueprint => "blueprint",
         AppTheme.Glass => "glass",
         AppTheme.Pixel => "pixel",
@@ -508,12 +686,7 @@ public static class SettingsCodec
         foreach (var (key, raw) in node)
         {
             var theme = DecodeTheme(key);
-            if (theme is null || theme == AppTheme.System || raw is not JsonValue value) continue;
-            double numeric;
-            if (value.TryGetValue(out double d)) numeric = d;
-            else if (value.TryGetValue(out long l)) numeric = l;
-            else continue;
-            if (!double.IsFinite(numeric)) continue;
+            if (theme is null || theme == AppTheme.System || !TryReadFiniteDouble(raw, out var numeric)) continue;
             map = map.With(theme.Value, numeric);
         }
         return map;
