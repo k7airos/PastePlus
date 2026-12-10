@@ -90,6 +90,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     /// <summary>截完隐藏起来复用的遮罩宿主（每块屏幕一个）。</summary>
     private readonly List<CaptureHost> _captureHosts = [];
     private PinBoardManager _pinBoard = null!;
+    private PanelBackdropImageStore _backdropStore = null!;
     private MultiMonitorCaptureSession? _captureSession;
     private readonly ScreenshotCaptureFlightState _captureFlight = new();
     private bool _shuttingDown;
@@ -141,6 +142,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _store = HistoryStore.Open(paths.Database, images);
         _settings = new SettingsService(_store);
         _settings.ReconcileGuidanceOnLaunch(AppInfo.Version);
+        _backdropStore = Track(new PanelBackdropImageStore(paths));
+        _backdropStore.UpdateSettings(_settings.Current.PanelBackdrop);
         OcrService.Initialize(_settings, paths);
         _lastHistoryTab = _settings.Current.LastHistoryTab;
         _lastHistoryTabSave = new Debouncer(_dispatcher, LastHistoryTabSaveDelay, () =>
@@ -501,6 +504,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
             || !Equals(settings.ThemeStyleSurfaceOpacity, previous.ThemeStyleSurfaceOpacity)
             || !Equals(settings.ThemeStyleSurfaceSolidity, previous.ThemeStyleSurfaceSolidity))
             ApplyTheme();
+        else if (!Equals(settings.PanelBackdrop, previous.PanelBackdrop))
+        {
+            _backdropStore.UpdateSettings(settings.PanelBackdrop);
+            _historyWindow.ApplyPanelBackdrop(settings.PanelBackdrop, _backdropStore, Palette.For(settings));
+        }
         if (previous is not null && languageChanged)
             ApplyLanguage();
         if (_updates is { } updates && (previous is null
@@ -583,10 +591,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         var settings = _settings.Current;
         var palette = Palette.For(settings);
+        _backdropStore.UpdateSettings(settings.PanelBackdrop);
         _historyWindow.ApplyTheme(palette);
+        _historyWindow.ApplyPanelBackdrop(settings.PanelBackdrop, _backdropStore, palette);
         _settingsWindow?.ApplyTheme(settings);
         _trayWindow.ApplyTheme(palette);
-        // 待办 / 二维码窗口常驻在屏幕一侧，跟着实时换配色（拼图、钉图将在集成阶段接入实时换肤）。
+        _collageWindow?.ApplyTheme(palette);
+        _pinBoard.ApplyTheme(palette);
         foreach (var window in _utilities) window.ApplyTheme(palette);
     }
 
@@ -1149,6 +1160,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (_settingsWindow is null)
         {
             _settingsWindow = new SettingsWindow(_settings, _history, _updates, AppPaths.Default, RestartForUpdate, RestartToMoveData);
+            _settingsWindow.SetPanelBackdropStore(_backdropStore);
             _settingsWindow.WhenClosed(() => _settingsWindow = null);
             _settingsWindow.ApplyTheme(_settings.Current);
         }

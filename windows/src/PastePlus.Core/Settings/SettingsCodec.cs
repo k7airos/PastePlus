@@ -130,6 +130,7 @@ public static class SettingsCodec
             ThemePalettes = themePalettes,
             ThemeStyleSurfaceOpacity = themeStyleOpacity,
             ThemeStyleSurfaceSolidity = themeStyleSolidity,
+            PanelBackdrop = Presentation.PanelBackdropCodec.Decode(root[Presentation.PanelBackdropCodec.JsonKey]),
             Language = Localization.AppLocalization.Decode(ReadString(root, "language")),
             HistoryPanelStyle = DecodePanelStyle(ReadString(root, "historyPanelStyle")) ?? defaults.HistoryPanelStyle,
             HistoryPanelPlacement = ReadString(root, "historyPanelPlacement") == "top" ? HistoryPanelPlacement.Top : HistoryPanelPlacement.Bottom,
@@ -222,6 +223,7 @@ public static class SettingsCodec
         root["nextScreenshotRegionHotKey"] = EncodeHotKey(settings.NextRegionHotKey);
         if (root["screenshotStyle"] is not JsonObject) root["screenshotStyle"] = screenshot;
         EncodeTwoLayerTheme(root, settings);
+        root[Presentation.PanelBackdropCodec.JsonKey] = Presentation.PanelBackdropCodec.Encode(settings.PanelBackdrop);
         root["language"] = Localization.AppLocalization.Encode(settings.Language);
         root["historyPanelStyle"] = settings.HistoryPanelStyle switch
         {

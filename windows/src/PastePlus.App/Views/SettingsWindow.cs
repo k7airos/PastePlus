@@ -1021,6 +1021,11 @@ public sealed partial class SettingsWindow : Window
                     $"调节「{styleMeta.DisplayName}」表面不透明度（50%–100%），半透明时自动启用系统毛玻璃。",
                     $"Adjust \"{styleMeta.DisplayName}\" opacity (50%–100%). Enables frosted glass when translucent."),
                 control)));
+
+        BuildPanelBackdropGroup(
+            page,
+            _settings.Current.PanelBackdrop,
+            next => _settings.Update(s => s with { PanelBackdrop = next }));
     }
 
     private void BindResponsiveGrid(Grid grid, List<Border> items, double wideBreakpoint, int wideColumns, int narrowColumns)

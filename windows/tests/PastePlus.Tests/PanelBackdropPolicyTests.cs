@@ -284,4 +284,23 @@ public class PanelBackdropPolicyTests
         Assert.Equal(6.0, PanelBackdropPolicy.StepBlurRadius(5.6), 6);
         Assert.Equal(20.0, PanelBackdropPolicy.StepBlurRadius(25.0), 6);
     }
+
+    [Fact]
+    public void SettingsCodec_RoundTripsPanelBackdrop()
+    {
+        var original = new PastePlus.Core.Settings.AppSettings
+        {
+            PanelBackdrop = PanelBackdropSettings.Create(
+                isEnabled: true,
+                imageFileName: "source.png",
+                imageRevision: 7,
+                imageIntensity: 0.65,
+                verticalPosition: 0.30,
+                blurRadius: 8.0),
+        };
+        var bytes = PastePlus.Core.Settings.SettingsCodec.Encode(original);
+        var decoded = PastePlus.Core.Settings.SettingsCodec.Decode(JsonNode.Parse(bytes)!.AsObject());
+        Assert.Equal(original.PanelBackdrop, decoded.PanelBackdrop);
+        Assert.True(decoded.PanelBackdrop.IsActive);
+    }
 }

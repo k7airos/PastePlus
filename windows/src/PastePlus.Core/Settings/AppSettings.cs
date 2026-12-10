@@ -520,6 +520,8 @@ public sealed record AppSettings
     public ThemeStyleOpacityMap ThemeStyleSurfaceOpacity { get; init; } = ThemeStyleOpacityMap.Empty;
     /// <summary>兼容旧配置：按形态保存的表面实度增量（0 = 主题原样，1 = 完全实色）。</summary>
     public ThemeStyleSolidityMap ThemeStyleSurfaceSolidity { get; init; } = ThemeStyleSolidityMap.Empty;
+    /// <summary>自定义面板背景图配置（与 macOS panelBackdrop JSON 对齐）。</summary>
+    public Presentation.PanelBackdropSettings PanelBackdrop { get; init; } = Presentation.PanelBackdropSettings.Default;
 
     /// <summary>当前主题形态下的配色选择。</summary>
     public ThemeColorSelection ThemeColorSelection => (ThemePalettes ?? ThemePaletteMap.Empty).Get(ThemeStyle);

@@ -219,8 +219,15 @@ $styles = @(
 )
 
 function Adjust-And-Reset-Opacity($window, [string] $styleLabel) {
-    Scroll-Detail $window -720
-    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 2500 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
+    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 1200 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
+    if ($null -eq $slider) {
+        Scroll-Detail $window -360
+        $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 1800 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
+    }
+    if ($null -eq $slider) {
+        Scroll-Detail $window -360
+        $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 2000 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
+    }
     if ($null -eq $slider) { Dump-WindowTree $window; throw "$styleLabel 未显示不透明度滑块" }
     $rect = $slider.Current.BoundingRectangle
     # 点击 30% 位置（约 65% 不透明度）触发半透明毛玻璃与防抖落盘，再恢复默认。

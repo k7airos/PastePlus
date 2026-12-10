@@ -614,7 +614,7 @@ internal sealed class PinWindow : Window
         (uint)(palette.Accent.R << 16 | palette.Accent.G << 8 | palette.Accent.B);
 
     private static Color TextCardBackground(Palette palette) =>
-        palette.SupportsTranslucency
+        palette.Style == ThemeStyle.Glass && !palette.IsDark
             ? Color.FromArgb((byte)Math.Round(ThemeSurfaceOpacity.Alpha(0.84, palette.SurfaceSolidity) * 255), 255, 255, 255)
             : palette.BgElevated;
 

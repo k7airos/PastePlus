@@ -226,6 +226,7 @@ public sealed partial class HistoryWindow : Window
         _slide.Dispose();
         _folderGrid?.Destroy();
         _folderGrid = null;
+        ClearPanelBackdrop(_palette, clearStoreCache: true, releaseStoreReference: true);
         ClearCardCache();
         Close();
     }
@@ -365,6 +366,10 @@ public sealed partial class HistoryWindow : Window
         _hiding = false;
         var wasVisible = AppWindow.IsVisible;
         PlaceOnCursorDisplay();
+        if (wasIdleReclaimed && _backdropStore is { } reclaimedBackdropStore && _settings.Current.PanelBackdrop.IsActive)
+        {
+            ApplyPanelBackdrop(_settings.Current.PanelBackdrop, reclaimedBackdropStore, _palette);
+        }
         AppWindow.Show();
         Activate();
         WindowHelper.BringToForeground(Hwnd);
@@ -490,6 +495,7 @@ public sealed partial class HistoryWindow : Window
         _scroller.ChangeView(0, null, null, disableAnimation: true);
 
         FileThumbnails.Clear();
+        ClearPanelBackdrop(_palette, clearStoreCache: true);
         MemoryTrim.Schedule();
     }
 
@@ -569,6 +575,10 @@ public sealed partial class HistoryWindow : Window
             ? area.Y : area.Y + area.Height - height, area.Width, height);
         AppWindow.MoveAndResize(_frame);
         UpdateHitRegion();
+        if (_backdropStore is { } backdropStore && _settings.Current.PanelBackdrop.IsActive)
+        {
+            RefreshPanelBackdropViewport(_settings.Current.PanelBackdrop, backdropStore);
+        }
     }
 
     /// <summary>卡片栏聚焦搜索框；晾衣架的工具条收着，聚焦卡片区，方向键和回车照样可用。</summary>
@@ -631,6 +641,10 @@ public sealed partial class HistoryWindow : Window
         _root.Children.Add(header);
         _root.Children.Add(divider);
         _root.Children.Add(_body);
+        if (_backdropStore is { } backdropStore && _settings.Current.PanelBackdrop.IsActive)
+        {
+            ApplyPanelBackdrop(_settings.Current.PanelBackdrop, backdropStore, _palette);
+        }
     }
 
     private Grid BuildHeader()

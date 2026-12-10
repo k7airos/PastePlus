@@ -98,7 +98,8 @@ public sealed partial class HistoryWindow
     internal void ClearPanelBackdrop(
         Palette palette,
         PanelBackdropImageStore? store = null,
-        bool clearStoreCache = false)
+        bool clearStoreCache = false,
+        bool releaseStoreReference = false)
     {
         ArgumentNullException.ThrowIfNull(palette);
 
@@ -108,7 +109,7 @@ public sealed partial class HistoryWindow
         _backdropSettings = PanelBackdropSettings.Default;
         _backdropPalette = null;
         _backdropReduceTransparencyOverride = null;
-        DetachBackdropStore();
+        DetachBackdropStore(releaseStoreReference);
 
         var wasActiveInCardBar = _backdropActiveInCardBar;
         _backdropActiveInCardBar = false;
@@ -260,14 +261,17 @@ public sealed partial class HistoryWindow
         store.Changed += _backdropStoreChanged;
     }
 
-    private void DetachBackdropStore()
+    private void DetachBackdropStore(bool releaseStoreReference = false)
     {
         if (_backdropStore is { } store && _backdropStoreChanged is not null)
         {
             store.Changed -= _backdropStoreChanged;
         }
         _backdropStoreChanged = null;
-        _backdropStore = null;
+        if (releaseStoreReference)
+        {
+            _backdropStore = null;
+        }
     }
 
     private void SuppressWindowAcrylicForBackdrop(Palette palette)
@@ -300,6 +304,7 @@ public sealed partial class HistoryWindow
             return;
         }
 
+        _backdropAppliedKey = null;
         _backdropImage = new Image
         {
             Stretch = Stretch.Fill,
