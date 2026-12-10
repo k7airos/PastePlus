@@ -1402,6 +1402,8 @@ public sealed partial class SettingsWindow : Window
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
             todoRoutingHint,
             Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
+            Row(L("快速粘贴", "Quick Paste"), L("呼出历史并选中最新一条，连按切换，松开按键后立即粘贴。", "Opens history on the latest item; press again to move down, then release to paste."), Box(HotKeySlot.QuickPaste)),
+            Row(L("连按判定窗口", "Repeat Window"), L("快速粘贴松开按键后多久触发粘贴，窗口内连按则切换到下一条。", "How long after release the paste fires; pressing again within that window moves to the next item."), QuickPasteWindowChoice()),
             Row(L("切换贴图穿透", "Toggle Pin Click-Through"), L("切换所有已打开贴图的鼠标点击穿透状态（默认 Ctrl+Alt+Shift+P）。", "Toggle mouse click-through for all open pins (default Ctrl+Alt+Shift+P)."), Box(HotKeySlot.PinClickThroughToggle))));
         if (current.ScreenshotQuickPresets.Count > 0)
         {
