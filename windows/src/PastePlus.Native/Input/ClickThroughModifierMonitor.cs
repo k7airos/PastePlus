@@ -45,6 +45,20 @@ public sealed class ClickThroughModifierMonitor : IDisposable
         Shift: IsKeyDown(VkLShift) || IsKeyDown(VkRShift),
         Win: IsKeyDown(VkLWin) || IsKeyDown(VkRWin));
 
+    /// <summary>同步读取当前物理修饰键并刷新内部上次解锁状态，保证轮询器与上层状态机单一事实源一致。</summary>
+    public PinModifierKeys SyncNow()
+    {
+        var keys = ReadCurrentModifiers();
+        lock (_gate)
+        {
+            if (_running && !_disposed)
+            {
+                _lastUnlocked = keys.IsTemporaryUnlockHeld;
+            }
+        }
+        return keys;
+    }
+
     public void Start()
     {
         lock (_gate)

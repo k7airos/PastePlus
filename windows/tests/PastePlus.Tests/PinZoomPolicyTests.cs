@@ -320,16 +320,18 @@ public class PinZoomPolicyTests
     }
 
     [Theory]
-    [InlineData(false, false, false, false, false)] // 非穿透贴图：始终接收鼠标
-    [InlineData(true, false, false, false, true)]   // 穿透贴图常规态：忽略鼠标
-    [InlineData(true, true, false, false, false)]   // 穿透贴图 + 按住 Ctrl+Alt：临时接收鼠标
-    [InlineData(true, false, true, false, false)]   // 穿透贴图拖拽中（即使中途松开 Ctrl+Alt）：继续完成拖拽
-    [InlineData(true, false, false, true, false)]   // 穿透贴图右键菜单打开中：保持可点击直到关闭菜单
-    public void ShouldIgnoreMouseInputRespectsTemporaryUnlockDragAndContextMenu(
+    [InlineData(false, false, false, false, false, false)] // 非穿透贴图：始终接收鼠标
+    [InlineData(true, false, false, false, false, true)]   // 穿透贴图常规态：忽略鼠标
+    [InlineData(true, true, false, false, false, false)]   // 穿透贴图 + 按住 Ctrl+Alt：临时接收鼠标
+    [InlineData(true, false, true, false, false, false)]   // 穿透贴图拖拽中（即使中途松开 Ctrl+Alt）：继续完成拖拽
+    [InlineData(true, false, false, true, false, false)]   // 穿透贴图右键菜单打开中：保持可点击直到关闭菜单
+    [InlineData(true, false, false, false, true, false)]   // 穿透贴图内嵌模态浮层（新建收藏夹）打开中：松开 Ctrl+Alt 仍保持可交互
+    public void ShouldIgnoreMouseInputRespectsTemporaryUnlockDragContextMenuAndModal(
         bool isClickThrough,
         bool isTemporarilyUnlocked,
         bool isDragging,
         bool isContextMenuOpen,
+        bool isModalOpen,
         bool expectedIgnore)
     {
         Assert.Equal(
@@ -338,6 +340,7 @@ public class PinZoomPolicyTests
                 isClickThrough,
                 isTemporarilyUnlocked,
                 isDragging,
-                isContextMenuOpen));
+                isContextMenuOpen,
+                isModalOpen));
     }
 }

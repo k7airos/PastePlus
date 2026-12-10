@@ -275,7 +275,7 @@ internal sealed class PinBoardManager : IDisposable
                 monitor.TemporaryUnlockChanged += OnTemporaryUnlockChanged;
                 _clickThroughMonitor = monitor;
                 monitor.Start();
-                ApplyModifierSnapshot(ClickThroughModifierMonitor.ReadCurrentModifiers());
+                ApplyModifierSnapshot(monitor.SyncNow());
             }
             else
             {
@@ -293,14 +293,28 @@ internal sealed class PinBoardManager : IDisposable
         _dispatcher.TryEnqueue(() =>
         {
             if (_shuttingDown || _disposed) return;
-            if (!HasAnyClickThrough)
-            {
-                StopClickThroughMonitor(forceLockPins: true);
-                return;
-            }
-            // 在 UI 线程即时重读物理键态，避免异步排队期间已松键导致短暂残留解锁。
-            ApplyModifierSnapshot(ClickThroughModifierMonitor.ReadCurrentModifiers());
+            SyncClickThroughModifiersNow();
         });
+    }
+
+    private void OnPinClickThroughModifierSyncRequested(object? sender, EventArgs args)
+    {
+        if (_shuttingDown || _disposed) return;
+        SyncClickThroughModifiersNow();
+    }
+
+    private void SyncClickThroughModifiersNow()
+    {
+        if (!HasAnyClickThrough)
+        {
+            StopClickThroughMonitor(forceLockPins: true);
+            return;
+        }
+        // 在 UI 线程统一重读物理键态并同步刷新 monitor._lastUnlocked 与状态机，保持单一事实源。
+        var keys = _clickThroughMonitor is { } monitor
+            ? monitor.SyncNow()
+            : ClickThroughModifierMonitor.ReadCurrentModifiers();
+        ApplyModifierSnapshot(keys);
     }
 
     private void ApplyModifierSnapshot(PinModifierKeys keys)
@@ -339,6 +353,7 @@ internal sealed class PinBoardManager : IDisposable
     {
         _openPins.Add(pin);
         pin.StateChanged += OnPinStateChanged;
+        pin.ClickThroughModifierSyncRequested += OnPinClickThroughModifierSyncRequested;
         pin.WhenClosed(() => OnPinClosed(pin));
     }
 
@@ -354,6 +369,7 @@ internal sealed class PinBoardManager : IDisposable
     private void OnPinClosed(PinWindow pin)
     {
         pin.StateChanged -= OnPinStateChanged;
+        pin.ClickThroughModifierSyncRequested -= OnPinClickThroughModifierSyncRequested;
         _openPins.Remove(pin);
         RefreshClickThroughMonitor();
         if (_shuttingDown || _disposed)

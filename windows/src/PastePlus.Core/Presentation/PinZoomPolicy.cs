@@ -325,8 +325,9 @@ public sealed class PinClickThroughUnlockState
         bool isClickThrough,
         bool isTemporarilyUnlocked,
         bool isDragging,
-        bool isContextMenuOpen) =>
-        isClickThrough && !isTemporarilyUnlocked && !isDragging && !isContextMenuOpen;
+        bool isContextMenuOpen,
+        bool isModalOpen = false) =>
+        isClickThrough && !isTemporarilyUnlocked && !isDragging && !isContextMenuOpen && !isModalOpen;
 
     public PinClickThroughUnlockTransition UpdateHasClickThroughPins(bool hasClickThroughPins)
     {

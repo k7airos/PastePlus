@@ -20,7 +20,6 @@ using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Capture;
 using PastePlus.Native.Clipboard;
-using PastePlus.Native.Input;
 using PastePlus.Native.Windowing;
 using Windows.Graphics;
 using Windows.System;
@@ -132,6 +131,7 @@ internal sealed class PinWindow : Window
     public IReadOnlyList<CaptureAnnotation> Annotations => _annotations;
     public PinStyleMetadata Style => _style;
     public event EventHandler? StateChanged;
+    public event EventHandler? ClickThroughModifierSyncRequested;
 
     private PinWindow(
         Guid pinId,
@@ -349,7 +349,8 @@ internal sealed class PinWindow : Window
         {
             if (!_isPinchManipulating) return;
             _isPinchManipulating = false;
-            if (!IsPointerBlocked && _dragStart is null)
+            // 即使捏合收尾瞬间松开 Ctrl+Alt，仍须完成边缘回落与状态落盘。
+            if (!_closed && _dragStart is null && _groupEditor is null)
             {
                 var (cursorX, cursorY) = WindowHelper.CursorPosition();
                 SettlePositionIntoVisibleScreen(cursorX, cursorY);
@@ -375,6 +376,9 @@ internal sealed class PinWindow : Window
                 return;
             }
 
+            // 若正在执行缩放动画（例如智能缩放/还原），以当前视觉 _zoom 为基准打断，避免从被取消的目标倍率跳变。
+            var baseZoom = _zoomAnim is not null ? _zoom : _targetZoom;
+
             if (ctrl && !isTempUnlockCombo)
             {
                 // 若触控屏/直接操纵捏合正在进行，跳过系统可能同时合成的 Ctrl+Wheel，避免双重缩放。
@@ -386,7 +390,7 @@ internal sealed class PinWindow : Window
                 if (props.IsHorizontalMouseWheel || delta == 0) return;
                 // Windows 精确触控板双指捏合会投递带 MK_CONTROL 的 WM_MOUSEWHEEL。
                 var magnification = PinZoomPolicy.MagnificationFromWindowsPinchWheel(delta);
-                var nextPinchScale = PinZoomPolicy.ScaleAfterMagnification(_targetZoom, magnification);
+                var nextPinchScale = PinZoomPolicy.ScaleAfterMagnification(baseZoom, magnification);
                 QueueAnchoredZoom(nextPinchScale, showHud: true);
                 args.Handled = true;
                 return;
@@ -394,7 +398,7 @@ internal sealed class PinWindow : Window
 
             var nowMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
             var nextScrollZoom = _scrollFilter.ComputeNextZoom(
-                _targetZoom,
+                baseZoom,
                 delta,
                 isHorizontal: props.IsHorizontalMouseWheel,
                 timestampMs: nowMs);
@@ -646,10 +650,10 @@ internal sealed class PinWindow : Window
     private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
         if (_closed || args.WindowActivationState != WindowActivationState.Deactivated) return;
-        // 失活安全兜底：若窗口失焦且物理 Ctrl+Alt 已松开，立即恢复穿透不等待下一轮询周期。
-        if (_isClickThrough && _isTemporarilyUnlocked && !ClickThroughModifierMonitor.ReadCurrentModifiers().IsTemporaryUnlockHeld)
+        // 失活安全兜底：交由 PinBoardManager 统一重读物理键态并同步状态机与监听器，保持单一事实源。
+        if (_isClickThrough && _isTemporarilyUnlocked)
         {
-            SetTemporaryClickThroughUnlock(false);
+            ClickThroughModifierSyncRequested?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -660,7 +664,8 @@ internal sealed class PinWindow : Window
             _isClickThrough,
             _isTemporarilyUnlocked,
             isDragging: _dragStart is not null,
-            isContextMenuOpen: _activeMenu is not null);
+            isContextMenuOpen: _activeMenu is not null,
+            isModalOpen: _groupEditor is not null);
         TransparentWindow.SetMouseTransparent(Hwnd, shouldIgnore);
     }
 
@@ -940,7 +945,11 @@ internal sealed class PinWindow : Window
     {
         _zoomSettleTimer.Stop();
         _zoomAnimTimer.Stop();
-        _zoomAnim = null;
+        if (_zoomAnim is not null)
+        {
+            _zoomAnim = null;
+            _targetZoom = _zoom;
+        }
     }
 
     /// <summary>
@@ -1436,6 +1445,7 @@ internal sealed class PinWindow : Window
         _groupEditorBackdrop = backdrop;
 
         _regionTimer.Stop();
+        UpdateMouseInteractivity();
         FloatingWindow.ClipToClient(this);
         _root.Children.Add(backdrop);
         Activate();
@@ -1450,10 +1460,14 @@ internal sealed class PinWindow : Window
             _groupEditorBackdrop = null;
         }
         _groupEditor = null;
-        if (restoreRegion && !_closed)
+        if (!_closed)
         {
-            if (_shown.Width > 0) SetRegion(_shown);
-            _root.Focus(FocusState.Programmatic);
+            UpdateMouseInteractivity();
+            if (restoreRegion)
+            {
+                if (_shown.Width > 0) SetRegion(_shown);
+                _root.Focus(FocusState.Programmatic);
+            }
         }
     }
 
