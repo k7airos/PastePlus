@@ -10,12 +10,12 @@ extension SettingsPanelView {
         return VStack(alignment: .leading, spacing: 20) {
             SettingsGroup(
                 title: L("截图流程", "Capture Action"),
-                help: L(
-                    "选择框选或点击窗口后的默认行为；非「进入标注」时按住 ⌥ 松开可临时进入完整标注。",
-                    "Default action after selecting a region; hold ⌥ on release to temporarily enter full annotation."
+                footer: L(
+                    "非「进入标注」模式下，松手前按住 ⌥ 可临时进入完整标注。",
+                    "When using a direct action, hold ⌥ before releasing to temporarily enter full annotation."
                 )
             ) {
-                SettingsRow(title: L("选区后动作", "After Selection")) {
+                SettingsRow(title: L("选区后默认动作", "After Selection")) {
                     Picker(L("选区后动作", "After Selection"), selection: postSelectionActionBinding) {
                         ForEach(ScreenshotPostSelectionAction.allCases) { action in
                             Text(action.title).tag(action)
@@ -33,7 +33,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("输出样式", "Output Style"),
-                help: L("用于复制和导出截图；贴图仅保留圆角，不保留间距。", "Applies when copying or exporting; pins keep corner radius without padding.")
+                footer: L("应用于复制与导出截图；屏幕贴图仅保留圆角，不保留外边距。", "Applies when copying or exporting; screen pins keep corner radius without padding.")
             ) {
                 SettingsRow(title: L("截图圆角", "Corner Radius")) {
                     SettingsNumericControl(value: screenshotCornerBinding, range: 0...200, unit: "pt")
@@ -49,7 +49,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("截图阴影", "Shadow"),
-                    help: L("随间距缩放；间距为 0 时不显示。", "Scales with padding; hidden at 0 pt.")
+                    detail: L("随间距缩放，间距为 0 时自动隐藏", "Scales with padding; hidden at 0 pt")
                 ) {
                     SettingsToggle(isOn: screenshotShadowBinding)
                 }
@@ -58,7 +58,7 @@ extension SettingsPanelView {
             SettingsGroup(title: L("截图记忆", "Capture Memory")) {
                 SettingsRow(
                     title: L("记住最近截图", "Remember Recent Captures"),
-                    help: L("保留最近 5 次截图和标注，关闭立即清除。", "Keeps the last 5 captures and annotations; turning off clears them.")
+                    detail: L("保留最近 5 次截图画面与标注，关闭立即清除", "Keeps last 5 captures and annotations; turning off clears them")
                 ) {
                     SettingsToggle(isOn: rememberScreenshotScreenBinding)
                 }
@@ -67,7 +67,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("启动时恢复贴图", "Restore Pins on Launch"),
-                    help: L("重启应用后自动恢复上次未关闭的贴图及其位置、透明度和可编辑标注（穿透状态始终安全重置）。", "Automatically restores unclosed pins, positions, opacity, and editable annotations on launch (click-through always resets safely).")
+                    detail: L("重启后恢复未关闭的贴图、位置与可编辑标注", "Restores unclosed pins, positions, and editable annotations on launch")
                 ) {
                     SettingsToggle(isOn: restorePinsOnLaunchBinding)
                 }
@@ -82,33 +82,20 @@ extension SettingsPanelView {
                 SettingsGroup(title: L("选区与吸附", "Selection & Snapping")) {
                     SettingsRow(
                         title: L("元素吸附延迟", "Element Snap Delay"),
-                        help: L("鼠标停留多久后吸附到界面元素；0 ms 为即时吸附，调大需停留更久（默认 0 ms）。", "How long the pointer pauses before snapping to UI elements. 0 ms snaps immediately; higher waits longer (default 0 ms).")
+                        detail: L("0 ms 为即时吸附界面元素，调大需悬停更久", "0 ms snaps immediately to UI elements; higher waits longer")
                     ) {
-                        HStack(spacing: 8) {
-                            Slider(
-                                value: screenshotElementSnapDelayBinding,
-                                in: Double(ScreenshotStyle.elementSnapDelayRange.lowerBound)...Double(ScreenshotStyle.elementSnapDelayRange.upperBound),
-                                step: Double(ScreenshotStyle.elementSnapDelayStep)
-                            )
-                            .frame(width: 180)
-                            .accessibilityLabel(L("元素吸附延迟", "Element Snap Delay"))
-                            .accessibilityValue("\(elementSnapDelayMs) ms")
-
-                            Text("\(elementSnapDelayMs) ms")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(PanelDesign.textMuted)
-                                .frame(width: 48, alignment: .trailing)
-
-                            Button {
-                                appState.updateSettings {
-                                    $0.screenshotStyle.elementSnapDelayMilliseconds = ScreenshotStyle.defaultElementSnapDelayMilliseconds
-                                }
-                            } label: {
-                                Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+                        SettingsSliderControl(
+                            value: screenshotElementSnapDelayBinding,
+                            range: Double(ScreenshotStyle.elementSnapDelayRange.lowerBound)...Double(ScreenshotStyle.elementSnapDelayRange.upperBound),
+                            step: Double(ScreenshotStyle.elementSnapDelayStep),
+                            valueText: "\(elementSnapDelayMs) ms",
+                            accessibilityLabel: L("元素吸附延迟", "Element Snap Delay"),
+                            canReset: elementSnapDelayMs != ScreenshotStyle.defaultElementSnapDelayMilliseconds,
+                            resetHelp: L("恢复默认延迟", "Reset delay")
+                        ) {
+                            appState.updateSettings {
+                                $0.screenshotStyle.elementSnapDelayMilliseconds = ScreenshotStyle.defaultElementSnapDelayMilliseconds
                             }
-                            .buttonStyle(IconOnlyButtonStyle())
-                            .disabled(elementSnapDelayMs == ScreenshotStyle.defaultElementSnapDelayMilliseconds)
-                            .help(L("恢复默认延迟", "Reset delay"))
                         }
                     }
                 }
@@ -135,7 +122,7 @@ extension SettingsPanelView {
 
                     SettingsRow(
                         title: L("编号自动重排", "Auto-Renumber"),
-                        help: L("删除带编号标注后自动补齐序号。", "Closes numbering gaps after deleting a numbered annotation.")
+                        detail: L("删除带编号标注后自动顺延补齐序号", "Closes numbering gaps after deleting a numbered item")
                     ) {
                         SettingsToggle(isOn: screenshotRenumberBinding)
                     }

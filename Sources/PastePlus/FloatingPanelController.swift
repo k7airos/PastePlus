@@ -107,14 +107,23 @@ final class FloatingPanelController: NSObject {
         panel.title = title
     }
 
-    init(title: String, size: NSSize, presentation: PanelPresentation? = nil, backgroundStyle: BackgroundStyle = .clear) {
+    init(
+        title: String,
+        size: NSSize,
+        presentation: PanelPresentation? = nil,
+        backgroundStyle: BackgroundStyle = .clear,
+        usesSeamlessTitlebar: Bool = false
+    ) {
         self.presentation = presentation
         self.backgroundStyle = backgroundStyle
         // Elevated only for side/bottom drawers; titled standalone windows stay normal.
         self.usesElevatedLevel = presentation != nil
-        let styleMask: NSWindow.StyleMask = presentation == nil
+        var styleMask: NSWindow.StyleMask = presentation == nil
             ? [.titled, .closable, .resizable]
             : [.borderless]
+        if usesSeamlessTitlebar && presentation == nil {
+            styleMask.insert(.fullSizeContentView)
+        }
         panel = DrawerPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: styleMask,
@@ -123,6 +132,10 @@ final class FloatingPanelController: NSObject {
         )
         super.init()
         panel.title = title
+        if usesSeamlessTitlebar && presentation == nil {
+            panel.titlebarAppearsTransparent = true
+            panel.titleVisibility = .hidden
+        }
         applyTheme(force: true)
         panel.isReleasedWhenClosed = false
         panel.level = usesElevatedLevel ? .floating : .normal

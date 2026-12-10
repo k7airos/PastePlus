@@ -21,8 +21,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("默认时长", "Default Duration"),
-                    detail: recordDurationDetail,
-                    help: L("录制前会按选区估算文件大小；MP4 支持不限时长手动停止。", "Estimated file size is shown before recording; MP4 supports unlimited manual stop."),
+                    detail: recordDurationDetail ?? L("MP4 支持不限时长手动停止", "MP4 supports unlimited manual stop"),
                     isNew: unlimitedBadge
                 ) {
                     HStack(spacing: 8) {
@@ -65,7 +64,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("声音", "Audio"),
-                help: L("仅 MP4 支持录音；同时开启会混成单轨。", "MP4 only (no audio in GIF). Both sources mix into one track.")
+                footer: L("仅 MP4 支持录音；系统声音与麦克风同时开启时自动混成单轨。", "Audio is recorded in MP4 only; both sources mix automatically into one track.")
             ) {
                 SettingsRow(title: L("录制系统声音", "Record System Audio")) {
                     SettingsToggle(isOn: recordSystemAudioBinding)
@@ -75,8 +74,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("录制麦克风", "Record Microphone"),
-                    detail: recordMicrophoneDetail,
-                    help: L("使用系统默认输入设备录制语音。", "Records from the default input device.")
+                    detail: recordMicrophoneDetail ?? L("使用系统默认输入设备", "Uses system default input device")
                 ) {
                     SettingsToggle(isOn: recordMicrophoneBinding)
                         .disabled(!ScreenRecordMicrophoneCapture.isSupported)
@@ -85,9 +83,9 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("自动运镜", "Auto Zoom"),
-                help: L("录完按点击位置自动推拉镜头，仅 MP4 生效。", "Zooms and pans toward clicks after recording (MP4 only).")
+                footer: L("录制完成后按鼠标点击位置平滑推拉镜头，仅 MP4 生效。", "Smoothly zooms toward mouse clicks after recording (MP4 only).")
             ) {
-                SettingsRow(title: L("自动运镜", "Auto Zoom")) {
+                SettingsRow(title: L("启用自动运镜", "Enable Auto Zoom")) {
                     SettingsToggle(isOn: recordAutoZoomBinding)
                 }
 
@@ -95,8 +93,8 @@ extension SettingsPanelView {
                     SettingsDivider()
 
                     SettingsRow(
-                        title: L("镜头", "Zoom"),
-                        help: L("远：最高 1.5×；近：最高 2.2×。", "Wide: up to 1.5×; Tight: up to 2.2×.")
+                        title: L("推近幅度", "Zoom Depth"),
+                        detail: L("远最高 1.5×，近最高 2.2×", "Wide up to 1.5×, Tight up to 2.2×")
                     ) {
                         SettingsSegmentedPicker(
                             selection: recordAutoZoomIntensityBinding,
@@ -109,8 +107,8 @@ extension SettingsPanelView {
                     SettingsDivider()
 
                     SettingsRow(
-                        title: L("灵敏度", "Sensitivity"),
-                        help: L("高：空闲时更快拉远；低：停留更久。", "High: zooms out faster when idle; Low: holds longer.")
+                        title: L("跟随灵敏度", "Sensitivity"),
+                        detail: L("高在空闲时更快拉远，低则停留更久", "High pulls back faster when idle; Low holds longer")
                     ) {
                         SettingsSegmentedPicker(
                             selection: recordAutoZoomSensitivityBinding,
@@ -160,7 +158,7 @@ extension SettingsPanelView {
 
                     SettingsRow(
                         title: L("按键显示", "Keystroke HUD"),
-                        help: L("需要辅助功能权限。", "Requires Accessibility permission.")
+                        detail: L("需授予辅助功能权限，密码框输入自动屏蔽", "Requires Accessibility permission; masked automatically in password fields")
                     ) {
                         SettingsToggle(isOn: recordKeyHUDBinding)
                     }

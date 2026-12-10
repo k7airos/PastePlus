@@ -624,8 +624,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let existing = settingsPanel { return existing }
         let panel = FloatingPanelController(
             title: L("设置", "Settings"),
-            size: NSSize(width: 760, height: 560),
-            backgroundStyle: .settings
+            size: NSSize(width: 792, height: 588),
+            backgroundStyle: .settings,
+            usesSeamlessTitlebar: true
         )
         if let lastSettingsFrame {
             panel.restoreFrame(lastSettingsFrame)

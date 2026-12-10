@@ -1,0 +1,462 @@
+import PastePlusCore
+import SwiftUI
+
+struct SettingsSearchEntry: Identifiable {
+    let id: String
+    let section: SettingsSection
+    let groupTitle: String
+    let title: String
+    let summary: String
+    let keywords: String
+    var expandAdvanced: Bool = false
+    var expandSoundEvents: Bool = false
+    var expandHistoryTabs: Bool = false
+    var targetID: String? = nil
+
+    func matches(tokens: [String]) -> Bool {
+        let haystack = "\(section.title) \(groupTitle) \(title) \(summary) \(keywords)".lowercased()
+        return tokens.allSatisfy { haystack.contains($0) }
+    }
+}
+
+enum SettingsSearchCatalog {
+    static var entries: [SettingsSearchEntry] {
+        [
+            // MARK: - General
+            SettingsSearchEntry(
+                id: "gen.language",
+                section: .general,
+                groupTitle: L("基本", "General"),
+                title: L("语言", "Language"),
+                summary: L("跟随系统、简体中文或 English 即时切换", "Follow System, Simplified Chinese, or English"),
+                keywords: "language 中文 英文 双语 locale"
+            ),
+            SettingsSearchEntry(
+                id: "gen.launch",
+                section: .general,
+                groupTitle: L("基本", "General"),
+                title: L("开机自启动", "Launch at Login"),
+                summary: L("登录 macOS 时在后台自动启动 PastePlus", "Start PastePlus automatically when signing in"),
+                keywords: "login startup autostart 自启 开机"
+            ),
+            SettingsSearchEntry(
+                id: "gen.pause",
+                section: .general,
+                groupTitle: L("基本", "General"),
+                title: L("暂停监听剪贴板", "Pause Clipboard Monitoring"),
+                summary: L("临时停止记录新复制的文本与图片", "Temporarily stop capturing new clipboard items"),
+                keywords: "pause monitor 暂停 监听 隐私"
+            ),
+            SettingsSearchEntry(
+                id: "gen.panel_style",
+                section: .general,
+                groupTitle: L("面板布局", "Panel Layout"),
+                title: L("历史面板形态与位置", "History Panel Style & Position"),
+                summary: L("切换标准卡片栏、透明晾衣架或跟随光标，设置顶部/底部停靠", "Switch between Cards, Clothesline, or Cursor and top/bottom edge"),
+                keywords: "clothesline cards cursor 晾衣架 卡片栏 跟随光标 顶部 底部"
+            ),
+            SettingsSearchEntry(
+                id: "gen.sound",
+                section: .general,
+                groupTitle: L("操作音效", "Sound Feedback"),
+                title: L("操作音效与音量", "Sound Feedback & Volume"),
+                summary: L("复制、粘贴、截图与录屏完成提示音，录屏时自动静音", "Subtle audio cues for copy, paste, capture, and recording"),
+                keywords: "sound audio volume 声音 音效 提示音 音量"
+            ),
+            SettingsSearchEntry(
+                id: "gen.sound_events",
+                section: .general,
+                groupTitle: L("操作音效", "Sound Feedback"),
+                title: L("自定义各事件音色", "Customize Event Sounds"),
+                summary: L("分别配置复制、粘贴、截图等音色，支持 ~/Library/Sounds", "Per-event sound picker and custom ~/Library/Sounds audio"),
+                keywords: "sound event custom aiff wav mp3 音色 自定义音效",
+                expandSoundEvents: true,
+                targetID: "sound_events"
+            ),
+            SettingsSearchEntry(
+                id: "gen.export_dir",
+                section: .general,
+                groupTitle: L("文件保存", "File Saving"),
+                title: L("图片与下载保存位置", "Images & Downloads Folder"),
+                summary: L("截图、贴图、拼图、二维码与历史下载的默认目录", "Default folder for saved screenshots, pins, collages, and downloads"),
+                keywords: "folder download save path 保存 目录 路径 下载"
+            ),
+            SettingsSearchEntry(
+                id: "gen.image_format",
+                section: .general,
+                groupTitle: L("文件保存", "File Saving"),
+                title: L("图片保存格式（PNG / JPEG / HEIC）", "Image Save Format (PNG / JPEG / HEIC)"),
+                summary: L("切换导出与下载图片的默认文件格式", "Default format when saving or downloading images"),
+                keywords: "png jpg jpeg heic format 图片格式 导出格式",
+                targetID: "image_export_format"
+            ),
+            SettingsSearchEntry(
+                id: "gen.updates",
+                section: .general,
+                groupTitle: L("更新", "Updates"),
+                title: L("软件更新与自动检查", "Software Update & Auto-Check"),
+                summary: L("手动检查新版本或开启每小时后台检查", "Check for updates now or enable hourly checks"),
+                keywords: "update sparkle check 更新 升级 版本"
+            ),
+            SettingsSearchEntry(
+                id: "gen.autohide",
+                section: .general,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("点击外部自动隐藏与待办停靠位置", "Auto-Hide & Todo Panel Edge"),
+                summary: L("控制点击面板外部自动收起，以及独立待办面板左/右贴边", "Dismiss drawers on outside click and dock standalone Todos left/right"),
+                keywords: "autohide dock todo 自动隐藏 待办 左侧 右侧",
+                expandAdvanced: true
+            ),
+            SettingsSearchEntry(
+                id: "gen.history_tabs",
+                section: .general,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("历史面板标签栏排序与显隐", "History Tabs Order & Visibility"),
+                summary: L("自定义全部、收藏、文本、链接、图片、待办、二维码 7 个标签顺序", "Reorder or hide the 7 shared tabs across History panels"),
+                keywords: "tabs order hide 标签 分类 排序 隐藏 ⌘1",
+                expandAdvanced: true,
+                expandHistoryTabs: true
+            ),
+            SettingsSearchEntry(
+                id: "gen.markdown_record_dir",
+                section: .general,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("Markdown 与录屏保存位置", "Markdown & Recording Save Folders"),
+                summary: L("自定义收藏夹导出 Markdown 目录与录屏输出目录", "Custom output directories for collection Markdown exports and recordings"),
+                keywords: "markdown recording movies folder 导出目录 录屏目录",
+                expandAdvanced: true
+            ),
+            SettingsSearchEntry(
+                id: "gen.beta",
+                section: .general,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("自动安装与接收测试版更新（Beta）", "Auto-Install & Beta Updates"),
+                summary: L("空闲时静默更新，或加入 Beta 通道抢先体验新特性", "Install updates while idle or opt into the Beta channel"),
+                keywords: "beta prerelease auto install 测试版 抢先体验 自动安装",
+                expandAdvanced: true
+            ),
+
+            // MARK: - Appearance
+            SettingsSearchEntry(
+                id: "app.style",
+                section: .appearance,
+                groupTitle: L("主题形态", "Theme Style"),
+                title: L("主题形态（默认现代 / 流光玻璃 / 赛博朋克 / 像素背包 / 粗野主义）", "Theme Style (Standard / Liquid Glass / Cyberpunk / Pixel / Brutalism)"),
+                summary: L("切换圆角、边框、阴影与专属晾衣架横杆挂件", "Switch physical chrome, borders, shadows, and clothesline hardware"),
+                keywords: "theme style glass cyber pixel brutal 主题 形态 流光玻璃 赛博 像素 粗野"
+            ),
+            SettingsSearchEntry(
+                id: "app.palette",
+                section: .appearance,
+                groupTitle: L("配色与物理质感", "Palette & Physical Feel"),
+                title: L("配色方案与跟随系统明暗", "Color Scheme & Follow System"),
+                summary: L("切换绯樱和纸、暗夜墨色、曜石流光、报刊白纸或跟随系统", "Sakura Paper, Midnight Ink, Obsidian Glass, Newsprint, or Follow System"),
+                keywords: "palette color dark light sakura 配色 深色 浅色 暗黑 绯樱 跟随系统"
+            ),
+            SettingsSearchEntry(
+                id: "app.opacity",
+                section: .appearance,
+                groupTitle: L("配色与物理质感", "Palette & Physical Feel"),
+                title: L("表面不透明度与系统毛玻璃", "Surface Opacity & Frosted Glass"),
+                summary: L("在 50%–100% 间调节各形态面板通透度与原生磨砂玻璃效果", "Adjust 50%–100% translucency and native macOS frosted glass"),
+                keywords: "opacity transparency frosted blur glass 透明度 不透明度 毛玻璃 磨砂 半透明"
+            ),
+            SettingsSearchEntry(
+                id: "app.softness",
+                section: .appearance,
+                groupTitle: L("配色与物理质感", "Palette & Physical Feel"),
+                title: L("晾衣杆软硬度", "Clothesline Rail Softness"),
+                summary: L("调节晾衣架横杆自然下垂弧度与卡片倾斜物理感", "Adjust natural catenary sag and hanging card tilt"),
+                keywords: "clothesline rail softness sag 晾衣杆 软硬度 下垂 弧度"
+            ),
+            SettingsSearchEntry(
+                id: "app.backdrop",
+                section: .appearance,
+                groupTitle: L("面板背景图", "Panel Backdrop"),
+                title: L("自定义面板背景图、显影度与背景模糊", "Custom Panel Backdrop, Intensity & Blur"),
+                summary: L("上传长图作为卡片与面板背景，调节显影度、垂直位置与模糊", "Upload a custom backdrop image and tune intensity, position, and blur"),
+                keywords: "backdrop wallpaper image blur 背景图 壁纸 长图 显影 模糊",
+                targetID: "panel_backdrop"
+            ),
+
+            // MARK: - Shortcuts
+            SettingsSearchEntry(
+                id: "key.global",
+                section: .shortcuts,
+                groupTitle: L("全局快捷键", "Global Shortcuts"),
+                title: L("历史、截图、OCR、待办与拼图全局快捷键", "Global Shortcuts (History, Screenshot, OCR, Todos, Collage)"),
+                summary: L("录制系统级全局唤醒快捷键，按下立即生效", "Configure system-wide hotkeys; changes take effect immediately"),
+                keywords: "hotkey shortcut global 快捷键 热键 历史 截图 待办 拼图 ocr"
+            ),
+            SettingsSearchEntry(
+                id: "key.todo_mode",
+                section: .shortcuts,
+                groupTitle: L("全局快捷键", "Global Shortcuts"),
+                title: L("待办打开方式（独立窗口 / 历史标签）", "Open Todos In (Window / History Tab)"),
+                summary: L("决定按下待办快捷键时打开独立面板还是历史面板内的待办标签", "Route the Todos shortcut to a standalone window or the History Todos tab"),
+                keywords: "todo tab window 待办 历史面板 打开方式",
+                targetID: "open_todo_in_history"
+            ),
+            SettingsSearchEntry(
+                id: "key.pin_through",
+                section: .shortcuts,
+                groupTitle: L("全局快捷键", "Global Shortcuts"),
+                title: L("切换贴图穿透快捷键", "Toggle Pin Click-Through Shortcut"),
+                summary: L("一键切换所有屏幕贴图的鼠标点击穿透状态（默认 ⇧⌥⌘P）", "Toggle mouse click-through across all floating screen pins"),
+                keywords: "pin click through 贴图 钉图 鼠标穿透 穿透"
+            ),
+            SettingsSearchEntry(
+                id: "key.in_panel",
+                section: .shortcuts,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("面板内与截图工具栏单键快捷键", "In-Panel & Screenshot Toolbar Shortcuts"),
+                summary: L("自定义贴图、收藏、长截图、OCR、录屏与取色器按键", "Customize Pin, Favorite, Save, Long Capture, OCR, Record, and Color Picker keys"),
+                keywords: "toolbar single key pin favorite 单键 收藏 贴图 取色 长截图",
+                expandAdvanced: true
+            ),
+            SettingsSearchEntry(
+                id: "key.quick_actions",
+                section: .shortcuts,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("快速操作规则（直接粘贴/贴图/下载第 1–5 项）", "Quick Action Rules (#1–#5 Paste / Pin / Download)"),
+                summary: L("绑定全局快捷键直接处理指定分类的前 5 条记录", "Bind hotkeys to paste, pin, or download items #1–#5"),
+                keywords: "quick action paste第1项 快速操作 直接粘贴",
+                expandAdvanced: true
+            ),
+
+            // MARK: - History & Storage
+            SettingsSearchEntry(
+                id: "his.retention",
+                section: .history,
+                groupTitle: L("保留与容量", "Retention & Capacity"),
+                title: L("历史保留时间与记录条数上限", "Retention Period & Max History Items"),
+                summary: L("设置 7 天 / 30 天 / 90 天 / 永久保留及最大记录条数", "Keep items for 7d, 30d, 90d, Forever, or custom limits"),
+                keywords: "retention days limit count 保留 天数 条数 容量 上限"
+            ),
+            SettingsSearchEntry(
+                id: "his.clear",
+                section: .history,
+                groupTitle: L("清空", "Clear"),
+                title: L("清空剪贴板历史记录", "Clear Clipboard History"),
+                summary: L("一键清理普通历史记录，默认保留收藏与收藏夹", "Wipe clipboard history while optionally preserving favorites"),
+                keywords: "clear wipe delete 清空 删除 清理历史"
+            ),
+            SettingsSearchEntry(
+                id: "his.budgets",
+                section: .history,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("图片磁盘总量与单条大小配额", "Image Disk Budget & Per-Item Caps"),
+                summary: L("调整单条文本、单张图片像素与图片总磁盘空间预算", "Configure per-item text/image size caps and total disk budget"),
+                keywords: "disk budget mib gib memory 磁盘 配额 内存 预算 图片大小",
+                expandAdvanced: true,
+                targetID: "history_disk_budget"
+            ),
+
+            // MARK: - Screenshot
+            SettingsSearchEntry(
+                id: "cap.after",
+                section: .screenshot,
+                groupTitle: L("截图流程", "Capture Action"),
+                title: L("选区后默认动作与快速预设", "Post-Selection Action & Quick Presets"),
+                summary: L("框选松手后进入标注，或直接复制、贴图、保存、识别文字", "Annotate, or immediately copy, pin, save, or OCR on release"),
+                keywords: "screenshot preset direct copy pin ocr 直出 预设 框选后 截图动作"
+            ),
+            SettingsSearchEntry(
+                id: "cap.style",
+                section: .screenshot,
+                groupTitle: L("输出样式", "Output Style"),
+                title: L("截图圆角、外边距与阴影", "Corner Radius, Padding & Shadow"),
+                summary: L("设置复制与导出截图的默认圆角、留白边距和立体阴影", "Configure default corner rounding, padding, and drop shadow"),
+                keywords: "corner radius padding shadow 圆角 间距 边距 阴影"
+            ),
+            SettingsSearchEntry(
+                id: "cap.pins",
+                section: .screenshot,
+                groupTitle: L("截图记忆", "Capture Memory"),
+                title: L("记住最近截图与启动时恢复贴图", "Remember Recent Captures & Restore Pins on Launch"),
+                summary: L("保留最近 5 次选区标注，重启应用后自动恢复桌面贴图", "Keep last 5 captures and restore floating pins after restart"),
+                keywords: "restore pin launch recent 恢复贴图 重启 记住截图"
+            ),
+            SettingsSearchEntry(
+                id: "cap.hdr_snap",
+                section: .screenshot,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("元素吸附延迟、默认标注工具与 HDR 色彩校准", "Element Snap Delay, Default Tool & HDR Calibration"),
+                summary: L("调整窗口元素吸附响应、荧光笔/橡皮擦模式及 HDR 屏幕防过曝校准", "Tune UI element snapping, highlighter/eraser modes, and HDR tone mapping"),
+                keywords: "hdr edr snap highlighter eraser 吸附 荧光笔 橡皮擦 编号 过曝",
+                expandAdvanced: true
+            ),
+
+            // MARK: - Recording
+            SettingsSearchEntry(
+                id: "rec.params",
+                section: .recording,
+                groupTitle: L("录制参数", "Recording Parameters"),
+                title: L("录屏格式（MP4 / GIF）、不限时长与画质", "Recording Format (MP4 / GIF), Unlimited Duration & Quality"),
+                summary: L("切换 MP4 或 GIF，支持 MP4 不限时长手动结束与文件体积估算", "Record MP4 or GIF with unlimited MP4 duration and quality presets"),
+                keywords: "mp4 gif duration unlimited quality 录屏 时长 不限 画质"
+            ),
+            SettingsSearchEntry(
+                id: "rec.audio",
+                section: .recording,
+                groupTitle: L("声音", "Audio"),
+                title: L("录制系统声音与麦克风混音", "Record System Audio & Microphone"),
+                summary: L("同步捕获电脑内部声音与麦克风语音讲解", "Capture computer audio and microphone narration together"),
+                keywords: "system audio microphone mic 系统声音 内录 麦克风 录音"
+            ),
+            SettingsSearchEntry(
+                id: "rec.zoom",
+                section: .recording,
+                groupTitle: L("自动运镜", "Auto Zoom"),
+                title: L("MP4 自动运镜、推近幅度与灵敏度", "Auto Zoom, Zoom Depth & Sensitivity"),
+                summary: L("根据鼠标点击位置自动平滑推近与拉远镜头", "Automatically zoom and pan smoothly toward mouse clicks"),
+                keywords: "auto zoom camera 自动运镜 推近 镜头 灵敏度"
+            ),
+            SettingsSearchEntry(
+                id: "rec.overlays",
+                section: .recording,
+                groupTitle: L("高级设置", "Advanced"),
+                title: L("录屏帧率（FPS）、倒计时、点击波纹与按键显示", "Frame Rate (FPS), Countdown, Click Effects & Keystroke HUD"),
+                summary: L("配置 30/60 fps 以及光标、点击特效与安全按键提示", "Configure FPS, countdown, cursor visibility, click ripples, and key HUD"),
+                keywords: "fps 60fps cursor click keystroke hud 帧率 倒计时 光标 点击波纹 按键显示",
+                expandAdvanced: true
+            ),
+
+            // MARK: - System
+            SettingsSearchEntry(
+                id: "sys.permissions",
+                section: .permissions,
+                groupTitle: L("权限", "Permissions"),
+                title: L("辅助功能与屏幕录制权限检查", "Accessibility & Screen Recording Permissions"),
+                summary: L("查看系统授权状态，一键打开系统设置完成授权", "Verify macOS permissions for auto-paste, screenshots, and recording"),
+                keywords: "permission accessibility screen recording 权限 辅助功能 屏幕录制 自动粘贴"
+            ),
+            SettingsSearchEntry(
+                id: "sys.diagnostics",
+                section: .diagnostics,
+                groupTitle: L("诊断", "Diagnostics"),
+                title: L("发送问题反馈与导出诊断日志", "Send Feedback & Export Diagnostic Logs"),
+                summary: L("导出不含隐私剪贴板内容的运行状态日志并联系开发者", "Export privacy-safe runtime logs or send feedback email"),
+                keywords: "log debug feedback email 日志 诊断 反馈 报错"
+            )
+        ]
+    }
+
+    static func search(_ rawQuery: String) -> [SettingsSearchEntry] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return [] }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+        return entries.filter { $0.matches(tokens: tokens) }
+    }
+}
+
+struct SettingsSearchResultsView: View {
+    let query: String
+    let results: [SettingsSearchEntry]
+    let onSelect: (SettingsSearchEntry) -> Void
+    let onClear: () -> Void
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    var body: some View {
+        let _ = themeController.revision
+        VStack(alignment: .leading, spacing: 14) {
+            if results.isEmpty {
+                VStack(spacing: 10) {
+                    AppIcon(
+                        systemName: "magnifyingglass",
+                        size: .lg,
+                        style: .badge(PanelDesign.accent)
+                    )
+                    Text(L("未找到与「\(query)」匹配的设置项", "No settings matching \"\(query)\""))
+                        .font(PanelDesign.sectionTitleFont)
+                        .foregroundStyle(PanelDesign.textPrimary)
+                    Text(L("试试搜索“毛玻璃”“透明度”“HEIC”“穿透”“自动运镜”或“OCR”", "Try searching for \"opacity\", \"backdrop\", \"HEIC\", \"OCR\", or \"zoom\""))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                        .multilineTextAlignment(.center)
+                    Button(L("清除搜索", "Clear Search"), action: onClear)
+                        .buttonStyle(CapsuleActionButtonStyle())
+                        .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+                .padding(.horizontal, 20)
+                .background(PanelDesign.settingsGroup)
+                .clipShape(PanelChromeShape(role: .card))
+                .overlay(
+                    PanelChromeBorder(
+                        role: .card,
+                        color: PanelDesign.borderSubtle,
+                        calibrationColor: PanelDesign.accent
+                    )
+                )
+            } else {
+                SettingsGroup {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            SettingsDivider()
+                        }
+                        SettingsSearchResultRow(item: item) {
+                            onSelect(item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct SettingsSearchResultRow: View {
+    let item: SettingsSearchEntry
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(appSymbol: item.section.systemImage, pointSize: 13)
+                    .foregroundStyle(PanelDesign.accent)
+                    .frame(width: 24, height: 24)
+                    .background(PanelDesign.accent.opacity(0.12))
+                    .clipShape(PanelChromeShape(role: .control, corner: 6))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.title)
+                            .font(PanelDesign.bodyFont.weight(.medium))
+                            .foregroundStyle(PanelDesign.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(item.section.title) › \(item.groupTitle)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(PanelDesign.textMuted)
+                            .lineLimit(1)
+                    }
+
+                    Text(item.summary)
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                        .lineLimit(1)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(isHovering ? PanelDesign.accent : PanelDesign.textDim)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(isHovering ? PanelDesign.bgHover.opacity(0.65) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
+                isHovering = hovering
+            }
+        }
+    }
+}

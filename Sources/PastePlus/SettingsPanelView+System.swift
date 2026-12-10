@@ -227,7 +227,7 @@ extension SettingsPanelView {
     /// 默认邮件应用是「邮件」时直接带上日志附件；否则（Outlook、网页邮箱等）用 mailto 打开
     /// 用户选的默认邮件应用，并在访达中选中日志，让用户手动拖进邮件。
     /// `composeEmail` 总是走「邮件」，不能在用户另选了默认邮件应用时使用。
-    private func sendFeedback() {
+    func sendFeedback() {
         let snapshot = DiagnosticLogger.makeSnapshot(from: appState)
         let subject = FeedbackMailPolicy.subject(snapshot: snapshot)
         let directory = FileManager.default.temporaryDirectory

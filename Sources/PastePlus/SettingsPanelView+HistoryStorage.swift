@@ -22,53 +22,80 @@ extension SettingsPanelView {
     }
 
     var historyStorageSettings: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let hasNonDefaultBudgets = appState.settings.historyLimits != .default
+
+        return VStack(alignment: .leading, spacing: 18) {
             historyUsageSummaryCard
 
-            SettingsGroup(
-                title: L("保留与容量", "Retention & Capacity"),
-                help: L("收藏与收藏夹长期保留，不计入普通历史上限。", "Favorites and collections are kept indefinitely and excluded from limits.")
-            ) {
-                SettingsRow(
-                    title: L("历史保留时间", "Retention Period"),
-                    help: L("选「永久」仍受条数和容量上限约束。", "\"Forever\" is still bounded by count and storage limits.")
-                ) {
-                    VStack(alignment: .trailing, spacing: 8) {
-                        SettingsSegmentedPicker(
-                            selection: retentionPresetBinding,
-                            options: [
-                                .init(value: .days7, title: L("7 天", "7d")),
-                                .init(value: .days30, title: L("30 天", "30d")),
-                                .init(value: .days90, title: L("90 天", "90d")),
-                                .init(value: .forever, title: L("永久", "Forever")),
-                                .init(value: .custom, title: L("自定义", "Custom"))
-                            ]
-                        )
-
-                        if shouldShowCustomRetentionField {
-                            SettingsBudgetField(
-                                text: $historyRetentionText,
-                                range: 0...ClipboardHistoryLimits.maximumRetentionDays,
-                                unit: L("天", "days")
-                            )
+            VStack(alignment: .leading, spacing: 7) {
+                SettingsGroupHeader(title: L("保留与容量", "Retention & Capacity")) {
+                    if hasNonDefaultBudgets {
+                        Button(L("恢复默认配额", "Reset Defaults")) {
+                            historyDraft = .default
+                            loadHistoryDraftFields()
+                            historyDraftError = nil
+                            historyRiskMessage = nil
+                            scheduleAutoApplyHistoryDraft(immediate: true)
                         }
+                        .buttonStyle(CapsuleActionButtonStyle())
                     }
                 }
 
-                SettingsDivider()
+                SettingsGroup(
+                    footer: L(
+                        "收藏与收藏夹长期保留，不计入普通历史上限；放宽配额立即自动保存。",
+                        "Favorites and collections are kept indefinitely and excluded from limits; expanding limits saves automatically."
+                    )
+                ) {
+                    SettingsRow(
+                        title: L("历史保留时间", "Retention Period"),
+                        detail: L("选「永久」时仍受总条数与磁盘配额保护", "\"Forever\" remains bounded by item count and storage caps")
+                    ) {
+                        VStack(alignment: .trailing, spacing: 8) {
+                            SettingsSegmentedPicker(
+                                selection: retentionPresetBinding,
+                                options: [
+                                    .init(value: .days7, title: L("7 天", "7d")),
+                                    .init(value: .days30, title: L("30 天", "30d")),
+                                    .init(value: .days90, title: L("90 天", "90d")),
+                                    .init(value: .forever, title: L("永久", "Forever")),
+                                    .init(value: .custom, title: L("自定义", "Custom"))
+                                ]
+                            )
 
-                budgetRow(
-                    title: L("历史记录上限", "Max History Items"),
-                    text: $historyCountText,
-                    unit: L("条", "items"),
-                    range: ClipboardHistoryLimits.minimumRecordCount...ClipboardHistoryLimits.maximumRecordCount
+                            if shouldShowCustomRetentionField {
+                                SettingsBudgetField(
+                                    text: $historyRetentionText,
+                                    range: 0...ClipboardHistoryLimits.maximumRetentionDays,
+                                    unit: L("天", "days"),
+                                    onCommit: { scheduleAutoApplyHistoryDraft() }
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsDivider()
+
+                    budgetRow(
+                        title: L("历史记录上限", "Max History Items"),
+                        text: $historyCountText,
+                        unit: L("条", "items"),
+                        range: ClipboardHistoryLimits.minimumRecordCount...ClipboardHistoryLimits.maximumRecordCount
+                    )
+                }
+            }
+
+            if let pendingHistoryPreview, let pendingHistoryLimits {
+                inlineHistoryCleanupConfirmationBanner(
+                    preview: pendingHistoryPreview,
+                    limits: pendingHistoryLimits
                 )
             }
 
             if let historyDraftError {
                 Label(historyDraftError, appSymbol: "xmark.octagon.fill")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(PanelDesign.warning)
+                    .foregroundStyle(PanelDesign.danger)
             }
             if let historyRiskMessage {
                 Label(historyRiskMessage, appSymbol: "exclamationmark.triangle.fill")
@@ -76,12 +103,10 @@ extension SettingsPanelView {
                     .foregroundStyle(PanelDesign.warning)
             }
 
-            historyBudgetActionButtons
-
             SettingsGroup(title: L("清空", "Clear")) {
                 SettingsRow(
                     title: L("清空历史记录", "Clear History"),
-                    help: L("可选是否保留收藏；待办与二维码不受影响。", "Optional favorite retention; todos and QR codes are kept.")
+                    detail: L("默认保留收藏与收藏夹；待办与二维码不受影响", "Keeps favorites & collections by default; todos and QR codes stay intact")
                 ) {
                     Button {
                         confirmClearHistory()
@@ -109,14 +134,12 @@ extension SettingsPanelView {
                 hasUnseenBadge: appState.settings.settingsGuidance.hasUnseenFeatures(in: .history, isAdvanced: true),
                 customizedCount: historyAdvancedCustomizedCount
             ) {
-                SettingsFootnote(
-                    L(
-                        "以下配额用于防止超大文本或大量图片占满磁盘与内存；调整后点击「应用预算」生效。",
-                        "These caps protect disk space and memory from oversized pastes. Click Apply to commit changes."
+                SettingsGroup(
+                    footer: L(
+                        "防止超大文本或海量图片占满磁盘与内存；修改失焦或按回车即自动保存（若触发旧记录清理会先提示确认）。",
+                        "Protects disk and memory from oversized pastes. Changes save automatically (prompts first if old items would be pruned)."
                     )
-                )
-
-                SettingsGroup {
+                ) {
                     budgetRow(
                         title: L("单条文本上限", "Max Text Item Size"),
                         text: $historyTextItemText,
@@ -154,45 +177,74 @@ extension SettingsPanelView {
                     )
                     .id("history_disk_budget")
                 }
-
-                historyBudgetActionButtons
-            }
-        }
-        .alert(L("确认清理历史记录？", "Confirm History Cleanup?"), isPresented: $showHistoryCleanupConfirmation) {
-            Button(L("取消", "Cancel"), role: .cancel) {
-                pendingHistoryLimits = nil
-                pendingHistoryPreview = nil
-            }
-            Button(L("确认并应用", "Apply"), role: .destructive) {
-                guard let pendingHistoryLimits else { return }
-                let expectedRevision = pendingHistoryPreview?.revision
-                Task { @MainActor in
-                    if await appState.applyHistoryLimits(pendingHistoryLimits, expectedRevision: expectedRevision) {
-                        historyDraft = pendingHistoryLimits
-                        loadHistoryDraftFields()
-                        historyDraftError = nil
-                    } else {
-                        historyDraftError = appState.persistenceMessage ?? L("历史数据已变化，请重新预估后再应用。", "History data changed. Re-estimate before applying.")
-                    }
-                    self.pendingHistoryLimits = nil
-                    self.pendingHistoryPreview = nil
-                }
-            }
-        } message: {
-            if let preview = pendingHistoryPreview {
-                let textSize = ByteCountFormatter.string(fromByteCount: preview.textBytes, countStyle: .file)
-                let imageSize = ByteCountFormatter.string(fromByteCount: preview.imageBytes, countStyle: .file)
-                Text(
-                    L(
-                        "预计删除 \(preview.recordCount) 条记录，释放文本 \(textSize)、图片 \(imageSize)。",
-                        "Will remove \(preview.recordCount) items, freeing \(textSize) of text and \(imageSize) of images."
-                    )
-                )
             }
         }
         .onAppear {
             loadHistoryDraftFields()
         }
+    }
+
+    private func inlineHistoryCleanupConfirmationBanner(
+        preview: HistoryCleanupPreview,
+        limits: ClipboardHistoryLimits
+    ) -> some View {
+        let textSize = ByteCountFormatter.string(fromByteCount: preview.textBytes, countStyle: .file)
+        let imageSize = ByteCountFormatter.string(fromByteCount: preview.imageBytes, countStyle: .file)
+
+        return HStack(alignment: .center, spacing: 12) {
+            Image(appSymbol: "exclamationmark.triangle.fill", pointSize: 13)
+                .foregroundStyle(PanelDesign.warning)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("新配额将清理 \(preview.recordCount) 条旧记录", "New limits will remove \(preview.recordCount) old items"))
+                    .font(PanelDesign.labelFont)
+                    .foregroundStyle(PanelDesign.textPrimary)
+                Text(L("预计释放文本 \(textSize)、图片 \(imageSize)（收藏项不受影响）", "Frees \(textSize) text and \(imageSize) images (favorites preserved)"))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(L("恢复原值", "Revert")) {
+                historyApplyTask?.cancel()
+                pendingHistoryLimits = nil
+                pendingHistoryPreview = nil
+                historyDraft = appState.settings.historyLimits
+                loadHistoryDraftFields()
+                historyDraftError = nil
+            }
+            .buttonStyle(CapsuleActionButtonStyle())
+
+            Button(L("确认应用", "Clean & Apply")) {
+                let expectedRevision = preview.revision
+                Task { @MainActor in
+                    if await appState.applyHistoryLimits(limits, expectedRevision: expectedRevision) {
+                        historyDraft = limits
+                        loadHistoryDraftFields()
+                        historyDraftError = nil
+                        pendingHistoryLimits = nil
+                        pendingHistoryPreview = nil
+                    } else {
+                        historyDraftError = appState.persistenceMessage ?? L("历史数据已变化，请重新调整。", "History data changed; try again.")
+                        pendingHistoryLimits = nil
+                        pendingHistoryPreview = nil
+                    }
+                }
+            }
+            .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(PanelDesign.warning.opacity(0.11))
+        .clipShape(PanelChromeShape(role: .card))
+        .overlay(
+            PanelChromeBorder(
+                role: .card,
+                color: PanelDesign.warning.opacity(0.38),
+                calibrationColor: PanelDesign.accentSecondary
+            )
+        )
     }
 
     private var historyUsageSummaryCard: some View {
@@ -201,58 +253,59 @@ extension SettingsPanelView {
         let textSize = ByteCountFormatter.string(fromByteCount: usage.textBytes, countStyle: .file)
         let imageSize = ByteCountFormatter.string(fromByteCount: usage.imageBytes, countStyle: .file)
         let diskBudget = ByteCountFormatter.string(fromByteCount: limits.maximumImageDiskBytes, countStyle: .file)
-        let isNearDiskBudget = limits.maximumImageDiskBytes > 0
-            && Double(usage.imageBytes) >= 0.8 * Double(limits.maximumImageDiskBytes)
+        let diskRatio = limits.maximumImageDiskBytes > 0
+            ? min(1.0, max(0.0, Double(usage.imageBytes) / Double(limits.maximumImageDiskBytes)))
+            : 0
+        let isNearDiskBudget = diskRatio >= 0.8
 
         return SettingsGroup(title: L("当前用量", "Current Usage")) {
-            SettingsRow(
-                title: L("历史记录占用", "Stored History"),
-                detail: L(
-                    "共 \(usage.recordCount) 条 · 文本 \(textSize) · 图片 \(imageSize) / \(diskBudget)",
-                    "\(usage.recordCount) items · \(textSize) text · \(imageSize) / \(diskBudget) images"
-                )
-            ) {
-                Text("\(usage.recordCount) \(L("条", "items"))")
-                    .font(PanelDesign.captionFont.monospacedDigit())
-                    .foregroundStyle(PanelDesign.textSecondary)
-            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(L("已存储记录", "Stored History"))
+                        .font(PanelDesign.bodyFont.weight(.medium))
+                        .foregroundStyle(PanelDesign.textPrimary)
+                    Spacer()
+                    Text("\(usage.recordCount) \(L("条", "items"))")
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(PanelDesign.textPrimary)
+                }
 
-            if isNearDiskBudget {
-                SettingsDivider()
+                GeometryReader { proxy in
+                    let barWidth = max(4, proxy.size.width * diskRatio)
+                    ZStack(alignment: .leading) {
+                        PanelChromeShape(role: .capsule)
+                            .fill(PanelDesign.bgHighlight)
+                        if usage.imageBytes > 0 || usage.textBytes > 0 {
+                            PanelChromeShape(role: .capsule)
+                                .fill(isNearDiskBudget ? PanelDesign.warning : PanelDesign.accent)
+                                .frame(width: max(6, barWidth))
+                        }
+                    }
+                }
+                .frame(height: 6)
 
-                SettingsInlineHintRow(
-                    message: L(
-                        "图片磁盘占用已达上限的 80% 以上，可调大「图片磁盘总量」。",
-                        "Image usage has reached 80%+ of your disk budget."
-                    ),
-                    actionTitle: L("调整预算 →", "Adjust Budget →")
-                ) {
-                    navigateTo(
-                        section: .history,
-                        expandAdvanced: true,
-                        highlightID: "history_disk_budget"
-                    )
+                HStack {
+                    Text(L("文本 \(textSize) · 图片 \(imageSize) / \(diskBudget)", "Text \(textSize) · Images \(imageSize) / \(diskBudget)"))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                    Spacer()
+                    if isNearDiskBudget {
+                        Button(L("扩容磁盘预算 →", "Expand Budget →")) {
+                            navigateTo(
+                                section: .history,
+                                expandAdvanced: true,
+                                highlightID: "history_disk_budget"
+                            )
+                        }
+                        .font(PanelDesign.captionFont.weight(.semibold))
+                        .foregroundStyle(PanelDesign.warning)
+                        .buttonStyle(.plain)
+                    }
                 }
             }
-        }
-    }
-
-    private var historyBudgetActionButtons: some View {
-        HStack {
-            Button(L("恢复默认值", "Reset")) {
-                historyDraft = .default
-                loadHistoryDraftFields()
-                historyDraftError = nil
-                historyRiskMessage = nil
-            }
-            .buttonStyle(CapsuleActionButtonStyle())
-
-            Spacer()
-
-            Button(L("应用预算", "Apply")) {
-                Task { @MainActor in await applyHistoryDraft() }
-            }
-            .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
         }
     }
 
@@ -274,6 +327,7 @@ extension SettingsPanelView {
                 if let days = preset.daysString {
                     isCustomRetentionSelected = false
                     historyRetentionText = days
+                    scheduleAutoApplyHistoryDraft(immediate: true)
                 } else {
                     isCustomRetentionSelected = true
                 }
@@ -301,7 +355,6 @@ extension SettingsPanelView {
         return count
     }
 
-    /// 系统确认框可以带复选框：默认保留收藏和收藏夹，勾选后一起删除。
     private func confirmClearHistory() {
         Task { @MainActor in
             let total = appState.historyUsage.recordCount
@@ -353,7 +406,12 @@ extension SettingsPanelView {
         isHighlighted: Bool = false
     ) -> some View {
         SettingsRow(title: title, isHighlighted: isHighlighted) {
-            SettingsBudgetField(text: text, range: range, unit: unit)
+            SettingsBudgetField(
+                text: text,
+                range: range,
+                unit: unit,
+                onCommit: { scheduleAutoApplyHistoryDraft() }
+            )
         }
     }
 
@@ -366,6 +424,17 @@ extension SettingsPanelView {
         historyDiskText = "\(max(1, historyDraft.maximumImageDiskBytes / 1_073_741_824))"
         historyRetentionText = "\(historyDraft.retentionDays)"
         isCustomRetentionSelected = ![7, 30, 90, 0].contains(historyDraft.retentionDays)
+    }
+
+    func scheduleAutoApplyHistoryDraft(immediate: Bool = false) {
+        historyApplyTask?.cancel()
+        historyApplyTask = Task { @MainActor in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            guard !Task.isCancelled else { return }
+            await applyHistoryDraft()
+        }
     }
 
     private func applyHistoryDraft() async {
@@ -381,19 +450,32 @@ extension SettingsPanelView {
             )
             let validated = try limits.validated()
             historyDraftError = nil
-            historyRiskMessage = validated.exceedsDefaultRiskThreshold ? L("当前预算高于默认值 4 倍，请确认磁盘和内存空间充足。", "Current budget is over 4x the default. Ensure sufficient disk space and memory.") : nil
+            historyRiskMessage = validated.exceedsDefaultRiskThreshold
+                ? L("当前预算高于默认值 4 倍，请确认磁盘和内存空间充足。", "Current budget is over 4x the default. Ensure sufficient disk space and memory.")
+                : nil
+
+            if validated == appState.settings.historyLimits {
+                pendingHistoryLimits = nil
+                pendingHistoryPreview = nil
+                historyDraft = validated
+                return
+            }
+
             switch await appState.previewHistoryLimits(validated) {
             case let .failure(error):
                 historyDraftError = L("预算校验失败：\(error.localizedDescription)", "Budget validation failed: \(error.localizedDescription)")
             case let .success(preview) where !preview.isEmpty:
-                pendingHistoryLimits = validated
-                pendingHistoryPreview = preview
-                showHistoryCleanupConfirmation = true
+                withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
+                    pendingHistoryLimits = validated
+                    pendingHistoryPreview = preview
+                }
             case let .success(preview):
                 if await appState.applyHistoryLimits(validated, expectedRevision: preview.revision) {
                     historyDraft = validated
+                    pendingHistoryLimits = nil
+                    pendingHistoryPreview = nil
                 } else {
-                    historyDraftError = appState.persistenceMessage ?? L("历史数据已变化，请重新预估后再应用。", "History data changed. Re-estimate before applying.")
+                    historyDraftError = appState.persistenceMessage ?? L("历史数据已变化，请重新调整。", "History data changed; try again.")
                 }
             }
         } catch {

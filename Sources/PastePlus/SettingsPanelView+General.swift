@@ -87,30 +87,20 @@ extension SettingsPanelView {
                         )
                     }
                 }
-
-                if appState.settings.historyPanelStyle == .clothesline {
-                    SettingsDivider()
-
-                    SettingsInlineHintRow(
-                        message: L("晾衣架支持在卡片与工具条内透过自定义背景图。", "Clothesline slices a custom backdrop inside cards and toolbar."),
-                        actionTitle: L("搭配面板背景图 →", "Panel Backdrop →")
-                    ) {
-                        navigateTo(
-                            section: .appearance,
-                            expandAdvanced: true,
-                            highlightID: "panel_backdrop"
-                        )
-                    }
-                }
             }
 
             basicSoundFeedbackGroup
 
-            SettingsGroup(title: L("文件保存", "File Saving")) {
+            SettingsGroup(
+                title: L("文件保存", "File Saving"),
+                footer: L(
+                    "应用于截图保存、贴图保存、历史图片下载、拼图与二维码导出；不影响剪贴板复制粘贴。",
+                    "Applies to saved screenshots, pins, history downloads, collages, and QR exports; clipboard copy & paste are unaffected."
+                )
+            ) {
                 SettingsRow(
                     title: L("图片与下载位置", "Images & Downloads"),
-                    detail: exportDirectoryDetail,
-                    help: L("用于截图保存、钉图保存、历史下载、拼图与二维码导出", "Used for screenshots, pinned images, downloads, collages, and QR exports")
+                    detail: exportDirectoryDetail
                 ) {
                     HStack(spacing: 8) {
                         if !appState.settings.exportDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -132,19 +122,19 @@ extension SettingsPanelView {
 
                 SettingsDivider()
 
-                SettingsInlineHintRow(
-                    message: L(
-                        "默认保存为 PNG，可在高级设置切换 JPEG / HEIC",
-                        "Saves as PNG by default — switch to JPEG / HEIC in Advanced"
-                    ),
-                    actionTitle: L("前往设置 →", "Configure →")
+                SettingsRow(
+                    title: L("图片保存格式", "Image Save Format"),
+                    isNew: isFeatureNew(FeatureBadgeCatalog.imageExportFormat),
+                    isHighlighted: highlightedTargetID == "image_export_format"
                 ) {
-                    navigateTo(
-                        section: .general,
-                        expandAdvanced: true,
-                        highlightID: "image_export_format"
+                    SettingsSegmentedPicker(
+                        selection: imageExportFormatBinding,
+                        options: ImageExportFormat.allCases.map {
+                            .init(value: $0, title: $0.displayName)
+                        }
                     )
                 }
+                .id("image_export_format")
             }
 
             SettingsGroup(title: L("更新", "Updates")) {
@@ -168,7 +158,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("自动检查更新", "Check Automatically"),
-                    help: L("每小时检查一次，有新版本时通知。", "Checks hourly and notifies on new versions."),
+                    detail: L("每小时检查一次，有新版本时提醒", "Checks hourly and notifies on new versions"),
                     isEnabled: updates.isConfigured
                 ) {
                     SettingsToggle(isOn: Binding(
@@ -182,10 +172,10 @@ extension SettingsPanelView {
             SettingsAdvancedSection(
                 isExpanded: advancedBinding(for: .general),
                 subtitle: L(
-                    "交互细节、历史标签栏、事件音色、导出格式与自动更新方式",
-                    "Interaction details, history tabs, sound events, export formats, and auto-install"
+                    "面板交互、历史标签栏排序、录屏/Markdown 导出目录与测试版通道",
+                    "Panel behavior, history tabs order, Markdown/recording folders, and beta channel"
                 ),
-                hasUnseenBadge: guidance.hasUnseenFeatures(in: .general, isAdvanced: true),
+                hasUnseenBadge: isFeatureNew(FeatureBadgeCatalog.historyTabs),
                 customizedCount: generalAdvancedCustomizedCount
             ) {
                 generalAdvancedContent
@@ -195,11 +185,12 @@ extension SettingsPanelView {
 
     private var basicSoundFeedbackGroup: some View {
         let isEnabled = appState.settings.soundFeedback.isEnabled
+        let hasCustomEventSounds = appState.settings.soundFeedback.eventSounds != SoundFeedbackSettings.defaultEventSounds()
         return SettingsGroup(
             title: L("操作音效", "Sound Feedback"),
-            help: L(
-                "默认关闭，仅在关键结果完成时播放轻柔系统提示音；录屏期间自动静音。",
-                "Off by default. Plays subtle system sounds only when key actions finish; muted during screen recording."
+            footer: isEnabled ? nil : L(
+                "仅在关键操作完成时播放轻柔提示音，录屏期间自动静音。",
+                "Plays subtle cues when key actions finish; automatically muted during screen recording."
             )
         ) {
             SettingsRow(
@@ -212,40 +203,64 @@ extension SettingsPanelView {
             if isEnabled {
                 SettingsDivider()
 
-                SettingsRow(title: L("音量", "Volume")) {
-                    HStack(spacing: 8) {
-                        Slider(
-                            value: $soundVolumeDraft,
-                            in: 0...1,
-                            onEditingChanged: { editing in
-                                isEditingSoundVolume = editing
-                                if !editing {
-                                    commitSoundVolumeIfNeeded()
-                                }
+                SettingsRow(
+                    title: L("音量", "Volume"),
+                    detail: L("录屏期间自动静音", "Automatically muted while recording")
+                ) {
+                    SettingsSliderControl(
+                        value: $soundVolumeDraft,
+                        range: 0...1,
+                        valueText: "\(Int((soundVolumeDraft * 100).rounded()))%",
+                        accessibilityLabel: L("音量", "Volume"),
+                        onEditingChanged: { editing in
+                            isEditingSoundVolume = editing
+                            if !editing {
+                                commitSoundVolumeIfNeeded()
                             }
-                        )
-                        .frame(width: 170)
-                        .accessibilityLabel(L("音量", "Volume"))
-                        .accessibilityValue("\(Int((soundVolumeDraft * 100).rounded()))%")
-
-                        Text("\(Int((soundVolumeDraft * 100).rounded()))%")
-                            .font(PanelDesign.captionFont.monospacedDigit())
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .frame(width: 36, alignment: .trailing)
+                        },
+                        canReset: abs(soundVolumeDraft - SoundFeedbackSettings.defaultVolume) > 0.005,
+                        resetHelp: L("恢复默认音量", "Reset volume")
+                    ) {
+                        soundVolumeDraft = SoundFeedbackSettings.defaultVolume
+                        commitSoundVolumeIfNeeded()
                     }
                 }
 
                 SettingsDivider()
 
-                SettingsInlineHintRow(
-                    message: L("支持分别设置复制、粘贴、截图与录屏提示音。", "Set individual sounds for copy, paste, screenshot, and recording."),
-                    actionTitle: L("自定义各事件音色 ▸", "Customize event sounds ▸")
-                ) {
-                    navigateTo(
-                        section: .general,
-                        expandAdvanced: true,
-                        highlightID: "sound_events"
-                    )
+                Button {
+                    withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
+                        isSoundEventsExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: isSoundEventsExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(PanelDesign.textSecondary)
+                            .frame(width: 12, height: 12)
+                        Text(L("自定义各事件音色", "Customize Event Sounds"))
+                            .font(PanelDesign.captionFont.weight(.semibold))
+                            .foregroundStyle(PanelDesign.textPrimary)
+                        if hasCustomEventSounds {
+                            Text(L("已自定义", "Customized"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(PanelDesign.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(PanelDesign.accent.opacity(0.12))
+                                .clipShape(PanelChromeShape(role: .capsule))
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .id("sound_events")
+
+                if isSoundEventsExpanded {
+                    inlineSoundEventRows
                 }
             }
         }
@@ -283,34 +298,10 @@ extension SettingsPanelView {
             isOpenTodoHighlighted: highlightedTargetID == "open_todo_in_history"
         )
 
-        soundEventDetailsGroup
-            .id("sound_events")
-
-        SettingsGroup(title: L("更多保存与导出设置", "More Saving & Export")) {
-            SettingsRow(
-                title: L("图片保存格式", "Image Save Format"),
-                detail: L(
-                    "仅应用于截图保存、贴图下载、历史下载与拼图导出，不影响复制粘贴。",
-                    "Applies only to saving/downloading images (screenshots, pins, collages, history downloads); copy and paste are unaffected."
-                ),
-                isNew: isFeatureNew(FeatureBadgeCatalog.imageExportFormat),
-                isHighlighted: highlightedTargetID == "image_export_format"
-            ) {
-                SettingsSegmentedPicker(
-                    selection: imageExportFormatBinding,
-                    options: ImageExportFormat.allCases.map {
-                        .init(value: $0, title: $0.displayName)
-                    }
-                )
-            }
-            .id("image_export_format")
-
-            SettingsDivider()
-
+        SettingsGroup(title: L("更多导出目录", "Additional Export Folders")) {
             SettingsRow(
                 title: L("Markdown 导出位置", "Markdown Export Location"),
-                detail: markdownExportDirectoryDetail,
-                help: L("用于收藏夹导出为 Markdown 目录（含文本与图片资源）", "Used when exporting collections as Markdown folders with images")
+                detail: markdownExportDirectoryDetail
             ) {
                 HStack(spacing: 8) {
                     if !appState.settings.markdownExportDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -361,7 +352,7 @@ extension SettingsPanelView {
         SettingsGroup(title: L("更新方式", "Update Behavior")) {
             SettingsRow(
                 title: L("自动下载并安装", "Auto-Install Updates"),
-                help: L("后台下载，空闲时自动安装并重启。", "Downloads in background and installs when idle."),
+                detail: L("后台静默下载，面板空闲时自动更新", "Downloads in background and installs while idle"),
                 isEnabled: updates.isConfigured && updates.automaticallyChecks
             ) {
                 SettingsToggle(isOn: Binding(
@@ -390,100 +381,96 @@ extension SettingsPanelView {
         }
     }
 
-    private var soundEventDetailsGroup: some View {
+    @ViewBuilder
+    private var inlineSoundEventRows: some View {
         let soundSettings = appState.settings.soundFeedback
         let catalog = soundManager.catalog
         let isHighlighted = highlightedTargetID == "sound_events"
 
-        return SettingsGroup(title: L("操作音效细分", "Sound Event Details")) {
-            ForEach(Array(SoundFeedbackEvent.allCases.enumerated()), id: \.element) { index, event in
-                let currentChoice = soundSettings.choice(for: event)
-                if index > 0 {
-                    SettingsDivider()
-                }
-                SettingsRow(title: event.title, isHighlighted: isHighlighted && index == 0) {
-                    HStack(spacing: 8) {
-                        Picker("", selection: soundChoiceBinding(for: event)) {
-                            Text(L("无（静音）", "None (Silent)"))
-                                .tag(SoundChoice.none)
-
-                            if !catalog.contains(currentChoice) {
-                                Divider()
-                                Text(fallbackSoundChoiceTitle(currentChoice, catalog: catalog))
-                                    .tag(currentChoice)
-                            }
-
-                            if !catalog.coreAudioSounds.isEmpty || !catalog.systemSounds.isEmpty {
-                                Section(L("系统内置", "Built-in System")) {
-                                    ForEach(catalog.coreAudioSounds, id: \.fileName) { entry in
-                                        Text(entry.displayName)
-                                            .tag(entry.choice)
-                                    }
-                                    ForEach(catalog.systemSounds, id: \.self) { name in
-                                        Text(name)
-                                            .tag(SoundChoice.system(name: name))
-                                    }
-                                }
-                            }
-
-                            if !catalog.userSounds.isEmpty {
-                                Section(L("用户音效", "User Sounds")) {
-                                    ForEach(catalog.userSounds, id: \.self) { fileName in
-                                        Text(catalog.displayName(forUserSound: fileName))
-                                            .tag(SoundChoice.userSound(fileName: fileName))
-                                    }
-                                }
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 190)
-
-                        Button {
-                            SoundFeedbackManager.shared.audition(
-                                currentChoice,
-                                volume: soundVolumeDraft,
-                                fallbackEvent: event
-                            )
-                        } label: {
-                            Image(appSymbol: "speaker.wave.2", pointSize: 12)
-                        }
-                        .buttonStyle(IconOnlyButtonStyle())
-                        .disabled(currentChoice == .none || soundVolumeDraft <= 0.001)
-                        .help(L("试听当前音效", "Preview Sound"))
-                        .accessibilityLabel(L("试听 \(event.title)", "Preview \(event.title)"))
-                    }
-                }
-            }
-
+        ForEach(Array(SoundFeedbackEvent.allCases.enumerated()), id: \.element) { index, event in
+            let currentChoice = soundSettings.choice(for: event)
             SettingsDivider()
+            SettingsRow(title: event.title, isHighlighted: isHighlighted && index == 0) {
+                HStack(spacing: 8) {
+                    Picker("", selection: soundChoiceBinding(for: event)) {
+                        Text(L("无（静音）", "None (Silent)"))
+                            .tag(SoundChoice.none)
 
-            HStack(alignment: .center, spacing: 12) {
-                Text(
-                    L(
-                        "将 .aiff / .wav / .caf / .m4a / .mp3 放入 ~/Library/Sounds/，重开设置即可选用。",
-                        "Place .aiff, .wav, .caf, .m4a, or .mp3 files in ~/Library/Sounds/ and reopen Settings to use them."
-                    )
-                )
-                .font(PanelDesign.captionFont)
-                .foregroundStyle(PanelDesign.textMuted)
-                .lineSpacing(1.5)
-                .fixedSize(horizontal: false, vertical: true)
+                        if !catalog.contains(currentChoice) {
+                            Divider()
+                            Text(fallbackSoundChoiceTitle(currentChoice, catalog: catalog))
+                                .tag(currentChoice)
+                        }
 
-                Spacer(minLength: 8)
+                        if !catalog.coreAudioSounds.isEmpty || !catalog.systemSounds.isEmpty {
+                            Section(L("系统内置", "Built-in System")) {
+                                ForEach(catalog.coreAudioSounds, id: \.fileName) { entry in
+                                    Text(entry.displayName)
+                                        .tag(entry.choice)
+                                }
+                                ForEach(catalog.systemSounds, id: \.self) { name in
+                                    Text(name)
+                                        .tag(SoundChoice.system(name: name))
+                                }
+                            }
+                        }
 
-                Button(L("恢复默认音色", "Reset Defaults")) {
-                    soundVolumeDraft = SoundFeedbackSettings.defaultVolume
-                    appState.updateSettings {
-                        $0.soundFeedback.volume = SoundFeedbackSettings.defaultVolume
-                        $0.soundFeedback.eventSounds = SoundFeedbackSettings.defaultEventSounds()
+                        if !catalog.userSounds.isEmpty {
+                            Section(L("用户音效", "User Sounds")) {
+                                ForEach(catalog.userSounds, id: \.self) { fileName in
+                                    Text(catalog.displayName(forUserSound: fileName))
+                                        .tag(SoundChoice.userSound(fileName: fileName))
+                                }
+                            }
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 184)
+
+                    Button {
+                        SoundFeedbackManager.shared.audition(
+                            currentChoice,
+                            volume: soundVolumeDraft,
+                            fallbackEvent: event
+                        )
+                    } label: {
+                        Image(appSymbol: "speaker.wave.2", pointSize: 12)
+                    }
+                    .buttonStyle(IconOnlyButtonStyle())
+                    .disabled(currentChoice == .none || soundVolumeDraft <= 0.001)
+                    .help(L("试听当前音效", "Preview Sound"))
+                    .accessibilityLabel(L("试听 \(event.title)", "Preview \(event.title)"))
                 }
-                .buttonStyle(CapsuleActionButtonStyle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
         }
+
+        SettingsDivider()
+
+        HStack(alignment: .center, spacing: 12) {
+            Text(
+                L(
+                    "可将自定义音频放入 ~/Library/Sounds/ 后重开设置选用。",
+                    "Place custom audio files in ~/Library/Sounds/ and reopen Settings."
+                )
+            )
+            .font(PanelDesign.captionFont)
+            .foregroundStyle(PanelDesign.textMuted)
+            .lineSpacing(1.5)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            Button(L("恢复默认音色", "Reset Defaults")) {
+                appState.updateSettings {
+                    $0.soundFeedback.eventSounds = SoundFeedbackSettings.defaultEventSounds()
+                }
+            }
+            .buttonStyle(CapsuleActionButtonStyle())
+            .disabled(soundSettings.eventSounds == SoundFeedbackSettings.defaultEventSounds())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var generalAdvancedCustomizedCount: Int {
@@ -492,8 +479,6 @@ extension SettingsPanelView {
         if !s.autoHidePanels { count += 1 }
         if s.todoPanelPlacement != .right { count += 1 }
         if s.historyTabs != .default || s.openTodoInHistoryPanel { count += 1 }
-        if s.soundFeedback.eventSounds != SoundFeedbackSettings.defaultEventSounds() { count += 1 }
-        if s.imageExportFormat != .png { count += 1 }
         if !s.markdownExportDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
         if !s.screenRecordSettings.outputDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
         if !s.screenRecordSettings.askOutputPathEveryTime { count += 1 }

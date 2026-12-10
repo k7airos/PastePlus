@@ -6,18 +6,22 @@ extension SettingsPanelView {
         let guidance = appState.settings.settingsGuidance
 
         return VStack(alignment: .leading, spacing: 20) {
+            if let hotKeyMessage = appState.hotKeyMessage {
+                shortcutFeedbackBanner(hotKeyMessage)
+            }
+
             SettingsGroup(
                 title: L("全局快捷键", "Global Shortcuts"),
-                help: L("全局生效；F1–F20 可单键设置。", "Works in any app. F1–F20 work without modifiers.")
+                footer: L("按下新组合键后立即生效；F1–F20 支持单键绑定，按 Delete 清空。", "Takes effect immediately upon recording. F1–F20 work without modifiers; press Delete to clear.")
             ) {
-                SettingsRow(title: L("历史快捷键", "History Shortcut")) {
+                SettingsRow(title: L("剪贴板历史", "Clipboard History")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .history))
                         .frame(width: 170, height: 28)
                 }
 
                 SettingsDivider()
 
-                SettingsRow(title: L("截图快捷键", "Screenshot Shortcut")) {
+                SettingsRow(title: L("区域截图", "Region Screenshot")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .screenshot))
                         .frame(width: 170, height: 28)
                 }
@@ -25,8 +29,8 @@ extension SettingsPanelView {
                 SettingsDivider()
 
                 SettingsRow(
-                    title: L("截图 OCR 快捷键", "Screenshot OCR Shortcut"),
-                    help: L("识别文字并翻译（macOS 15+）。", "Recognize and translate text (macOS 15+).")
+                    title: L("截图文字识别（OCR）", "Screenshot OCR"),
+                    detail: L("框选后直接识别文字并可一键翻译", "Recognizes text right after selection with optional translation")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .ocrScreenshot))
                         .frame(width: 170, height: 28)
@@ -34,33 +38,39 @@ extension SettingsPanelView {
 
                 SettingsDivider()
 
-                SettingsRow(
-                    title: L("待办快捷键", "Todos Shortcut"),
-                    detail: todoShortcutModeStatusDetail
-                ) {
+                SettingsRow(title: L("待办面板", "Todos")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .todo))
                         .frame(width: 170, height: 28)
                 }
 
                 SettingsDivider()
 
-                SettingsInlineHintRow(
-                    message: L(
-                        "支持改为在历史面板内打开待办标签页。",
-                        "Optionally open the Todos tab inside History instead."
-                    ),
-                    actionTitle: L("前往「通用 › 高级设置」修改 →", "Change in General › Advanced →")
+                SettingsRow(
+                    title: L("待办打开方式", "Open Todos In"),
+                    detail: appState.settings.historyTabs.containsTodos
+                        ? nil
+                        : L("「待办」标签当前已隐藏，将固定打开独立窗口", "Todos tab is hidden; opens standalone window"),
+                    isEnabled: appState.settings.historyTabs.containsTodos,
+                    isHighlighted: highlightedTargetID == "open_todo_in_history"
                 ) {
-                    navigateTo(
-                        section: .general,
-                        expandAdvanced: true,
-                        highlightID: "open_todo_in_history"
+                    SettingsSegmentedPicker(
+                        selection: Binding(
+                            get: { appState.settings.openTodoInHistoryPanel && appState.settings.historyTabs.containsTodos },
+                            set: { openInHistory in
+                                appState.updateSettings { $0.openTodoInHistoryPanel = openInHistory }
+                            }
+                        ),
+                        options: [
+                            .init(value: false, title: L("独立窗口", "Window")),
+                            .init(value: true, title: L("历史标签", "History Tab"))
+                        ]
                     )
+                    .disabled(!appState.settings.historyTabs.containsTodos)
                 }
 
                 SettingsDivider()
 
-                SettingsRow(title: L("拼图快捷键", "Collage Shortcut")) {
+                SettingsRow(title: L("拼图工作台", "Collage")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .collage))
                         .frame(width: 170, height: 28)
                 }
@@ -69,27 +79,11 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("切换贴图穿透", "Toggle Pin Click-Through"),
-                    help: L("一键切换全部屏幕贴图的鼠标穿透状态（默认 ⇧⌥⌘P）。", "Globally toggle click-through on all screen pins (default ⇧⌥⌘P).")
+                    detail: L("一键切换全部屏幕贴图的鼠标穿透状态", "Globally toggles click-through on all floating pins")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pinClickThroughToggle))
                         .frame(width: 170, height: 28)
                 }
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    applyDraftHotKeys(draftAssignmentSet)
-                } label: {
-                    Label(L("应用快捷键", "Apply"), appSymbol: "checkmark")
-                }
-                .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
-                .disabled(!hotKeysHaveChanges)
-
-                Spacer()
-            }
-
-            if let hotKeyMessage = appState.hotKeyMessage {
-                shortcutFeedbackBanner(hotKeyMessage)
             }
 
             SettingsAdvancedSection(
@@ -141,11 +135,11 @@ extension SettingsPanelView {
     private var inPanelShortcutsGroup: some View {
         SettingsGroup(
             title: L("面板内快捷键", "In-Panel Shortcuts"),
-            help: L("仅在历史面板或截图标注时生效。", "Active only in the history panel or screenshot annotation.")
+            footer: L("仅在历史面板或截图标注激活时生效。", "Active only while History or Screenshot annotation is open.")
         ) {
             SettingsRow(
-                title: L("贴图快捷键", "Pin Shortcut"),
-                help: L("将截图或历史项贴到屏幕。", "Pin a screenshot or history item.")
+                title: L("贴图到屏幕", "Pin to Screen"),
+                detail: L("将当前截图或选中的历史项钉在桌面最前", "Pins the active capture or selected history item")
             ) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .pin))
                     .frame(width: 170, height: 28)
@@ -154,8 +148,8 @@ extension SettingsPanelView {
             SettingsDivider()
 
             SettingsRow(
-                title: L("收藏／取消收藏", "Favorite"),
-                help: L("切换选中历史项的收藏状态。", "Toggle favorite on the selected item.")
+                title: L("收藏／取消收藏", "Toggle Favorite"),
+                detail: L("切换当前选中历史项的星标收藏状态", "Stars or unstars the selected history item")
             ) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .favorite))
                     .frame(width: 170, height: 28)
@@ -166,26 +160,20 @@ extension SettingsPanelView {
     private var screenshotPanelShortcutsGroup: some View {
         SettingsGroup(
             title: L("截图面板快捷键", "Screenshot Panel Shortcuts"),
-            help: L(
-                "仅在截图面板出现后才能触发（复制、保存、长截图、OCR、录屏与取色需先框选区域）；输入文字标注时单键快捷键会自动暂停，避免误触。",
-                "Only active after the screenshot panel appears (Copy, Save, Long Screenshot, OCR, Record, and Color Picker require an active selection). Single-key shortcuts pause while typing text annotations."
+            footer: L(
+                "仅在截图遮罩打开时生效；输入文字标注期间单键快捷键自动暂停，避免误触。",
+                "Active only during capture; single-key shortcuts pause automatically while typing text annotations."
             ),
             isNew: isFeatureNew(FeatureBadgeCatalog.screenshotPanelShortcuts)
         ) {
-            SettingsRow(
-                title: L("复制快捷键", "Copy Shortcut"),
-                help: L("截图标注时复制当前画面。", "Copy during screenshot annotation.")
-            ) {
+            SettingsRow(title: L("复制画面", "Copy Capture")) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .copy))
                     .frame(width: 170, height: 28)
             }
 
             SettingsDivider()
 
-            SettingsRow(
-                title: L("保存图片", "Save Screenshot"),
-                help: L("将当前截图导出为图片文件。", "Export the screenshot to an image file.")
-            ) {
+            SettingsRow(title: L("保存图片", "Save Image")) {
                 ShortcutRecorderView(
                     hotKey: assignmentBinding(for: .screenshotSave),
                     allowsSingleKey: true
@@ -195,10 +183,7 @@ extension SettingsPanelView {
 
             SettingsDivider()
 
-            SettingsRow(
-                title: L("长截图", "Long Screenshot"),
-                help: L("滚动选区内容并自动拼接长图。", "Scroll inside the region to stitch a long image.")
-            ) {
+            SettingsRow(title: L("滚动长截图", "Long Screenshot")) {
                 ShortcutRecorderView(
                     hotKey: assignmentBinding(for: .screenshotLongCapture),
                     allowsSingleKey: true
@@ -208,10 +193,7 @@ extension SettingsPanelView {
 
             SettingsDivider()
 
-            SettingsRow(
-                title: L("文字识别（OCR）", "OCR Text"),
-                help: L("识别截图中的文字，支持复制与翻译。", "Recognize text in the capture to copy or translate.")
-            ) {
+            SettingsRow(title: L("文字识别（OCR）", "OCR Text")) {
                 ShortcutRecorderView(
                     hotKey: assignmentBinding(for: .screenshotOCR),
                     allowsSingleKey: true
@@ -221,10 +203,7 @@ extension SettingsPanelView {
 
             SettingsDivider()
 
-            SettingsRow(
-                title: L("区域录屏", "Record Region"),
-                help: L("录制选区画面并导出为 MP4 或 GIF。", "Record the selected region as MP4 or GIF.")
-            ) {
+            SettingsRow(title: L("区域录屏", "Record Region")) {
                 ShortcutRecorderView(
                     hotKey: assignmentBinding(for: .screenshotRecord),
                     allowsSingleKey: true
@@ -234,10 +213,7 @@ extension SettingsPanelView {
 
             SettingsDivider()
 
-            SettingsRow(
-                title: L("取色器", "Color Picker"),
-                help: L("吸取屏幕像素颜色，单击即可复制。", "Sample any pixel color; click to copy.")
-            ) {
+            SettingsRow(title: L("像素取色器", "Color Picker")) {
                 ShortcutRecorderView(
                     hotKey: assignmentBinding(for: .screenshotColorPicker),
                     allowsSingleKey: true
@@ -395,26 +371,45 @@ extension SettingsPanelView {
             || hotKeyMessage.contains("其他应用")
             || hotKeyMessage.localizedCaseInsensitiveContains("failed")
             || hotKeyMessage.localizedCaseInsensitiveContains("another app")
-        return Label(
-            hotKeyMessage,
-            appSymbol: isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-        )
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(
-            isSuccess
-                ? PanelDesign.success
-                : (isHardFailure ? PanelDesign.danger : PanelDesign.warning)
-        )
-    }
+        let tint: Color = isSuccess
+            ? PanelDesign.success
+            : (isHardFailure ? PanelDesign.danger : PanelDesign.warning)
+        return HStack(spacing: 8) {
+            Image(
+                appSymbol: isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                pointSize: 12
+            )
+            .foregroundStyle(tint)
 
-    private var todoShortcutModeStatusDetail: String {
-        if !appState.settings.historyTabs.containsTodos {
-            return L("「待办」标签当前已隐藏，快捷键将打开独立待办面板。", "Todos tab is hidden; opens standalone Todos panel.")
+            Text(hotKeyMessage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(PanelDesign.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 6)
+
+            Button {
+                appState.hotKeyMessage = nil
+            } label: {
+                Image(appSymbol: "xmark", pointSize: 10)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("关闭提示", "Dismiss"))
         }
-        if appState.settings.openTodoInHistoryPanel {
-            return L("当前模式：在历史面板内切换到「待办」标签。", "Current mode: opens Todos tab inside History panel.")
-        }
-        return L("当前模式：打开独立待办面板。", "Current mode: opens standalone Todos panel.")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(tint.opacity(0.11))
+        .clipShape(PanelChromeShape(role: .card))
+        .overlay(
+            PanelChromeBorder(
+                role: .card,
+                color: tint.opacity(0.32),
+                calibrationColor: PanelDesign.accentSecondary
+            )
+        )
     }
 
     private var shortcutsAdvancedCustomizedCount: Int {

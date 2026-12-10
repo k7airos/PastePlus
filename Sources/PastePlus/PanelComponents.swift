@@ -407,10 +407,7 @@ struct SettingsThemeStylePicker: View {
 
     var body: some View {
         let _ = themeController.revision
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 145), spacing: PanelDesign.spacingM)],
-            spacing: PanelDesign.spacingM
-        ) {
+        HStack(spacing: 8) {
             ForEach(ThemeCatalog.styles) { styleDef in
                 let isSelected = selectedStyle == styleDef.id
                 let previewDefinition = ThemeCatalog.definition(
@@ -431,7 +428,6 @@ struct SettingsThemeStylePicker: View {
 }
 
 private struct ThemeStyleOptionButton: View {
-    /// 切换主题后立即重画，不等悬停。
     @ObservedObject private var themeController = PanelThemeController.shared
     let styleDefinition: ThemeStyleDefinition
     let definition: ThemeDefinition
@@ -441,74 +437,56 @@ private struct ThemeStyleOptionButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
+    private var isPixel: Bool { definition.recipe.buttonChrome == .pixel }
+    private var isBrutal: Bool { definition.recipe.buttonChrome == .brutal }
+
     var body: some View {
         let _ = themeController.revision
-        let isPixel = definition.recipe.buttonChrome == .pixel
-        let isBrutal = definition.recipe.buttonChrome == .brutal
 
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    swatch(definition.palette.accent)
-                    swatch(definition.palette.accentSecondary)
-                    swatch(definition.palette.bgHighlight)
-                    Spacer(minLength: 6)
-                    Image(appSymbol: isSelected ? "checkmark" : "circle", pointSize: 9)
-                        .foregroundStyle(
-                            isSelected
-                                ? definition.palette.accentForeground
-                                : definition.palette.textDim
-                        )
-                        .frame(width: 20, height: 20)
-                        .background(
-                            isSelected
-                                ? definition.palette.accent
-                                : definition.palette.bgHighlight
-                        )
-                        .clipShape(PanelChromeShape(role: .control, definition: definition))
-                        .overlay(
-                            PanelChromeBorder(
-                                role: .control,
-                                color: definition.palette.border,
-                                calibrationColor: definition.palette.accentSecondary,
-                                definition: definition
-                            )
-                        )
+            VStack(alignment: .leading, spacing: 7) {
+                ZStack(alignment: .topTrailing) {
+                    styleHardwareGlyph
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background(definition.palette.bgHighlight.opacity(0.62))
+                        .clipShape(PanelChromeShape(role: .control, corner: max(0, definition.recipe.metrics.cardCorner - 3), definition: definition))
+
+                    if isSelected {
+                        Image(appSymbol: "checkmark", pointSize: 8.5)
+                            .foregroundStyle(definition.palette.accentForeground)
+                            .frame(width: 16, height: 16)
+                            .background(definition.palette.accent)
+                            .clipShape(PanelChromeShape(role: .control, corner: 4, definition: definition))
+                            .padding(4)
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(styleDefinition.name)
                         .font(optionTitleFont)
                         .foregroundStyle(definition.palette.textPrimary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Text(styleDefinition.subtitle)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(definition.palette.textMuted)
                         .lineLimit(1)
-                }
-
-                HStack(spacing: 4) {
-                    PanelChromeShape(role: .control, corner: 2, definition: definition)
-                        .fill(definition.palette.accent)
-                        .frame(width: 24, height: 4)
-                    PanelChromeShape(role: .control, corner: 2, definition: definition)
-                        .fill(definition.palette.bgHighlight)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 4)
+                        .minimumScaleFactor(0.85)
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
+            .padding(8)
+            .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
             .background(
                 PanelBackdrop(level: .base, definition: definition)
                     .clipShape(PanelChromeShape(role: .card, definition: definition))
                     .shadow(
                         color: isBrutal
                             ? .clear
-                            : (isPixel ? definition.palette.border : Color.black.opacity(isHovering ? 0.14 : 0.07)),
-                        radius: isBrutal || isPixel ? 0 : (isHovering ? 8 : 4),
-                        x: isPixel ? 3 : 0,
-                        y: isBrutal ? 0 : (isPixel ? 3 : (isHovering ? 4 : 2))
+                            : (isPixel ? definition.palette.border : Color.black.opacity(isHovering ? 0.12 : 0.05)),
+                        radius: isBrutal || isPixel ? 0 : (isHovering ? 7 : 3),
+                        x: isPixel ? 2 : 0,
+                        y: isBrutal ? 0 : (isPixel ? 2 : (isHovering ? 3 : 1))
                     )
             )
             .overlay(
@@ -516,14 +494,13 @@ private struct ThemeStyleOptionButton: View {
                     role: .card,
                     color: isSelected
                         ? definition.palette.accent
-                        : definition.palette.border,
+                        : (isHovering ? definition.palette.border : definition.palette.borderSubtle),
                     calibrationColor: definition.palette.accentSecondary,
                     lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
                     definition: definition
                 )
             )
-            .scaleEffect(isPixel || isBrutal ? 1 : (isHovering ? 1.012 : 1))
-            .offset(y: isPixel && isHovering ? -2 : 0)
+            .offset(y: isHovering && !isBrutal ? -1 : 0)
         }
         .buttonStyle(.plain)
         .onHover { hovering in
@@ -536,15 +513,84 @@ private struct ThemeStyleOptionButton: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func swatch(_ color: Color) -> some View {
-        PanelChromeShape(role: .control, corner: 4, definition: definition)
-            .fill(color)
-            .frame(width: 8, height: 8)
+    /// 微缩展示每种形态独特的横杆 + 悬挂方式与卡片轮廓特征。
+    private var styleHardwareGlyph: some View {
+        ZStack(alignment: .top) {
+            // 微缩横杆
+            Rectangle()
+                .fill(
+                    definition.recipe.clotheslineRail == .glassTube
+                        ? definition.palette.accent.opacity(0.65)
+                        : definition.palette.textSecondary.opacity(0.55)
+                )
+                .frame(height: definition.recipe.clotheslineRail == .brutalBeam ? 3 : 2)
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+
+            // 微缩挂件 + 卡片顶沿
+            VStack(spacing: 0) {
+                switch definition.recipe.clotheslineFastener {
+                case .knottedCord:
+                    Circle()
+                        .fill(definition.palette.accent)
+                        .frame(width: 4.5, height: 4.5)
+                        .padding(.top, 4.5)
+                    Rectangle()
+                        .fill(definition.palette.accent)
+                        .frame(width: 1.5, height: 4)
+                case .dualCables:
+                    HStack(spacing: 16) {
+                        Rectangle().fill(definition.palette.accent.opacity(0.8)).frame(width: 1.2, height: 7)
+                        Rectangle().fill(definition.palette.accent.opacity(0.8)).frame(width: 1.2, height: 7)
+                    }
+                    .padding(.top, 6)
+                case .tacticalLanyard:
+                    Rectangle()
+                        .fill(definition.palette.accent)
+                        .frame(width: 7, height: 6)
+                        .padding(.top, 5)
+                case .pixelHook:
+                    Rectangle()
+                        .fill(definition.palette.accent)
+                        .frame(width: 4, height: 7)
+                        .padding(.top, 5)
+                case .brutalTack:
+                    Spacer().frame(height: 9)
+                }
+
+                ZStack(alignment: .top) {
+                    PanelChromeShape(
+                        role: .control,
+                        corner: max(0, min(5, definition.recipe.metrics.cardCorner * 0.45)),
+                        definition: definition
+                    )
+                    .fill(definition.palette.bgElevated)
+                    .frame(width: 34, height: 13)
+                    .overlay(
+                        PanelChromeBorder(
+                            role: .control,
+                            color: definition.palette.accent.opacity(0.7),
+                            calibrationColor: definition.palette.accentSecondary,
+                            lineWidth: isBrutal ? 1.5 : 1,
+                            corner: max(0, min(5, definition.recipe.metrics.cardCorner * 0.45)),
+                            definition: definition
+                        )
+                    )
+
+                    if definition.recipe.clotheslineFastener == .brutalTack {
+                        Circle()
+                            .fill(definition.palette.accent)
+                            .frame(width: 5.5, height: 5.5)
+                            .offset(y: -2.5)
+                    }
+                }
+            }
+        }
     }
 
     private var optionTitleFont: Font {
         if definition.recipe.typography == .brutal {
-            return Font.custom("Impact", size: 16)
+            return Font.custom("Impact", size: 14)
         }
         let design: Font.Design = switch definition.recipe.typography {
         case .rounded: .rounded
@@ -554,14 +600,14 @@ private struct ThemeStyleOptionButton: View {
         case .brutal: .default
         }
         return Font.system(
-            size: 14,
+            size: 12.5,
             weight: definition.recipe.typography == .pixel ? .black : .semibold,
             design: design
         )
     }
 }
 
-struct SettingsThemePalettePicker: View {
+struct SettingsThemePaletteInlineGrid: View {
     let style: ThemeStyle
     let selection: ThemeColorSelection
     let onSelect: (ThemeColorSelection) -> Void
@@ -571,42 +617,56 @@ struct SettingsThemePalettePicker: View {
     var body: some View {
         let _ = themeController.revision
         let palettes = ThemeCatalog.palettes(for: style)
-        SettingsGroup(title: L("配色方案", "Color Scheme")) {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 132), spacing: 8)],
-                spacing: 8
-            ) {
-                if let systemPair = style.systemPalettes {
-                    let lightDef = ThemeCatalog.paletteDefinition(for: systemPair.light)
-                    let darkDef = ThemeCatalog.paletteDefinition(for: systemPair.dark)
-                    ThemePaletteOptionChip(
-                        title: L("跟随系统", "System"),
-                        isSelected: selection == .system,
-                        swatch: .split(
-                            lightBg: lightDef.palette.bgBase,
-                            lightAccent: lightDef.palette.accent,
-                            darkBg: darkDef.palette.bgBase,
-                            darkAccent: darkDef.palette.accent
-                        )
-                    ) {
-                        onSelect(.system)
-                    }
-                }
-
-                ForEach(palettes) { paletteDef in
-                    ThemePaletteOptionChip(
-                        title: paletteDef.name,
-                        isSelected: selection == .palette(paletteDef.id),
-                        swatch: .solid(
-                            bg: paletteDef.palette.bgBase,
-                            accent: paletteDef.palette.accent,
-                            secondary: paletteDef.palette.accentSecondary
-                        )
-                    ) {
-                        onSelect(.palette(paletteDef.id))
-                    }
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 124), spacing: 8)],
+            spacing: 8
+        ) {
+            if let systemPair = style.systemPalettes {
+                let lightDef = ThemeCatalog.paletteDefinition(for: systemPair.light)
+                let darkDef = ThemeCatalog.paletteDefinition(for: systemPair.dark)
+                ThemePaletteOptionChip(
+                    title: L("跟随系统", "System"),
+                    isSelected: selection == .system,
+                    swatch: .split(
+                        lightBg: lightDef.palette.bgBase,
+                        lightAccent: lightDef.palette.accent,
+                        darkBg: darkDef.palette.bgBase,
+                        darkAccent: darkDef.palette.accent
+                    )
+                ) {
+                    onSelect(.system)
                 }
             }
+
+            ForEach(palettes) { paletteDef in
+                ThemePaletteOptionChip(
+                    title: paletteDef.name,
+                    isSelected: selection == .palette(paletteDef.id),
+                    swatch: .solid(
+                        bg: paletteDef.palette.bgBase,
+                        accent: paletteDef.palette.accent,
+                        secondary: paletteDef.palette.accentSecondary
+                    )
+                ) {
+                    onSelect(.palette(paletteDef.id))
+                }
+            }
+        }
+    }
+}
+
+struct SettingsThemePalettePicker: View {
+    let style: ThemeStyle
+    let selection: ThemeColorSelection
+    let onSelect: (ThemeColorSelection) -> Void
+
+    var body: some View {
+        SettingsGroup(title: L("配色方案", "Color Scheme")) {
+            SettingsThemePaletteInlineGrid(
+                style: style,
+                selection: selection,
+                onSelect: onSelect
+            )
             .padding(12)
         }
     }
@@ -917,6 +977,71 @@ struct SettingsDivider: View {
             .fill(PanelDesign.borderSubtle)
             .frame(height: 1)
             .padding(.leading, 14)
+    }
+}
+
+/// 设置页统一的滑块控件：固定轨道宽度、等宽右对齐数值列与恒定槽位的重置按钮，
+/// 保证同一页内多行滑块的右边缘严丝合缝对齐在同一条基准线上。
+struct SettingsSliderControl: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var step: Double? = nil
+    var valueText: String
+    var accessibilityLabel: String
+    var accessibilityValue: String? = nil
+    var onEditingChanged: ((Bool) -> Void)? = nil
+    var canReset: Bool = false
+    var resetHelp: String = L("恢复默认", "Reset")
+    var onReset: (() -> Void)? = nil
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    var body: some View {
+        let _ = themeController.revision
+        HStack(spacing: 8) {
+            Group {
+                if let step {
+                    Slider(
+                        value: $value,
+                        in: range,
+                        step: step,
+                        onEditingChanged: { onEditingChanged?($0) }
+                    )
+                } else {
+                    Slider(
+                        value: $value,
+                        in: range,
+                        onEditingChanged: { onEditingChanged?($0) }
+                    )
+                }
+            }
+            .tint(PanelDesign.accent)
+            .frame(width: 162)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(accessibilityValue ?? valueText)
+
+            Text(valueText)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(PanelDesign.textSecondary)
+                .frame(width: 44, alignment: .trailing)
+
+            if let onReset {
+                Button(action: onReset) {
+                    Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+                }
+                .buttonStyle(IconOnlyButtonStyle())
+                .frame(width: 24, height: 24)
+                .opacity(canReset ? 1 : 0)
+                .disabled(!canReset)
+                .help(resetHelp)
+                .accessibilityLabel(resetHelp)
+            } else {
+                Color.clear
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -1252,6 +1377,7 @@ struct SettingsBudgetField: View {
     @Binding var text: String
     var range: ClosedRange<Int>
     var unit: String
+    var onCommit: (() -> Void)? = nil
 
     @FocusState private var isFocused: Bool
 
@@ -1279,11 +1405,13 @@ struct SettingsBudgetField: View {
                     decrement: {
                         if let value = parsed, value > range.lowerBound {
                             text = "\(value - 1)"
+                            onCommit?()
                         }
                     },
                     increment: {
                         if let value = parsed, value < range.upperBound {
                             text = "\(value + 1)"
+                            onCommit?()
                         }
                     }
                 )
@@ -1318,5 +1446,6 @@ struct SettingsBudgetField: View {
     private func commit() {
         guard let value = parsed else { return }
         text = "\(value)"
+        onCommit?()
     }
 }

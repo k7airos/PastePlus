@@ -5,121 +5,100 @@ import UniformTypeIdentifiers
 
 extension SettingsPanelView {
     var appearanceSettings: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            SettingsThemeStylePicker(
-                selectedStyle: appState.settings.themeStyle,
-                paletteSelectionForStyle: { appState.settings.colorSelection(for: $0) },
-                onSelectStyle: { style in
-                    appState.updateSettings { $0.themeStyle = style }
-                }
+        let backdrop = appState.settings.panelBackdrop
+        let palettesCount = appState.settings.themeStyle.availablePalettes.count
+
+        return VStack(alignment: .leading, spacing: 18) {
+            SettingsAppearanceStagePreview(
+                backdropStore: backdropStore,
+                backdropSettings: backdrop,
+                softness: appState.settings.effectiveClotheslineRailSoftness,
+                reduceTransparency: reduceTransparency
             )
 
-            if appState.settings.themeStyle.availablePalettes.count > 1 {
-                SettingsThemePalettePicker(
-                    style: appState.settings.themeStyle,
-                    selection: appState.settings.themeColorSelection,
-                    onSelect: { selection in
-                        appState.updateSettings { $0.themeColorSelection = selection }
+            SettingsGroup(title: L("主题形态", "Theme Style")) {
+                SettingsThemeStylePicker(
+                    selectedStyle: appState.settings.themeStyle,
+                    paletteSelectionForStyle: { appState.settings.colorSelection(for: $0) },
+                    onSelectStyle: { style in
+                        appState.updateSettings { $0.themeStyle = style }
                     }
                 )
+                .padding(10)
             }
 
-            // 全主题形态通用的表面不透明度调节，每个形态各自记住数值。
-            SettingsGroup {
+            SettingsGroup(title: L("配色与物理质感", "Palette & Physical Feel")) {
+                if palettesCount > 1 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("配色方案", "Color Scheme"))
+                            .font(PanelDesign.captionFont.weight(.semibold))
+                            .foregroundStyle(PanelDesign.textMuted)
+
+                        SettingsThemePaletteInlineGrid(
+                            style: appState.settings.themeStyle,
+                            selection: appState.settings.themeColorSelection,
+                            onSelect: { selection in
+                                appState.updateSettings { $0.themeColorSelection = selection }
+                            }
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                    SettingsDivider()
+                }
+
                 SettingsRow(
-                    title: L("不透明度", "Opacity"),
-                    help: L(
-                        "调节「\(PanelTheme.current.styleName)」浮窗与卡片的表面不透明度（50%–100%）。非晾衣架面板在半透明时自动启用系统毛玻璃，文字与内容始终清晰。",
-                        "Adjusts surface opacity (50%–100%) for \"\(PanelTheme.current.styleName)\" panels and cards. Non-clothesline panels enable native frosted glass when translucent."
+                    title: L("表面不透明度", "Surface Opacity"),
+                    detail: L(
+                        "非晾衣架面板在半透明时自动呈现原生系统毛玻璃，各形态独立记忆",
+                        "Non-clothesline panels enable native frosted glass when translucent; saved per style"
                     )
                 ) {
-                    HStack(spacing: 8) {
-                        Text(L("通透", "Clear"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PanelDesign.textMuted)
-                        Slider(
-                            value: surfaceOpacityBinding,
-                            in: ThemeSurfaceOpacity.minimumOpacity...ThemeSurfaceOpacity.maximumOpacity
-                        )
-                        .frame(width: 168)
-                        .accessibilityLabel(L("不透明度", "Opacity"))
-                        .accessibilityValue(surfaceOpacityDetail)
-                        Text(L("实色", "Solid"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PanelDesign.textMuted)
-                        Text("\(Int((appState.settings.surfaceOpacity * 100).rounded()))%")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .frame(width: 36, alignment: .trailing)
-                        Button {
-                            appState.updateSettings {
-                                $0.themeStyleSurfaceOpacity.removeValue(forKey: $0.themeStyle)
-                                if $0.themeStyle == .glass {
-                                    $0.themeStyleSurfaceSolidity.removeValue(forKey: .glass)
-                                }
+                    SettingsSliderControl(
+                        value: surfaceOpacityBinding,
+                        range: ThemeSurfaceOpacity.minimumOpacity...ThemeSurfaceOpacity.maximumOpacity,
+                        valueText: "\(Int((appState.settings.surfaceOpacity * 100).rounded()))%",
+                        accessibilityLabel: L("表面不透明度", "Surface Opacity"),
+                        accessibilityValue: surfaceOpacityDetail,
+                        canReset: appState.settings.isCustomSurfaceOpacity,
+                        resetHelp: L("恢复形态默认", "Reset to style default")
+                    ) {
+                        appState.updateSettings {
+                            $0.themeStyleSurfaceOpacity.removeValue(forKey: $0.themeStyle)
+                            if $0.themeStyle == .glass {
+                                $0.themeStyleSurfaceSolidity.removeValue(forKey: .glass)
                             }
-                        } label: {
-                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
                         }
-                        .buttonStyle(IconOnlyButtonStyle())
-                        .disabled(!appState.settings.isCustomSurfaceOpacity)
-                        .help(L("恢复形态默认", "Reset to style default"))
-                        .accessibilityLabel(L("恢复形态默认", "Reset to style default"))
                     }
                 }
-            }
 
-            SettingsGroup(title: L("晾衣架", "Clothesline")) {
+                SettingsDivider()
+
                 SettingsRow(
                     title: L("晾衣杆软硬度", "Rail Softness"),
-                    help: L(
-                        "数值越高横杆越易下垂，卡片随之自然倾斜并在拖起时回弹，不改变横杆本身材质。点击重置恢复当前主题形态默认。",
-                        "Higher values add natural sag, card tilt, and drag rebound without changing the rail material. Reset restores the active style's default."
+                    detail: L(
+                        "数值越高横杆越自然垂弯、卡片顺弧微倾，不改变横杆原有材质",
+                        "Adds natural catenary sag and card tilt without changing the rail material"
                     )
                 ) {
-                    HStack(spacing: 8) {
-                        Text(L("硬", "Firm"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PanelDesign.textMuted)
-                        Slider(value: clotheslineSoftnessBinding, in: 0...1)
-                            .frame(width: 168)
-                            .accessibilityLabel(L("晾衣杆软硬度", "Rail Softness"))
-                            .accessibilityValue(clotheslineSoftnessDetail)
-                        Text(L("软", "Soft"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PanelDesign.textMuted)
-                        Text("\(Int((appState.settings.effectiveClotheslineRailSoftness * 100).rounded()))%")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .frame(width: 36, alignment: .trailing)
-                        Button {
-                            appState.updateSettings { $0.clotheslineRailSoftness = nil }
-                        } label: {
-                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
-                        }
-                        .buttonStyle(IconOnlyButtonStyle())
-                        .disabled(appState.settings.clotheslineRailSoftness == nil)
-                        .help(L("恢复形态默认", "Reset to style default"))
-                        .accessibilityLabel(L("恢复形态默认", "Reset to style default"))
+                    SettingsSliderControl(
+                        value: clotheslineSoftnessBinding,
+                        range: 0...1,
+                        valueText: "\(Int((appState.settings.effectiveClotheslineRailSoftness * 100).rounded()))%",
+                        accessibilityLabel: L("晾衣杆软硬度", "Rail Softness"),
+                        accessibilityValue: clotheslineSoftnessDetail,
+                        canReset: appState.settings.clotheslineRailSoftness != nil,
+                        resetHelp: L("恢复形态默认", "Reset to style default")
+                    ) {
+                        appState.updateSettings { $0.clotheslineRailSoftness = nil }
                     }
                 }
             }
 
-            SettingsAdvancedSection(
-                isExpanded: advancedBinding(for: .appearance),
-                subtitle: L("为卡片栏与晾衣架设置自定义背景图片", "Custom backdrop image for Cards and Clothesline"),
-                hasUnseenBadge: appState.settings.settingsGuidance.hasUnseenFeatures(in: .appearance, isAdvanced: true),
-                customizedCount: appearanceAdvancedCustomizedCount
-            ) {
-                panelBackdropSettingsGroup
-                    .id("panel_backdrop")
-            }
+            panelBackdropSettingsGroup
+                .id("panel_backdrop")
         }
-    }
-
-    private var appearanceAdvancedCustomizedCount: Int {
-        let backdrop = appState.settings.panelBackdrop
-        return (backdrop.enabled || backdrop.hasImage) ? 1 : 0
     }
 
     private var panelBackdropSettingsGroup: some View {
@@ -128,85 +107,65 @@ extension SettingsPanelView {
 
         return SettingsGroup(
             title: L("面板背景图", "Panel Backdrop"),
-            help: L(
-                "晾衣架仅在卡片和工具条内显示，间隙保持透明；标准卡片栏铺在底板；跟随光标不启用。",
-                "Clothesline shows slices inside cards and toolbar with transparent gaps; Cards fills the panel; excluded in Cursor mode."
+            footer: L(
+                "晾衣架仅在卡片与工具条内透出切片、间隙保持透明；标准卡片栏铺满底板；选图后自动保存本地副本。",
+                "Clothesline slices the image inside cards and toolbar with transparent gaps; Cards fills the panel. A local copy is stored automatically."
             )
         ) {
             SettingsRow(
-                title: L("启用背景图", "Enable Backdrop"),
-                help: L(
-                    "选图后会自动保存副本，原图移动或删除不影响使用。",
-                    "A local copy is kept, so moving or deleting the original file won't break it."
-                ),
+                title: L("自定义背景图", "Custom Backdrop Image"),
+                detail: panelBackdropImageDetail,
                 isHighlighted: isHighlighted
             ) {
-                SettingsToggle(isOn: backdropEnabledBinding)
-            }
-
-            SettingsDivider()
-
-            SettingsRow(
-                title: L("背景图片", "Backdrop Image"),
-                detail: panelBackdropImageDetail
-            ) {
                 HStack(spacing: 8) {
-                    Button {
-                        chooseBackdropImage()
-                    } label: {
-                        Label(
-                            backdrop.hasImage ? L("更换图片", "Replace") : L("选择图片", "Choose Image"),
-                            appSymbol: "photo"
-                        )
-                    }
-                    .buttonStyle(CapsuleActionButtonStyle(isProminent: !backdrop.hasImage))
-
                     if backdrop.hasImage {
+                        SettingsToggle(isOn: backdropEnabledBinding)
+
+                        Button {
+                            chooseBackdropImage()
+                        } label: {
+                            Text(L("更换…", "Replace…"))
+                        }
+                        .buttonStyle(CapsuleActionButtonStyle())
+
                         Button {
                             let cleared = backdropStore.removeImage(currentSettings: appState.settings.panelBackdrop)
                             appState.updateSettings { $0.panelBackdrop = cleared }
                         } label: {
-                            Text(L("清除", "Clear"))
+                            Image(appSymbol: "trash", pointSize: 11)
+                        }
+                        .buttonStyle(IconOnlyButtonStyle())
+                        .help(L("清除背景图片", "Remove backdrop image"))
+                        .accessibilityLabel(L("清除背景图片", "Remove backdrop image"))
+                    } else {
+                        Button {
+                            chooseBackdropImage()
+                        } label: {
+                            Label(L("选择图片…", "Choose Image…"), appSymbol: "photo")
                         }
                         .buttonStyle(CapsuleActionButtonStyle())
                     }
                 }
             }
 
-            if backdrop.hasImage {
-                SettingsDivider()
-
-                PanelBackdropSettingsPreviewBar(
-                    backdropStore: backdropStore,
-                    settings: backdrop,
-                    reduceTransparency: reduceTransparency
-                )
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
+            if backdrop.hasImage && backdrop.enabled {
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("显影度", "Intensity"),
-                    help: L("控制背景图在卡片上的清晰程度。", "Controls how strongly the backdrop shows through.")
+                    detail: L("控制背景图穿透卡片底色的清晰程度", "How strongly the backdrop shows through cards")
                 ) {
-                    HStack(spacing: 8) {
-                        Slider(value: backdropIntensityBinding, in: PanelBackdropPolicy.intensityRange)
-                            .frame(width: 180)
-                            .accessibilityLabel(L("显影度", "Intensity"))
-                            .accessibilityValue("\(Int((backdrop.imageIntensity * 100).rounded()))%")
-                        Text("\(Int((backdrop.imageIntensity * 100).rounded()))%")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .frame(width: 36, alignment: .trailing)
-                        Button {
-                            appState.updateSettings { $0.panelBackdrop.imageIntensity = PanelBackdropSettings.default.imageIntensity }
-                        } label: {
-                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+                    SettingsSliderControl(
+                        value: backdropIntensityBinding,
+                        range: PanelBackdropPolicy.intensityRange,
+                        valueText: "\(Int((backdrop.imageIntensity * 100).rounded()))%",
+                        accessibilityLabel: L("显影度", "Intensity"),
+                        canReset: abs(backdrop.imageIntensity - PanelBackdropSettings.default.imageIntensity) >= 0.005,
+                        resetHelp: L("恢复默认显影度", "Reset intensity")
+                    ) {
+                        appState.updateSettings {
+                            $0.panelBackdrop.imageIntensity = PanelBackdropSettings.default.imageIntensity
                         }
-                        .buttonStyle(IconOnlyButtonStyle())
-                        .disabled(abs(backdrop.imageIntensity - PanelBackdropSettings.default.imageIntensity) < 0.005)
-                        .help(L("恢复默认显影度", "Reset intensity"))
                     }
                 }
 
@@ -214,51 +173,37 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("垂直位置", "Vertical Position"),
-                    help: L("图片较高时可上下调整截取区域。", "Pan vertically when cropping tall images.")
+                    detail: L("长图或竖图可上下微调取景区域", "Pan vertically when cropping tall images")
                 ) {
-                    HStack(spacing: 8) {
-                        Slider(value: backdropVerticalPositionBinding, in: PanelBackdropPolicy.verticalPositionRange)
-                            .frame(width: 180)
-                            .accessibilityLabel(L("垂直位置", "Vertical Position"))
-                            .accessibilityValue("\(Int((backdrop.verticalPosition * 100).rounded()))%")
-                        Text("\(Int((backdrop.verticalPosition * 100).rounded()))%")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .frame(width: 36, alignment: .trailing)
-                        Button {
-                            appState.updateSettings { $0.panelBackdrop.verticalPosition = PanelBackdropSettings.default.verticalPosition }
-                        } label: {
-                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+                    SettingsSliderControl(
+                        value: backdropVerticalPositionBinding,
+                        range: PanelBackdropPolicy.verticalPositionRange,
+                        valueText: "\(Int((backdrop.verticalPosition * 100).rounded()))%",
+                        accessibilityLabel: L("垂直位置", "Vertical Position"),
+                        canReset: abs(backdrop.verticalPosition - PanelBackdropSettings.default.verticalPosition) >= 0.005,
+                        resetHelp: L("恢复垂直居中", "Reset to center")
+                    ) {
+                        appState.updateSettings {
+                            $0.panelBackdrop.verticalPosition = PanelBackdropSettings.default.verticalPosition
                         }
-                        .buttonStyle(IconOnlyButtonStyle())
-                        .disabled(abs(backdrop.verticalPosition - PanelBackdropSettings.default.verticalPosition) < 0.005)
-                        .help(L("恢复垂直居中", "Reset to center"))
                     }
                 }
 
                 SettingsDivider()
 
                 SettingsRow(
-                    title: L("模糊", "Blur"),
-                    help: L("轻度模糊背景，让文字更清晰。", "Softens the backdrop for readability.")
+                    title: L("背景模糊", "Blur"),
+                    detail: L("柔化复杂背景纹理，提升文字可读性", "Softens busy details to keep card text crisp")
                 ) {
-                    HStack(spacing: 8) {
-                        Slider(value: backdropBlurRadiusBinding, in: PanelBackdropPolicy.blurRadiusRange)
-                            .frame(width: 180)
-                            .accessibilityLabel(L("模糊", "Blur"))
-                            .accessibilityValue("\(Int(backdrop.blurRadius.rounded())) pt")
-                        Text("\(Int(backdrop.blurRadius.rounded())) pt")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .frame(width: 36, alignment: .trailing)
-                        Button {
-                            appState.updateSettings { $0.panelBackdrop.blurRadius = 0 }
-                        } label: {
-                            Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
-                        }
-                        .buttonStyle(IconOnlyButtonStyle())
-                        .disabled(backdrop.blurRadius < 0.05)
-                        .help(L("关闭模糊", "Reset blur"))
+                    SettingsSliderControl(
+                        value: backdropBlurRadiusBinding,
+                        range: PanelBackdropPolicy.blurRadiusRange,
+                        valueText: "\(Int(backdrop.blurRadius.rounded())) pt",
+                        accessibilityLabel: L("背景模糊", "Blur"),
+                        canReset: backdrop.blurRadius >= 0.05,
+                        resetHelp: L("关闭模糊", "Reset blur")
+                    ) {
+                        appState.updateSettings { $0.panelBackdrop.blurRadius = 0 }
                     }
                 }
             }
@@ -293,12 +238,15 @@ extension SettingsPanelView {
 
     private var panelBackdropImageDetail: String {
         guard appState.settings.panelBackdrop.hasImage else {
-            return L("支持 PNG / JPG / WebP / HEIC", "PNG, JPG, WebP, or HEIC")
+            return L("未设置 · 支持 PNG / JPG / WebP / HEIC", "None · PNG, JPG, WebP, or HEIC")
         }
+        let status = appState.settings.panelBackdrop.enabled
+            ? L("已启用", "Active")
+            : L("已暂停", "Paused")
         if let size = backdropStore.sourcePixelSize, size.width > 0, size.height > 0 {
-            return "\(Int(size.width)) × \(Int(size.height)) px"
+            return "\(status) · \(Int(size.width)) × \(Int(size.height)) px"
         }
-        return L("已设置", "Selected")
+        return status
     }
 
     private var backdropEnabledBinding: Binding<Bool> {
@@ -373,7 +321,6 @@ extension SettingsPanelView {
         Binding(
             get: { appState.settings.surfaceOpacity },
             set: { value in
-                // 滑动时按 2% 一档取整，兼顾细腻度与写入频率。
                 let stepped = (ThemeSurfaceOpacity.clampedOpacity(value) * 50).rounded() / 50
                 guard abs(stepped - appState.settings.surfaceOpacity) >= 0.001 else { return }
                 appState.updateSettings { $0.surfaceOpacity = stepped }
@@ -408,162 +355,296 @@ extension SettingsPanelView {
     }
 }
 
-/// Horizontal strip preview in Settings › Appearance showing the live cropped backdrop,
-/// theme scrim readability, and mini clothesline cutout silhouette.
-private struct PanelBackdropSettingsPreviewBar: View {
+/// 外观页顶部实时微缩桌面预览台：
+/// 1:1 联动展示当前主题形态的真实横杆材质、物理悬挂件、晾衣杆软硬度弧度、表面不透明度与自定义背景图切片。
+private struct SettingsAppearanceStagePreview: View {
     @ObservedObject var backdropStore: PanelBackdropImageStore
-    let settings: PanelBackdropSettings
+    @ObservedObject private var theme = PanelThemeController.shared
+    let backdropSettings: PanelBackdropSettings
+    let softness: Double
     let reduceTransparency: Bool
+
     @Environment(\.displayScale) private var displayScale
 
+    private static let stageCoordinateSpace = "SettingsAppearanceLiveStage"
+    private static let railTopOffset: CGFloat = 14
+    private static let unitScale: CGFloat = 0.64
+    private static let unscaledCardWidth: CGFloat = CGFloat(ClotheslineLayout.cardWidth)
+    private static let unscaledCardHeight: CGFloat = 94
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let _ = theme.revision
+        let stageShape = PanelChromeShape(role: .card)
+        let liveSag = CGFloat(ClotheslineRailSoftness.viewportSag(softness: softness)) * 0.68
+        let showCustomBackdrop = backdropSettings.hasImage && backdropSettings.enabled && !reduceTransparency
         let scrimAlpha = PanelBackdropPolicy.scrimOpacity(
-            intensity: settings.imageIntensity,
+            intensity: backdropSettings.imageIntensity,
             isDark: PanelDesign.isDark,
             reduceTransparency: reduceTransparency
         )
-        let showBackdrop = settings.enabled && !reduceTransparency
 
         GeometryReader { proxy in
-            let size = proxy.size
-            ZStack {
-                Canvas { context, canvasSize in
-                    let tile: CGFloat = 8
-                    let light = PanelDesign.isDark ? Color(white: 0.19) : Color(white: 0.94)
-                    let dark = PanelDesign.isDark ? Color(white: 0.14) : Color(white: 0.88)
-                    context.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(light))
-                    var alt = Path()
-                    var row = 0
-                    for y in stride(from: CGFloat.zero, to: canvasSize.height, by: tile) {
-                        var col = 0
-                        for x in stride(from: CGFloat.zero, to: canvasSize.width, by: tile) {
-                            if (row + col).isMultiple(of: 2) {
-                                alt.addRect(CGRect(x: x, y: y, width: tile, height: tile))
-                            }
-                            col += 1
-                        }
-                        row += 1
-                    }
-                    context.fill(alt, with: .color(dark))
-                }
+            let stageSize = proxy.size
+            ZStack(alignment: .top) {
+                ambientWallpaperCanvas(size: stageSize)
 
-                VStack(spacing: 6) {
-                    miniCutout(
-                        image: showBackdrop ? backdropStore.previewImage : nil,
-                        stripSize: size,
-                        scrimColor: PanelDesign.bgElevated,
+                // 真实视口横杆（拉丝金属 / 玻璃灯管 / 战术导轨 / 像素铁链 / 工字钢）
+                ClotheslineViewportRail(sag: liveSag, themeRevision: theme.revision)
+                    .padding(.top, Self.railTopOffset)
+
+                // 3 张等距悬挂的微缩卡片（带真实悬挂件与悬链倾角）
+                ForEach(0..<3, id: \.self) { index in
+                    let xRatio: CGFloat = switch index {
+                    case 0: 0.22
+                    case 1: 0.50
+                    default: 0.78
+                    }
+                    let centerX = stageSize.width * xRatio
+                    let sagY = liveSag > 0.05
+                        ? CGFloat(ClotheslineRailSoftness.catenaryOffsetY(
+                            x: Double(centerX),
+                            viewportWidth: Double(stageSize.width),
+                            sag: Double(liveSag)
+                        ))
+                        : 0
+                    let slopeDeg = liveSag > 0.05
+                        ? ClotheslineRailSoftness.catenarySlopeDegrees(
+                            x: Double(centerX),
+                            viewportWidth: Double(stageSize.width),
+                            sag: Double(liveSag)
+                        ) * ClotheslineRailSoftness.catenaryCardTiltFactor
+                        : 0
+                    let rodScreenY = Self.railTopOffset + CGFloat(ClotheslineLayout.rodInset + ClotheslineLayout.rodThickness / 2) + sagY
+                    miniHangingUnit(
+                        index: index,
+                        isSelected: index == 1,
+                        stageSize: stageSize,
+                        centerX: centerX,
+                        rodScreenY: rodScreenY,
+                        backdropImage: showCustomBackdrop ? backdropStore.previewImage : nil,
                         scrimAlpha: scrimAlpha,
-                        cornerRadius: 10
-                    ) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(PanelDesign.accent)
-                                .frame(width: 5, height: 5)
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(PanelDesign.textPrimary.opacity(0.65))
-                                .frame(width: 62, height: 4)
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(PanelDesign.textMuted.opacity(0.5))
-                                .frame(width: 22, height: 4)
-                        }
-                        .padding(.horizontal, 12)
-                    }
-                    .frame(width: 148, height: 20)
-
-                    Rectangle()
-                        .fill(PanelDesign.isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.22))
-                        .frame(height: 1.5)
-                        .padding(.horizontal, 8)
-
-                    HStack(spacing: 10) {
-                        ForEach(0..<3, id: \.self) { index in
-                            miniCutout(
-                                image: showBackdrop ? backdropStore.previewImage : nil,
-                                stripSize: size,
-                                scrimColor: PanelDesign.cardFill,
-                                scrimAlpha: scrimAlpha,
-                                cornerRadius: 6
-                            ) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(PanelDesign.textPrimary.opacity(0.75))
-                                        .frame(width: index == 1 ? 74 : 60, height: 5)
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(PanelDesign.textMuted.opacity(0.55))
-                                        .frame(width: index == 0 ? 52 : 68, height: 4)
-                                    Spacer(minLength: 0)
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(PanelDesign.accent.opacity(index == 0 ? 0.85 : 0.35))
-                                        .frame(width: 26, height: 3)
-                                }
-                                .padding(8)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            }
-                            .frame(width: 110, height: 54)
-                        }
-                    }
+                        tiltDegrees: slopeDeg
+                    )
+                    .position(
+                        x: centerX,
+                        y: rodScreenY
+                    )
                 }
-                .padding(.vertical, 8)
+
+                // 右上角静默状态铭牌
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(PanelDesign.accent)
+                        .frame(width: 5.5, height: 5.5)
+                    Text("\(PanelTheme.current.styleName) · \(PanelTheme.current.paletteName)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PanelDesign.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(PanelDesign.bgElevated.opacity(0.86))
+                .clipShape(PanelChromeShape(role: .capsule))
+                .overlay(
+                    PanelChromeBorder(
+                        role: .capsule,
+                        color: PanelDesign.borderSubtle,
+                        calibrationColor: PanelDesign.accentSecondary
+                    )
+                )
+                .padding(.top, 8)
+                .padding(.trailing, 10)
+                .frame(maxWidth: .infinity, alignment: .topTrailing)
             }
-            .coordinateSpace(name: "PanelBackdropSettingsPreview")
+            .coordinateSpace(name: Self.stageCoordinateSpace)
             .onAppear {
-                backdropStore.prepareSettingsPreview(size: size, displayScale: displayScale)
+                if backdropSettings.hasImage {
+                    backdropStore.prepareSettingsPreview(size: stageSize, displayScale: displayScale)
+                }
             }
-            .onChange(of: size) { _, newSize in
-                backdropStore.prepareSettingsPreview(size: newSize, displayScale: displayScale)
+            .onChange(of: stageSize) { _, newSize in
+                if backdropSettings.hasImage {
+                    backdropStore.prepareSettingsPreview(size: newSize, displayScale: displayScale)
+                }
             }
             .onChange(of: displayScale) { _, newScale in
-                backdropStore.prepareSettingsPreview(size: size, displayScale: newScale)
+                if backdropSettings.hasImage {
+                    backdropStore.prepareSettingsPreview(size: stageSize, displayScale: newScale)
+                }
             }
-            .onChange(of: settings) { _, _ in
-                backdropStore.prepareSettingsPreview(size: size, displayScale: displayScale)
+            .onChange(of: backdropSettings) { _, next in
+                if next.hasImage {
+                    backdropStore.prepareSettingsPreview(size: stageSize, displayScale: displayScale)
+                } else {
+                    backdropStore.clearSettingsPreview()
+                }
             }
             .onDisappear {
                 backdropStore.clearSettingsPreview()
             }
         }
-        .frame(height: 104)
-        .clipShape(shape)
-        .overlay(shape.stroke(PanelDesign.hairline, lineWidth: 1))
+        .frame(height: 132)
+        .clipShape(stageShape)
+        .overlay(
+            PanelChromeBorder(
+                role: .card,
+                color: PanelDesign.borderSubtle,
+                calibrationColor: PanelDesign.accent
+            )
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L("主题实时预览：\(PanelTheme.current.styleName)，\(PanelTheme.current.paletteName)", "Live theme preview: \(PanelTheme.current.styleName), \(PanelTheme.current.paletteName)"))
     }
 
-    private func miniCutout<Content: View>(
-        image: NSImage?,
-        stripSize: CGSize,
-        scrimColor: Color,
+    /// 模拟桌面柔和多层背景，使 50%–100% 表面不透明度变化肉眼清晰可辨。
+    private func ambientWallpaperCanvas(size: CGSize) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: PanelDesign.isDark
+                    ? [
+                        Color(red: 0.11, green: 0.13, blue: 0.18),
+                        Color(red: 0.15, green: 0.14, blue: 0.21),
+                        Color(red: 0.10, green: 0.13, blue: 0.16)
+                    ]
+                    : [
+                        Color(red: 0.89, green: 0.92, blue: 0.96),
+                        Color(red: 0.94, green: 0.91, blue: 0.95),
+                        Color(red: 0.88, green: 0.92, blue: 0.94)
+                    ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // 两团柔和色斑：拖动表面不透明度滑块时能直观看出卡片透底程度变化
+            Circle()
+                .fill(PanelDesign.accent.opacity(PanelDesign.isDark ? 0.28 : 0.22))
+                .frame(width: 140, height: 140)
+                .blur(radius: 26)
+                .offset(x: -size.width * 0.20, y: 18)
+
+            Circle()
+                .fill(PanelDesign.accentSecondary.opacity(PanelDesign.isDark ? 0.24 : 0.18))
+                .frame(width: 130, height: 130)
+                .blur(radius: 24)
+                .offset(x: size.width * 0.22, y: 24)
+        }
+    }
+
+    private func miniHangingUnit(
+        index: Int,
+        isSelected: Bool,
+        stageSize: CGSize,
+        centerX: CGFloat,
+        rodScreenY: CGFloat,
+        backdropImage: NSImage?,
         scrimAlpha: Double,
-        cornerRadius: CGFloat,
-        @ViewBuilder content: () -> Content
+        tiltDegrees: Double
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let panelSize = stripSize
-        return content()
+        let tokens = PanelDesign.Clothesline.fastenerTokens(isSelected: isSelected)
+        let cardTopPadding = ClotheslineFastener.overhang
+            + CGFloat(ClotheslineLayout.rodThickness / 2 + ClotheslineLayout.hangGap)
+            + tokens.hangDropOffset
+        let totalHeight = cardTopPadding + Self.unscaledCardHeight
+        let pivotY = ClotheslineFastener.overhang / max(1, totalHeight)
+        let cardScreenMidY = rodScreenY + ((cardTopPadding + Self.unscaledCardHeight * 0.5) - ClotheslineFastener.overhang) * Self.unitScale
+        let cardShape = PanelChromeShape(role: .card)
+
+        return ZStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 2.5)
+                        .fill(isSelected ? PanelDesign.accent : PanelDesign.textMuted.opacity(0.45))
+                        .frame(width: 14, height: 14)
+                    RoundedRectangle(cornerRadius: 2.5)
+                        .fill(PanelDesign.textPrimary.opacity(0.72))
+                        .frame(width: index == 1 ? 76 : 58, height: 6)
+                    Spacer(minLength: 0)
+                }
+
+                if index == 1 {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(PanelDesign.accent.opacity(PanelDesign.isDark ? 0.22 : 0.15))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(PanelDesign.accent.opacity(0.32), lineWidth: 1)
+                        )
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(PanelDesign.textSecondary.opacity(0.60))
+                            .frame(width: 126, height: 5)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(PanelDesign.textMuted.opacity(0.45))
+                            .frame(width: index == 0 ? 94 : 108, height: 5)
+                    }
+                    .padding(.top, 2)
+                }
+
+                Spacer(minLength: 0)
+
+                HStack {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(PanelDesign.textMuted.opacity(0.38))
+                        .frame(width: 42, height: 4)
+                    Spacer()
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(PanelDesign.accent.opacity(isSelected ? 0.85 : 0.35))
+                        .frame(width: 24, height: 4)
+                }
+            }
+            .padding(.top, 16)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+            .frame(width: Self.unscaledCardWidth, height: Self.unscaledCardHeight)
             .background {
                 ZStack {
-                    if let image, panelSize.width > 0, panelSize.height > 0 {
+                    if let backdropImage, stageSize.width > 0, stageSize.height > 0 {
                         Color.clear
                             .overlay {
-                                Image(nsImage: image)
+                                Image(nsImage: backdropImage)
                                     .resizable()
                                     .interpolation(.high)
-                                    .frame(width: panelSize.width, height: panelSize.height)
-                                    .visualEffect { content, proxy in
-                                        let frame = proxy.frame(in: .named("PanelBackdropSettingsPreview"))
-                                        return content.offset(
-                                            x: panelSize.width * 0.5 - frame.midX,
-                                            y: panelSize.height * 0.5 - frame.midY
-                                        )
-                                    }
+                                    .frame(
+                                        width: stageSize.width / Self.unitScale,
+                                        height: stageSize.height / Self.unitScale
+                                    )
+                                    .offset(
+                                        x: (stageSize.width * 0.5 - centerX) / Self.unitScale,
+                                        y: (stageSize.height * 0.5 - cardScreenMidY) / Self.unitScale
+                                    )
+                                    .rotationEffect(.degrees(-tiltDegrees))
                             }
-                        ViewportBackdropColor.solid(scrimColor).opacity(scrimAlpha)
+                        ViewportBackdropColor.solid(PanelDesign.cardFill).opacity(scrimAlpha)
                     } else {
-                        ViewportBackdropColor.solid(scrimColor)
+                        PanelDesign.cardFill
                     }
                 }
-                .clipShape(shape)
+                .clipShape(cardShape)
+                .shadow(
+                    color: PanelDesign.cardShadow(isSelected: isSelected),
+                    radius: PanelDesign.usesHardShadow ? 0 : (isSelected ? 10 : 6),
+                    x: PanelDesign.usesHardShadow ? 3 : 0,
+                    y: PanelDesign.usesHardShadow ? 3 : 3
+                )
             }
-            .overlay(shape.stroke(PanelDesign.hairline, lineWidth: 0.75))
-            .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1.5)
+            .overlay(
+                PanelChromeBorder(
+                    role: .card,
+                    color: isSelected ? PanelDesign.accent : PanelDesign.hairline,
+                    calibrationColor: PanelDesign.accentSecondary,
+                    lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1
+                )
+            )
+            .padding(.top, cardTopPadding)
+
+            ClotheslineFastener(isSelected: isSelected, themeRevision: theme.revision)
+        }
+        .frame(width: Self.unscaledCardWidth, height: totalHeight, alignment: .top)
+        .scaleEffect(Self.unitScale, anchor: UnitPoint(x: 0.5, y: pivotY))
+        .rotationEffect(.degrees(tiltDegrees), anchor: UnitPoint(x: 0.5, y: pivotY))
+        // `.position` 以视图帧中心定位：把锚点从几何中心平移到横杆中线（y = overhang）
+        .offset(y: totalHeight * 0.5 - ClotheslineFastener.overhang)
     }
 }
