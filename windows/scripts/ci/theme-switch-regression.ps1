@@ -107,13 +107,26 @@ function Find-SettingsWindow([int] $timeoutMs = 6000) {
     return $null
 }
 
-function Find-InWindow($window, [string] $pattern, [int] $timeoutMs = 3000, [int] $minWidth = 20) {
+function Find-InWindow(
+    $window,
+    [string] $pattern,
+    [int] $timeoutMs = 3000,
+    [int] $minWidth = 20,
+    [switch] $DetailOnly,
+    [System.Windows.Automation.ControlType] $ControlType = $null
+) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
     do {
         $winRect = $window.Current.BoundingRectangle
+        $minDetailX = if (-not [double]::IsNaN($winRect.Width) -and $winRect.Width -gt 240) {
+            $winRect.X + [Math]::Max(190.0, $winRect.Width * 0.28)
+        } else {
+            [double]::NegativeInfinity
+        }
         foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
             try {
+                if ($null -ne $ControlType -and $element.Current.ControlType -ne $ControlType) { continue }
                 if ($element.Current.Name -match $pattern) {
                     if ($element.Current.IsOffscreen) { continue }
                     $rect = $element.Current.BoundingRectangle
@@ -121,6 +134,7 @@ function Find-InWindow($window, [string] $pattern, [int] $timeoutMs = 3000, [int
                     $cx = $rect.X + $rect.Width / 2
                     $cy = $rect.Y + $rect.Height / 2
                     if ($cx -lt $screen.Left -or $cx -gt $screen.Right -or $cy -lt $screen.Top -or $cy -gt $screen.Bottom) { continue }
+                    if ($DetailOnly -and $cx -le $minDetailX) { continue }
                     if (-not [double]::IsNaN($winRect.Width) -and $winRect.Height -gt 80) {
                         if ($cy -lt $winRect.Y + 35 -or $cy -gt $winRect.Y + $winRect.Height - 10) { continue }
                     }
@@ -178,14 +192,14 @@ function Scroll-Detail($window, [int] $delta) {
 
 function Click-Theme($window, [string] $pattern, [string] $label) {
     if ($null -eq $window) { $window = Find-SettingsWindow; $script:win = $window }
-    $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20
+    $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20 -DetailOnly
     if ($null -eq $el) {
         Scroll-Detail $window -480
-        $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20
+        $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20 -DetailOnly
     }
     if ($null -eq $el) {
         Scroll-Detail $window 960
-        $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20
+        $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20 -DetailOnly
     }
     if ($null -eq $el) {
         Dump-WindowTree $window
@@ -206,14 +220,14 @@ $styles = @(
 
 function Adjust-And-Reset-Opacity($window, [string] $styleLabel) {
     Scroll-Detail $window -720
-    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 2500 -MinWidth 40
+    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 2500 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
     if ($null -eq $slider) { Dump-WindowTree $window; throw "$styleLabel 未显示不透明度滑块" }
     $rect = $slider.Current.BoundingRectangle
     # 点击 30% 位置（约 65% 不透明度）触发半透明毛玻璃与防抖落盘，再恢复默认。
     [ThemeInput]::Click([int]($rect.X + $rect.Width * 0.30), [int]($rect.Y + $rect.Height / 2))
     Start-Sleep -Milliseconds 500
     Assert-Alive
-    $reset = Find-InWindow $window '^恢复默认$|^Reset to Default$' -TimeoutMs 2000 -MinWidth 20
+    $reset = Find-InWindow $window '^恢复默认$|^Reset to Default$' -TimeoutMs 2000 -MinWidth 20 -DetailOnly
     if ($null -eq $reset) { Dump-WindowTree $window; throw "$styleLabel 未找到恢复默认按钮" }
     Click-Element $reset
     Start-Sleep -Milliseconds 450

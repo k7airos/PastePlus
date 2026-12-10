@@ -67,6 +67,7 @@ public sealed partial class SettingsWindow : Window
     private readonly Action<string> _moveData;
     private readonly Grid _root = new();
     private Palette _palette = Palette.Paper;
+    private ThemeColorSelection? _renderedColorSelection;
     private Grid? _sidebar;
     private Slider? _opacitySlider;
     private TextBlock? _opacityValueLabel;
@@ -149,8 +150,10 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         var palette = Palette.For(settings);
-        if (_root.Children.Count > 0 && palette == _palette) return;
+        var sameSelection = _renderedColorSelection == settings.ThemeColorSelection;
+        if (_root.Children.Count > 0 && sameSelection && palette == _palette) return;
         if (_root.Children.Count > 0
+            && sameSelection
             && palette.Style == _palette.Style
             && palette.PaletteId == _palette.PaletteId
             && palette.IsDark == _palette.IsDark)
@@ -160,6 +163,7 @@ public sealed partial class SettingsWindow : Window
         }
         _opacityCommitDebouncer.Stop();
         _palette = palette;
+        _renderedColorSelection = settings.ThemeColorSelection;
         Build();
         WindowHelper.UseDarkTitleBar(Hwnd, _palette.IsDark);
     }
@@ -265,6 +269,7 @@ public sealed partial class SettingsWindow : Window
 
     private void Build()
     {
+        _renderedColorSelection = _settings.Current.ThemeColorSelection;
         _sidebar = null;
         _opacitySlider = null;
         _opacityValueLabel = null;
