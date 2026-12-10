@@ -1,4 +1,4 @@
-﻿# 仅用于 CI 的临时数据目录：在卡片栏与晾衣架形态下反复切换全部 6 套主题、跟随系统深浅色与流光玻璃不透明度，
+﻿# 仅用于 CI 的临时数据目录：在卡片栏与晾衣架形态下反复切换全部 5 套主题形态、形态内配色（含跟随系统与 3 套新配色）与全主题 50–100% 通用不透明度，
 # 检查进程存活、界面响应且日志没有 [ERROR]。
 param(
     [Parameter(Mandatory)] [string] $Exe,
@@ -196,72 +196,90 @@ function Click-Theme($window, [string] $pattern, [string] $label) {
     Assert-Alive
 }
 
-$themes = @(
-    @{ Label = 'Morning Paper'; Pattern = '^晨雾微光$|^Morning Paper$' },
-    @{ Label = 'Cyberpunk'; Pattern = '^赛博朋克$|^Cyberpunk$' },
+$styles = @(
     @{ Label = 'Liquid Glass'; Pattern = '^流光玻璃$|^Liquid Glass$' },
+    @{ Label = 'Cyberpunk'; Pattern = '^赛博朋克$|^Cyberpunk$' },
     @{ Label = 'Pixel Pack'; Pattern = '^像素背包$|^Pixel Pack$' },
     @{ Label = 'Brutalism'; Pattern = '^粗野主义$|^Brutalism$' },
-    @{ Label = 'Midnight Ink'; Pattern = '^暗夜墨色$|^Midnight Ink$' }
+    @{ Label = 'Standard'; Pattern = '^默认现代$|^Standard$' }
 )
+
+function Adjust-And-Reset-Opacity($window, [string] $styleLabel) {
+    Scroll-Detail $window -720
+    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 2500 -MinWidth 40
+    if ($null -eq $slider) { Dump-WindowTree $window; throw "$styleLabel 未显示不透明度滑块" }
+    $rect = $slider.Current.BoundingRectangle
+    # 点击 30% 位置（约 65% 不透明度）触发半透明毛玻璃与防抖落盘，再恢复默认。
+    [ThemeInput]::Click([int]($rect.X + $rect.Width * 0.30), [int]($rect.Y + $rect.Height / 2))
+    Start-Sleep -Milliseconds 500
+    Assert-Alive
+    $reset = Find-InWindow $window '^恢复默认$|^Reset to Default$' -TimeoutMs 2000 -MinWidth 20
+    if ($null -eq $reset) { Dump-WindowTree $window; throw "$styleLabel 未找到恢复默认按钮" }
+    Click-Element $reset
+    Start-Sleep -Milliseconds 450
+    Assert-Alive
+}
 
 try {
     Configure-PanelStyle 'cards'
     $script:win = $null
-    Step 'cards：打开主题设置页' { [void](Open-ThemeSettings) }
+    Step 'cards：打开外观设置页' { [void](Open-ThemeSettings) }
 
     for ($round = 1; $round -le 2; $round++) {
-        foreach ($theme in $themes) {
-            Step "cards 第 $round 轮切换主题：$($theme.Label)" {
-                Click-Theme $script:win $theme.Pattern $theme.Label
+        foreach ($style in $styles) {
+            Step "cards 第 $round 轮切换主题形态：$($style.Label)" {
+                Click-Theme $script:win $style.Pattern $style.Label
             }
         }
     }
 
-    Step 'cards：切到流光玻璃并调节不透明度滑块' {
-        Click-Theme $script:win '^流光玻璃$|^Liquid Glass$' 'Liquid Glass'
-        Scroll-Detail $script:win -720
-        $slider = Find-InWindow $script:win '^不透明度$|^Opacity$' -TimeoutMs 2500 -MinWidth 40
-        if ($null -eq $slider) { Dump-WindowTree $script:win; throw '流光玻璃未显示不透明度滑块' }
-        $rect = $slider.Current.BoundingRectangle
-        [ThemeInput]::Click([int]($rect.X + $rect.Width * 0.65), [int]($rect.Y + $rect.Height / 2))
-        Start-Sleep -Milliseconds 450
-        Assert-Alive
-        $reset = Find-InWindow $script:win '^恢复主题原样$|^Reset$' -TimeoutMs 2000 -MinWidth 20
-        if ($null -eq $reset) { Dump-WindowTree $script:win; throw '未找到恢复主题原样按钮' }
-        Click-Element $reset
-        Start-Sleep -Milliseconds 450
-        Assert-Alive
+    Step 'cards：默认现代切换全部形态内配色（含绯樱和纸与跟随系统）' {
+        Click-Theme $script:win '^默认现代$|^Standard$' 'Standard'
+        Click-Theme $script:win '^晨雾微光$|^Morning Paper$' 'Morning Paper'
+        Click-Theme $script:win '^绯樱和纸$|^Sakura Paper$' 'Sakura Paper'
+        Click-Theme $script:win '^跟随系统$|^System$' 'System (Standard)'
+        Click-Theme $script:win '^暗夜墨色$|^Midnight Ink$' 'Midnight Ink'
+        Adjust-And-Reset-Opacity $script:win 'Standard'
     }
 
-    Step 'cards：切换跟随系统深浅色开关并切回暗夜墨色' {
+    Step 'cards：流光玻璃切换曜石流光/冰蓝流光/跟随系统并调节不透明度' {
         Scroll-Detail $script:win 720
-        $toggle = Find-InWindow $script:win '^跟随系统深浅色$|^Match System Appearance$' -TimeoutMs 2500 -MinWidth 20
-        if ($null -eq $toggle) { Dump-WindowTree $script:win; throw '未找到跟随系统深浅色开关' }
-        Click-Element $toggle
-        Start-Sleep -Milliseconds 450
-        Assert-Alive
+        Click-Theme $script:win '^流光玻璃$|^Liquid Glass$' 'Liquid Glass'
+        Click-Theme $script:win '^曜石流光$|^Obsidian Glass$' 'Obsidian Glass'
+        Click-Theme $script:win '^跟随系统$|^System$' 'System (Glass)'
+        Click-Theme $script:win '^冰蓝流光$|^Frosted Ice$' 'Frosted Ice'
+        Adjust-And-Reset-Opacity $script:win 'Liquid Glass'
+    }
+
+    Step 'cards：粗野主义切换报刊白纸/暗黑工业/跟随系统并调节不透明度' {
+        Scroll-Detail $script:win 720
         Click-Theme $script:win '^粗野主义$|^Brutalism$' 'Brutalism'
-        Click-Theme $script:win '^暗夜墨色$|^Midnight Ink$' 'Midnight Ink'
+        Click-Theme $script:win '^报刊白纸$|^Newsprint$' 'Newsprint'
+        Click-Theme $script:win '^跟随系统$|^System$' 'System (Brutalism)'
+        Click-Theme $script:win '^暗黑工业$|^Carbon Signal$' 'Carbon Signal'
+        Adjust-And-Reset-Opacity $script:win 'Brutalism'
     }
 
     Configure-PanelStyle 'clothesline'
-    Step 'clothesline：打开主题设置页' { [void](Open-ThemeSettings) }
+    Step 'clothesline：打开外观设置页' { [void](Open-ThemeSettings) }
     foreach ($labelPattern in @(
         @('Liquid Glass', '^流光玻璃$|^Liquid Glass$'),
+        @('Obsidian Glass', '^曜石流光$|^Obsidian Glass$'),
         @('Pixel Pack', '^像素背包$|^Pixel Pack$'),
         @('Brutalism', '^粗野主义$|^Brutalism$'),
-        @('Morning Paper', '^晨雾微光$|^Morning Paper$'),
+        @('Newsprint', '^报刊白纸$|^Newsprint$'),
+        @('Standard', '^默认现代$|^Standard$'),
+        @('Sakura Paper', '^绯樱和纸$|^Sakura Paper$'),
         @('Midnight Ink', '^暗夜墨色$|^Midnight Ink$')
     )) {
-        Step "clothesline 切换主题：$($labelPattern[0])" {
+        Step "clothesline 切换主题/配色：$($labelPattern[0])" {
             Click-Theme $script:win $labelPattern[1] $labelPattern[0]
         }
     }
 
     $logs = Get-ChildItem (Join-Path $Data 'Logs') -Filter 'pasteplus-*.log' | Get-Content -Raw
     if ($logs -match '\[ERROR\]') { Show-Diagnostics; throw '主题切换回归期间出现错误' }
-    Write-Host '主题切换回归通过：全部 6 套主题、流光玻璃不透明度、跟随系统开关与晾衣架形态切换后进程正常且无错误日志'
+    Write-Host '主题切换回归通过：全部 5 套形态、形态内配色（含跟随系统与 3 套新配色）、通用不透明度与晾衣架切换后进程正常且无错误日志'
 }
 finally {
     if ($null -ne $script:app -and -not $script:app.HasExited) { Stop-Process -Id $script:app.Id -Force }
@@ -277,6 +295,11 @@ if row:
     data['historyPanelStyle'] = 'cards'
     data['autoHidePanels'] = True
     data['theme'] = 'system'
+    data['themeStyle'] = 'standard'
+    data['themePalettes'] = {'standard': 'system'}
+    data.pop('themeStyleSurfaceOpacity', None)
+    data.pop('themeStyleSurfaceSolidity', None)
+    data.pop('themeSurfaceSolidity', None)
     data['lastHistoryTab'] = 'all'
     db.execute('INSERT OR REPLACE INTO settings(id, payload, updated_at) VALUES(1, ?, ?)', (json.dumps(data).encode(), time.time()))
     db.commit()

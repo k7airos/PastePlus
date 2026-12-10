@@ -212,9 +212,8 @@ internal sealed class TrayWindow : Window
         if (AppWindow.IsVisible) Reload();
     }
 
-    public void ApplyTheme(AppTheme theme)
+    internal void ApplyTheme(Palette palette)
     {
-        var palette = Palette.For(theme, _settings.Current.SurfaceSolidityFor(theme));
         if (palette == _palette) return;
         _palette = palette;
         _idleReclaimTimer.Stop();
@@ -223,6 +222,8 @@ internal sealed class TrayWindow : Window
         BuildChrome();
         if (AppWindow.IsVisible) Reload();
     }
+
+    public void ApplyTheme(AppTheme _) => ApplyTheme(Palette.For(_settings.Current));
 
     public void ApplyLanguage()
     {

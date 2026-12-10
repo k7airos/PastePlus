@@ -113,8 +113,9 @@ internal static class PanelControls
     }
 
     /// <summary>
-    /// 按主题为普通窗口配置背景材质与根底色：流光玻璃尝试启用系统 DesktopAcrylicBackdrop，
-    /// 其余主题清除亚克力并回退为纯色；可选同时按 PanelCorner 切换 Windows 11 窗口圆角。
+    /// 按主题为普通窗口配置背景材质与根底色：全部 5 套形态在 SurfaceOpacity &lt; 0.995 时尝试启用系统 DesktopAcrylicBackdrop，
+    /// 不支持亚克力或完全不透明时安全回退不透明色；严禁覆盖 FloatingWindow（晾衣架 / 钉图）的 TransparentBackdrop。
+    /// 原地修改已有 LinearGradientBrush / SolidColorBrush 颜色，避免拖动不透明度滑块时闪烁。
     /// </summary>
     public static void ApplyWindowBackdrop(
         Window window,
@@ -123,6 +124,9 @@ internal static class PanelControls
         bool useElevatedRoot = false,
         bool manageWindowCorners = false)
     {
+        // 严禁覆盖 FloatingWindow（晾衣架 / 钉图）的 TransparentBackdrop。
+        if (window.SystemBackdrop is TransparentBackdrop) return;
+
         var hasNativeAcrylic = false;
         if (palette.UsesWindowAcrylic)
         {
@@ -155,17 +159,15 @@ internal static class PanelControls
         }
 
         // 原地更新已有画刷颜色，避免拖动不透明度滑块时反复替换 Background 画刷触发亚克力单帧闪烁。
-        if (palette.UsesWindowAcrylic)
+        if (palette.Style == ThemeStyle.Glass)
         {
             var currentBrush = GetBackground(root);
             if (currentBrush is LinearGradientBrush existingGradient && existingGradient.GradientStops.Count == 3)
             {
-                var alpha = hasNativeAcrylic
-                    ? (byte)Math.Round(ThemeSurfaceOpacity.Alpha(useElevatedRoot ? 0.68 : 0.60, palette.SurfaceSolidity) * 255.0)
-                    : (byte)0xFF;
-                existingGradient.GradientStops[0].Color = Color.FromArgb(alpha, 0xEC, 0xF5, 0xFF);
-                existingGradient.GradientStops[1].Color = Color.FromArgb(alpha, 0xE6, 0xF0, 0xFD);
-                existingGradient.GradientStops[2].Color = Color.FromArgb(alpha, 0xEC, 0xEA, 0xFD);
+                var (stop0, stop1, stop2) = Palette.GlassWindowBackdropColors(palette, hasNativeAcrylic, useElevatedRoot);
+                existingGradient.GradientStops[0].Color = stop0;
+                existingGradient.GradientStops[1].Color = stop1;
+                existingGradient.GradientStops[2].Color = stop2;
             }
             else
             {
@@ -174,7 +176,12 @@ internal static class PanelControls
         }
         else
         {
-            SetSolidBackground(root, useElevatedRoot ? palette.BgElevated : palette.BgBase);
+            var surfaceColor = useElevatedRoot ? palette.BgElevated : palette.BgBase;
+            if (palette.UsesWindowAcrylic && !hasNativeAcrylic)
+            {
+                surfaceColor = Color.FromArgb(0xFF, surfaceColor.R, surfaceColor.G, surfaceColor.B);
+            }
+            SetSolidBackground(root, surfaceColor);
         }
 
         if (manageWindowCorners)
@@ -184,6 +191,7 @@ internal static class PanelControls
         }
     }
 
+    /// <summary>原地更新独立 SolidColorBrush 颜色（不共享 Palette.Brush 缓存，避免原地改色污染共享缓存）。</summary>
     public static void SetSolidBackground(FrameworkElement element, Color color)
     {
         if (GetBackground(element) is SolidColorBrush existing)
@@ -191,7 +199,7 @@ internal static class PanelControls
             if (existing.Color != color) existing.Color = color;
             return;
         }
-        SetBackground(element, Palette.Brush(color));
+        SetBackground(element, new SolidColorBrush(color));
     }
 
     private static Brush? GetBackground(FrameworkElement element) => element switch
@@ -383,7 +391,7 @@ internal static class PanelControls
         {
             return Palette.Brush(palette.Accent);
         }
-        if (palette.ThemeId == AppTheme.Blueprint)
+        if (palette.Style == ThemeStyle.Cyberpunk)
         {
             return new LinearGradientBrush
             {
@@ -398,7 +406,7 @@ internal static class PanelControls
                 },
             };
         }
-        if (palette.ThemeId == AppTheme.Pixel)
+        if (palette.Style == ThemeStyle.Pixel)
         {
             return new LinearGradientBrush
             {

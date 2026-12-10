@@ -493,7 +493,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _historyWindow.ApplyTabSettings();
             _trayWindow.ApplyTabSettings();
         }
-        if (previous is null || styleChanged || settings.Theme != previous.Theme || !Equals(settings.ThemeSurfaceSolidity, previous.ThemeSurfaceSolidity))
+        if (previous is null
+            || styleChanged
+            || settings.Theme != previous.Theme
+            || settings.ThemeStyle != previous.ThemeStyle
+            || !Equals(settings.ThemePalettes, previous.ThemePalettes)
+            || !Equals(settings.ThemeStyleSurfaceOpacity, previous.ThemeStyleSurfaceOpacity)
+            || !Equals(settings.ThemeStyleSurfaceSolidity, previous.ThemeStyleSurfaceSolidity))
             ApplyTheme();
         if (previous is not null && languageChanged)
             ApplyLanguage();
@@ -575,11 +581,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     private void ApplyTheme()
     {
-        _historyWindow.ApplyTheme(_settings.Current.Theme);
-        _settingsWindow?.ApplyTheme(_settings.Current.Theme);
-        _trayWindow.ApplyTheme(_settings.Current.Theme);
-        // 待办 / 二维码窗口常驻在屏幕一侧，跟着实时换配色（拼图、钉图仍在下次打开时生效）。
-        foreach (var window in _utilities) window.ApplyTheme(Palette.For(_settings.Current));
+        var settings = _settings.Current;
+        var palette = Palette.For(settings);
+        _historyWindow.ApplyTheme(palette);
+        _settingsWindow?.ApplyTheme(settings);
+        _trayWindow.ApplyTheme(palette);
+        // 待办 / 二维码窗口常驻在屏幕一侧，跟着实时换配色（拼图、钉图将在集成阶段接入实时换肤）。
+        foreach (var window in _utilities) window.ApplyTheme(palette);
     }
 
     private void ApplyLanguage()
@@ -1142,7 +1150,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             _settingsWindow = new SettingsWindow(_settings, _history, _updates, AppPaths.Default, RestartForUpdate, RestartToMoveData);
             _settingsWindow.WhenClosed(() => _settingsWindow = null);
-            _settingsWindow.ApplyTheme(_settings.Current.Theme);
+            _settingsWindow.ApplyTheme(_settings.Current);
         }
         _settingsWindow.Activate();
     }

@@ -72,7 +72,7 @@ public sealed partial class SettingsWindow : Window
     private TextBlock? _opacityValueLabel;
     private Border? _opacityResetButton;
     private bool _updatingOpacitySlider;
-    private readonly SurfaceSolidityEditState _opacityEditState = new();
+    private readonly SurfaceOpacityEditState _opacityEditState = new();
     private readonly Debouncer _opacityCommitDebouncer;
     private ScrollViewer _detail = null!;
     private int _section;
@@ -138,20 +138,24 @@ public sealed partial class SettingsWindow : Window
 
     private nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
 
-    public void ApplyTheme(AppTheme theme)
+    public void ApplyTheme(AppSettings settings)
     {
         if (_closed) return;
-        var committedSolidity = _settings.Current.SurfaceSolidityFor(theme);
-        if (!_opacityEditState.SyncExternal(theme, committedSolidity))
+        var style = settings.ThemeStyle;
+        var committedOpacity = settings.SurfaceOpacityFor(style);
+        if (!_opacityEditState.SyncExternal(style, committedOpacity))
         {
-            // 用户正在拖动同一主题的不透明度滑块，保留实时本地预览并避免回写拉扯滑块。
+            // 用户正在拖动同一形态的不透明度滑块，保留实时本地预览并避免回写拉扯滑块。
             return;
         }
-        var palette = Palette.For(theme, committedSolidity);
+        var palette = Palette.For(settings);
         if (_root.Children.Count > 0 && palette == _palette) return;
-        if (_root.Children.Count > 0 && palette.ThemeId == _palette.ThemeId && palette.IsDark == _palette.IsDark)
+        if (_root.Children.Count > 0
+            && palette.Style == _palette.Style
+            && palette.PaletteId == _palette.PaletteId
+            && palette.IsDark == _palette.IsDark)
         {
-            ApplySolidityInPlace(palette, updateSliderValue: true);
+            ApplyOpacityInPlace(palette, updateSliderValue: true);
             return;
         }
         _opacityCommitDebouncer.Stop();
@@ -160,21 +164,24 @@ public sealed partial class SettingsWindow : Window
         WindowHelper.UseDarkTitleBar(Hwnd, _palette.IsDark);
     }
 
-    private void ApplySolidityInPlace(Palette palette, bool updateSliderValue)
+    public void ApplyTheme(AppTheme _) => ApplyTheme(_settings.Current);
+
+    private void ApplyOpacityInPlace(Palette palette, bool updateSliderValue)
     {
         _palette = palette;
         ApplyWindowBackdrop(this, _root, _palette);
         if (_sidebar is not null) SetSolidBackground(_sidebar, _palette.BgSidebar);
-        var solidity = _palette.SurfaceSolidity;
-        if (_opacityValueLabel is not null) _opacityValueLabel.Text = FormatOpacitySolidity(solidity);
+        var opacity = _palette.SurfaceOpacity;
+        var isCustom = Math.Abs(opacity - ThemeSurfaceOpacity.DefaultOpacity(_palette.Style)) >= 0.005;
+        if (_opacityValueLabel is not null) _opacityValueLabel.Text = FormatSurfaceOpacity(opacity);
         if (_opacityResetButton is not null)
         {
-            _opacityResetButton.Opacity = solidity > 0 ? 1 : 0.42;
-            _opacityResetButton.IsHitTestVisible = solidity > 0;
+            _opacityResetButton.Opacity = isCustom ? 1 : 0.42;
+            _opacityResetButton.IsHitTestVisible = isCustom;
         }
         if (updateSliderValue && _opacitySlider is not null)
         {
-            var targetValue = Math.Round(solidity * 100);
+            var targetValue = Math.Round(opacity * 100);
             if (Math.Abs(_opacitySlider.Value - targetValue) > 1e-6)
             {
                 _updatingOpacitySlider = true;
@@ -189,8 +196,8 @@ public sealed partial class SettingsWindow : Window
     private void CommitPendingOpacity(bool allowWhenClosed)
     {
         if (_closed && !allowWhenClosed) return;
-        if (!_opacityEditState.TryTakeCommit(out var theme, out var solidity)) return;
-        _settings.Update(s => s with { ThemeSurfaceSolidity = s.ThemeSurfaceSolidity.With(theme, solidity) });
+        if (!_opacityEditState.TryTakeCommit(out var style, out var opacity)) return;
+        _settings.Update(s => s.WithSurfaceOpacity(style, opacity));
     }
 
     private void FlushPendingOpacity(bool allowWhenClosed = false)
@@ -287,7 +294,7 @@ public sealed partial class SettingsWindow : Window
 
     private Grid BuildSidebar()
     {
-        var sidebar = new Grid { Background = Palette.Brush(_palette.BgSidebar) };
+        var sidebar = new Grid { Background = new SolidColorBrush(_palette.BgSidebar) };
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -866,145 +873,195 @@ public sealed partial class SettingsWindow : Window
 
     private void BuildTheme(StackPanel page)
     {
-        var theme = _settings.Current.Theme;
-        var matchSystemToggle = Toggle(theme == AppTheme.System, on =>
+        var current = _settings.Current;
+        var currentStyle = current.ThemeStyle;
+        var currentSelection = current.ThemeColorSelection;
+        var styleMeta = Palette.StyleMetadata(currentStyle);
+        var systemPrefersDark = Palette.SystemPrefersDark();
+
+        // 第一层：5 张主题形态卡片（默认现代 / 流光玻璃 / 赛博朋克 / 像素背包 / 粗野主义）
+        var styleCards = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        var styleCardViews = new List<Border>(Palette.Styles.Count);
+        foreach (var info in Palette.Styles)
         {
-            var next = on ? AppTheme.System : (_palette.IsDark ? AppTheme.Ink : AppTheme.Paper);
-            // 延后到下一次消息循环再写设置，避免在 ToggleSwitch.Toggled 处理期间同步重建整棵视觉树。
+            var rememberedSelection = current.ColorSelectionFor(info.Style);
+            var previewPalette = Palette.For(
+                info.Style,
+                rememberedSelection,
+                ThemeSurfaceOpacity.DefaultOpacity(info.Style),
+                systemPrefersDark);
+            var card = ThemeStyleCard(info, previewPalette, selected: currentStyle == info.Style);
+            styleCardViews.Add(card);
+            styleCards.Children.Add(card);
+        }
+        BindResponsiveGrid(styleCards, styleCardViews, wideBreakpoint: 460, wideColumns: 3, narrowColumns: 2);
+
+        var styleGroup = new StackPanel { Spacing = 7 };
+        styleGroup.Children.Add(GroupTitle(L("主题形态", "Theme Style")));
+        styleGroup.Children.Add(styleCards);
+        styleGroup.Children.Add(Footnote(L(
+            "选择形态后面板和设置窗口立即切换，每个形态独立记住配色与不透明度。",
+            "Panels and Settings update immediately. Each style remembers its own color scheme and opacity.")));
+        page.Children.Add(styleGroup);
+
+        // 第二层：当前形态的配色胶囊（支持跟随系统 + 该形态内全部配色，采用纯 Border 杜绝默认 Button 闪烁）
+        var availablePalettes = currentStyle.AvailablePalettes();
+        if (availablePalettes.Count > 1)
+        {
+            var chips = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+            var chipViews = new List<Border>(availablePalettes.Count + 1);
+
+            if (currentStyle.TryGetSystemPalettes(out var lightId, out var darkId))
+            {
+                var lightDef = Palette.ForPalette(lightId);
+                var darkDef = Palette.ForPalette(darkId);
+                var systemChip = ThemePaletteChip(
+                    L("跟随系统", "System"),
+                    selected: currentSelection.IsSystem,
+                    BuildSplitPaletteSwatch(lightDef, darkDef),
+                    ThemeColorSelection.System);
+                chipViews.Add(systemChip);
+                chips.Children.Add(systemChip);
+            }
+
+            foreach (var paletteId in availablePalettes)
+            {
+                var sample = Palette.ForPalette(paletteId);
+                var selection = ThemeColorSelection.Of(paletteId);
+                var chip = ThemePaletteChip(
+                    sample.DisplayName,
+                    selected: currentSelection == selection,
+                    BuildSolidPaletteSwatch(sample),
+                    selection);
+                chipViews.Add(chip);
+                chips.Children.Add(chip);
+            }
+
+            BindResponsiveGrid(chips, chipViews, wideBreakpoint: 440, wideColumns: Math.Min(4, chipViews.Count), narrowColumns: 2);
+            var paletteGroup = new StackPanel { Spacing = 7 };
+            paletteGroup.Children.Add(GroupTitle(L("配色方案", "Color Scheme")));
+            paletteGroup.Children.Add(Card(new Border { Padding = new Thickness(12), Child = chips }));
+            page.Children.Add(paletteGroup);
+        }
+
+        // 第三层：全 5 套主题形态通用的表面不透明度（50%–100%）防抖滑块 + 百分比读数 + 恢复默认
+        var opacity = current.CurrentSurfaceOpacity;
+        var isCustomOpacity = current.IsCustomSurfaceOpacity;
+        _opacityEditState.SyncExternal(currentStyle, opacity);
+
+        var clearLabel = Label(L("通透", "Clear"), 11, _palette.TextMuted, FontWeights.Medium);
+        clearLabel.VerticalAlignment = VerticalAlignment.Center;
+        var solidLabel = Label(L("实色", "Solid"), 11, _palette.TextMuted, FontWeights.Medium);
+        solidLabel.VerticalAlignment = VerticalAlignment.Center;
+
+        var slider = new Slider
+        {
+            Minimum = 50,
+            Maximum = 100,
+            StepFrequency = 5,
+            SmallChange = 5,
+            LargeChange = 10,
+            Width = 136,
+            Value = Math.Round(opacity * 100),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(slider, L("不透明度", "Opacity"));
+        slider.ValueChanged += (_, e) =>
+        {
+            if (_updatingOpacitySlider || _closed) return;
+            var latest = _settings.Current;
+            var activeStyle = latest.ThemeStyle;
+            if (!_opacityEditState.TryStagePercent(activeStyle, e.NewValue, out var stepped)) return;
+            // 拖动时只做本窗口原地画刷预览，避免高频落盘与跨窗口反复重建导致面板闪烁；
+            // 停顿 150ms 或松开鼠标/按键后再统一持久化并刷新其它面板。
+            ApplyOpacityInPlace(Palette.For(activeStyle, latest.ThemeColorSelection, stepped), updateSliderValue: false);
+            _opacityCommitDebouncer.Restart();
+        };
+        slider.PointerCaptureLost += (_, _) => FlushPendingOpacity();
+        slider.KeyUp += (_, _) => FlushPendingOpacity();
+
+        var valueLabel = Label(FormatSurfaceOpacity(opacity), 11, _palette.TextMuted, FontWeights.Medium);
+        valueLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        valueLabel.MinWidth = 36;
+        valueLabel.VerticalAlignment = VerticalAlignment.Center;
+        valueLabel.TextAlignment = TextAlignment.Right;
+
+        var resetButton = IconButton(_palette, Icons.Refresh, L("恢复默认", "Reset to Default"), () =>
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_closed) return;
-                FlushPendingOpacity();
-                _settings.Update(s => s with { Theme = next });
-            });
-        });
-        AutomationProperties.SetName(matchSystemToggle, L("跟随系统深浅色", "Match System Appearance"));
-        page.Children.Add(Group(L("外观", "Appearance"), null,
-            Row(L("跟随系统深浅色", "Match System Appearance"), L("开启后随 Windows 的深色 / 浅色模式自动切换配色。", "Automatically switches between dark and light themes with Windows."),
-                matchSystemToggle)));
+                _opacityCommitDebouncer.Stop();
+                _opacityEditState.CancelPending();
+                _settings.Update(s => s.ResetSurfaceOpacity(s.ThemeStyle));
+            }));
+        AutomationProperties.SetName(resetButton, L("恢复默认", "Reset to Default"));
+        resetButton.Opacity = isCustomOpacity ? 1 : 0.42;
+        resetButton.IsHitTestVisible = isCustomOpacity;
 
-        var cards = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        var cardViews = new List<Border>(Palette.All.Count);
-        foreach (var sample in Palette.All)
-        {
-            var card = ThemeCard(sample);
-            cardViews.Add(card);
-            cards.Children.Add(card);
-        }
-        var currentColumns = 0;
-        void LayoutCards(double width)
-        {
-            var columns = width >= 460 ? 3 : 2;
-            if (columns == currentColumns) return;
-            currentColumns = columns;
-            cards.ColumnDefinitions.Clear();
-            cards.RowDefinitions.Clear();
-            for (var column = 0; column < columns; column++)
-            {
-                cards.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            }
-            var rows = (cardViews.Count + columns - 1) / columns;
-            for (var row = 0; row < rows; row++)
-            {
-                cards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
-            for (var index = 0; index < cardViews.Count; index++)
-            {
-                Grid.SetRow(cardViews[index], index / columns);
-                Grid.SetColumn(cardViews[index], index % columns);
-            }
-        }
-        var initialCardWidth = _detail.ActualWidth > 0 ? _detail.ActualWidth - 56 : WindowWidth - SidebarWidth - 56;
-        LayoutCards(initialCardWidth);
-        cards.SizeChanged += (_, args) => LayoutCards(args.NewSize.Width);
+        _opacitySlider = slider;
+        _opacityValueLabel = valueLabel;
+        _opacityResetButton = resetButton;
 
-        var group = new StackPanel { Spacing = 7 };
-        group.Children.Add(GroupTitle(L("配色", "Theme")));
-        group.Children.Add(cards);
-        group.Children.Add(Footnote(theme == AppTheme.System
-            ? L("跟随系统时，选择配色会关闭跟随。", "Choosing a theme turns off Match System Appearance.")
-            : L("选择后面板和设置窗口立即切换。", "Panels and Settings update immediately.")));
-        page.Children.Add(group);
+        var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        control.Children.Add(clearLabel);
+        control.Children.Add(slider);
+        control.Children.Add(solidLabel);
+        control.Children.Add(valueLabel);
+        control.Children.Add(resetButton);
 
-        if (_palette.SupportsTranslucency)
-        {
-            var solidity = _palette.SurfaceSolidity;
-            _opacityEditState.SyncExternal(theme, solidity);
-            var slider = new Slider
-            {
-                Minimum = 0,
-                Maximum = 100,
-                StepFrequency = 5,
-                SmallChange = 5,
-                LargeChange = 20,
-                Width = 150,
-                Value = Math.Round(solidity * 100),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            AutomationProperties.SetName(slider, L("不透明度", "Opacity"));
-            slider.ValueChanged += (_, e) =>
-            {
-                if (_updatingOpacitySlider || _closed) return;
-                var activeTheme = _settings.Current.Theme;
-                if (!_opacityEditState.TryStagePercent(activeTheme, e.NewValue, out var stepped)) return;
-                // 拖动时只做本窗口原地画刷预览，避免高频落盘与跨窗口反复重建导致面板闪烁；
-                // 停顿 150ms 或松开鼠标/按键后再统一持久化并刷新其它面板。
-                ApplySolidityInPlace(Palette.For(activeTheme, stepped), updateSliderValue: false);
-                _opacityCommitDebouncer.Restart();
-            };
-            slider.PointerCaptureLost += (_, _) => FlushPendingOpacity();
-            slider.KeyUp += (_, _) => FlushPendingOpacity();
-            var valueLabel = Label(FormatOpacitySolidity(solidity), 11, _palette.TextMuted, FontWeights.Medium);
-            valueLabel.MinWidth = 58;
-            valueLabel.VerticalAlignment = VerticalAlignment.Center;
-            valueLabel.TextAlignment = TextAlignment.Right;
-
-            var resetButton = IconButton(_palette, Icons.Refresh, L("恢复主题原样", "Reset"), () =>
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_closed) return;
-                    _opacityCommitDebouncer.Stop();
-                    _opacityEditState.CancelPending();
-                    _settings.Update(s => s with { ThemeSurfaceSolidity = s.ThemeSurfaceSolidity.With(s.Theme, 0) });
-                }));
-            AutomationProperties.SetName(resetButton, L("恢复主题原样", "Reset"));
-            resetButton.Opacity = solidity > 0 ? 1 : 0.42;
-            resetButton.IsHitTestVisible = solidity > 0;
-
-            _opacitySlider = slider;
-            _opacityValueLabel = valueLabel;
-            _opacityResetButton = resetButton;
-
-            var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            control.Children.Add(slider);
-            control.Children.Add(valueLabel);
-            control.Children.Add(resetButton);
-
-            page.Children.Add(Group(L("不透明度", "Opacity"), null,
-                Row(
-                    L("不透明度", "Opacity"),
-                    L("卡片和工具条透出桌面看不清时，往右调实。只影响当前主题。", "Increase opacity if cards or toolbars blend into the desktop. Applies only to this theme."),
-                    control)));
-        }
+        page.Children.Add(Group(L("不透明度", "Opacity"), null,
+            Row(
+                L("不透明度", "Opacity"),
+                L(
+                    $"调节「{styleMeta.DisplayName}」表面不透明度（50%–100%），半透明时自动启用系统毛玻璃。",
+                    $"Adjust \"{styleMeta.DisplayName}\" opacity (50%–100%). Enables frosted glass when translucent."),
+                control)));
     }
 
-    private static string FormatOpacitySolidity(double solidity) =>
-        solidity <= 0
-            ? L("主题原样", "Theme Default")
-            : L($"调实 {(int)Math.Round(solidity * 100)}%", $"+{(int)Math.Round(solidity * 100)}%");
-
-    /// <summary>主题卡片：三个色块 + 勾选徽章 + 名称 + 预览条；选中时用强调色描边。</summary>
-    private Border ThemeCard(Palette sample)
+    private void BindResponsiveGrid(Grid grid, List<Border> items, double wideBreakpoint, int wideColumns, int narrowColumns)
     {
-        var selected = _palette.ThemeId == sample.ThemeId;
+        var currentColumns = 0;
+        void Layout(double width)
+        {
+            var columns = Math.Max(1, width >= wideBreakpoint ? wideColumns : narrowColumns);
+            if (columns == currentColumns) return;
+            currentColumns = columns;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (var column = 0; column < columns; column++)
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
+            var rows = (items.Count + columns - 1) / columns;
+            for (var row = 0; row < rows; row++)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+            for (var index = 0; index < items.Count; index++)
+            {
+                Grid.SetRow(items[index], index / columns);
+                Grid.SetColumn(items[index], index % columns);
+            }
+        }
+        var initialWidth = _detail.ActualWidth > 0 ? _detail.ActualWidth - 56 : WindowWidth - SidebarWidth - 56;
+        Layout(initialWidth);
+        grid.SizeChanged += (_, args) => Layout(args.NewSize.Width);
+    }
+
+    private static string FormatSurfaceOpacity(double opacity) =>
+        $"{(int)Math.Round(ThemeSurfaceOpacity.ClampedOpacity(opacity) * 100)}%";
+
+    /// <summary>第一层主题形态卡片：三个色块 + 勾选徽章 + 形态名称/副标题 + 预览条；纯 Border 实现，杜绝默认 Button 闪烁。</summary>
+    private Border ThemeStyleCard(Palette.StyleInfo info, Palette sample, bool selected)
+    {
         var swatchCorner = Math.Min(4, sample.ControlCorner);
         var swatches = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         foreach (var color in new[] { sample.Accent, sample.AccentSecondary, sample.BgHighlight })
         {
             swatches.Children.Add(new Border
             {
-                Width = 14,
-                Height = 14,
+                Width = 12,
+                Height = 12,
                 CornerRadius = new CornerRadius(swatchCorner),
                 Background = Palette.Brush(color),
                 BorderBrush = Palette.Brush(sample.Border),
@@ -1031,13 +1088,12 @@ public sealed partial class SettingsWindow : Window
         Grid.SetColumn(badge, 1);
         topRow.Children.Add(badge);
 
-        var nameLabel = Label(sample.DisplayName, 14, sample.TextPrimary, FontWeights.SemiBold);
+        var nameLabel = Label(info.DisplayName, 14, sample.TextPrimary, FontWeights.SemiBold);
         if (sample.UsesMonospaceLabels) nameLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        var codeLabel = Label(sample.Code, 10, sample.TextMuted, FontWeights.Medium);
-        codeLabel.VerticalAlignment = VerticalAlignment.Bottom;
-        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        title.Children.Add(nameLabel);
-        title.Children.Add(codeLabel);
+        var subtitleLabel = Label(info.DisplaySubtitle, 11, sample.TextMuted, FontWeights.Medium);
+        var titles = new StackPanel { Spacing = 2 };
+        titles.Children.Add(nameLabel);
+        titles.Children.Add(subtitleLabel);
 
         var stripCorner = Math.Min(2, sample.ControlCorner);
         var preview = new Grid { Height = 4, ColumnSpacing = 4 };
@@ -1060,33 +1116,165 @@ public sealed partial class SettingsWindow : Window
 
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(topRow);
-        content.Children.Add(title);
+        content.Children.Add(titles);
         content.Children.Add(preview);
+        var baseBorder = selected ? Palette.Brush(sample.Accent) : Palette.CardBorderBrush(sample, false, false);
         var card = new Border
         {
-            MinHeight = 78,
+            MinHeight = 86,
             Padding = new Thickness(10),
             CornerRadius = new CornerRadius(sample.CardCorner),
-            Background = sample.UsesWindowAcrylic
+            Background = sample.Style == ThemeStyle.Glass
                 ? Palette.GlassWindowBackdropBrush(sample, hasNativeAcrylic: false)
-                : Palette.Brush(sample.BgBase),
-            BorderBrush = selected ? Palette.Brush(sample.Accent) : Palette.CardBorderBrush(sample, false, false),
+                : Palette.Brush(Color.FromArgb(0xFF, sample.BgBase.R, sample.BgBase.G, sample.BgBase.B)),
+            BorderBrush = baseBorder,
             BorderThickness = new Thickness(selected ? sample.SelectionBorderWidth : 1),
             Child = content,
         };
-        AutomationProperties.SetName(card, sample.DisplayName);
+        if (!selected)
+        {
+            card.PointerEntered += (_, _) => card.BorderBrush = Palette.Brush(sample.Accent, 0.55);
+            card.PointerExited += (_, _) => card.BorderBrush = baseBorder;
+        }
+        ToolTipService.SetToolTip(card, selected
+            ? L("当前主题形态", "Current theme style")
+            : L($"切换到{info.DisplayName}", $"Switch to {info.DisplayName}"));
+        AutomationProperties.SetName(card, info.DisplayName);
         card.Tapped += (_, _) =>
         {
-            // 延后到下一次消息循环再切主题，避免在 Tapped 冒泡期间销毁被点击的卡片与父容器。
+            // 延后到下一次消息循环再切形态，避免在 Tapped 冒泡期间销毁被点击的卡片与父容器。
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_closed) return;
-                if (_settings.Current.Theme == sample.ThemeId) return;
+                if (_settings.Current.ThemeStyle == info.Style) return;
                 FlushPendingOpacity();
-                _settings.Update(s => s with { Theme = sample.ThemeId });
+                _settings.Update(s => s with { ThemeStyle = info.Style });
             });
         };
         return card;
+    }
+
+    /// <summary>第二层配色方案胶囊：左侧色块 + 配色名 + 右侧勾选，纯 Border 承接交互避免默认 Button 闪烁。</summary>
+    private Border ThemePaletteChip(string title, bool selected, FrameworkElement swatch, ThemeColorSelection selection)
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        swatch.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(swatch);
+
+        var label = Label(title, 12, selected ? _palette.TextPrimary : _palette.TextSecondary, FontWeights.SemiBold);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(label, 1);
+        row.Children.Add(label);
+
+        if (selected)
+        {
+            var check = Glyph(Icons.Check, 10, _palette.Accent);
+            check.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(check, 2);
+            row.Children.Add(check);
+        }
+
+        var hovered = false;
+        var chip = new Border
+        {
+            MinHeight = 36,
+            Padding = new Thickness(10, 7, 10, 7),
+            CornerRadius = new CornerRadius(_palette.ControlCorner),
+            BorderThickness = new Thickness(selected ? _palette.SelectionBorderWidth : 1),
+            Child = row,
+        };
+        void Paint()
+        {
+            chip.Background = Palette.Brush(selected ? _palette.SelectedFill : hovered ? _palette.BgHover : _palette.BgHighlight);
+            chip.BorderBrush = Palette.Brush(selected ? _palette.Accent : hovered ? _palette.Border : _palette.BorderSubtle);
+        }
+        Paint();
+        chip.PointerEntered += (_, _) => { hovered = true; Paint(); };
+        chip.PointerExited += (_, _) => { hovered = false; Paint(); };
+        AutomationProperties.SetName(chip, title);
+        chip.Tapped += (_, _) =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closed) return;
+                if (_settings.Current.ThemeColorSelection == selection) return;
+                FlushPendingOpacity();
+                _settings.Update(s => s.WithThemeColorSelection(selection));
+            });
+        };
+        return chip;
+    }
+
+    private Border BuildSolidPaletteSwatch(Palette sample)
+    {
+        var dots = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        dots.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = Palette.Brush(sample.Accent) });
+        dots.Children.Add(new Ellipse { Width = 5, Height = 5, Fill = Palette.Brush(sample.AccentSecondary) });
+        return new Border
+        {
+            Width = 24,
+            Height = 18,
+            CornerRadius = new CornerRadius(Math.Min(5, _palette.ControlCorner)),
+            Background = Palette.Brush(Color.FromArgb(0xFF, sample.BgBase.R, sample.BgBase.G, sample.BgBase.B)),
+            BorderBrush = Palette.Brush(_palette.Border, 0.65),
+            BorderThickness = new Thickness(1),
+            Child = dots,
+        };
+    }
+
+    private Border BuildSplitPaletteSwatch(Palette lightDef, Palette darkDef)
+    {
+        var split = new Grid();
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var left = new Border
+        {
+            Background = Palette.Brush(Color.FromArgb(0xFF, lightDef.BgBase.R, lightDef.BgBase.G, lightDef.BgBase.B)),
+            Child = new Ellipse
+            {
+                Width = 5,
+                Height = 5,
+                Fill = Palette.Brush(lightDef.Accent),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        var right = new Border
+        {
+            Background = Palette.Brush(Color.FromArgb(0xFF, darkDef.BgBase.R, darkDef.BgBase.G, darkDef.BgBase.B)),
+            Child = new Ellipse
+            {
+                Width = 5,
+                Height = 5,
+                Fill = Palette.Brush(darkDef.Accent),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        Grid.SetColumn(right, 1);
+        split.Children.Add(left);
+        split.Children.Add(right);
+
+        return new Border
+        {
+            Width = 24,
+            Height = 18,
+            CornerRadius = new CornerRadius(Math.Min(5, _palette.ControlCorner)),
+            BorderBrush = Palette.Brush(_palette.Border, 0.65),
+            BorderThickness = new Thickness(1),
+            Child = split,
+        };
     }
 
     private void BuildStorage(StackPanel page)

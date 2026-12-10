@@ -283,11 +283,12 @@ public sealed partial class HistoryWindow : Window
         if (_settings.Current.AutoHidePanels) Hide();
     }
 
-    public void ApplyTheme(AppTheme theme)
+    internal void ApplyTheme(Palette palette)
     {
-        var palette = Palette.For(theme, _settings.Current.SurfaceSolidityFor(theme));
         if (palette == _palette) return;
-        var onlySolidityChanged = palette.ThemeId == _palette.ThemeId && palette.IsDark == _palette.IsDark;
+        var onlyOpacityChanged = palette.Style == _palette.Style
+            && palette.PaletteId == _palette.PaletteId
+            && palette.IsDark == _palette.IsDark;
         _palette = palette;
         _idleReclaimTimer.Stop();
         if (AppWindow.IsVisible) _idleReclaimed = false;
@@ -297,9 +298,11 @@ public sealed partial class HistoryWindow : Window
         {
             Reload(keepSelection: true);
             // 仅调表面不透明度时不抢夺设置窗口的键盘焦点。
-            if (!onlySolidityChanged) FocusInput();
+            if (!onlyOpacityChanged) FocusInput();
         }
     }
+
+    public void ApplyTheme(AppTheme _) => ApplyTheme(Palette.For(_settings.Current));
 
     public void ApplyLanguage()
     {

@@ -98,4 +98,52 @@ public sealed class SettingsControlMathTests
         Assert.Equal(AppTheme.Ink, state.ActiveTheme);
         Assert.Equal(0.0, state.CurrentDisplaySolidity, 6);
     }
+
+    [Fact]
+    public void SurfaceOpacityEditState_PreservesGlassDefaultAndCoalesces50To100Drag()
+    {
+        var state = new SurfaceOpacityEditState();
+        // Preserves exact 78% Glass default without forcing 5% snap on initial sync.
+        Assert.True(state.SyncExternal(ThemeStyle.Glass, 0.78));
+        Assert.Equal(0.78, state.CurrentDisplayOpacity, 6);
+        Assert.False(state.HasPending);
+
+        // Rapid drag across 5% steps stages only distinct steps and ignores same-style external sync.
+        Assert.True(state.TryStagePercent(ThemeStyle.Glass, 60.0, out var op1));
+        Assert.Equal(0.60, op1, 6);
+        Assert.False(state.TryStagePercent(ThemeStyle.Glass, 61.0, out _));
+        Assert.True(state.TryStagePercent(ThemeStyle.Glass, 85.0, out var op2));
+        Assert.Equal(0.85, op2, 6);
+        Assert.True(state.HasPending);
+
+        Assert.False(state.SyncExternal(ThemeStyle.Glass, 0.78));
+        Assert.Equal(0.85, state.CurrentDisplayOpacity, 6);
+
+        Assert.True(state.TryTakeCommit(out var style, out var committed));
+        Assert.Equal(ThemeStyle.Glass, style);
+        Assert.Equal(0.85, committed, 6);
+        Assert.False(state.HasPending);
+        Assert.False(state.TryTakeCommit(out _, out _));
+    }
+
+    [Fact]
+    public void SurfaceOpacityEditState_ClampsBelow50AndAllowsStyleSwitchOverride()
+    {
+        var state = new SurfaceOpacityEditState();
+        state.SyncExternal(ThemeStyle.Standard, 1.0);
+
+        Assert.True(state.TryStagePercent(ThemeStyle.Standard, 20.0, out var clamped));
+        Assert.Equal(0.50, clamped, 6);
+
+        // Dragging back to committed 100% suppresses no-op commit.
+        Assert.True(state.TryStagePercent(ThemeStyle.Standard, 100.0, out _));
+        Assert.False(state.TryTakeCommit(out _, out _));
+
+        // Pending drag on Standard is overridden cleanly when switching to Brutalism.
+        Assert.True(state.TryStagePercent(ThemeStyle.Standard, 70.0, out _));
+        Assert.True(state.SyncExternal(ThemeStyle.Brutalism, 1.0));
+        Assert.False(state.HasPending);
+        Assert.Equal(ThemeStyle.Brutalism, state.ActiveStyle);
+        Assert.Equal(1.0, state.CurrentDisplayOpacity, 6);
+    }
 }
