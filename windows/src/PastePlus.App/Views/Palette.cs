@@ -700,6 +700,9 @@ internal sealed record Palette
         return brush;
     }
 
+    public static bool IsCachedBrush(SolidColorBrush brush) =>
+        _brushes is not null && _brushes.ContainsValue(brush);
+
     public static SolidColorBrush Brush(Color color, double opacity) => Brush(Alpha(color, opacity));
 
     public static Color Alpha(Color color, double opacity) =>

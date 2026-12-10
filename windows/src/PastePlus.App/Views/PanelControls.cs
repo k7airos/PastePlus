@@ -191,13 +191,20 @@ internal static class PanelControls
         }
     }
 
-    /// <summary>原地更新独立 SolidColorBrush 颜色（不共享 Palette.Brush 缓存，避免原地改色污染共享缓存）。</summary>
+    /// <summary>原地更新独立 SolidColorBrush 颜色（跳过共享缓存与系统只读默认画刷，避免抛异常或污染共享缓存）。</summary>
     public static void SetSolidBackground(FrameworkElement element, Color color)
     {
-        if (GetBackground(element) is SolidColorBrush existing)
+        if (GetBackground(element) is SolidColorBrush existing && !Palette.IsCachedBrush(existing))
         {
-            if (existing.Color != color) existing.Color = color;
-            return;
+            try
+            {
+                if (existing.Color != color) existing.Color = color;
+                return;
+            }
+            catch
+            {
+                // 系统默认画刷不可原地修改，回退重建独立 SolidColorBrush。
+            }
         }
         SetBackground(element, new SolidColorBrush(color));
     }
@@ -864,14 +871,7 @@ internal static class PanelControls
                     : i == _hovered
                         ? _palette.TextSecondary
                         : _palette.TextMuted;
-                if (_labels[i].Foreground is SolidColorBrush brush)
-                {
-                    if (brush.Color != color) brush.Color = color;
-                }
-                else
-                {
-                    _labels[i].Foreground = Palette.Brush(color);
-                }
+                _labels[i].Foreground = Palette.Brush(color);
             }
         }
 

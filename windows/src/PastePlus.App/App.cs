@@ -234,8 +234,16 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _updates = CreateUpdateService();
         _settings.Changed += (_, settings) => ApplySettings(settings);
         // 主题跟随系统时，系统切换深浅色要同步。事件在后台线程触发。
-        _systemColors.ColorValuesChanged += (_, _) => _dispatcher.TryEnqueue(ApplyTheme);
-        _instance.Activated += (_, command) => _dispatcher.TryEnqueue(() => RunCommand(command));
+        _systemColors.ColorValuesChanged += (_, _) => _dispatcher.TryEnqueue(() =>
+        {
+            try { ApplyTheme(); }
+            catch (Exception error) { Log.Error("同步系统深浅色失败", error); }
+        });
+        _instance.Activated += (_, command) => _dispatcher.TryEnqueue(() =>
+        {
+            try { RunCommand(command); }
+            catch (Exception error) { Log.Error($"执行激活命令失败（{command ?? "show-history"}）", error); }
+        });
         if (Environment.GetEnvironmentVariable("PASTEPLUS_WATCHDOG") == "1") _watchdog = new UiWatchdog(_dispatcher);
         ApplySettings(_settings.Current);
 
