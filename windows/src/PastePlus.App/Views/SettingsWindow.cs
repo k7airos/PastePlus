@@ -1325,10 +1325,11 @@ public sealed partial class SettingsWindow : Window
         status.Margin = new Thickness(4, 0, 4, 0);
         status.Visibility = Visibility.Collapsed;
 
-        // 与 mac 相同：后设置的生效，同一组合键原来所在的位置自动清空；截图快捷键不能被占用。
-        FrameworkElement Box(HotKeySlot slot, bool plainKeys = false)
+        Action? refreshAnnotationOverrideHint = null;
+        // 与 mac 相同：后设置的生效，同一作用域内原来所在的位置自动清空；截图快捷键不能被占用。
+        FrameworkElement Box(HotKeySlot slot, bool allowsSingleKey = false)
         {
-            var box = new HotKeyBox(HotKeyAssignment.Get(_settings.Current, slot), plainKeys);
+            var box = new HotKeyBox(HotKeyAssignment.Get(_settings.Current, slot), allowsSingleKey);
             box.Changed += (_, key) =>
             {
                 var result = HotKeyAssignment.Assign(_settings.Current, slot, key);
@@ -1339,13 +1340,30 @@ public sealed partial class SettingsWindow : Window
                     return;
                 }
                 _settings.Update(_ => result.Settings);
+                refreshAnnotationOverrideHint?.Invoke();
+                var toolConflict = slot.IsScreenshotPanelSlot
+                    ? HotKeyAssignment.ConflictingAnnotationToolTitle(key)
+                    : null;
                 if (result.Cleared.Count == 0)
                 {
-                    status.Visibility = Visibility.Collapsed;
+                    if (toolConflict is not null)
+                    {
+                        ShowStatus(L(
+                            $"{key} 已设为「{slot.Title}」，截图时将优先执行该动作（覆盖标注工具「{toolConflict}」的默认单键）。",
+                            $"Assigned {key} to {slot.Title}. During capture it takes priority over the default {toolConflict} tool key."), _palette.Warning);
+                    }
+                    else
+                    {
+                        status.Visibility = Visibility.Collapsed;
+                    }
                     return;
                 }
                 var titles = string.Join(L("、", ", "), result.Cleared.Select(other => L($"「{HotKeyAssignment.Title(_settings.Current, other)}」", HotKeyAssignment.Title(_settings.Current, other))));
-                _hotKeyStatus = L($"{key} 改给了「{slot.Title}」，已清除{titles}上的相同快捷键。", $"Assigned {key} to {slot.Title} and cleared it from {titles}.");
+                _hotKeyStatus = toolConflict is not null
+                    ? L(
+                        $"{key} 改给了「{slot.Title}」，已清除{titles}上的相同快捷键；截图时将优先执行该动作（覆盖标注工具「{toolConflict}」的默认单键）。",
+                        $"Assigned {key} to {slot.Title} and cleared it from {titles}. During capture it takes priority over the default {toolConflict} tool key.")
+                    : L($"{key} 改给了「{slot.Title}」，已清除{titles}上的相同快捷键。", $"Assigned {key} to {slot.Title} and cleared it from {titles}.");
                 _hotKeyStatusColor = _palette.Warning;
                 ShowSection(_section); // 刷新被清空的那几行
             };
@@ -1402,6 +1420,11 @@ public sealed partial class SettingsWindow : Window
             (current.PinHotKey != defaults.PinHotKey ? 1 : 0)
             + (current.FavoriteHotKey != defaults.FavoriteHotKey ? 1 : 0)
             + (current.CopyHotKey != defaults.CopyHotKey ? 1 : 0)
+            + (current.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey ? 1 : 0)
+            + (current.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey ? 1 : 0)
+            + (current.ScreenshotOcrHotKey != defaults.ScreenshotOcrHotKey ? 1 : 0)
+            + (current.ScreenshotRecordHotKey != defaults.ScreenshotRecordHotKey ? 1 : 0)
+            + (current.ScreenshotColorPickerHotKey != defaults.ScreenshotColorPickerHotKey ? 1 : 0)
             + (current.PreviousRegionHotKey != defaults.PreviousRegionHotKey ? 1 : 0)
             + (current.NextRegionHotKey != defaults.NextRegionHotKey ? 1 : 0)
             + current.QuickActions.Count;
@@ -1416,23 +1439,86 @@ public sealed partial class SettingsWindow : Window
             || current.PinHotKey != defaults.PinHotKey
             || current.FavoriteHotKey != defaults.FavoriteHotKey
             || current.CopyHotKey != defaults.CopyHotKey
+            || current.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey
+            || current.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey
+            || current.ScreenshotOcrHotKey != defaults.ScreenshotOcrHotKey
+            || current.ScreenshotRecordHotKey != defaults.ScreenshotRecordHotKey
+            || current.ScreenshotColorPickerHotKey != defaults.ScreenshotColorPickerHotKey
             || current.PreviousRegionHotKey != defaults.PreviousRegionHotKey
             || current.NextRegionHotKey != defaults.NextRegionHotKey;
 
         page.Children.Add(BuildAdvancedDrawer(
             "hotkeys",
-            L("面板内快捷键、快速操作规则与内置按键一览", "In-panel shortcuts, quick action rules, and built-in controls"),
+            L("面板内快捷键、截图面板快捷键、快速操作与内置按键", "In-panel shortcuts, screenshot panel shortcuts, quick actions, and built-in controls"),
             shortcutsCustomizedCount,
             () =>
             {
                 var advanced = new StackPanel { Spacing = 20 };
 
-                advanced.Children.Add(Group(L("面板内快捷键", "In-Panel Shortcuts"), L("只在历史面板或截图标注时生效，可以是单独的按键。", "Active inside the history panel or screenshot annotation; single keys are allowed."),
-                    Row(L("钉到屏幕", "Pin to Screen"), L("把截图或历史记录钉在屏幕上。", "Pin a screenshot or history item above other windows."), Box(HotKeySlot.Pin, plainKeys: true)),
-                    Row(L("收藏／取消收藏", "Star / Unstar"), L("在历史面板中切换选中记录的收藏状态。", "Toggle star status for the selected item in history."), Box(HotKeySlot.Favorite, plainKeys: true)),
-                    Row(L("复制", "Copy"), L("复制选中的记录或截图。", "Copy the selected item or screenshot."), Box(HotKeySlot.Copy, plainKeys: true)),
-                    Row(L("上一截图区域", "Prev Region"), L("截图时切换到之前记住的选区。", "Cycle back to a previously captured region."), Box(HotKeySlot.PreviousRegion, plainKeys: true)),
-                    Row(L("下一截图区域", "Next Region"), null, Box(HotKeySlot.NextRegion, plainKeys: true))));
+                advanced.Children.Add(Group(L("面板内快捷键", "In-Panel Shortcuts"), L("只在历史面板或截图标注时生效。", "Active inside the history panel or screenshot annotation."),
+                    Row(L("钉到屏幕", "Pin to Screen"), L("把截图或历史记录钉在屏幕上。", "Pin a screenshot or history item above other windows."), Box(HotKeySlot.Pin)),
+                    Row(L("收藏／取消收藏", "Star / Unstar"), L("在历史面板中切换选中记录的收藏状态。", "Toggle star status for the selected item in history."), Box(HotKeySlot.Favorite))));
+
+                var annotationConflictBanner = BuildInlineHintBanner("", warning: true);
+                annotationConflictBanner.Margin = new Thickness(14, 10, 14, 10);
+                var annotationConflictLabel = annotationConflictBanner.Child is Grid conflictGrid && conflictGrid.Children.Count > 1
+                    ? conflictGrid.Children[1] as TextBlock
+                    : null;
+                StackPanel screenshotPanelGroup = null!;
+                void RefreshAnnotationConflictBanner()
+                {
+                    var latest = _settings.Current;
+                    var overrides = new List<string>();
+                    foreach (var panelSlot in new[]
+                    {
+                        HotKeySlot.Copy,
+                        HotKeySlot.ScreenshotSave,
+                        HotKeySlot.ScreenshotLongCapture,
+                        HotKeySlot.ScreenshotOcr,
+                        HotKeySlot.ScreenshotRecord,
+                        HotKeySlot.ScreenshotColorPicker,
+                        HotKeySlot.PreviousRegion,
+                        HotKeySlot.NextRegion,
+                    })
+                    {
+                        var assigned = HotKeyAssignment.Get(latest, panelSlot);
+                        if (HotKeyAssignment.ConflictingAnnotationToolTitle(assigned) is { } toolTitle)
+                        {
+                            overrides.Add(L($"{panelSlot.Title}（{assigned} 覆盖「{toolTitle}」）", $"{panelSlot.Title} ({assigned} overrides {toolTitle})"));
+                        }
+                    }
+                    if (overrides.Count == 0)
+                    {
+                        SetGroupRowVisibility(screenshotPanelGroup, annotationConflictBanner, false);
+                        return;
+                    }
+                    if (annotationConflictLabel is not null)
+                    {
+                        annotationConflictLabel.Text = L(
+                            $"以下快捷键与标注工具默认单键重合，截图时优先执行上方动作：{string.Join("、", overrides)}。",
+                            $"These shortcuts override default annotation tool keys and take priority during capture: {string.Join(", ", overrides)}.");
+                    }
+                    SetGroupRowVisibility(screenshotPanelGroup, annotationConflictBanner, true);
+                }
+
+                screenshotPanelGroup = GroupWithBadge(
+                    L("截图面板快捷键", "Screenshot Panel Shortcuts"),
+                    L(
+                        "仅在截图面板出现后生效（复制、保存、长截图、OCR、录屏与取色需先框选区域）；输入文字标注时单键快捷键会自动暂停，避免误触。支持单键或组合键，Backspace / Delete 清除，Esc 取消。",
+                        "Only active after the screenshot panel appears (Copy, Save, Long Screenshot, OCR, Record, and Color Picker require an active selection). Single-key shortcuts pause while typing text annotations. Supports single keys or shortcuts; Backspace / Delete to clear, Esc to cancel."),
+                    showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.ScreenshotPanelShortcutsId),
+                    Row(L("复制", "Copy"), L("截图标注时复制当前画面。", "Copy during screenshot annotation."), Box(HotKeySlot.Copy)),
+                    Row(L("保存图片", "Save Screenshot"), L("将当前截图保存为图片文件（默认 Ctrl+S）。", "Save the screenshot as an image file (default Ctrl+S)."), Box(HotKeySlot.ScreenshotSave, allowsSingleKey: true)),
+                    Row(L("长截图", "Long Screenshot"), L("滚动选区内容并自动拼接长图（默认 S）。", "Scroll inside the region to stitch a long image (default S)."), Box(HotKeySlot.ScreenshotLongCapture, allowsSingleKey: true)),
+                    Row(L("文字识别（OCR）", "OCR Text"), L("识别截图中的文字，支持复制与翻译（默认 Ctrl+O）。", "Recognize text in the capture to copy or translate (default Ctrl+O)."), Box(HotKeySlot.ScreenshotOcr, allowsSingleKey: true)),
+                    Row(L("区域录屏", "Record Region"), L("录制选区画面并导出为 MP4 或 GIF（默认 Ctrl+R）。", "Record the selected region as MP4 or GIF (default Ctrl+R)."), Box(HotKeySlot.ScreenshotRecord, allowsSingleKey: true)),
+                    Row(L("取色器", "Color Picker"), L("吸取屏幕像素颜色，单击即可复制（默认 C）。", "Sample any pixel color; click to copy (default C)."), Box(HotKeySlot.ScreenshotColorPicker, allowsSingleKey: true)),
+                    Row(L("上一截图区域", "Prev Region"), L("截图时切换到之前记住的选区（默认 ,）。", "Cycle back to a previously captured region (default ,)."), Box(HotKeySlot.PreviousRegion, allowsSingleKey: true)),
+                    Row(L("下一截图区域", "Next Region"), L("截图时切换到下一次记住的选区（默认 .）。", "Cycle forward to a remembered capture region (default .)."), Box(HotKeySlot.NextRegion, allowsSingleKey: true)),
+                    annotationConflictBanner);
+                refreshAnnotationOverrideHint = RefreshAnnotationConflictBanner;
+                RefreshAnnotationConflictBanner();
+                advanced.Children.Add(screenshotPanelGroup);
 
                 BuildQuickActions(advanced);
 
@@ -1459,6 +1545,11 @@ public sealed partial class SettingsWindow : Window
                             PinHotKey = defaults.PinHotKey,
                             FavoriteHotKey = defaults.FavoriteHotKey,
                             CopyHotKey = defaults.CopyHotKey,
+                            ScreenshotSaveHotKey = defaults.ScreenshotSaveHotKey,
+                            ScreenshotLongCaptureHotKey = defaults.ScreenshotLongCaptureHotKey,
+                            ScreenshotOcrHotKey = defaults.ScreenshotOcrHotKey,
+                            ScreenshotRecordHotKey = defaults.ScreenshotRecordHotKey,
+                            ScreenshotColorPickerHotKey = defaults.ScreenshotColorPickerHotKey,
                             PreviousRegionHotKey = defaults.PreviousRegionHotKey,
                             NextRegionHotKey = defaults.NextRegionHotKey,
                         });
@@ -1645,7 +1736,10 @@ public sealed partial class SettingsWindow : Window
     // ───────────── 设置卡片 ─────────────
 
     /// <summary>一组设置：卡片外上方是组标题，卡片里是若干行，行间有细分隔线，卡片外下方是可选脚注。</summary>
-    private StackPanel Group(string title, string? footnote, params FrameworkElement[] rows)
+    private StackPanel Group(string title, string? footnote, params FrameworkElement[] rows) =>
+        GroupWithBadge(title, footnote, showNewBadge: false, rows);
+
+    private StackPanel GroupWithBadge(string title, string? footnote, bool showNewBadge, params FrameworkElement[] rows)
     {
         var list = new StackPanel();
         for (var i = 0; i < rows.Length; i++)
@@ -1654,7 +1748,23 @@ public sealed partial class SettingsWindow : Window
             list.Children.Add(rows[i]);
         }
         var group = new StackPanel { Spacing = 7 };
-        group.Children.Add(GroupTitle(title));
+        if (showNewBadge)
+        {
+            var titleRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Margin = new Thickness(4, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            titleRow.Children.Add(Label(title, 12, _palette.TextSecondary, FontWeights.SemiBold));
+            titleRow.Children.Add(NewBadgePill());
+            group.Children.Add(titleRow);
+        }
+        else
+        {
+            group.Children.Add(GroupTitle(title));
+        }
         group.Children.Add(Card(list));
         if (footnote is not null) group.Children.Add(Footnote(footnote));
         return group;

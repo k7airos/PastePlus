@@ -16,12 +16,14 @@ public static class FeatureBadgeCatalog
     public const string HistoryTabsId = "history_tabs";
     public const string ImageExportFormatId = "image_export_format";
     public const string RecordingUnlimitedMp4Id = "recording_unlimited_mp4";
+    public const string ScreenshotPanelShortcutsId = "screenshot_panel_shortcuts";
 
     public static readonly IReadOnlyList<FeatureBadgeInfo> All =
     [
         new(HistoryTabsId, "general", IsAdvanced: true, "0.15.0"),
         new(ImageExportFormatId, "general", IsAdvanced: true, "0.15.1"),
         new(RecordingUnlimitedMp4Id, "recording", IsAdvanced: false, "0.15.1"),
+        new(ScreenshotPanelShortcutsId, "shortcuts", IsAdvanced: true, "0.18.1"),
     ];
 
     public static readonly IReadOnlyList<string> AllIds =
@@ -111,10 +113,11 @@ public sealed record SettingsGuidance : IEquatable<SettingsGuidance>
 
     public IReadOnlyList<string> UnseenFeatureIds(string sectionKey, bool? isAdvanced = null)
     {
+        var canonical = CanonicalSectionKey(sectionKey);
         var unseen = new List<string>();
         foreach (var feature in FeatureBadgeCatalog.All)
         {
-            if (!string.Equals(feature.SectionKey, sectionKey, StringComparison.Ordinal)) continue;
+            if (!string.Equals(feature.SectionKey, canonical, StringComparison.Ordinal)) continue;
             if (isAdvanced is { } advancedFilter && feature.IsAdvanced != advancedFilter) continue;
             if (IsFeatureUnseen(feature.Id)) unseen.Add(feature.Id);
         }
@@ -123,14 +126,21 @@ public sealed record SettingsGuidance : IEquatable<SettingsGuidance>
 
     public bool HasUnseenFeature(string sectionKey, bool? isAdvanced = null)
     {
+        var canonical = CanonicalSectionKey(sectionKey);
         foreach (var feature in FeatureBadgeCatalog.All)
         {
-            if (!string.Equals(feature.SectionKey, sectionKey, StringComparison.Ordinal)) continue;
+            if (!string.Equals(feature.SectionKey, canonical, StringComparison.Ordinal)) continue;
             if (isAdvanced is { } advancedFilter && feature.IsAdvanced != advancedFilter) continue;
             if (IsFeatureUnseen(feature.Id)) return true;
         }
         return false;
     }
+
+    /// <summary>Windows 设置侧栏使用 "hotkeys" 分区键，跨端目录与 macOS 统一使用 "shortcuts"。</summary>
+    private static string CanonicalSectionKey(string? sectionKey) =>
+        string.Equals(sectionKey, "hotkeys", StringComparison.OrdinalIgnoreCase)
+            ? "shortcuts"
+            : sectionKey ?? "";
 
     public SettingsGuidance MarkFeaturesSeen(IEnumerable<string> featureIds)
     {

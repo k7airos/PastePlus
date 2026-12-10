@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
+using PastePlus.Core.Settings;
 using Windows.Foundation;
 using Windows.UI;
 using static PastePlus.App.Views.PanelControls;
@@ -94,6 +95,7 @@ internal sealed partial class ScreenshotWindow
             _toolButtons.Add(tool, button);
             tools.Children.Add(button.Element);
         }
+        var hotKeys = _settings.Current;
         tools.Children.Add(_chrome.Divider());
         _pickButton = _chrome.ToolButton(Icons.Palette, PickerTooltip(active: false), TogglePicker);
         tools.Children.Add(_pickButton.Element);
@@ -102,17 +104,17 @@ internal sealed partial class ScreenshotWindow
         _redoButton = _chrome.ToolButton(Icons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
         tools.Children.Add(_undoButton.Element);
         tools.Children.Add(_redoButton.Element);
-        tools.Children.Add(_chrome.ToolButton(Icons.Download, L("保存：导出图片（Ctrl+S）", "Save: export image (Ctrl+S)"), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
-        _recordButton = _chrome.ToolButton(CaptureIcons.Record, L("录屏：录制选区并导出 MP4 / GIF", "Record: record region to MP4 / GIF"), ShowRecordSettings);
+        tools.Children.Add(_chrome.ToolButton(Icons.Download, SaveTooltip(hotKeys.ScreenshotSaveHotKey), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
+        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), ShowRecordSettings);
         _recordButton.Enabled = !_imageMode;
         tools.Children.Add(_recordButton.Element);
-        var longButton = _chrome.ToolButton(CaptureIcons.LongScreenshot, L("长截图：滚动选区内容并自动拼接", "Scrolling Capture: scroll region and auto-stitch"), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
+        var longButton = _chrome.ToolButton(CaptureIcons.LongScreenshot, LongCaptureTooltip(hotKeys.ScreenshotLongCaptureHotKey), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
         longButton.Enabled = !_imageMode;
         tools.Children.Add(longButton.Element);
-        _ocrButton = _chrome.ToolButton(CaptureIcons.Ocr, L("识别文字：OCR 提取截图中的文字", "OCR: extract text from the capture"), SafeAsync("识别文字失败", RecognizeAsync));
+        _ocrButton = _chrome.ToolButton(CaptureIcons.Ocr, OcrTooltip(hotKeys.ScreenshotOcrHotKey), SafeAsync("识别文字失败", RecognizeAsync));
         tools.Children.Add(_ocrButton.Element);
-        var pinKey = _settings.Current.PinHotKey;
-        var copyKey = _settings.Current.CopyHotKey;
+        var pinKey = hotKeys.PinHotKey;
+        var copyKey = hotKeys.CopyHotKey;
         var pinButton = _chrome.ToolButton(Icons.Pin, _pinEdit is not null
             ? L("完成并更新钉图（Enter）", "Done & Update Pin (Enter)")
             : pinKey.IsAssigned
@@ -442,15 +444,37 @@ internal sealed partial class ScreenshotWindow
 
     private void TogglePicker()
     {
-        if (!CommitText()) return;
+        if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText()) return;
+        CloseRecordSettings();
         _picking = !_picking;
         if (!_picking) { _loupe.Visibility = Visibility.Collapsed; ShowSelection(); }
         RefreshToolButtons();
     }
 
-    private static string PickerTooltip(bool active) => active
-        ? L("退出取色（Esc）", "Exit Color Picker (Esc)")
-        : L("取色：吸取屏幕像素颜色（单击复制，Shift 切换格式）", "Color Picker: sample screen colors (Click to copy, Shift to switch format)");
+    private string PickerTooltip(bool active)
+    {
+        if (active) return L("退出取色（Esc）", "Exit Color Picker (Esc)");
+        var key = _settings.Current.ScreenshotColorPickerHotKey;
+        return key.IsAssigned
+            ? L($"取色：吸取屏幕像素颜色（{key} · 单击复制，Shift 切换格式）", $"Color Picker: sample screen colors ({key} · Click to copy, Shift to switch format)")
+            : L("取色：吸取屏幕像素颜色（单击复制，Shift 切换格式）", "Color Picker: sample screen colors (Click to copy, Shift to switch format)");
+    }
+
+    private static string SaveTooltip(HotKey key) => key.IsAssigned
+        ? L($"保存：导出图片（{key}）", $"Save: export image ({key})")
+        : L("保存：导出图片", "Save: export image");
+
+    private static string RecordTooltip(HotKey key) => key.IsAssigned
+        ? L($"录屏：录制选区并导出 MP4 / GIF（{key}）", $"Record: record region to MP4 / GIF ({key})")
+        : L("录屏：录制选区并导出 MP4 / GIF", "Record: record region to MP4 / GIF");
+
+    private static string LongCaptureTooltip(HotKey key) => key.IsAssigned
+        ? L($"长截图：滚动选区内容并自动拼接（{key}）", $"Scrolling Capture: scroll region and auto-stitch ({key})")
+        : L("长截图：滚动选区内容并自动拼接", "Scrolling Capture: scroll region and auto-stitch");
+
+    private static string OcrTooltip(HotKey key) => key.IsAssigned
+        ? L($"识别文字：OCR 提取截图中的文字（{key}）", $"OCR: extract text from the capture ({key})")
+        : L("识别文字：OCR 提取截图中的文字", "OCR: extract text from the capture");
 
     private void RefreshToolButtons()
     {

@@ -73,6 +73,7 @@ internal sealed partial class ScreenshotWindow
     private async Task BeginScrollingCaptureAsync()
     {
         if (_closing || _imageMode || _saving || _modalDialogOpen || !CommitText() || !_locked) return;
+        CloseRecordSettings();
         if (_region.Width < 8 || _region.Height < 16)
         {
             _hint.Text = L("长截图选区过小，至少需要 8 × 16 像素", "Selection is too small for scrolling capture (minimum 8 × 16 px).");
@@ -401,6 +402,7 @@ internal sealed partial class ScreenshotWindow
     private async Task RecognizeAsync()
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
+        CloseRecordSettings();
         if (_root.XamlRoot is not { } xamlRoot) return;
         var frame = _frame;
         var region = _region;

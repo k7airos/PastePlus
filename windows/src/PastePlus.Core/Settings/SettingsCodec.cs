@@ -117,6 +117,12 @@ public static class SettingsCodec
             PinHotKey = DecodeHotKey(root["pinHotKey"] as JsonObject) ?? defaults.PinHotKey,
             CopyHotKey = DecodeHotKey(root["copyHotKey"] as JsonObject) ?? defaults.CopyHotKey,
             FavoriteHotKey = DecodeHotKey(root["favoriteHotKey"] as JsonObject) ?? defaults.FavoriteHotKey,
+            ScreenshotSaveHotKey = DecodeHotKey(root["screenshotSaveHotKey"] as JsonObject) ?? defaults.ScreenshotSaveHotKey,
+            ScreenshotLongCaptureHotKey = DecodeHotKey(root["screenshotLongCaptureHotKey"] as JsonObject) ?? defaults.ScreenshotLongCaptureHotKey,
+            // 与 macOS PersistentModels.swift 键名 screenshotOCRHotKey 严格对齐；同时兼容小写 screenshotOcrHotKey 读取。
+            ScreenshotOcrHotKey = DecodeHotKey(root["screenshotOCRHotKey"] as JsonObject ?? root["screenshotOcrHotKey"] as JsonObject) ?? defaults.ScreenshotOcrHotKey,
+            ScreenshotRecordHotKey = DecodeHotKey(root["screenshotRecordHotKey"] as JsonObject) ?? defaults.ScreenshotRecordHotKey,
+            ScreenshotColorPickerHotKey = DecodeHotKey(root["screenshotColorPickerHotKey"] as JsonObject) ?? defaults.ScreenshotColorPickerHotKey,
             PreviousRegionHotKey = DecodeHotKey(root["previousScreenshotRegionHotKey"] as JsonObject) ?? defaults.PreviousRegionHotKey,
             NextRegionHotKey = DecodeHotKey(root["nextScreenshotRegionHotKey"] as JsonObject) ?? defaults.NextRegionHotKey,
             Theme = DecodeTheme(ReadString(root, "theme")) ?? defaults.Theme,
@@ -204,6 +210,11 @@ public static class SettingsCodec
         root["pinHotKey"] = EncodeHotKey(settings.PinHotKey);
         root["copyHotKey"] = EncodeHotKey(settings.CopyHotKey);
         root["favoriteHotKey"] = EncodeHotKey(settings.FavoriteHotKey);
+        root["screenshotSaveHotKey"] = EncodeHotKey(settings.ScreenshotSaveHotKey);
+        root["screenshotLongCaptureHotKey"] = EncodeHotKey(settings.ScreenshotLongCaptureHotKey);
+        root["screenshotOCRHotKey"] = EncodeHotKey(settings.ScreenshotOcrHotKey);
+        root["screenshotRecordHotKey"] = EncodeHotKey(settings.ScreenshotRecordHotKey);
+        root["screenshotColorPickerHotKey"] = EncodeHotKey(settings.ScreenshotColorPickerHotKey);
         root["previousScreenshotRegionHotKey"] = EncodeHotKey(settings.PreviousRegionHotKey);
         root["nextScreenshotRegionHotKey"] = EncodeHotKey(settings.NextRegionHotKey);
         if (root["screenshotStyle"] is not JsonObject) root["screenshotStyle"] = screenshot;

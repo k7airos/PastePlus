@@ -176,6 +176,16 @@ public sealed record AppSettings
     public HotKey CopyHotKey { get; init; } = HotKey.CopyDefault;
     /// <summary>面板内：收藏 / 取消收藏。</summary>
     public HotKey FavoriteHotKey { get; init; } = HotKey.FavoriteDefault;
+    /// <summary>截图面板内：保存截图（默认 Ctrl+S）。</summary>
+    public HotKey ScreenshotSaveHotKey { get; init; } = HotKey.ScreenshotSaveDefault;
+    /// <summary>截图面板内：启动滚动长截图（默认 S）。</summary>
+    public HotKey ScreenshotLongCaptureHotKey { get; init; } = HotKey.ScreenshotLongCaptureDefault;
+    /// <summary>截图面板内：识别文字 OCR（默认 Ctrl+O，避开椭圆标注单键 O）。</summary>
+    public HotKey ScreenshotOcrHotKey { get; init; } = HotKey.ScreenshotOcrDefault;
+    /// <summary>截图面板内：区域录屏（默认 Ctrl+R，避开矩形标注单键 R）。</summary>
+    public HotKey ScreenshotRecordHotKey { get; init; } = HotKey.ScreenshotRecordDefault;
+    /// <summary>截图面板内：像素取色器（默认 C）。</summary>
+    public HotKey ScreenshotColorPickerHotKey { get; init; } = HotKey.ScreenshotColorPickerDefault;
     /// <summary>截图标注：上一个 / 下一个记住的截图区域。</summary>
     public HotKey PreviousRegionHotKey { get; init; } = HotKey.PreviousRegionDefault;
     public HotKey NextRegionHotKey { get; init; } = HotKey.NextRegionDefault;

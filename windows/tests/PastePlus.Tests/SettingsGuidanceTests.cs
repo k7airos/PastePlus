@@ -21,6 +21,8 @@ public class SettingsGuidanceTests
         Assert.Equal(FeatureBadgeCatalog.AllIds, reconciled.SeenFeatureIDs);
         Assert.False(reconciled.HasUnseenFeature("general"));
         Assert.False(reconciled.HasUnseenFeature("recording"));
+        Assert.False(reconciled.HasUnseenFeature("shortcuts"));
+        Assert.False(reconciled.HasUnseenFeature("hotkeys"));
     }
 
     [Fact]
@@ -40,9 +42,12 @@ public class SettingsGuidanceTests
         Assert.False(reconciled.IsFeatureUnseen(FeatureBadgeCatalog.HistoryTabsId));
         Assert.True(reconciled.IsFeatureUnseen(FeatureBadgeCatalog.ImageExportFormatId));
         Assert.True(reconciled.IsFeatureUnseen(FeatureBadgeCatalog.RecordingUnlimitedMp4Id));
+        Assert.True(reconciled.IsFeatureUnseen(FeatureBadgeCatalog.ScreenshotPanelShortcutsId));
         Assert.True(reconciled.HasUnseenFeature("general", isAdvanced: true));
         Assert.False(reconciled.HasUnseenFeature("general", isAdvanced: false));
         Assert.True(reconciled.HasUnseenFeature("recording", isAdvanced: false));
+        Assert.True(reconciled.HasUnseenFeature("shortcuts", isAdvanced: true));
+        Assert.True(reconciled.HasUnseenFeature("hotkeys", isAdvanced: true));
     }
 
     [Fact]

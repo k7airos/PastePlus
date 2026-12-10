@@ -8,21 +8,23 @@ using Windows.UI.Core;
 namespace PastePlus.App.Views;
 
 /// <summary>
-/// 快捷键录制框：获得焦点后直接按下组合键即可。Backspace 清除，Esc 放弃修改。
-/// 全局快捷键至少要包含 Ctrl / Alt / Shift 中的一个（F1–F24 可以单独用，mac 同样），避免抢占普通按键；
-/// 面板内快捷键（<paramref name="plainKeys"/>）只在面板里生效，可以是单独的键，例如截图区域的 , 和 .。
+/// 快捷键录制框：获得焦点后直接按下组合键即可。Backspace / Delete 清除，Esc 放弃修改。
+/// 全局快捷键至少要包含 Ctrl / Alt / Shift / Win 中的一个（F1–F24 可以单独用，mac 同样），避免抢占普通按键；
+/// 截图面板内快捷键（<paramref name="allowsSingleKey"/>）只在截图面板里生效，允许单键（A–Z / 0–9 / 常用标点 / F1–F24）或组合键。
 /// </summary>
 internal sealed class HotKeyBox
 {
-    private readonly bool _plainKeys;
+    private readonly bool _allowsSingleKey;
     private HotKey _value;
 
-    public HotKeyBox(HotKey value, bool plainKeys = false)
+    public HotKeyBox(HotKey value, bool allowsSingleKey = false)
     {
         _value = value;
-        _plainKeys = plainKeys;
+        _allowsSingleKey = allowsSingleKey;
         Element = new TextBox { IsReadOnly = true, Width = 200, Text = value.ToString() };
-        Element.GotFocus += (_, _) => Element.Text = L("请按下新的组合键…", "Press new shortcut…");
+        Element.GotFocus += (_, _) => Element.Text = _allowsSingleKey
+            ? L("请按下单键或组合键…", "Press a key or shortcut…")
+            : L("请按下新的组合键…", "Press new shortcut…");
         Element.LostFocus += (_, _) => Element.Text = _value.ToString();
         Element.PreviewKeyDown += OnKeyDown;
     }
@@ -47,11 +49,6 @@ internal sealed class HotKeyBox
             Element.Text = _value.ToString();
             return;
         }
-        if (key == VirtualKey.Back)
-        {
-            Commit(HotKey.Unset);
-            return;
-        }
         if (key is VirtualKey.Control or VirtualKey.Menu or VirtualKey.Shift or VirtualKey.LeftWindows or VirtualKey.RightWindows)
         {
             return; // 只按了修饰键，继续等待
@@ -62,10 +59,16 @@ internal sealed class HotKeyBox
         if (IsDown(VirtualKey.Menu)) modifiers |= HotKey.ModAlt;
         if (IsDown(VirtualKey.Shift)) modifiers |= HotKey.ModShift;
         if (IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows)) modifiers |= HotKey.ModWin;
-        var functionKey = key is >= VirtualKey.F1 and <= VirtualKey.F24;
-        if (modifiers == 0 && !_plainKeys && !functionKey)
+        if (modifiers == 0 && key is VirtualKey.Back or VirtualKey.Delete)
         {
-            Element.Text = L("需要同时按住 Ctrl、Alt 或 Shift", "Include Ctrl, Alt, or Shift");
+            Commit(HotKey.Unset);
+            return;
+        }
+        if (!HotKey.IsValidForRecording((uint)key, modifiers, _allowsSingleKey))
+        {
+            Element.Text = _allowsSingleKey
+                ? L("单键仅支持字母、数字、标点或 F1–F24", "Single key supports letters, digits, punctuation, or F1–F24")
+                : L("需要同时按住 Ctrl、Alt 或 Shift", "Include Ctrl, Alt, or Shift");
             return;
         }
         Commit(new HotKey((uint)key, modifiers));

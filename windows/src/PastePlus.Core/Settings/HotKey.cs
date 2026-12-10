@@ -26,10 +26,42 @@ public readonly record struct HotKey(uint KeyCode, uint Modifiers)
     public static readonly HotKey PinDefault = new(0x50, ModControl);
     public static readonly HotKey CopyDefault = new(0x43, ModControl);
     public static readonly HotKey FavoriteDefault = new(0x44, ModControl);
+    // 截图面板内快捷键：Windows 默认避开硬编码标注单键（L/B/R/O/A/H/M/T/N/E），其中 OCR 用 Ctrl+O、录屏用 Ctrl+R。
+    public static readonly HotKey ScreenshotSaveDefault = new(0x53, ModControl);       // Ctrl+S
+    public static readonly HotKey ScreenshotLongCaptureDefault = new(0x53, 0);         // S
+    public static readonly HotKey ScreenshotOcrDefault = new(0x4F, ModControl);        // Ctrl+O
+    public static readonly HotKey ScreenshotRecordDefault = new(0x52, ModControl);     // Ctrl+R
+    public static readonly HotKey ScreenshotColorPickerDefault = new(0x43, 0);         // C
     public static readonly HotKey PreviousRegionDefault = new(0xBC, 0); // ,
     public static readonly HotKey NextRegionDefault = new(0xBE, 0);     // .
 
     public bool IsAssigned => KeyCode != uint.MaxValue;
+
+    public static bool IsFunctionKey(uint keyCode) => keyCode is >= 0x70 and <= 0x87; // F1–F24
+
+    public static bool IsLetterOrDigitKey(uint keyCode) =>
+        keyCode is (>= 0x30 and <= 0x39) or (>= 0x41 and <= 0x5A); // 0–9, A–Z
+
+    public static bool IsPunctuationKey(uint keyCode) =>
+        keyCode is 0xBA or 0xBB or 0xBC or 0xBD or 0xBE or 0xBF or 0xC0 or 0xDB or 0xDC or 0xDD or 0xDE;
+
+    /// <summary>截图面板内允许单独使用的按键：字母、数字、常用标点与功能键 F1–F24。</summary>
+    public static bool IsSingleKeyAllowed(uint keyCode) =>
+        IsLetterOrDigitKey(keyCode) || IsPunctuationKey(keyCode) || IsFunctionKey(keyCode);
+
+    /// <summary>
+    /// 校验录制的按键是否合法：全局热键必须带修饰键（F1–F24 除外）；
+    /// 仅截图面板内槽位在 <paramref name="allowsSingleKey"/> 为 true 时允许无修饰单键。
+    /// </summary>
+    public static bool IsValidForRecording(uint keyCode, uint modifiers, bool allowsSingleKey = false)
+    {
+        if (keyCode == uint.MaxValue) return false;
+        if (modifiers != 0 || IsFunctionKey(keyCode)) return true;
+        return allowsSingleKey && IsSingleKeyAllowed(keyCode);
+    }
+
+    public bool IsValid(bool allowsSingleKey = false) =>
+        !IsAssigned || IsValidForRecording(KeyCode, Modifiers, allowsSingleKey);
 
     /// <summary>按下的键和修饰键是否就是这个快捷键（面板内快捷键用）。</summary>
     public bool Matches(uint keyCode, uint modifiers) => IsAssigned && KeyCode == keyCode && Modifiers == modifiers;

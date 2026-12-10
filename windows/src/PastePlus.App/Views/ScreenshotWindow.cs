@@ -1318,9 +1318,11 @@ internal sealed partial class ScreenshotWindow
 
     private void PlaceInstructions()
     {
-        if (_instructions is null || _imageMode) return;
-        Canvas.SetLeft(_instructions, (_overlay.ActualWidth - _instructions.ActualWidth) / 2);
-        Canvas.SetTop(_instructions, _overlay.ActualHeight - 40 - _instructions.ActualHeight / 2);
+        if (_instructions is null) return;
+        Canvas.SetLeft(_instructions, Math.Max(12, (_overlay.ActualWidth - _instructions.ActualWidth) / 2));
+        Canvas.SetTop(_instructions, _imageMode
+            ? 12
+            : _overlay.ActualHeight - 40 - _instructions.ActualHeight / 2);
     }
 
     /// <summary>
@@ -1630,11 +1632,33 @@ internal sealed partial class ScreenshotWindow
             if (_closing || _modalDialogOpen) return;
             if (_saving) { args.Handled = true; return; }
             var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+            var alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
             var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            var windows = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.LeftWindows).HasFlag(CoreVirtualKeyStates.Down)
+                || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.RightWindows).HasFlag(CoreVirtualKeyStates.Down);
+            var code = (uint)args.Key;
+            var modifiers = (ctrl ? Core.Settings.HotKey.ModControl : 0) | (alt ? Core.Settings.HotKey.ModAlt : 0) | (shift ? Core.Settings.HotKey.ModShift : 0) | (windows ? Core.Settings.HotKey.ModWin : 0);
+            var hotKeys = _settings.Current;
             if (_picking)
             {
-                if (args.Key == VirtualKey.Escape) { _picking = false; _loupe.Visibility = Visibility.Collapsed; RefreshToolButtons(); ShowSelection(); }
-                else if (args.Key == VirtualKey.Shift) _colorFormat = (_colorFormat + 1) % 3;
+                if (args.Key == VirtualKey.Escape)
+                {
+                    if (!args.KeyStatus.WasKeyDown)
+                    {
+                        _picking = false;
+                        _loupe.Visibility = Visibility.Collapsed;
+                        RefreshToolButtons();
+                        ShowSelection();
+                    }
+                }
+                else if (hotKeys.ScreenshotColorPickerHotKey.Matches(code, modifiers))
+                {
+                    if (!args.KeyStatus.WasKeyDown) TogglePicker();
+                }
+                else if (args.Key == VirtualKey.Shift && !args.KeyStatus.WasKeyDown)
+                {
+                    _colorFormat = (_colorFormat + 1) % 3;
+                }
                 args.Handled = true;
                 return;
             }
@@ -1656,17 +1680,88 @@ internal sealed partial class ScreenshotWindow
                 else await StartRecordingAsync();
                 return;
             }
-            // 设置里的面板内快捷键（mac pin / copy / previous·nextScreenshotRegion），优先于工具键。
-            var code = (uint)args.Key;
-            var alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
-            var windows = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.LeftWindows).HasFlag(CoreVirtualKeyStates.Down)
-                || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.RightWindows).HasFlag(CoreVirtualKeyStates.Down);
-            var modifiers = (ctrl ? Core.Settings.HotKey.ModControl : 0) | (alt ? Core.Settings.HotKey.ModAlt : 0) | (shift ? Core.Settings.HotKey.ModShift : 0) | (windows ? Core.Settings.HotKey.ModWin : 0);
-            var hotKeys = _settings.Current;
-            if (hotKeys.CopyHotKey.Matches(code, modifiers)) { args.Handled = true; await CompleteAsync("copy"); return; }
-            if (hotKeys.PinHotKey.Matches(code, modifiers)) { args.Handled = true; await CompleteAsync("pin"); return; }
-            if (hotKeys.PreviousRegionHotKey.Matches(code, modifiers)) { args.Handled = true; await RestoreMemoryAsync(-1); return; }
-            if (hotKeys.NextRegionHotKey.Matches(code, modifiers)) { args.Handled = true; await RestoreMemoryAsync(1); return; }
+            // 设置里的截图面板快捷键（优先于硬编码标注工具单键），长按重复事件直接忽略防抖。
+            if (hotKeys.PreviousRegionHotKey.Matches(code, modifiers))
+            {
+                args.Handled = true;
+                if (!args.KeyStatus.WasKeyDown) await RestoreMemoryAsync(-1);
+                return;
+            }
+            if (hotKeys.NextRegionHotKey.Matches(code, modifiers))
+            {
+                args.Handled = true;
+                if (!args.KeyStatus.WasKeyDown) await RestoreMemoryAsync(1);
+                return;
+            }
+            if (_locked)
+            {
+                if (hotKeys.CopyHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown) await CompleteAsync("copy");
+                    return;
+                }
+                if (hotKeys.PinHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown) await CompleteAsync("pin");
+                    return;
+                }
+                if (hotKeys.ScreenshotSaveHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown) await CompleteAsync("save");
+                    return;
+                }
+                if (hotKeys.ScreenshotLongCaptureHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown)
+                    {
+                        if (_imageMode)
+                        {
+                            _hint.Text = _pinEdit is not null
+                                ? L("贴图再编辑模式暂不支持长截图。", "Long screenshot is unavailable while editing a pin.")
+                                : L("当前已是长图，无需再次启动长截图。", "Already editing a long screenshot.");
+                        }
+                        else
+                        {
+                            await BeginScrollingCaptureAsync();
+                        }
+                    }
+                    return;
+                }
+                if (hotKeys.ScreenshotOcrHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown) await RecognizeAsync();
+                    return;
+                }
+                if (hotKeys.ScreenshotRecordHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown)
+                    {
+                        if (_imageMode)
+                        {
+                            _hint.Text = _pinEdit is not null
+                                ? L("贴图再编辑模式暂不支持区域录屏。", "Region recording is unavailable while editing a pin.")
+                                : L("当前已是长图，暂不支持区域录屏。", "Region recording is unavailable for long screenshots.");
+                        }
+                        else
+                        {
+                            ShowRecordSettings();
+                        }
+                    }
+                    return;
+                }
+                if (hotKeys.ScreenshotColorPickerHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown) TogglePicker();
+                    return;
+                }
+            }
             switch (args.Key)
             {
                 case VirtualKey.Escape: args.Handled = true; _finish(); break;
@@ -1686,22 +1781,21 @@ internal sealed partial class ScreenshotWindow
                         await CompleteAsync("copy");
                     }
                     break;
-                case VirtualKey.S when ctrl: args.Handled = true; await CompleteAsync("save"); break;
                 case VirtualKey.Z when ctrl && !shift: args.Handled = true; _document.Undo(); Redraw(); break;
                 case VirtualKey.Y when ctrl:
                 case VirtualKey.Z when ctrl && shift: args.Handled = true; _document.Redo(); Redraw(); break;
                 case VirtualKey.Delete:
                 case VirtualKey.Back: args.Handled = true; DeleteSelected(); break;
-                case VirtualKey.L when !ctrl: args.Handled = true; SetTool(CaptureTool.Line, fromUser: true); break;
-                case VirtualKey.R when !ctrl: args.Handled = true; SetTool(CaptureTool.Rectangle, fromUser: true); break;
-                case VirtualKey.O when !ctrl: args.Handled = true; SetTool(CaptureTool.Ellipse, fromUser: true); break;
-                case VirtualKey.A when !ctrl: args.Handled = true; SetTool(CaptureTool.Arrow, fromUser: true); break;
-                case VirtualKey.H when !ctrl: args.Handled = true; SetTool(CaptureTool.Highlighter, fromUser: true); break;
-                case VirtualKey.T when !ctrl: args.Handled = true; SetTool(CaptureTool.Text, fromUser: true); break;
-                case VirtualKey.B when !ctrl: args.Handled = true; SetTool(CaptureTool.Pen, fromUser: true); break;
-                case VirtualKey.M when !ctrl: args.Handled = true; SetTool(CaptureTool.Mosaic, fromUser: true); break;
-                case VirtualKey.N when !ctrl: args.Handled = true; SetTool(CaptureTool.StepStamp, fromUser: true); break;
-                case VirtualKey.E when !ctrl: args.Handled = true; SetTool(CaptureTool.Eraser, fromUser: true); break;
+                case VirtualKey.L when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Line, fromUser: true); break;
+                case VirtualKey.R when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Rectangle, fromUser: true); break;
+                case VirtualKey.O when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Ellipse, fromUser: true); break;
+                case VirtualKey.A when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Arrow, fromUser: true); break;
+                case VirtualKey.H when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Highlighter, fromUser: true); break;
+                case VirtualKey.T when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Text, fromUser: true); break;
+                case VirtualKey.B when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Pen, fromUser: true); break;
+                case VirtualKey.M when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Mosaic, fromUser: true); break;
+                case VirtualKey.N when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.StepStamp, fromUser: true); break;
+                case VirtualKey.E when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Eraser, fromUser: true); break;
                 default: return;
             }
         }
@@ -1728,6 +1822,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || !_region.IsValid || _frame.Pixels.Length == 0) return;
         if (!CommitText()) return;
+        CloseRecordSettings();
         _saving = true;
         _toolbar.IsHitTestVisible = false;
         var handedOff = false;
