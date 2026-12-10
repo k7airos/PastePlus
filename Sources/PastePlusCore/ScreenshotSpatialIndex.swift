@@ -110,6 +110,27 @@ public struct ScreenshotSpatialIndex: Equatable, Sendable {
         windows.first { $0.rect.contains(x: x, y: y) }
     }
 
+    /// True when at least one higher-Z window (earlier in `windows`) overlaps `region`
+    /// (defaults to `windowID`'s own bounds) by at least 1×1 pt.
+    public func isOccluded(windowID: UInt32, in region: ScreenshotRect? = nil) -> Bool {
+        guard let index = windows.firstIndex(where: { $0.windowID == windowID }),
+              index > 0 else {
+            return false
+        }
+        let target = (region ?? windows[index].rect).standardized
+        guard target.width >= 1, target.height >= 1 else {
+            return false
+        }
+        for higherIndex in 0..<index {
+            if let overlap = windows[higherIndex].rect.intersection(with: target),
+               overlap.width >= 1,
+               overlap.height >= 1 {
+                return true
+            }
+        }
+        return false
+    }
+
     public func elementCount(forWindowID windowID: UInt32) -> Int {
         buckets[windowID]?.elements.count ?? 0
     }

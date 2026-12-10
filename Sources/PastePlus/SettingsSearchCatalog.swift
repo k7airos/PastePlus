@@ -278,6 +278,15 @@ enum SettingsSearchCatalog {
                 keywords: "restore pin launch recent 恢复贴图 重启 记住截图"
             ),
             SettingsSearchEntry(
+                id: "cap.occluded_snap",
+                section: .screenshot,
+                groupTitle: L("选区与吸附", "Selection & Snapping"),
+                title: L("穿透截取被遮挡窗口", "Capture Occluded Windows"),
+                summary: L("自动吸附下方叠放窗口或元素时，悬停假性透视并截取无遮挡画面", "Preview and capture unoccluded lower-window content when snapping"),
+                keywords: "occluded overlap xray behind window 穿透 遮挡 透视 下方窗口 叠放",
+                expandAdvanced: true
+            ),
+            SettingsSearchEntry(
                 id: "cap.hdr_snap",
                 section: .screenshot,
                 groupTitle: L("高级设置", "Advanced"),

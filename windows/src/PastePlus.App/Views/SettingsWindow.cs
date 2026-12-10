@@ -1673,7 +1673,8 @@ public sealed partial class SettingsWindow : Window
             + (current.ScreenshotDefaultAnnotationTool != defaults.ScreenshotDefaultAnnotationTool ? 1 : 0)
             + (current.ScreenshotRenumber != defaults.ScreenshotRenumber ? 1 : 0)
             + (current.ScreenshotNumberedAnnotations != defaults.ScreenshotNumberedAnnotations ? 1 : 0)
-            + (current.ScreenshotHdrToneMapping != defaults.ScreenshotHdrToneMapping ? 1 : 0);
+            + (current.ScreenshotHdrToneMapping != defaults.ScreenshotHdrToneMapping ? 1 : 0)
+            + (current.ScreenshotCaptureOccludedWindows != defaults.ScreenshotCaptureOccludedWindows ? 1 : 0);
 
         page.Children.Add(BuildAdvancedDrawer(
             "screenshot",
@@ -1733,7 +1734,11 @@ public sealed partial class SettingsWindow : Window
                 delayControls.Children.Add(resetDelay);
 
                 advanced.Children.Add(Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
-                    Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls)));
+                    Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls),
+                    Row(
+                        L("穿透截取被遮挡窗口", "Capture Occluded Windows"),
+                        L("自动吸附到下方窗口或其元素时，悬停透视预览并截取该窗口无遮挡的实际画面（不改变系统窗口顺序，手动框选仍截视觉合成画面）。", "When snapping to a lower window or its elements, preview and capture the window's unoccluded content without reordering system windows (manual marquee drag still captures the visual composite)."),
+                        Toggle(latest.ScreenshotCaptureOccludedWindows, value => _settings.Update(settings => settings with { ScreenshotCaptureOccludedWindows = value })))));
 
                 advanced.Children.Add(Group(L("显示与色彩", "Display & Color"), null,
                     Row(L("HDR 色调映射", "HDR Tone Mapping"), L("在开启 Windows HDR 的显示器上截图时，自动将高动态范围画面映射为标准 sRGB，避免过曝发白。", "Automatically tone-map HDR displays to standard sRGB during capture to prevent blown-out highlights."),

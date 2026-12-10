@@ -54,6 +54,8 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
     public var eraserMode: ScreenshotEraserMode
     /// HDR/EDR 显示器截图时启用色调映射校准，关闭时保留原始色彩缓冲。
     public var hdrToneMappingEnabled: Bool
+    /// 自动吸附到下方被遮挡窗口或其元素时，透视预览并截取该窗口无遮挡的实际画面，默认关闭。
+    public var captureOccludedWindows: Bool
 
     public static let `default` = ScreenshotStyle()
 
@@ -118,6 +120,7 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         case highlighterOpacity
         case eraserMode
         case hdrToneMappingEnabled
+        case captureOccludedWindows
         /// Legacy key — migrated into `contentPadding` when present.
         case shadowPadding
     }
@@ -146,7 +149,8 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         highlighterStyle: ScreenshotHighlighterStyle = .freehand,
         highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity,
         eraserMode: ScreenshotEraserMode = .vector,
-        hdrToneMappingEnabled: Bool = true
+        hdrToneMappingEnabled: Bool = true,
+        captureOccludedWindows: Bool = false
     ) {
         self.cornerRadius = min(max(cornerRadius, 0), 200)
         self.shadowEnabled = shadowEnabled
@@ -186,6 +190,7 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         self.highlighterOpacity = Self.clampedHighlighterOpacity(highlighterOpacity)
         self.eraserMode = eraserMode
         self.hdrToneMappingEnabled = hdrToneMappingEnabled
+        self.captureOccludedWindows = captureOccludedWindows
     }
 
     /// 进入标注时选中的工具：记住上次时用上次的工具，否则用设置里的默认工具。
@@ -285,7 +290,11 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
             hdrToneMappingEnabled: (try? container.decodeIfPresent(
                 Bool.self,
                 forKey: .hdrToneMappingEnabled
-            )) ?? true
+            )) ?? true,
+            captureOccludedWindows: (try? container.decodeIfPresent(
+                Bool.self,
+                forKey: .captureOccludedWindows
+            )) ?? false
         )
     }
 
@@ -315,6 +324,7 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         try container.encode(highlighterOpacity, forKey: .highlighterOpacity)
         try container.encode(eraserMode, forKey: .eraserMode)
         try container.encode(hdrToneMappingEnabled, forKey: .hdrToneMappingEnabled)
+        try container.encode(captureOccludedWindows, forKey: .captureOccludedWindows)
     }
 }
 

@@ -124,6 +124,149 @@ public static class CaptureElementPolicy
         return null;
     }
 
+    /// <summary>目标顶层窗口（或其指定子区域）是否被 Z 序更靠上的可见窗口遮挡（重叠至少 1×1 像素）。</summary>
+    public static bool IsWindowOccluded(IReadOnlyList<CaptureWindowInfo> windows, nint windowHandle, CaptureRegion? region = null)
+    {
+        if (windowHandle == 0 || windows.Count <= 1) return false;
+        var targetIndex = -1;
+        for (var index = 0; index < windows.Count; index++)
+        {
+            if (windows[index].Handle == windowHandle)
+            {
+                targetIndex = index;
+                break;
+            }
+        }
+        if (targetIndex <= 0) return false;
+        var target = region ?? windows[targetIndex].Bounds;
+        if (!target.IsValid) return false;
+        for (var higher = 0; higher < targetIndex; higher++)
+        {
+            if (Intersect(windows[higher].Bounds, target) is { Width: >= 1, Height: >= 1 })
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 裁剪 <c>PrintWindow</c> 原始缓冲区（按 <c>GetWindowRect</c> 大小）至可见窗口边界（<c>DWMWA_EXTENDED_FRAME_BOUNDS</c>），
+    /// 并校验与修正 Alpha 通道：全 0 空白帧（防截屏保护或抓取失败）返回 null 回落合成画面；
+    /// 传统非 DWM 窗口（只写 BGR、Alpha 全 0）补齐不透明 Alpha；现代 DWM 窗口保留逐像素 Alpha（如 Win11 圆角边缘透明）。
+    /// </summary>
+    public static byte[]? NormalizeCapturedWindowPixels(
+        ReadOnlySpan<byte> rawPixels,
+        int rawWidth,
+        int rawHeight,
+        int cropX,
+        int cropY,
+        int cropWidth,
+        int cropHeight)
+    {
+        if (rawWidth <= 0 || rawHeight <= 0 || cropWidth <= 0 || cropHeight <= 0)
+            return null;
+        if (rawPixels.Length < (long)rawWidth * rawHeight * 4)
+            return null;
+
+        var output = new byte[checked(cropWidth * cropHeight * 4)];
+        var srcStartX = Math.Max(0, cropX);
+        var srcStartY = Math.Max(0, cropY);
+        var srcEndX = Math.Min(rawWidth, cropX + cropWidth);
+        var srcEndY = Math.Min(rawHeight, cropY + cropHeight);
+        if (srcEndX <= srcStartX || srcEndY <= srcStartY)
+            return null;
+
+        var dstOffsetX = srcStartX - cropX;
+        var copyWidthBytes = (srcEndX - srcStartX) * 4;
+        for (var srcY = srcStartY; srcY < srcEndY; srcY++)
+        {
+            var dstY = srcY - cropY;
+            rawPixels.Slice((srcY * rawWidth + srcStartX) * 4, copyWidthBytes)
+                .CopyTo(output.AsSpan((dstY * cropWidth + dstOffsetX) * 4, copyWidthBytes));
+        }
+
+        var hasAnyAlpha = false;
+        var hasAnyColor = false;
+        for (var i = 0; i < output.Length; i += 4)
+        {
+            if (output[i + 3] != 0)
+            {
+                hasAnyAlpha = true;
+                break;
+            }
+            if ((output[i] | output[i + 1] | output[i + 2]) != 0)
+                hasAnyColor = true;
+        }
+
+        if (!hasAnyAlpha && !hasAnyColor)
+            return null;
+
+        if (!hasAnyAlpha)
+        {
+            var copyPixels = srcEndX - srcStartX;
+            for (var srcY = srcStartY; srcY < srcEndY; srcY++)
+            {
+                var rowBase = ((srcY - cropY) * cropWidth + dstOffsetX) * 4;
+                for (var x = 0; x < copyPixels; x++)
+                    output[rowBase + x * 4 + 3] = 255;
+            }
+        }
+
+        return output;
+    }
+
+    /// <summary>将独立窗口 BGRA 画面按物理像素坐标合成到单块屏幕的冻结底图副本上（支持透明圆角预乘混合与跨屏部分交集）。</summary>
+    public static byte[] CompositeWindowOntoScreen(
+        ReadOnlySpan<byte> baseScreenPixels,
+        int screenX,
+        int screenY,
+        int screenWidth,
+        int screenHeight,
+        ReadOnlySpan<byte> windowPixels,
+        CaptureRegion windowBounds)
+    {
+        var result = baseScreenPixels.ToArray();
+        if (screenWidth <= 0 || screenHeight <= 0 || windowBounds.Width <= 0 || windowBounds.Height <= 0)
+            return result;
+        if (result.Length < (long)screenWidth * screenHeight * 4
+            || windowPixels.Length < (long)windowBounds.Width * windowBounds.Height * 4)
+            return result;
+
+        var screenBounds = new CaptureRegion(screenX, screenY, screenWidth, screenHeight);
+        if (Intersect(screenBounds, windowBounds) is not { Width: > 0, Height: > 0 } overlap)
+            return result;
+
+        for (var row = 0; row < overlap.Height; row++)
+        {
+            var winRow = overlap.Y - windowBounds.Y + row;
+            var scrRow = overlap.Y - screenY + row;
+            var winBase = (winRow * windowBounds.Width + (overlap.X - windowBounds.X)) * 4;
+            var scrBase = (scrRow * screenWidth + (overlap.X - screenX)) * 4;
+            for (var col = 0; col < overlap.Width; col++)
+            {
+                var wOff = winBase + col * 4;
+                var sOff = scrBase + col * 4;
+                var alpha = windowPixels[wOff + 3];
+                if (alpha == 0) continue;
+                if (alpha == 255)
+                {
+                    result[sOff] = windowPixels[wOff];
+                    result[sOff + 1] = windowPixels[wOff + 1];
+                    result[sOff + 2] = windowPixels[wOff + 2];
+                    result[sOff + 3] = 255;
+                }
+                else
+                {
+                    var inv = 255 - alpha;
+                    result[sOff] = (byte)Math.Min(255, windowPixels[wOff] + (result[sOff] * inv + 127) / 255);
+                    result[sOff + 1] = (byte)Math.Min(255, windowPixels[wOff + 1] + (result[sOff + 1] * inv + 127) / 255);
+                    result[sOff + 2] = (byte)Math.Min(255, windowPixels[wOff + 2] + (result[sOff + 2] * inv + 127) / 255);
+                    result[sOff + 3] = 255;
+                }
+            }
+        }
+        return result;
+    }
+
     /// <summary>
     /// 指针下最深的子窗口：每一层取最靠上、包含指针的那个再往下找。
     /// 返回值是这个子窗口本身（用来做无障碍命中）和它能当作吸附结果的区域（和整窗差不多大、太小的不算）。

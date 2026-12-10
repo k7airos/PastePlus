@@ -94,6 +94,7 @@ public static class SettingsCodec
             ScreenshotMemory = ReadBool(root, "screenshotMemoryEnabled") ?? true,
             ScreenshotRenumber = ReadBool(screenshot ?? new(), "renumberNumberedTextOnDelete") ?? true,
             ScreenshotHdrToneMapping = screenshot is null ? defaults.ScreenshotHdrToneMapping : ReadBool(screenshot, "hdrToneMappingEnabled") ?? defaults.ScreenshotHdrToneMapping,
+            ScreenshotCaptureOccludedWindows = screenshot is not null && ReadBool(screenshot, "captureOccludedWindows") == true,
             ScreenshotElementSnapDelayMs = DecodeElementSnapDelayMs(screenshot),
             ScreenshotPostSelectionAction = DecodePostSelectionAction(screenshot is null ? null : ReadString(screenshot, "postSelectionAction")),
             ScreenshotQuickPresets = DecodeQuickPresets(root["screenshotQuickPresets"] as JsonArray),
@@ -190,6 +191,7 @@ public static class SettingsCodec
         root["screenshotMemoryEnabled"] = settings.ScreenshotMemory;
         screenshot["renumberNumberedTextOnDelete"] = settings.ScreenshotRenumber;
         screenshot["hdrToneMappingEnabled"] = settings.ScreenshotHdrToneMapping;
+        screenshot["captureOccludedWindows"] = settings.ScreenshotCaptureOccludedWindows;
         screenshot["elementSnapDelayMilliseconds"] = Presentation.CaptureElementPolicy.ClampSnapDelayMs(settings.ScreenshotElementSnapDelayMs);
         screenshot["postSelectionAction"] = EncodePostSelectionAction(settings.ScreenshotPostSelectionAction);
         screenshot["lastAnnotationTool"] = EncodeAnnotationTool(settings.ScreenshotLastAnnotationTool);

@@ -215,6 +215,7 @@ struct PastePlusCoreBehaviorTests {
         try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
         testUpdateChannelPolicy()
         pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe()
+        try occludedWindowSettingAndSpatialIndexZOrderOcclusion()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -10002,5 +10003,51 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(cornerRegion.center, expected)
         expectEqual(cornerRegion.loupe.count, 9)
         expectTrue(cornerRegion.loupe.allSatisfy { $0 == expected })
+    }
+
+    private static func occludedWindowSettingAndSpatialIndexZOrderOcclusion() throws {
+        expectFalse(ScreenshotStyle.default.captureOccludedWindows)
+
+        let legacyJSON = Data(#"{"cornerRadius":8,"shadowEnabled":true}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(ScreenshotStyle.self, from: legacyJSON)
+        expectFalse(legacyDecoded.captureOccludedWindows)
+
+        var enabledSettings = AppSettings()
+        enabledSettings.screenshotStyle.captureOccludedWindows = true
+        let encoded = try JSONEncoder().encode(PersistentDatabase(settings: PersistentSettings(settings: enabledSettings)))
+        let roundTripped = try JSONDecoder().decode(PersistentDatabase.self, from: encoded).settings.domainSettings
+        expectTrue(roundTripped.screenshotStyle.captureOccludedWindows)
+
+        let upper = ScreenshotSpatialIndex.WindowEntry(
+            windowID: 101,
+            rect: ScreenshotRect(x: 100, y: 100, width: 300, height: 300),
+            processID: 1
+        )
+        let lowerOverlapped = ScreenshotSpatialIndex.WindowEntry(
+            windowID: 102,
+            rect: ScreenshotRect(x: 250, y: 150, width: 400, height: 300),
+            processID: 2
+        )
+        let lowerExposed = ScreenshotSpatialIndex.WindowEntry(
+            windowID: 103,
+            rect: ScreenshotRect(x: 700, y: 100, width: 200, height: 200),
+            processID: 3
+        )
+        let index = ScreenshotSpatialIndex(windows: [upper, lowerOverlapped, lowerExposed])
+
+        expectFalse(index.isOccluded(windowID: 101))
+        expectTrue(index.isOccluded(windowID: 102))
+        expectFalse(index.isOccluded(windowID: 103))
+        expectFalse(index.isOccluded(windowID: 999))
+
+        // Partially occluded element inside lowerOverlapped vs fully exposed button inside lowerOverlapped.
+        let partiallyCoveredElement = ScreenshotRect(x: 350, y: 200, width: 200, height: 80)
+        let fullyExposedButton = ScreenshotRect(x: 450, y: 200, width: 120, height: 40)
+        expectTrue(index.isOccluded(windowID: 102, in: partiallyCoveredElement))
+        expectFalse(index.isOccluded(windowID: 102, in: fullyExposedButton))
+
+        // Hit-test Z-order remains strictly unchanged when pointer moves from lower window back onto upper window.
+        expectEqual(index.window(atX: 500, y: 250)?.windowID, 102)
+        expectEqual(index.window(atX: 350, y: 250)?.windowID, 101)
     }
 }

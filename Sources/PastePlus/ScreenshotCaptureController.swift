@@ -48,7 +48,31 @@ private struct PinRenderResult: @unchecked Sendable {
 private struct ScreenshotWindowCandidate: Sendable {
     let windowID: CGWindowID
     let rect: ScreenshotRect
+    let unclippedRect: ScreenshotRect
     let processID: pid_t
+}
+
+private struct SendableSCWindow: @unchecked Sendable {
+    let window: SCWindow
+}
+
+private struct CapturedOccludedWindowImage: @unchecked Sendable {
+    let windowID: CGWindowID
+    let cgImage: CGImage
+    let unclippedRect: ScreenshotRect
+}
+
+struct ScreenshotOccludedWindowPreview: @unchecked Sendable, Equatable {
+    let windowID: CGWindowID
+    let cgImage: CGImage
+    let previewImage: NSImage
+    let unclippedRect: ScreenshotRect
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.windowID == rhs.windowID
+            && lhs.cgImage === rhs.cgImage
+            && lhs.unclippedRect == rhs.unclippedRect
+    }
 }
 
 /// Isolated hover presentation state for the `.selecting` phase so 60–120 Hz
@@ -62,6 +86,7 @@ final class ScreenshotHoverState: ObservableObject {
 
     @Published private(set) var snapTarget: ScreenshotHoverTarget?
     @Published private(set) var snapLevelHint: String?
+    @Published private(set) var occludedPreview: ScreenshotOccludedWindowPreview?
     @Published private(set) var isAnimating = false
 
     func setReduceMotion(_ value: Bool) {
@@ -123,6 +148,11 @@ final class ScreenshotHoverState: ObservableObject {
         snapLevelHint = hint
     }
 
+    func setOccludedPreview(_ preview: ScreenshotOccludedWindowPreview?) {
+        guard occludedPreview != preview else { return }
+        occludedPreview = preview
+    }
+
     func sample() -> ScreenshotSnapMorph.Sample? {
         morph.evaluate(at: ProcessInfo.processInfo.systemUptime)
     }
@@ -151,6 +181,9 @@ final class ScreenshotHoverState: ObservableObject {
         }
         if snapLevelHint != nil {
             snapLevelHint = nil
+        }
+        if occludedPreview != nil {
+            occludedPreview = nil
         }
         if isAnimating {
             isAnimating = false
@@ -307,7 +340,10 @@ final class ScreenshotCaptureController: ObservableObject {
     /// Active hover snap target (element → window → fullScreen) shown in the overlay.
     var hoverSnapTarget: ScreenshotHoverTarget? {
         get { hoverState.snapTarget }
-        set { hoverState.setSnapTarget(newValue) }
+        set {
+            hoverState.setSnapTarget(newValue)
+            syncOccludedHoverPreview(for: newValue)
+        }
     }
     /// Transient pill label shown while stepping snap hierarchy via scroll wheel.
     var hoverSnapLevelHint: String? {
@@ -421,9 +457,15 @@ final class ScreenshotCaptureController: ObservableObject {
     /// Complete stitched image at thumbnail resolution; its height grows with captured content.
     @Published private(set) var scrollComposePreviewImage: NSImage?
 
+    @Published private(set) var displaySnapshotRevision: UInt64 = 0
     private(set) var screenImage: CGImage?
     private(set) var screenFrame: CGRect = .zero
     private var displaySnapshots: [ScreenshotDisplaySnapshot] = []
+    private var baselineDisplaySnapshots: [ScreenshotDisplaySnapshot] = []
+    private var occludedWindowCache: [CGWindowID: ScreenshotOccludedWindowPreview] = [:]
+    private var occludedWindowTasks: [CGWindowID: Task<CapturedOccludedWindowImage?, Never>] = [:]
+    private var shareableWindowsTask: Task<[CGWindowID: SendableSCWindow], Never>?
+    private var lockedOccludedWindowID: CGWindowID?
     private(set) var windows: [ScreenshotRect] = []
     private var baselineScreenImage: CGImage?
     private var baselineScreenFrame: CGRect = .zero
@@ -847,6 +889,8 @@ final class ScreenshotCaptureController: ObservableObject {
         activeQuickPreset = preset
 
         displaySnapshots = snapshots
+        baselineDisplaySnapshots = snapshots
+        resetOccludedWindowSessionState()
         let unionRect = ScreenshotMultiDisplayGeometry.unionBounds(
             of: snapshots.map {
                 ScreenshotRect(
@@ -1045,18 +1089,37 @@ final class ScreenshotCaptureController: ObservableObject {
         commitSelectingRegion(clamped)
     }
 
-    func selectWindow(_ window: ScreenshotRect) {
+    func selectWindow(_ window: ScreenshotRect, occludedWindowID: CGWindowID? = nil) {
         guard phase == .selecting else { return }
         guard let clipped = window.intersection(with: screenBoundsRect),
               ScreenshotSelectionPolicy.isValidSelection(clipped) else {
             return
         }
+        var pendingOccludedTask: Task<CapturedOccludedWindowImage?, Never>?
+        if isOccludedWindowCaptureEnabled,
+           let windowID = occludedWindowID,
+           spatialIndex.isOccluded(windowID: windowID) {
+            if let cached = occludedWindowCache[windowID] {
+                applyOccludedWindowToDisplaySnapshots(cached)
+                lockedOccludedWindowID = windowID
+            } else {
+                lockedOccludedWindowID = windowID
+                pendingOccludedTask = ensureOccludedWindowCaptureTask(windowID: windowID)
+            }
+        } else {
+            lockedOccludedWindowID = nil
+        }
+
         resetUIElementRecognition()
         invalidateOCRCache()
         selection = clipped
         draftSelection = nil
         dragSession = nil
-        commitSelectingRegion(clipped)
+        commitSelectingRegion(
+            clipped,
+            pendingOccludedWindowID: lockedOccludedWindowID,
+            pendingOccludedTask: pendingOccludedTask
+        )
     }
 
     private struct DirectOutputPlan: Sendable {
@@ -1085,17 +1148,51 @@ final class ScreenshotCaptureController: ObservableObject {
         )
     }
 
-    private func commitSelectingRegion(_ rect: ScreenshotRect) {
+    private func commitSelectingRegion(
+        _ rect: ScreenshotRect,
+        pendingOccludedWindowID: CGWindowID? = nil,
+        pendingOccludedTask: Task<CapturedOccludedWindowImage?, Never>? = nil
+    ) {
         if let plan = resolvedDirectOutputPlan,
            !NSEvent.modifierFlags.contains(.option) {
-            executeDirectOutput(plan, selection: rect)
+            executeDirectOutput(
+                plan,
+                selection: rect,
+                pendingOccludedTask: pendingOccludedTask
+            )
             return
         }
         enterAnnotating()
+        if let windowID = pendingOccludedWindowID, let pendingOccludedTask {
+            let sessionID = captureSessionID
+            Task { @MainActor [weak self] in
+                guard let captured = await pendingOccludedTask.value,
+                      let self,
+                      self.captureSessionID == sessionID,
+                      self.phase == .annotating,
+                      self.lockedOccludedWindowID == windowID else {
+                    return
+                }
+                let preview = self.makeOccludedPreview(from: captured)
+                self.occludedWindowCache[windowID] = preview
+                self.applyOccludedWindowToDisplaySnapshots(preview)
+                if let entryID = self.activeRegionEntryID {
+                    self.attachCurrentScreenSnapshot(toEntryID: entryID)
+                }
+                self.invalidateOCRCache()
+                if self.isOCRPresented {
+                    self.startOCRRecognition()
+                }
+            }
+        }
     }
 
-    private func executeDirectOutput(_ plan: DirectOutputPlan, selection: ScreenshotRect) {
-        guard let source = screenImage else {
+    private func executeDirectOutput(
+        _ plan: DirectOutputPlan,
+        selection: ScreenshotRect,
+        pendingOccludedTask: Task<CapturedOccludedWindowImage?, Never>? = nil
+    ) {
+        guard let initialSource = screenImage else {
             tearDownSession()
             return
         }
@@ -1105,7 +1202,10 @@ final class ScreenshotCaptureController: ObservableObject {
             ?? NSScreen.screens.first(where: { $0.frame.contains(anchor) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
-        let capturedDisplaySources = makeDisplaySources()
+        let baselineSnaps = baselineDisplaySnapshots.isEmpty ? displaySnapshots : baselineDisplaySnapshots
+        let initialDisplaySources = makeDisplaySources()
+        let primaryDisplayID = baselineSnaps.first(where: { $0.cgImage === baselineScreenImage })?.displayID
+            ?? baselineSnaps.first?.displayID
         let baseStyle = currentSessionStyle
         let effectiveStyle = plan.applyStyle
             ? baseStyle
@@ -1117,19 +1217,50 @@ final class ScreenshotCaptureController: ObservableObject {
         let fileNameBase = "PastePlus-\(formattedTimestamp())"
 
         rememberSelection(selection)
+        let rememberedEntryID = activeRegionEntryID
+        let capturedDisplayUUID = currentDisplayUUID
         // Skip .annotating completely (no toolbar mount, no focus stealing).
-        tearDownSession()
-
-        let snapshot = ScreenshotRenderSnapshot(
-            source: source,
-            screenFrame: capturedScreenFrame,
-            displaySources: capturedDisplaySources,
-            selection: selection,
-            annotations: [],
-            style: effectiveStyle
-        )
+        tearDownSession(preservePendingDirectWindowTask: pendingOccludedTask != nil)
 
         Task { @MainActor [weak self] in
+            var source = initialSource
+            var capturedDisplaySources = initialDisplaySources
+            if let pendingOccludedTask,
+               let captured = await pendingOccludedTask.value {
+                let composited = Self.compositeDisplaySources(
+                    from: baselineSnaps,
+                    windowImage: captured.cgImage,
+                    windowRect: captured.unclippedRect
+                )
+                if !composited.isEmpty {
+                    capturedDisplaySources = composited
+                    if let primaryDisplayID,
+                       let match = composited.first(where: { $0.displayID == primaryDisplayID }) {
+                        source = match.cgImage
+                    } else if let first = composited.first {
+                        source = first.cgImage
+                    }
+                    if let rememberedEntryID {
+                        self?.attachScreenSnapshot(
+                            image: source,
+                            frame: capturedScreenFrame,
+                            displayUUID: capturedDisplayUUID,
+                            annotations: [],
+                            toEntryID: rememberedEntryID
+                        )
+                    }
+                }
+            }
+
+            let snapshot = ScreenshotRenderSnapshot(
+                source: source,
+                screenFrame: capturedScreenFrame,
+                displaySources: capturedDisplaySources,
+                selection: selection,
+                annotations: [],
+                style: effectiveStyle
+            )
+
             switch plan.action {
             case .annotate:
                 break
@@ -2740,8 +2871,8 @@ final class ScreenshotCaptureController: ObservableObject {
             let distance = hypot(x - start.x, y - start.y)
             if distance < 4 {
                 draftSelection = nil
-                if let target = resolveCommitTarget(at: location, fallbackPoint: NSPoint(x: start.x, y: start.y)) {
-                    selectWindow(target.rect)
+                if let resolved = resolveCommitTarget(at: location, fallbackPoint: NSPoint(x: start.x, y: start.y)) {
+                    selectWindow(resolved.target.rect, occludedWindowID: resolved.windowID)
                 }
             } else {
                 confirmSelectionFromDrag()
@@ -3093,8 +3224,8 @@ final class ScreenshotCaptureController: ObservableObject {
                 return true
             }
             if phase == .selecting,
-               let target = resolveCommitTarget(at: NSEvent.mouseLocation) {
-                selectWindow(target.rect)
+               let resolved = resolveCommitTarget(at: NSEvent.mouseLocation) {
+                selectWindow(resolved.target.rect, occludedWindowID: resolved.windowID)
                 return true
             }
             return true
@@ -4694,28 +4825,37 @@ final class ScreenshotCaptureController: ObservableObject {
     private func resolveCommitTarget(
         at location: NSPoint,
         fallbackPoint: NSPoint? = nil
-    ) -> ScreenshotHoverTarget? {
+    ) -> (target: ScreenshotHoverTarget, windowID: CGWindowID?)? {
         let point = fallbackPoint ?? location
         if let target = hoverSnapTarget {
             if isScrollLevelLocked {
-                return target
+                let winID = target.kind == .fullScreen
+                    ? nil
+                    : (currentHoverWindowID ?? spatialIndex.window(atX: Double(point.x), y: Double(point.y))?.windowID)
+                return (target, winID)
             }
             if isStableUIElementCandidate(target.rect, at: location) {
-                return target
+                let winID = target.kind == .fullScreen
+                    ? nil
+                    : (currentHoverWindowID ?? spatialIndex.window(atX: Double(point.x), y: Double(point.y))?.windowID)
+                return (target, winID)
             }
             if target.kind == .fullScreen,
                spatialIndex.window(atX: Double(point.x), y: Double(point.y)) == nil {
-                return target
+                return (target, nil)
             }
         }
         if let query = spatialIndex.query(atX: Double(point.x), y: Double(point.y)) {
-            return ScreenshotHoverPolicy.resolve(
+            guard let target = ScreenshotHoverPolicy.resolve(
                 element: query.hitExploredLeaf ? query.preferred : nil,
                 window: query.window.rect,
                 screenBounds: screenBoundsRect
-            )
+            ) else {
+                return nil
+            }
+            return (target, target.kind == .fullScreen ? nil : query.window.windowID)
         }
-        return ScreenshotHoverPolicy.resolve(
+        guard let target = ScreenshotHoverPolicy.resolve(
             element: nil,
             window: ScreenshotWindowHitTest.windowUnderPoint(
                 x: Double(point.x),
@@ -4723,7 +4863,10 @@ final class ScreenshotCaptureController: ObservableObject {
                 windows: windows
             ),
             screenBounds: screenBoundsRect
-        )
+        ) else {
+            return nil
+        }
+        return (target, nil)
     }
 
     private func commitCurrentHierarchyTarget(showHint: Bool) {
@@ -5335,19 +5478,36 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func attachCurrentScreenSnapshot(toEntryID entryID: String) {
+        guard let image = screenImage else { return }
+        attachScreenSnapshot(
+            image: image,
+            frame: screenFrame,
+            displayUUID: currentDisplayUUID,
+            annotations: annotations,
+            toEntryID: entryID
+        )
+    }
+
+    private func attachScreenSnapshot(
+        image: CGImage,
+        frame: CGRect,
+        displayUUID: String?,
+        annotations snapshotAnnotations: [ScreenshotAnnotation],
+        toEntryID entryID: String
+    ) {
         guard let appState, appState.settings.rememberScreenshotScreen,
-              let image = screenImage, screenFrame.width > 0, screenFrame.height > 0 else { return }
+              frame.width > 0, frame.height > 0 else { return }
         let fileName = "\(UUID().uuidString).png"
         let snapshot = ScreenshotScreenSnapshot(
             imageFileName: fileName,
             screenFrame: ScreenshotRect(
-                x: Double(screenFrame.minX),
-                y: Double(screenFrame.minY),
-                width: Double(screenFrame.width),
-                height: Double(screenFrame.height)
+                x: Double(frame.minX),
+                y: Double(frame.minY),
+                width: Double(frame.width),
+                height: Double(frame.height)
             ),
-            displayUUID: currentDisplayUUID,
-            annotations: annotations
+            displayUUID: displayUUID,
+            annotations: snapshotAnnotations
         )
         var replacedFile: String?
         appState.updateSettings { settings in
@@ -6047,7 +6207,8 @@ final class ScreenshotCaptureController: ObservableObject {
             highlighterStyle: highlighterStyle,
             highlighterOpacity: highlighterOpacity,
             eraserMode: eraserMode,
-            hdrToneMappingEnabled: appState?.settings.screenshotStyle.hdrToneMappingEnabled ?? true
+            hdrToneMappingEnabled: appState?.settings.screenshotStyle.hdrToneMappingEnabled ?? true,
+            captureOccludedWindows: appState?.settings.screenshotStyle.captureOccludedWindows ?? false
         )
     }
 
@@ -6514,11 +6675,313 @@ final class ScreenshotCaptureController: ObservableObject {
                 ScreenshotWindowCandidate(
                     windowID: CGWindowID(windowNumber),
                     rect: clipped,
+                    unclippedRect: appKitFrame,
                     processID: pid_t(ownerPID)
                 )
             )
         }
         return result
+    }
+
+    // MARK: - Occluded window independent capture & fake x-ray preview
+
+    private var isOccludedWindowCaptureEnabled: Bool {
+        appState?.settings.screenshotStyle.captureOccludedWindows == true
+    }
+
+    private func resetOccludedWindowSessionState(cancelInFlightTasks: Bool = true) {
+        if cancelInFlightTasks {
+            shareableWindowsTask?.cancel()
+            for task in occludedWindowTasks.values {
+                task.cancel()
+            }
+        }
+        shareableWindowsTask = nil
+        occludedWindowTasks.removeAll(keepingCapacity: false)
+        occludedWindowCache.removeAll(keepingCapacity: false)
+        lockedOccludedWindowID = nil
+        hoverState.setOccludedPreview(nil)
+    }
+
+    private func syncOccludedHoverPreview(for target: ScreenshotHoverTarget?) {
+        guard isOccludedWindowCaptureEnabled,
+              phase == .selecting,
+              dragSession == nil,
+              let target,
+              target.kind != .fullScreen,
+              let windowID = currentHoverWindowID,
+              spatialIndex.isOccluded(windowID: windowID) else {
+            hoverState.setOccludedPreview(nil)
+            return
+        }
+
+        if let cached = occludedWindowCache[windowID] {
+            if spatialIndex.isOccluded(windowID: windowID, in: target.rect) {
+                hoverState.setOccludedPreview(cached)
+            } else {
+                hoverState.setOccludedPreview(nil)
+            }
+            return
+        }
+
+        hoverState.setOccludedPreview(nil)
+        _ = ensureOccludedWindowCaptureTask(windowID: windowID)
+    }
+
+    private func ensureShareableWindowsTask() -> Task<[CGWindowID: SendableSCWindow], Never> {
+        if let existing = shareableWindowsTask {
+            return existing
+        }
+        let task = Task.detached(priority: .userInitiated) { () -> [CGWindowID: SendableSCWindow] in
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(
+                    true,
+                    onScreenWindowsOnly: true
+                )
+                var map: [CGWindowID: SendableSCWindow] = [:]
+                map.reserveCapacity(content.windows.count)
+                for window in content.windows {
+                    map[window.windowID] = SendableSCWindow(window: window)
+                }
+                return map
+            } catch {
+                DiagnosticLogger.warn(.screenshot, "occluded window list failed=\(error.localizedDescription)")
+                return [:]
+            }
+        }
+        shareableWindowsTask = task
+        return task
+    }
+
+    @discardableResult
+    private func ensureOccludedWindowCaptureTask(
+        windowID: CGWindowID
+    ) -> Task<CapturedOccludedWindowImage?, Never>? {
+        if let existing = occludedWindowTasks[windowID] {
+            return existing
+        }
+        guard let candidate = windowCandidates.first(where: { $0.windowID == windowID }) else {
+            return nil
+        }
+        let candidateBounds = CGRect(
+            x: candidate.unclippedRect.minX,
+            y: candidate.unclippedRect.minY,
+            width: candidate.unclippedRect.width,
+            height: candidate.unclippedRect.height
+        )
+        let sourceSnapshots = baselineDisplaySnapshots.isEmpty ? displaySnapshots : baselineDisplaySnapshots
+        let backingScale = sourceSnapshots
+            .filter { $0.frame.intersects(candidateBounds) }
+            .map(\.backingScaleFactor)
+            .max()
+            ?? sourceSnapshots.first?.backingScaleFactor
+            ?? 2.0
+        let windowsMapTask = ensureShareableWindowsTask()
+        let sessionID = captureSessionID
+
+        let task = Task.detached(priority: .userInitiated) { () -> CapturedOccludedWindowImage? in
+            guard !Task.isCancelled else { return nil }
+            let windowsMap = await windowsMapTask.value
+            guard !Task.isCancelled,
+                  let wrapped = windowsMap[windowID] else {
+                return nil
+            }
+            guard let cgImage = await Self.captureIndependentWindowStatic(
+                window: wrapped.window,
+                unclippedRect: candidate.unclippedRect,
+                backingScale: Double(backingScale)
+            ) else {
+                return nil
+            }
+            return CapturedOccludedWindowImage(
+                windowID: windowID,
+                cgImage: cgImage,
+                unclippedRect: candidate.unclippedRect
+            )
+        }
+        occludedWindowTasks[windowID] = task
+
+        Task { @MainActor [weak self] in
+            let captured = await task.value
+            guard let self, self.captureSessionID == sessionID else { return }
+            self.occludedWindowTasks[windowID] = nil
+            guard let captured else { return }
+            let preview = self.makeOccludedPreview(from: captured)
+            self.occludedWindowCache[windowID] = preview
+            if self.phase == .selecting, self.currentHoverWindowID == windowID {
+                self.syncOccludedHoverPreview(for: self.hoverSnapTarget)
+            }
+        }
+        return task
+    }
+
+    private func makeOccludedPreview(from captured: CapturedOccludedWindowImage) -> ScreenshotOccludedWindowPreview {
+        let preview = NSImage(
+            cgImage: captured.cgImage,
+            size: NSSize(width: captured.unclippedRect.width, height: captured.unclippedRect.height)
+        )
+        return ScreenshotOccludedWindowPreview(
+            windowID: captured.windowID,
+            cgImage: captured.cgImage,
+            previewImage: preview,
+            unclippedRect: captured.unclippedRect
+        )
+    }
+
+    private func applyOccludedWindowToDisplaySnapshots(_ occluded: ScreenshotOccludedWindowPreview) {
+        let baseSnapshots = baselineDisplaySnapshots.isEmpty ? displaySnapshots : baselineDisplaySnapshots
+        guard !baseSnapshots.isEmpty else { return }
+
+        let primaryID = baseSnapshots.first(where: { $0.cgImage === baselineScreenImage })?.displayID
+            ?? baseSnapshots.first?.displayID
+        var updated: [ScreenshotDisplaySnapshot] = []
+        updated.reserveCapacity(baseSnapshots.count)
+        var didCompositeAny = false
+
+        for snap in baseSnapshots {
+            if let composited = Self.compositeWindowImage(
+                occluded.cgImage,
+                windowRect: occluded.unclippedRect,
+                onto: snap.cgImage,
+                displayFrame: snap.frame
+            ) {
+                didCompositeAny = true
+                updated.append(
+                    ScreenshotDisplaySnapshot(
+                        displayID: snap.displayID,
+                        displayUUID: snap.displayUUID,
+                        frame: snap.frame,
+                        backingScaleFactor: snap.backingScaleFactor,
+                        cgImage: composited,
+                        previewImage: nsImage(from: composited, screenFrame: snap.frame),
+                        mosaicPreviewImage: nil
+                    )
+                )
+            } else {
+                var cleanSnap = snap
+                cleanSnap.mosaicPreviewImage = nil
+                updated.append(cleanSnap)
+            }
+        }
+
+        guard didCompositeAny else { return }
+        displaySnapshots = updated
+        if let primarySnap = updated.first(where: { $0.displayID == primaryID }) ?? updated.first {
+            screenImage = primarySnap.cgImage
+            screenPreviewImage = updated.count == 1 ? primarySnap.previewImage : nil
+        }
+        let hadMosaic = mosaicPreviewImage != nil
+        mosaicPreviewImage = nil
+        if hadMosaic || annotationTool == .mosaic || annotations.contains(where: { $0.kind == .mosaic }) {
+            rebuildMosaicPreviews(blockSize: mosaicBlockSize)
+        }
+        displaySnapshotRevision &+= 1
+    }
+
+    private nonisolated static func compositeDisplaySources(
+        from baseSnapshots: [ScreenshotDisplaySnapshot],
+        windowImage: CGImage,
+        windowRect: ScreenshotRect
+    ) -> [ScreenshotRenderer.DisplaySource] {
+        baseSnapshots.map { snap in
+            let cgImage = compositeWindowImage(
+                windowImage,
+                windowRect: windowRect,
+                onto: snap.cgImage,
+                displayFrame: snap.frame
+            ) ?? snap.cgImage
+            return ScreenshotRenderer.DisplaySource(
+                displayID: snap.displayID,
+                frame: snap.frame,
+                backingScaleFactor: Double(snap.backingScaleFactor),
+                cgImage: cgImage
+            )
+        }
+    }
+
+    private nonisolated static func compositeWindowImage(
+        _ windowImage: CGImage,
+        windowRect: ScreenshotRect,
+        onto baseImage: CGImage,
+        displayFrame: CGRect
+    ) -> CGImage? {
+        guard displayFrame.width > 0, displayFrame.height > 0,
+              baseImage.width > 0, baseImage.height > 0 else {
+            return nil
+        }
+        let displayRect = ScreenshotRect(
+            x: Double(displayFrame.minX),
+            y: Double(displayFrame.minY),
+            width: Double(displayFrame.width),
+            height: Double(displayFrame.height)
+        )
+        guard windowRect.intersection(with: displayRect) != nil else {
+            return nil
+        }
+        let colorSpace = baseImage.colorSpace
+            ?? CGColorSpace(name: CGColorSpace.sRGB)
+            ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue
+            | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let context = CGContext(
+            data: nil,
+            width: baseImage.width,
+            height: baseImage.height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        context.interpolationQuality = .high
+        context.draw(baseImage, in: CGRect(x: 0, y: 0, width: baseImage.width, height: baseImage.height))
+
+        let scaleX = Double(baseImage.width) / Double(displayFrame.width)
+        let scaleY = Double(baseImage.height) / Double(displayFrame.height)
+        let dstRect = CGRect(
+            x: (windowRect.minX - Double(displayFrame.minX)) * scaleX,
+            y: (windowRect.minY - Double(displayFrame.minY)) * scaleY,
+            width: windowRect.width * scaleX,
+            height: windowRect.height * scaleY
+        )
+        context.draw(windowImage, in: dstRect)
+        return context.makeImage()
+    }
+
+    private nonisolated static func captureIndependentWindowStatic(
+        window: SCWindow,
+        unclippedRect: ScreenshotRect,
+        backingScale: Double
+    ) async -> CGImage? {
+        do {
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let effectiveScale = max(1.0, max(backingScale, Double(filter.pointPixelScale)))
+            let pointWidth = unclippedRect.width > 0 ? unclippedRect.width : Double(window.frame.width)
+            let pointHeight = unclippedRect.height > 0 ? unclippedRect.height : Double(window.frame.height)
+            let pixels = ScreenCaptureGeometry.nativePixelSize(
+                pointWidth: pointWidth,
+                pointHeight: pointHeight,
+                backingScale: effectiveScale
+            )
+            let config = SCStreamConfiguration()
+            config.width = pixels.width
+            config.height = pixels.height
+            config.showsCursor = false
+            config.ignoreShadowsSingleWindow = true
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.captureResolution = .best
+            return try await SCScreenshotManager.captureImage(
+                contentFilter: filter,
+                configuration: config
+            )
+        } catch {
+            DiagnosticLogger.warn(
+                .screenshot,
+                "occluded window sck capture failed id=\(window.windowID) err=\(error.localizedDescription)"
+            )
+            return nil
+        }
     }
 
     private func nsImage(from cgImage: CGImage, screenFrame: CGRect) -> NSImage {
@@ -6656,7 +7119,7 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
-    private func tearDownSession() {
+    private func tearDownSession(preservePendingDirectWindowTask: Bool = false) {
         SoundFeedbackManager.shared.setRecordingSuppressed(false)
         captureSessionID = UUID()
         let savePanel = activeSavePanel
@@ -6714,6 +7177,8 @@ final class ScreenshotCaptureController: ObservableObject {
         screenImage = nil
         screenPreviewImage = nil
         displaySnapshots = []
+        baselineDisplaySnapshots = []
+        resetOccludedWindowSessionState(cancelInFlightTasks: !preservePendingDirectWindowTask)
         baselineScreenImage = nil
         baselineScreenFrame = .zero
         baselineDisplayUUID = nil

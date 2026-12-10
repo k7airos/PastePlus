@@ -64,7 +64,9 @@ internal sealed partial class ScreenshotWindow
         StopSnapMorph();
         _snapMorph.Reset();
         _hoverTarget = null;
+        _hoverTargetWindow = 0;
         _hoverCandidatePoint = null;
+        HideXrayPreview();
         _sharedSelection = virtualSelection;
         _sharedSelectionIsSizeOwner = isSizeOwner;
         UpdateSelectionChrome();
@@ -227,6 +229,10 @@ internal sealed partial class ScreenshotWindow
             if (!_closing) _hint.Text = L("快照不可用，已恢复选区与标注", "Snapshot unavailable; restored selection and annotations");
         }
         if (_closing) return;
+        HideXrayPreview();
+        _pristinePixels = null;
+        _lockedOccludedWindow = 0;
+        _backgroundRefreshEpoch++;
         _region = entry.Region;
         _document.Clear();
         foreach (var annotation in entry.Annotations) _document.Add(annotation);

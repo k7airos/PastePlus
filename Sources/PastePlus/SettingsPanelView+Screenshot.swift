@@ -98,6 +98,18 @@ extension SettingsPanelView {
                             }
                         }
                     }
+
+                    SettingsDivider()
+
+                    SettingsRow(
+                        title: L("穿透截取被遮挡窗口", "Capture Occluded Windows"),
+                        help: L(
+                            "自动吸附到下方窗口或其元素时，悬停透视预览并截取该窗口无遮挡的实际画面（不改变系统窗口顺序，手动框选仍截视觉合成画面）。",
+                            "When snapping to a lower window or its elements, preview and capture the window's unoccluded content without reordering system windows (manual marquee drag still captures the visual composite)."
+                        )
+                    ) {
+                        SettingsToggle(isOn: captureOccludedWindowsBinding)
+                    }
                 }
 
                 SettingsGroup(title: L("标注习惯", "Annotations")) {
@@ -335,6 +347,7 @@ extension SettingsPanelView {
         if style.highlighterStyle != .freehand { count += 1 }
         if style.eraserMode != .vector { count += 1 }
         if !style.hdrToneMappingEnabled { count += 1 }
+        if style.captureOccludedWindows { count += 1 }
         return count
     }
 
@@ -465,6 +478,16 @@ extension SettingsPanelView {
         } set: { value in
             appState.updateSettings {
                 $0.screenshotStyle.hdrToneMappingEnabled = value
+            }
+        }
+    }
+
+    private var captureOccludedWindowsBinding: Binding<Bool> {
+        Binding {
+            appState.settings.screenshotStyle.captureOccludedWindows
+        } set: { value in
+            appState.updateSettings {
+                $0.screenshotStyle.captureOccludedWindows = value
             }
         }
     }

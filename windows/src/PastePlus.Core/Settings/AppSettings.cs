@@ -139,6 +139,7 @@ public sealed record AppSettings
     public bool ScreenshotMemory { get; init; } = true;
     public bool ScreenshotRenumber { get; init; } = true;
     public bool ScreenshotHdrToneMapping { get; init; } = true;
+    public bool ScreenshotCaptureOccludedWindows { get; init; }
     public int ScreenshotElementSnapDelayMs { get; init; } = Presentation.CaptureElementPolicy.DefaultSnapDelayMs;
     public ScreenshotPostSelectionAction ScreenshotPostSelectionAction { get; init; } = ScreenshotPostSelectionAction.Annotate;
     public IReadOnlyList<ScreenshotQuickPreset> ScreenshotQuickPresets { get; init; } = Array.Empty<ScreenshotQuickPreset>();

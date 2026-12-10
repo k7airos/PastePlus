@@ -326,4 +326,108 @@ public class CaptureElementsTests
         Assert.True(CaptureElementPolicy.IsIgnoredChildWindowClass("Microsoft.UI.Content.DesktopChildSiteBridge"));
         Assert.False(CaptureElementPolicy.IsIgnoredChildWindowClass("Chrome_RenderWidgetHostHWND"));
     }
+
+    [Fact]
+    public void IsWindowOccludedRespectsZOrderAndSubElementRegions()
+    {
+        var upper = new CaptureWindowInfo(101, 1, new CaptureRegion(100, 100, 300, 300), []);
+        var lowerOverlapped = new CaptureWindowInfo(102, 2, new CaptureRegion(250, 150, 400, 300), []);
+        var lowerExposed = new CaptureWindowInfo(103, 3, new CaptureRegion(700, 100, 200, 200), []);
+        CaptureWindowInfo[] windows = [upper, lowerOverlapped, lowerExposed];
+
+        Assert.False(CaptureElementPolicy.IsWindowOccluded(windows, 101));
+        Assert.True(CaptureElementPolicy.IsWindowOccluded(windows, 102));
+        Assert.False(CaptureElementPolicy.IsWindowOccluded(windows, 103));
+        Assert.False(CaptureElementPolicy.IsWindowOccluded(windows, 999));
+
+        var partiallyCoveredElement = new CaptureRegion(350, 200, 200, 80);
+        var fullyExposedButton = new CaptureRegion(450, 200, 120, 40);
+        Assert.True(CaptureElementPolicy.IsWindowOccluded(windows, 102, partiallyCoveredElement));
+        Assert.False(CaptureElementPolicy.IsWindowOccluded(windows, 102, fullyExposedButton));
+
+        // 命中表 Z 序不变：鼠标从下方窗口滑入上方窗口范围时立刻切回上方窗口。
+        Assert.Same(lowerOverlapped, CaptureElementPolicy.WindowAt(windows, 500, 250));
+        Assert.Same(upper, CaptureElementPolicy.WindowAt(windows, 350, 250));
+    }
+
+    [Fact]
+    public void NormalizeCapturedWindowPixelsCropsDwmBordersRejectsBlankAndFixesLegacyAlpha()
+    {
+        // 全 0 帧（防截屏保护或空帧）返回 null 回落合成画面。
+        var blank = new byte[4 * 4 * 4];
+        Assert.Null(CaptureElementPolicy.NormalizeCapturedWindowPixels(blank, 4, 4, 1, 0, 2, 2));
+
+        // 传统 GDI 窗口（BGR 非 0、Alpha 全 0）：裁剪掉隐形边框并补齐 Alpha = 255。
+        var legacyRaw = new byte[4 * 3 * 4];
+        // 在 (x=1, y=1) 写入蓝=10, 绿=20, 红=30, Alpha=0
+        var p = (1 * 4 + 1) * 4;
+        legacyRaw[p] = 10;
+        legacyRaw[p + 1] = 20;
+        legacyRaw[p + 2] = 30;
+        legacyRaw[p + 3] = 0;
+        var legacyCropped = CaptureElementPolicy.NormalizeCapturedWindowPixels(legacyRaw, 4, 3, cropX: 1, cropY: 0, cropWidth: 2, cropHeight: 2);
+        Assert.NotNull(legacyCropped);
+        Assert.Equal(2 * 2 * 4, legacyCropped!.Length);
+        // (0, 1) 对应原图 (1, 1)
+        var cOff = (1 * 2 + 0) * 4;
+        Assert.Equal(10, legacyCropped[cOff]);
+        Assert.Equal(20, legacyCropped[cOff + 1]);
+        Assert.Equal(30, legacyCropped[cOff + 2]);
+        Assert.Equal(255, legacyCropped[cOff + 3]);
+        Assert.Equal(255, legacyCropped[3]); // 框内其余像素同样补为不透明
+
+        // 现代 DWM 窗口（如 Win11 圆角四角 Alpha=0，内部 Alpha=255）：保留逐像素透明圆角。
+        var dwmRaw = new byte[2 * 2 * 4];
+        // (0,0) 为圆角外侧透明像素 (0,0,0,0)；(1,0) 为窗口主体 (40,50,60,255)
+        dwmRaw[4] = 40;
+        dwmRaw[5] = 50;
+        dwmRaw[6] = 60;
+        dwmRaw[7] = 255;
+        var dwmCropped = CaptureElementPolicy.NormalizeCapturedWindowPixels(dwmRaw, 2, 2, 0, 0, 2, 2);
+        Assert.NotNull(dwmCropped);
+        Assert.Equal(0, dwmCropped![3]);
+        Assert.Equal(255, dwmCropped[7]);
+    }
+
+    [Fact]
+    public void CompositeWindowOntoScreenBlendsRoundedCornersAndClipsToMonitor()
+    {
+        // 3×2 屏幕（起点 10, 20），全屏初始为红色 (B=0, G=0, R=200, A=255)。
+        var screen = new byte[3 * 2 * 4];
+        for (var i = 0; i < screen.Length; i += 4)
+        {
+            screen[i + 2] = 200;
+            screen[i + 3] = 255;
+        }
+
+        // 2×2 窗口位于 (9, 20)：左列 x=9 落在屏幕外，右列 x=10 落在屏幕第一列；
+        // 右上角 (winX=1, winY=0) 为透明圆角 (A=0)，右下角 (winX=1, winY=1) 为不透明纯蓝 (B=255, G=0, R=0, A=255)。
+        var win = new byte[2 * 2 * 4];
+        var bottomRight = (1 * 2 + 1) * 4;
+        win[bottomRight] = 255;
+        win[bottomRight + 3] = 255;
+
+        var composited = CaptureElementPolicy.CompositeWindowOntoScreen(
+            screen,
+            screenX: 10,
+            screenY: 20,
+            screenWidth: 3,
+            screenHeight: 2,
+            win,
+            new CaptureRegion(9, 20, 2, 2));
+
+        // (scrX=0, scrY=0) 对应窗口透明圆角，保留屏幕原红色。
+        Assert.Equal(0, composited[0]);
+        Assert.Equal(200, composited[2]);
+        Assert.Equal(255, composited[3]);
+
+        // (scrX=0, scrY=1) 被窗口不透明蓝色覆盖。
+        var scrBottomLeft = (1 * 3 + 0) * 4;
+        Assert.Equal(255, composited[scrBottomLeft]);
+        Assert.Equal(0, composited[scrBottomLeft + 2]);
+        Assert.Equal(255, composited[scrBottomLeft + 3]);
+
+        // 原屏幕数组未被原地污染（供切回自由框选时还原）。
+        Assert.Equal(200, screen[scrBottomLeft + 2]);
+    }
 }

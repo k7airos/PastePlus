@@ -47,6 +47,25 @@ private struct ScreenshotSelectingHoverOverlay: View {
             }()
             ZStack(alignment: .topLeading) {
                 Canvas { context, canvasSize in
+                    if let sample, let occluded = hoverState.occludedPreview {
+                        let local = ScreenshotOverlayGeometry.localRect(sample.rect, origin: origin, screenHeight: screenHeight)
+                        let windowLocal = ScreenshotOverlayGeometry.localRect(
+                            occluded.unclippedRect,
+                            origin: origin,
+                            screenHeight: screenHeight
+                        )
+                        if windowLocal.intersects(CGRect(origin: .zero, size: canvasSize)) {
+                            let radius = CGFloat(max(0, sample.cornerRadius))
+                            let clipPath = radius > 0.01
+                                ? Path(roundedRect: local, cornerRadius: radius, style: .continuous)
+                                : Path(local)
+                            context.drawLayer { layer in
+                                layer.clip(to: clipPath)
+                                layer.draw(Image(nsImage: occluded.previewImage), in: windowLocal)
+                            }
+                        }
+                    }
+
                     var maskPath = Path(CGRect(origin: .zero, size: canvasSize))
                     if let sample {
                         let local = ScreenshotOverlayGeometry.localRect(sample.rect, origin: origin, screenHeight: screenHeight)
@@ -1438,6 +1457,7 @@ struct ScreenshotOverlayView: View {
 
     var body: some View {
         let _ = themeController.revision
+        let _ = controller.displaySnapshotRevision
         GeometryReader { geo in
             let origin = CGPoint(x: displayFrame.minX, y: displayFrame.minY)
             let screenHeight = Double(displayFrame.height)

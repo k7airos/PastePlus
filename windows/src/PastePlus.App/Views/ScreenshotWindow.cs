@@ -60,6 +60,14 @@ internal sealed partial class ScreenshotWindow
     private readonly CaptureSnapMorph _snapMorph = new();
     private bool _morphSubscribed;
     private CaptureSnapTarget? _hoverTarget;
+    private nint _hoverTargetWindow;
+    private nint _lockedOccludedWindow;
+    private nint _xrayShownWindow;
+    private byte[]? _pristinePixels;
+    private int _backgroundRefreshEpoch;
+    private readonly record struct CachedOccludedWindow(CaptureRegion Bounds, byte[] Pixels, ImageSource? PreviewSource);
+    private readonly Dictionary<nint, CachedOccludedWindow> _occludedWindows = [];
+    private readonly Dictionary<nint, Task<CapturedWindowFrame?>> _occludedWindowTasks = [];
     private Point? _hoverCandidatePoint;
     private CaptureSnapMorph.Sample? _morphSample;
     private CaptureSnapHierarchy _hoverHierarchy = CaptureSnapHierarchy.Empty;
@@ -145,6 +153,7 @@ internal sealed partial class ScreenshotWindow
     private readonly CaptureSavePrerenderSlot _savePrerender = new();
     private bool _locked;
     private bool _saving;
+    private bool _awaitingWindowCapture;
     private bool _modalDialogOpen;
     private bool _closing;
     private double Scale => _imageMode ? _imageScale : _root.XamlRoot?.RasterizationScale ?? WindowHelper.ScaleFor(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
@@ -479,6 +488,21 @@ internal sealed partial class ScreenshotWindow
         _erasingVector = false;
         foreach (var image in _root.Children.OfType<Image>()) image.Source = null;
         foreach (var image in _scene.Children.OfType<Image>()) image.Source = null;
+        if (_xrayImage is not null) _xrayImage.Source = null;
+        if (_xrayHost is not null)
+        {
+            _xrayHost.Visibility = Visibility.Collapsed;
+            _xrayHost.Children.Clear();
+        }
+        foreach (var cached in _occludedWindows.Values)
+            (cached.PreviewSource as IDisposable)?.Dispose();
+        _occludedWindows.Clear();
+        _occludedWindowTasks.Clear();
+        _pristinePixels = null;
+        _xrayShownWindow = 0;
+        _hoverTargetWindow = 0;
+        _lockedOccludedWindow = 0;
+        _backgroundRefreshEpoch++;
         _scene.Children.Clear();
         _annotations.Children.Clear();
         _loupe.Children.Clear();
@@ -521,7 +545,7 @@ internal sealed partial class ScreenshotWindow
     private void BeginSelection(object sender, PointerRoutedEventArgs args)
     {
         if (_picking) { _ = PickAsync(args.GetCurrentPoint(_overlay).Position); return; }
-        if (_saving || _modalDialogOpen || !args.GetCurrentPoint(_overlay).Properties.IsLeftButtonPressed) return;
+        if (_saving || _awaitingWindowCapture || _modalDialogOpen || !args.GetCurrentPoint(_overlay).Properties.IsLeftButtonPressed) return;
         if (!CommitText()) return;
         var point = args.GetCurrentPoint(_overlay).Position;
         Activate();
@@ -589,9 +613,15 @@ internal sealed partial class ScreenshotWindow
             _overlay.CapturePointer(args.Pointer);
             return;
         }
+        var wasLocked = _locked;
         _document.Clear();
         _selectedId = null;
         _locked = false;
+        if (wasLocked)
+        {
+            HideXrayPreview();
+            RestorePristineFrameIfNeeded();
+        }
         CancelElementDetection(global: true);
         StopSnapMorph();
         _snapMorph.Reset();
@@ -608,7 +638,7 @@ internal sealed partial class ScreenshotWindow
 
     private void MoveSelection(object sender, PointerRoutedEventArgs args)
     {
-        if (_saving || _modalDialogOpen) return;
+        if (_saving || _awaitingWindowCapture || _modalDialogOpen) return;
         var point = args.GetCurrentPoint(_overlay).Position;
         if (_picking) { PreviewColor(point); return; }
         if (_selectionMoveStart is { } moveStart)
@@ -680,12 +710,14 @@ internal sealed partial class ScreenshotWindow
                 if (Math.Abs(cursor.X - dragOrigin.X) >= 3 || Math.Abs(cursor.Y - dragOrigin.Y) >= 3)
                 {
                     ResetScrollSnapState();
+                    HideXrayPreview();
                     session.UpdateDrag(cursor.X, cursor.Y);
                 }
             }
             else if (Math.Abs(point.X - origin.X) >= 3 || Math.Abs(point.Y - origin.Y) >= 3)
             {
                 ResetScrollSnapState();
+                HideXrayPreview();
                 UpdateSelection(point);
             }
         }
@@ -703,7 +735,7 @@ internal sealed partial class ScreenshotWindow
 
     private void EndSelection(object sender, PointerRoutedEventArgs args)
     {
-        if (_saving || _modalDialogOpen) return;
+        if (_saving || _awaitingWindowCapture || _modalDialogOpen) return;
         if (_selectionMoveStart is not null) { _selectionMoveStart = null; _overlay.ReleasePointerCapture(args.Pointer); return; }
         if (_resizeEdges != 0) { _resizeEdges = 0; _overlay.ReleasePointerCapture(args.Pointer); return; }
         if (_erasingVector)
@@ -783,6 +815,7 @@ internal sealed partial class ScreenshotWindow
         var effectiveAction = ActivePreset?.Action
             ?? (OcrOnSelection ? ScreenshotPostSelectionAction.Annotate : _settings.Current.ScreenshotPostSelectionAction);
 
+        nint snappedWindow = 0;
         if (isClick)
         {
             _session?.CancelDrag();
@@ -790,9 +823,16 @@ internal sealed partial class ScreenshotWindow
             _sharedSelectionIsSizeOwner = false;
             // 所见即所得：悬停框还罩着指针就用它，否则按当前位置同步算一次。
             var (screenX, screenY) = ScreenPoint(point);
-            _region = _hoverTarget is { } shown && CaptureElementPolicy.Contains(shown.Region, screenX, screenY)
-                ? LocalRegion(shown.Region)
-                : Snap(point);
+            if (_hoverTarget is { } shown && CaptureElementPolicy.Contains(shown.Region, screenX, screenY))
+            {
+                _region = LocalRegion(shown.Region);
+                if (shown.Kind != CaptureSnapTargetKind.FullScreen)
+                    snappedWindow = _hoverTargetWindow != 0 ? _hoverTargetWindow : (CaptureElementPolicy.WindowAt(_windows, screenX, screenY)?.Handle ?? 0);
+            }
+            else
+            {
+                (_region, snappedWindow) = SnapWithWindow(point);
+            }
         }
         else if (_session is { HasMultipleMonitors: true } session
             && session.TryCompleteCrossMonitorDrag(
@@ -825,29 +865,43 @@ internal sealed partial class ScreenshotWindow
         _dragStartScreen = null;
         _overlay.ReleasePointerCapture(args.Pointer);
         if (!_region.IsValid) return;
-        if (!altHeld && effectiveAction != ScreenshotPostSelectionAction.Annotate)
+
+        var directOutput = !altHeld && effectiveAction != ScreenshotPostSelectionAction.Annotate;
+        var pendingWindowTask = PrepareLockedOccludedWindow(snappedWindow, refreshBackground: !directOutput);
+        if (directOutput)
         {
-            _ = ExecuteDirectActionAsync(effectiveAction, ActivePreset?.ApplyStyle ?? true, ActivePreset?.SaveDirectoryPath);
+            if (pendingWindowTask is not null)
+                _ = ExecuteDirectActionAfterWindowCaptureAsync(pendingWindowTask, snappedWindow, effectiveAction, ActivePreset?.ApplyStyle ?? true, ActivePreset?.SaveDirectoryPath);
+            else
+                _ = ExecuteDirectActionAsync(effectiveAction, ActivePreset?.ApplyStyle ?? true, ActivePreset?.SaveDirectoryPath);
             return;
         }
-        LockSelection();
+        LockSelection(snappedWindow, pendingWindowTask);
     }
 
-    private void LockSelection()
+    private void LockSelection(nint occludedWindow = 0, Task<CapturedWindowFrame?>? pendingWindowTask = null)
     {
         _locked = true;
+        _lockedOccludedWindow = occludedWindow;
         CancelElementDetection(global: true);
         StopSnapMorph();
         _snapMorph.Reset();
         ResetScrollSnapState();
         _element = null;
         _hoverTarget = null;
+        _hoverTargetWindow = 0;
         _hoverCandidatePoint = null;
+        if (occludedWindow == 0) HideXrayPreview();
         BuildScene();
         ShowSelection();
         _toolbar.Visibility = Visibility.Visible;
         PlaceToolbar();
         SetTool(StartingAnnotationTool());
+        if (pendingWindowTask is not null && occludedWindow != 0)
+        {
+            _ = CompleteLockedOccludedWindowAsync(occludedWindow, pendingWindowTask);
+            return;
+        }
         if (OcrOnSelection) _ = RecognizeAsync();
     }
 
@@ -910,15 +964,17 @@ internal sealed partial class ScreenshotWindow
             CaptureElementPolicy.CornerRadius(target.Kind));
     }
 
-    private void CommitHoverTarget(CaptureSnapTarget target, Point? candidatePoint, bool animate)
+    private void CommitHoverTarget(CaptureSnapTarget target, Point? candidatePoint, bool animate, nint targetWindow = 0)
     {
+        var effectiveWindow = target.Kind == CaptureSnapTargetKind.FullScreen ? 0 : targetWindow;
         // 目标没变（缓存命中同一个元素）就只记下位置，不重算弹簧、不重建遮罩。
-        if (_hoverTarget is { } existing && existing == target && _morphSample is not null)
+        if (_hoverTarget is { } existing && existing == target && _hoverTargetWindow == effectiveWindow && _morphSample is not null)
         {
             _hoverCandidatePoint = candidatePoint;
             return;
         }
         _hoverTarget = target;
+        _hoverTargetWindow = effectiveWindow;
         _hoverCandidatePoint = candidatePoint;
         _region = LocalRegion(target.Region);
         var sample = _snapMorph.SetTarget(ToMorphTarget(target), NowSeconds(), animate && _animationsEnabled);
@@ -936,6 +992,7 @@ internal sealed partial class ScreenshotWindow
             CompositionTarget.Rendering -= OnSnapMorphRendering;
             _morphSubscribed = false;
         }
+        SyncOccludedHoverPreview();
         ShowSelection();
     }
 
@@ -988,7 +1045,7 @@ internal sealed partial class ScreenshotWindow
         _scrollHintVisible = true;
         _scrollHintTimer?.Restart();
         if (_hoverHierarchy.Current is { } current)
-            CommitHoverTarget(current, point, animate: true);
+            CommitHoverTarget(current, point, animate: true, targetWindow: window?.Handle ?? 0);
         _hoverCandidatePoint = point;
         UpdateSelectionChrome();
     }
@@ -997,7 +1054,7 @@ internal sealed partial class ScreenshotWindow
     /// 悬停 / 单击的吸附结果：已识别到且仍在指针下的界面元素，其次是最深的子窗口，再次是整个窗口，都没有就是整屏。
     /// 子窗口和窗口来自截图前的快照，元素来自会话缓存，都能同步算出来（见 <see cref="UpdateHover"/>）。
     /// </summary>
-    private CaptureRegion Snap(Point point)
+    private (CaptureRegion Region, nint WindowHandle) SnapWithWindow(Point point)
     {
         var (x, y) = ScreenPoint(point);
         var window = CaptureElementPolicy.WindowAt(_windows, x, y);
@@ -1010,7 +1067,8 @@ internal sealed partial class ScreenshotWindow
             childRegion = CaptureElementPolicy.HitChildren(window, x, y, Scale).DeepestRegion;
         }
         var resolved = CaptureElementPolicy.ResolveTarget(element, childRegion, window?.Bounds, ScreenBounds);
-        return LocalRegion(resolved.Region);
+        var handle = resolved.Kind == CaptureSnapTargetKind.FullScreen ? 0 : (window?.Handle ?? 0);
+        return (LocalRegion(resolved.Region), handle);
     }
 
     private CaptureRegion LocalRegion(CaptureRegion region) =>
@@ -1067,7 +1125,7 @@ internal sealed partial class ScreenshotWindow
                 _hoverHierarchy = coarse;
                 _element = null;
                 _elementWindow = window.Handle;
-                CommitHoverTarget(coarse.Current ?? CaptureElementPolicy.ResolveTarget(null, children.DeepestRegion, window.Bounds, ScreenBounds), point, animate);
+                CommitHoverTarget(coarse.Current ?? CaptureElementPolicy.ResolveTarget(null, children.DeepestRegion, window.Bounds, ScreenBounds), point, animate, window.Handle);
             }
             _hasDetectedElementsForPoint = false;
             _detectRequest = null;
@@ -1118,7 +1176,7 @@ internal sealed partial class ScreenshotWindow
             }
             _hoverHierarchy = hierarchy;
             var target = hierarchy.Current ?? CaptureElementPolicy.ResolveTarget(preferred, children.DeepestRegion, window.Bounds, ScreenBounds);
-            CommitHoverTarget(target, point, animate);
+            CommitHoverTarget(target, point, animate, window.Handle);
             if (showHint)
             {
                 _scrollHintVisible = true;
@@ -1185,6 +1243,7 @@ internal sealed partial class ScreenshotWindow
         _snapMorph.Reset();
         ResetScrollSnapState();
         _hoverTarget = null;
+        _hoverTargetWindow = 0;
         _hoverCandidatePoint = null;
         _hoverPoint = null;
         _hoverWindow = 0;
@@ -1192,7 +1251,217 @@ internal sealed partial class ScreenshotWindow
         _element = null;
         _elementWindow = 0;
         _region = default;
+        HideXrayPreview();
         ShowSelection();
+    }
+
+    private void HideXrayPreview()
+    {
+        if (_xrayHost is not null) _xrayHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void SyncOccludedHoverPreview()
+    {
+        if (_closing || _imageMode || _locked || _start is not null
+            || !_settings.Current.ScreenshotCaptureOccludedWindows
+            || _hoverTarget is not { Kind: not CaptureSnapTargetKind.FullScreen } target
+            || _hoverTargetWindow == 0
+            || !CaptureElementPolicy.IsWindowOccluded(_windows, _hoverTargetWindow))
+        {
+            HideXrayPreview();
+            return;
+        }
+
+        if (_occludedWindows.TryGetValue(_hoverTargetWindow, out var cached))
+        {
+            if (cached.PreviewSource is not null
+                && _xrayHost is not null
+                && _xrayImage is not null
+                && CaptureElementPolicy.IsWindowOccluded(_windows, _hoverTargetWindow, target.Region))
+            {
+                if (_xrayShownWindow != _hoverTargetWindow)
+                {
+                    _xrayImage.Source = cached.PreviewSource;
+                    _xrayShownWindow = _hoverTargetWindow;
+                }
+                _xrayImage.Width = cached.Bounds.Width / Scale;
+                _xrayImage.Height = cached.Bounds.Height / Scale;
+                Canvas.SetLeft(_xrayImage, (cached.Bounds.X - _frame.X) / Scale);
+                Canvas.SetTop(_xrayImage, (cached.Bounds.Y - _frame.Y) / Scale);
+                _xrayHost.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                HideXrayPreview();
+            }
+            return;
+        }
+
+        HideXrayPreview();
+        _ = EnsureOccludedWindowTask(_hoverTargetWindow);
+    }
+
+    private Task<CapturedWindowFrame?>? EnsureOccludedWindowTask(nint windowHandle)
+    {
+        if (windowHandle == 0 || _closing) return null;
+        if (_occludedWindowTasks.TryGetValue(windowHandle, out var existing)) return existing;
+        CaptureWindowInfo? targetInfo = null;
+        foreach (var item in _windows)
+        {
+            if (item.Handle == windowHandle) { targetInfo = item; break; }
+        }
+        if (targetInfo is null) return null;
+
+        var task = WindowCapture.CaptureAsync(targetInfo.Handle, targetInfo.Bounds);
+        _occludedWindowTasks[windowHandle] = task;
+        _ = CacheOccludedWindowOnUiAsync(windowHandle, task);
+        return task;
+    }
+
+    private async Task CacheOccludedWindowOnUiAsync(nint windowHandle, Task<CapturedWindowFrame?> task)
+    {
+        var captured = await task;
+        if (_closing) return;
+        _occludedWindowTasks.Remove(windowHandle);
+        if (captured is null) return;
+        if (_occludedWindows.ContainsKey(windowHandle)) return;
+
+        ImageSource? previewSource = null;
+        try
+        {
+            previewSource = await ImageRendering.FromPixelsAsync(captured.Pixels, captured.Bounds.Width, captured.Bounds.Height);
+        }
+        catch (Exception error)
+        {
+            Log.Warn($"解码独立窗口预览图失败：{error.Message}");
+        }
+        if (_closing)
+        {
+            (previewSource as IDisposable)?.Dispose();
+            return;
+        }
+        if (_occludedWindows.ContainsKey(windowHandle))
+        {
+            (previewSource as IDisposable)?.Dispose();
+            return;
+        }
+        _occludedWindows[windowHandle] = new CachedOccludedWindow(captured.Bounds, captured.Pixels, previewSource);
+        if (!_locked && _hoverTargetWindow == windowHandle)
+        {
+            SyncOccludedHoverPreview();
+            UpdateSelectionChrome();
+        }
+    }
+
+    private Task<CapturedWindowFrame?>? PrepareLockedOccludedWindow(nint snappedWindow, bool refreshBackground)
+    {
+        if (snappedWindow == 0
+            || !_settings.Current.ScreenshotCaptureOccludedWindows
+            || !CaptureElementPolicy.IsWindowOccluded(_windows, snappedWindow))
+        {
+            return null;
+        }
+
+        if (_occludedWindows.TryGetValue(snappedWindow, out var cached))
+        {
+            ApplyOccludedWindowToFrame(snappedWindow, cached.Bounds, cached.Pixels, refreshBackground);
+            return null;
+        }
+
+        return EnsureOccludedWindowTask(snappedWindow);
+    }
+
+    private void ApplyOccludedWindowToFrame(nint windowHandle, CaptureRegion bounds, byte[] pixels, bool refreshBackground)
+    {
+        if (_closing || _frame.Pixels.Length == 0) return;
+        _pristinePixels ??= _frame.Pixels;
+        var composited = CaptureElementPolicy.CompositeWindowOntoScreen(
+            _pristinePixels,
+            _frame.X,
+            _frame.Y,
+            _frame.Width,
+            _frame.Height,
+            pixels,
+            bounds);
+        _frame = _frame with { Pixels = composited };
+        _lockedOccludedWindow = windowHandle;
+        if (refreshBackground)
+            _ = RefreshBackgroundPixelsAsync(composited, hideXrayAfterSwap: true);
+    }
+
+    private void RestorePristineFrameIfNeeded()
+    {
+        if (_pristinePixels is not { } pristine) return;
+        _pristinePixels = null;
+        _lockedOccludedWindow = 0;
+        _frame = _frame with { Pixels = pristine };
+        _ = RefreshBackgroundPixelsAsync(pristine, hideXrayAfterSwap: true);
+    }
+
+    private async Task RefreshBackgroundPixelsAsync(byte[] pixels, bool hideXrayAfterSwap)
+    {
+        var epoch = ++_backgroundRefreshEpoch;
+        ImageSource? nextBackground = null;
+        try
+        {
+            nextBackground = await ImageRendering.FromPixelsAsync(pixels, _frame.Width, _frame.Height);
+            if (_closing || epoch != _backgroundRefreshEpoch)
+            {
+                (nextBackground as IDisposable)?.Dispose();
+                return;
+            }
+            var previous = _background;
+            _background = nextBackground;
+            nextBackground = null;
+            if (_root.Children.Count > 0 && _root.Children[0] is Image background)
+                background.Source = _background;
+            if (hideXrayAfterSwap)
+                HideXrayPreview();
+            (previous as IDisposable)?.Dispose();
+            if (_locked) Redraw();
+        }
+        catch (Exception error)
+        {
+            (nextBackground as IDisposable)?.Dispose();
+            if (hideXrayAfterSwap) HideXrayPreview();
+            Log.Warn($"刷新截图背景失败：{error.Message}");
+        }
+    }
+
+    private async Task CompleteLockedOccludedWindowAsync(nint windowHandle, Task<CapturedWindowFrame?> pendingTask)
+    {
+        var captured = await pendingTask;
+        if (_closing || !_locked || _lockedOccludedWindow != windowHandle) return;
+        if (captured is not null)
+            ApplyOccludedWindowToFrame(windowHandle, captured.Bounds, captured.Pixels, refreshBackground: true);
+        else
+            HideXrayPreview();
+        if (!_closing && _locked && OcrOnSelection)
+            await RecognizeAsync();
+    }
+
+    private async Task ExecuteDirectActionAfterWindowCaptureAsync(
+        Task<CapturedWindowFrame?> pendingTask,
+        nint windowHandle,
+        ScreenshotPostSelectionAction action,
+        bool applyStyle,
+        string? saveDirectoryPath)
+    {
+        if (_closing || _saving || _awaitingWindowCapture) return;
+        _awaitingWindowCapture = true;
+        CapturedWindowFrame? captured;
+        try
+        {
+            captured = await pendingTask;
+        }
+        finally
+        {
+            _awaitingWindowCapture = false;
+        }
+        if (_closing || _saving) return;
+        if (captured is not null)
+            ApplyOccludedWindowToFrame(windowHandle, captured.Bounds, captured.Pixels, refreshBackground: false);
+        await ExecuteDirectActionAsync(action, applyStyle, saveDirectoryPath);
     }
 
     /// <summary>识别在后台线程做，这里只等结果；结果先进缓存，再按指针当前位置重算一次。识别失败只是退回子窗口 / 窗口 / 全屏吸附。</summary>
@@ -1630,7 +1899,7 @@ internal sealed partial class ScreenshotWindow
         try
         {
             if (_closing || _modalDialogOpen) return;
-            if (_saving) { args.Handled = true; return; }
+            if (_saving || _awaitingWindowCapture) { args.Handled = true; return; }
             var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
             var alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
             var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
@@ -1769,8 +2038,10 @@ internal sealed partial class ScreenshotWindow
                     args.Handled = true;
                     if (!_locked && !_imageMode)
                     {
+                        var enterWindow = _region.IsValid ? _hoverTargetWindow : 0;
                         if (!_region.IsValid) _region = LocalFullScreen;
-                        LockSelection();
+                        var pendingEnterTask = PrepareLockedOccludedWindow(enterWindow, refreshBackground: true);
+                        LockSelection(enterWindow, pendingEnterTask);
                     }
                     else if (_pinEdit is not null)
                     {

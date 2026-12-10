@@ -52,6 +52,9 @@ internal sealed partial class ScreenshotWindow
     private CaptureButton _recordButton = null!;
     private StackPanel _options = null!;
     private Grid _toolbarHost = null!;
+    private Canvas? _xrayHost;
+    private RectangleGeometry? _xrayClip;
+    private Image? _xrayImage;
     private Microsoft.UI.Xaml.Shapes.Path _mask = null!;
     private Microsoft.UI.Xaml.Shapes.Path _paddingRing = null!;
     private readonly MutableRingGeometry _maskGeometry = new();
@@ -488,6 +491,11 @@ internal sealed partial class ScreenshotWindow
 
     private void BuildSelectionChrome()
     {
+        _xrayClip = new RectangleGeometry();
+        _xrayImage = new Image { Stretch = Stretch.Fill, IsHitTestVisible = false };
+        _xrayHost = new Canvas { IsHitTestVisible = false, Visibility = Visibility.Collapsed, Clip = _xrayClip };
+        _xrayHost.Children.Add(_xrayImage);
+        _overlay.Children.Add(_xrayHost);
         _mask = new Microsoft.UI.Xaml.Shapes.Path { Fill = Palette.Brush(Color.FromArgb(128, 0, 0, 0)), IsHitTestVisible = false };
         // 边距那一圈只压暗一点（mac 在遮罩上按 0.55 挖开），让人看出导出图会多出这一圈。
         _paddingRing = new Microsoft.UI.Xaml.Shapes.Path { Fill = Palette.Brush(Color.FromArgb(58, 0, 0, 0)), IsHitTestVisible = false };
@@ -538,6 +546,7 @@ internal sealed partial class ScreenshotWindow
         var full = new Rect(0, 0, Math.Max(1, _overlay.ActualWidth > 0 ? _overlay.ActualWidth : _frame.Width / Scale), Math.Max(1, _overlay.ActualHeight > 0 ? _overlay.ActualHeight : _frame.Height / Scale));
         if (_imageMode)
         {
+            if (_xrayHost is not null) _xrayHost.Visibility = Visibility.Collapsed;
             _mask.Visibility = _paddingRing.Visibility = _paddingOutline.Visibility = _sizeLabel.Visibility = Visibility.Collapsed;
             foreach (var handle in _handles) handle.Visibility = Visibility.Collapsed;
             _handlesShown = false;
@@ -545,6 +554,7 @@ internal sealed partial class ScreenshotWindow
         }
         if (!_locked && _sharedSelection is { IsValid: true } shared && _session is not null)
         {
+            if (_xrayHost is not null) _xrayHost.Visibility = Visibility.Collapsed;
             var local = MultiMonitorRegion.ToLocalDipRect(shared, _session.MonitorAt(_monitorIndex));
             _paddingRing.Visibility = _paddingOutline.Visibility = Visibility.Collapsed;
             foreach (var handle in _handles) handle.Visibility = Visibility.Collapsed;
@@ -590,6 +600,8 @@ internal sealed partial class ScreenshotWindow
         var content = morphing
             ? new Rect(_morphSample!.Value.X, _morphSample.Value.Y, _morphSample.Value.Width, _morphSample.Value.Height)
             : (visible ? new Rect(_region.X / Scale, _region.Y / Scale, _region.Width / Scale, _region.Height / Scale) : new Rect(0, 0, 0, 0));
+        if (_xrayClip is not null) _xrayClip.Rect = visible ? content : new Rect(0, 0, 0, 0);
+        if (!visible && _xrayHost is not null) _xrayHost.Visibility = Visibility.Collapsed;
         var radius = morphing ? _morphSample!.Value.CornerRadius : PreviewRadius(content);
         var padding = visible ? PreviewPadding : 0;
         var outer = new Rect(content.X - padding, content.Y - padding, content.Width + 2 * padding, content.Height + 2 * padding);

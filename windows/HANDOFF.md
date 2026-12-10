@@ -124,6 +124,11 @@
     - **滑块式分段选择器（对齐 macOS `SettingsSegmentedPicker`）**：在 `PanelControls` 新增共享 `SegmentedControl`（供 `SettingsWindow` 全部 14 处分段选择与 `CollageWindow` 比例/倍率选择器共用），以纯 `Border` 承接选项交互彻底消除 WinUI 默认 `Button` 悬停/按下模板闪烁，底层单块带边框选中指示器（`BgElevated` + `Accent@0.38`）通过 `CompositionTarget.Rendering` + `SegmentedSlideMath` 180ms 三次缓出在各选项间平滑滑动（支持不等宽、快速改点重定位与减弱动画偏好）；语言切换与 OCR 引擎/档位开关启用 `commitAfterSlide`，先完成滑块滑动再重建容器。
     - **外观不透明度滑块防抖与原地预览**：新增 `Core.Presentation.SurfaceSolidityEditState` 与 150ms `Debouncer`，拖动不透明度滑块时仅原地更新 `SettingsWindow` 的读数、重置按钮状态与画刷颜色（`ApplyWindowBackdrop` 与 `SetSolidBackground` 改为原地修改现有 `GradientStop.Color` / `SolidColorBrush.Color`，消除替换画刷导致的亚克力单帧闪烁），停顿 150ms 或松开鼠标/按键/切页/关窗时再统一持久化并刷新其它面板；同步修复 `BuildTheme` 卡片网格初建 2→3 列跳动、`ThemeCard` 重复点击无操作以及 `HistoryWindow.ApplyTheme` 仅改不透明度时不调用 `FocusInput()` 抢焦点。
     - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 全部通过（`PastePlus.Tests` **571/571**，新增 5 条定向单测；`PastePlus.Windows.sln` 与 `PastePlus.MediaChecks` 0 错误、0 代码告警）；Windows 真机滑块顺滑度与分段滑动视觉待打包验收。
+24. **截图自动吸附穿透截取被遮挡窗口与假性透视预览（双端同步，分支 `feat/occluded-window-capture`）**：
+    - `AppSettings.ScreenshotCaptureOccludedWindows` / `SettingsCodec` 新增 `screenshotStyle.captureOccludedWindows`（默认 `false`，与 macOS `ScreenshotStyle.captureOccludedWindows` 对齐），在「设置 › 截图 › 高级设置 › 选区与吸附」提供「穿透截取被遮挡窗口」开关并计入自定义项计数。
+    - `CaptureElementPolicy` 新增 `IsWindowOccluded`（按 Z 序判定顶层窗口或其子元素矩形是否被上方窗口遮挡）、`NormalizeCapturedWindowPixels`（裁剪 `PrintWindow` 的 `GetWindowRect` 隐形边框至 `DWMWA_EXTENDED_FRAME_BOUNDS`、拒绝全 0 防截屏空白帧、补齐传统 GDI 窗口 Alpha 并保留现代 DWM 圆角透明通道）与 `CompositeWindowOntoScreen`（跨屏安全裁剪与圆角预乘混合）；`Native.Capture.WindowCapture` 在后台线程以 `IsHungAppWindow` + `SendMessageTimeoutW(WM_NULL)` + 250ms 超时保护调用 `PrintWindow(..., PW_RENDERFULLCONTENT)` 独立抓帧。
+    - `ScreenshotWindow` 在遮罩层 `_mask` 下方新增纯视觉局部裁剪层 `_xrayHost`（`Clip = _xrayClip` 实时跟随悬停弹簧选区框）：悬停命中被遮挡窗口/子元素时按需单抓并在会话内缓存、在高亮框内假性透视预览，绝不改变系统窗口 Z 序或 `_windows` 命中表 Z 序（鼠标移入上方窗口立即撤除透视并切回上方窗口）；单击或回车锁定选区时合成到底图副本（同步服务于标注、马赛克、涂抹还原、取色、OCR、复制/保存/贴图与松手直出，切回 `Select` 重新框选时自动从 `_pristinePixels` 还原原始桌面，`Dismiss()` 全量释放预览纹理）。
+    - **验证状态**：macOS 上 `swift run PastePlusCoreBehaviorTests`、`swift build` 与 `bash windows/scripts/check-on-mac.sh` 通过；Windows x64 打包与真机多窗口叠放悬停透视 / 锁定标注验收待完成。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。

@@ -409,4 +409,19 @@ public class SettingsCodecTests
         Assert.True(encoded["windowsReceiveBetaUpdates"]!.GetValue<bool>());
         Assert.True(SettingsCodec.Decode(encoded).ReceiveBetaUpdates);
     }
+
+    [Fact]
+    public void CaptureOccludedWindowsDefaultsFalseAndRoundTripsInScreenshotStyle()
+    {
+        var legacy = SettingsCodec.Decode(SettingsCodec.Parse("""{"schemaVersion":1,"screenshotStyle":{"cornerRadius":8}}"""u8.ToArray()));
+        Assert.False(legacy.ScreenshotCaptureOccludedWindows);
+
+        var malformed = SettingsCodec.Decode(SettingsCodec.Parse("""{"schemaVersion":1,"screenshotStyle":{"captureOccludedWindows":"yes"}}"""u8.ToArray()));
+        Assert.False(malformed.ScreenshotCaptureOccludedWindows);
+
+        var enabled = new AppSettings { ScreenshotCaptureOccludedWindows = true };
+        var encoded = SettingsCodec.Parse(SettingsCodec.Encode(enabled));
+        Assert.True(encoded["screenshotStyle"]!["captureOccludedWindows"]!.GetValue<bool>());
+        Assert.True(SettingsCodec.Decode(encoded).ScreenshotCaptureOccludedWindows);
+    }
 }
