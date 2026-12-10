@@ -20,6 +20,7 @@ using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Capture;
 using PastePlus.Native.Clipboard;
+using PastePlus.Native.Input;
 using PastePlus.Native.Windowing;
 using Windows.Graphics;
 using Windows.System;
@@ -76,6 +77,7 @@ internal sealed class PinWindow : Window
     private bool _hovering;
     private bool _closed;
     private bool _isClickThrough;
+    private bool _isTemporarilyUnlocked;
     private double _zoom = 1;
     private double _opacity = PinLayout.DefaultOpacity;
     private double _targetOpacity = PinLayout.DefaultOpacity;
@@ -123,6 +125,8 @@ internal sealed class PinWindow : Window
     public bool IsEditableImage => _isImage && _basePng is { Length: > 0 };
     public bool HasRenderedVariant => _annotations.Length > 0 || _cornerRadius > 0;
     public bool IsClickThrough => _isClickThrough;
+    public bool IsTemporarilyUnlocked => _isTemporarilyUnlocked;
+    private bool IsPointerBlocked => _closed || _groupEditor is not null || (_isClickThrough && !_isTemporarilyUnlocked);
     public double OpacityLevel => _opacity;
     public byte[]? BasePng => _basePng;
     public IReadOnlyList<CaptureAnnotation> Annotations => _annotations;
@@ -265,11 +269,13 @@ internal sealed class PinWindow : Window
         {
             if (_groupEditor is null && !_closed) SetRegion(_shown);
         });
+        Activated += OnWindowActivated;
         // 关掉后立即放掉图片、阴影贴片和 PNG，并退订计时器，窗口才能被回收（见 UiTimer、WindowEvents）。
         // 不订阅 HistoryService.Changed，右键时按需实时查库，确保关闭后零引用泄漏。
         this.WhenClosed(() =>
         {
             _closed = true;
+            Activated -= OnWindowActivated;
             _activeMenu?.Hide();
             _activeMenu = null;
             CloseGroupEditor(restoreRegion: false);
@@ -291,11 +297,11 @@ internal sealed class PinWindow : Window
             _png = null;
         });
 
-        _contentBox.PointerEntered += (_, _) => { if (!_isClickThrough) { _hovering = true; UpdateInteractionVisuals(); } };
+        _contentBox.PointerEntered += (_, _) => { if (!IsPointerBlocked) { _hovering = true; UpdateInteractionVisuals(); } };
         _contentBox.PointerExited += (_, _) => { _hovering = false; UpdateInteractionVisuals(); };
         _contentBox.PointerPressed += (_, args) =>
         {
-            if (_isClickThrough || _groupEditor is not null) return;
+            if (IsPointerBlocked) return;
             if (!args.GetCurrentPoint(_contentBox).Properties.IsLeftButtonPressed) return;
             CancelZoomAnimations();
             _zoomTimer.Stop();
@@ -303,11 +309,13 @@ internal sealed class PinWindow : Window
             _dragStart = WindowHelper.CursorPosition();
             _dragCenter = (_centerX, _centerY);
             _contentBox.CapturePointer(args.Pointer);
+            UpdateMouseInteractivity();
             UpdateInteractionVisuals();
         };
         _contentBox.PointerMoved += (_, _) =>
         {
-            if (_isClickThrough || _groupEditor is not null || _dragStart is not { } start) return;
+            // 已开始的拖拽即使中途松开 Ctrl+Alt 也允许顺滑完成，松手时由 EndDrag 立即恢复穿透。
+            if (_closed || _groupEditor is not null || _dragStart is not { } start) return;
             var cursor = WindowHelper.CursorPosition();
             _centerX = _dragCenter.X + cursor.X - start.X;
             _centerY = _dragCenter.Y + cursor.Y - start.Y;
@@ -319,7 +327,7 @@ internal sealed class PinWindow : Window
         _contentBox.ManipulationMode = ManipulationModes.Scale;
         _contentBox.ManipulationStarted += (_, args) =>
         {
-            if (_isClickThrough || _groupEditor is not null || _dragStart is not null) return;
+            if (IsPointerBlocked || _dragStart is not null) return;
             _isPinchManipulating = true;
             CancelZoomAnimations();
             _zoomTimer.Stop();
@@ -327,7 +335,7 @@ internal sealed class PinWindow : Window
         };
         _contentBox.ManipulationDelta += (_, args) =>
         {
-            if (_isClickThrough || _groupEditor is not null || _dragStart is not null) return;
+            if (IsPointerBlocked || _dragStart is not null) return;
             var scaleFactor = args.Delta.Scale;
             if (!double.IsFinite(scaleFactor) || Math.Abs(scaleFactor - 1.0) < 1e-4) return;
             _isPinchManipulating = true;
@@ -341,7 +349,7 @@ internal sealed class PinWindow : Window
         {
             if (!_isPinchManipulating) return;
             _isPinchManipulating = false;
-            if (!_closed && !_isClickThrough && _groupEditor is null && _dragStart is null)
+            if (!IsPointerBlocked && _dragStart is null)
             {
                 var (cursorX, cursorY) = WindowHelper.CursorPosition();
                 SettlePositionIntoVisibleScreen(cursorX, cursorY);
@@ -350,11 +358,13 @@ internal sealed class PinWindow : Window
         };
         _contentBox.PointerWheelChanged += (_, args) =>
         {
-            if (_isClickThrough || _groupEditor is not null || _dragStart is not null) return;
+            if (IsPointerBlocked || _dragStart is not null) return;
             var props = args.GetCurrentPoint(_contentBox).Properties;
             var delta = props.MouseWheelDelta;
             var ctrl = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) || IsDown(VirtualKey.Control);
             var alt = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu) || IsDown(VirtualKey.Menu);
+            // 按住 Ctrl+Alt 临时解锁穿透贴图时，滚轮用于直接缩放而非触发透明度或强制捏合。
+            var isTempUnlockCombo = _isClickThrough && _isTemporarilyUnlocked && ctrl && alt;
 
             if (alt && !ctrl)
             {
@@ -365,7 +375,7 @@ internal sealed class PinWindow : Window
                 return;
             }
 
-            if (ctrl)
+            if (ctrl && !isTempUnlockCombo)
             {
                 // 若触控屏/直接操纵捏合正在进行，跳过系统可能同时合成的 Ctrl+Wheel，避免双重缩放。
                 if (_isPinchManipulating)
@@ -398,7 +408,7 @@ internal sealed class PinWindow : Window
         };
         _contentBox.DoubleTapped += (_, args) =>
         {
-            if (_isClickThrough || _groupEditor is not null) return;
+            if (IsPointerBlocked) return;
             // 可编辑图片贴图保留双击进入标注再编辑（对齐 macOS）；
             // 非可编辑贴图在 Windows 上无独立双指轻点 smartMagnify 事件，由双击切换 100% ↔ 150% 智能缩放，
             // 所有贴图仍可通过 Ctrl+0 或右键菜单「恢复原始尺寸 (100%)」还原。
@@ -584,7 +594,11 @@ internal sealed class PinWindow : Window
         if (_closed) return;
         if (_isClickThrough == enabled)
         {
-            if (!enabled) TransparentWindow.SetMouseTransparent(Hwnd, false);
+            if (!enabled)
+            {
+                _isTemporarilyUnlocked = false;
+                UpdateMouseInteractivity();
+            }
             return;
         }
         if (enabled)
@@ -596,20 +610,58 @@ internal sealed class PinWindow : Window
             _activeMenu?.Hide();
             EndDrag();
             _hovering = false;
-            UpdateInteractionVisuals();
         }
-        TransparentWindow.SetMouseTransparent(Hwnd, enabled);
         _isClickThrough = enabled;
+        if (!enabled) _isTemporarilyUnlocked = false;
+        UpdateMouseInteractivity();
+        UpdateInteractionVisuals();
         _clickThroughCue.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         if (showHud)
         {
             var toggleKey = _services.Settings.Current.PinClickThroughToggleHotKey;
             var enabledText = toggleKey.IsAssigned
-                ? L($"已开启穿透（按 {toggleKey} 恢复）", $"Click-Through On (Press {toggleKey} to restore)")
-                : L("已开启穿透（从托盘菜单恢复）", "Click-Through On (Restore from tray menu)");
+                ? L($"已开启穿透（按住 Ctrl+Alt 临时操作，或按 {toggleKey} 恢复）", $"Click-Through On (Hold Ctrl+Alt to interact, or press {toggleKey} to restore)")
+                : L("已开启穿透（按住 Ctrl+Alt 临时操作，或从托盘恢复）", "Click-Through On (Hold Ctrl+Alt to interact, or restore from tray)");
             ShowHud(enabled ? enabledText : L("已关闭穿透", "Click-Through Off"));
         }
         if (notify) StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>按住 Ctrl+Alt 时临时解除穿透贴图的鼠标拦截，松键或失活时立即恢复。</summary>
+    public void SetTemporaryClickThroughUnlock(bool unlocked)
+    {
+        if (_closed) return;
+        var effective = _isClickThrough && unlocked;
+        if (_isTemporarilyUnlocked == effective) return;
+        _isTemporarilyUnlocked = effective;
+        if (!effective)
+        {
+            _hovering = false;
+            _isPinchManipulating = false;
+        }
+        UpdateMouseInteractivity();
+        UpdateInteractionVisuals();
+    }
+
+    private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
+    {
+        if (_closed || args.WindowActivationState != WindowActivationState.Deactivated) return;
+        // 失活安全兜底：若窗口失焦且物理 Ctrl+Alt 已松开，立即恢复穿透不等待下一轮询周期。
+        if (_isClickThrough && _isTemporarilyUnlocked && !ClickThroughModifierMonitor.ReadCurrentModifiers().IsTemporaryUnlockHeld)
+        {
+            SetTemporaryClickThroughUnlock(false);
+        }
+    }
+
+    private void UpdateMouseInteractivity()
+    {
+        if (_closed) return;
+        var shouldIgnore = PinClickThroughUnlockState.ShouldIgnoreMouseInput(
+            _isClickThrough,
+            _isTemporarilyUnlocked,
+            isDragging: _dragStart is not null,
+            isContextMenuOpen: _activeMenu is not null);
+        TransparentWindow.SetMouseTransparent(Hwnd, shouldIgnore);
     }
 
     public PersistedPinEntry ToPersistedEntry(string? imageFile, string? renderedImageFile) => new()
@@ -675,11 +727,12 @@ internal sealed class PinWindow : Window
     private void UpdateInteractionVisuals()
     {
         var dragging = _dragStart is not null;
-        var elevated = !_isClickThrough && (_hovering || dragging);
+        var interactive = !_isClickThrough || _isTemporarilyUnlocked;
+        var elevated = interactive && (_hovering || dragging);
         _hoverBorder.Visibility = elevated ? Visibility.Visible : Visibility.Collapsed;
         _normalShadow.Grid.Visibility = elevated ? Visibility.Collapsed : Visibility.Visible;
         _elevatedShadow.Grid.Visibility = elevated ? Visibility.Visible : Visibility.Collapsed;
-        _closeButton.Visibility = !_isClickThrough && _hovering && !dragging ? Visibility.Visible : Visibility.Collapsed;
+        _closeButton.Visibility = interactive && _hovering && !dragging ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private PinRect CurrentImageRect()
@@ -962,6 +1015,7 @@ internal sealed class PinWindow : Window
         // 拖到边上被夹住时，以图片实际所在位置为新的缩放中心（_shown 四周对称扩了 padPx，中心不变）。
         _centerX = _host.X + _shown.X + _shown.Width / 2.0;
         _centerY = _host.Y + _shown.Y + _shown.Height / 2.0;
+        UpdateMouseInteractivity();
         UpdateInteractionVisuals();
         Layout(exact: true);
         StateChanged?.Invoke(this, EventArgs.Empty);
@@ -972,19 +1026,28 @@ internal sealed class PinWindow : Window
     private void ShowContextMenu(ContextRequestedEventArgs args)
     {
         args.Handled = true;
-        if (_closed || _groupEditor is not null) return;
+        if (IsPointerBlocked) return;
         _activeMenu?.Hide();
 
         // 必须设 ShouldConstrainToRootBounds = false：钉图窗口由 SetWindowRgn 裁切为图片大小，
         // 只有独立弹出窗口才不会被裁切，级联子菜单（收藏到）也能完整显示。
         var menu = new MenuFlyout { ShouldConstrainToRootBounds = false };
         PopulateContextMenu(menu);
-        menu.Opening += (_, _) => _activeMenu = menu;
+        menu.Opening += (_, _) =>
+        {
+            _activeMenu = menu;
+            UpdateMouseInteractivity();
+        };
         menu.Closed += (_, _) =>
         {
-            if (ReferenceEquals(_activeMenu, menu)) _activeMenu = null;
+            if (ReferenceEquals(_activeMenu, menu))
+            {
+                _activeMenu = null;
+                UpdateMouseInteractivity();
+            }
         };
         _activeMenu = menu;
+        UpdateMouseInteractivity();
         try
         {
             menu.ShowAt(_contentBox, args.TryGetPosition(_contentBox, out var pos)
@@ -994,7 +1057,11 @@ internal sealed class PinWindow : Window
         catch (Exception error)
         {
             Log.Error("打开钉图右键菜单失败", error);
-            if (ReferenceEquals(_activeMenu, menu)) _activeMenu = null;
+            if (ReferenceEquals(_activeMenu, menu))
+            {
+                _activeMenu = null;
+                UpdateMouseInteractivity();
+            }
         }
     }
 

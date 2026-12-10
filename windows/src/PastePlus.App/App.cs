@@ -212,7 +212,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _clipboard.WriteImageAsync,
             () => _lastHistoryTab,
             () => _pinBoard.HasAnyClickThrough,
-            () => _pinBoard.DisableAllClickThrough());
+            () => _pinBoard.DisableAllClickThrough(),
+            () => _pinBoard.HasRecentlyClosedPin,
+            ReopenClosedPinAsync);
+        _pinBoard.StateChanged += (_, _) => _trayWindow.RefreshPinControls();
         _trayWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _trayWindow.SettingsRequested += (_, _) => OpenSettings();
         _trayWindow.HistoryRequested += (_, _) => _historyWindow.Show();

@@ -2,6 +2,7 @@ using Microsoft.UI.Dispatching;
 using PastePlus.App.Views;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
+using PastePlus.Native.Input;
 
 namespace PastePlus.App.Services;
 
@@ -20,6 +21,8 @@ internal sealed class PinBoardManager : IDisposable
     private readonly Debouncer _saveDebouncer;
     private readonly object _writeLock = new();
     private readonly List<PinWindow> _openPins = [];
+    private readonly PinClickThroughUnlockState _clickThroughUnlockState = new();
+    private ClickThroughModifierMonitor? _clickThroughMonitor;
     private PinManifest _manifest = PinManifest.Empty;
     private Task _writeQueue = Task.CompletedTask;
     private bool _shuttingDown;
@@ -197,6 +200,7 @@ internal sealed class PinBoardManager : IDisposable
             pin.SetClickThrough(false);
             changed = true;
         }
+        RefreshClickThroughMonitor();
         if (changed) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -212,6 +216,7 @@ internal sealed class PinBoardManager : IDisposable
         {
             pin.SetClickThrough(true);
         }
+        RefreshClickThroughMonitor();
         StateChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
@@ -221,6 +226,7 @@ internal sealed class PinBoardManager : IDisposable
     {
         if (_shuttingDown) return;
         _shuttingDown = true;
+        StopClickThroughMonitor(forceLockPins: true);
         _saveDebouncer.Dispose();
         try
         {
@@ -248,7 +254,85 @@ internal sealed class PinBoardManager : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        StopClickThroughMonitor(forceLockPins: true);
         _saveDebouncer.Dispose();
+    }
+
+    private void RefreshClickThroughMonitor()
+    {
+        if (_shuttingDown || _disposed)
+        {
+            StopClickThroughMonitor(forceLockPins: true);
+            return;
+        }
+
+        var transition = _clickThroughUnlockState.UpdateHasClickThroughPins(HasAnyClickThrough);
+        if (transition.ShouldMonitorBeActive)
+        {
+            if (_clickThroughMonitor is null)
+            {
+                var monitor = new ClickThroughModifierMonitor();
+                monitor.TemporaryUnlockChanged += OnTemporaryUnlockChanged;
+                _clickThroughMonitor = monitor;
+                monitor.Start();
+                ApplyModifierSnapshot(ClickThroughModifierMonitor.ReadCurrentModifiers());
+            }
+            else
+            {
+                ApplyTemporaryUnlockToPins(_clickThroughUnlockState.IsTemporarilyUnlocked);
+            }
+        }
+        else
+        {
+            StopClickThroughMonitor(forceLockPins: true);
+        }
+    }
+
+    private void OnTemporaryUnlockChanged(object? sender, bool _)
+    {
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_shuttingDown || _disposed) return;
+            if (!HasAnyClickThrough)
+            {
+                StopClickThroughMonitor(forceLockPins: true);
+                return;
+            }
+            // 在 UI 线程即时重读物理键态，避免异步排队期间已松键导致短暂残留解锁。
+            ApplyModifierSnapshot(ClickThroughModifierMonitor.ReadCurrentModifiers());
+        });
+    }
+
+    private void ApplyModifierSnapshot(PinModifierKeys keys)
+    {
+        var transition = _clickThroughUnlockState.UpdateModifiers(keys);
+        ApplyTemporaryUnlockToPins(transition.IsTemporarilyUnlocked);
+    }
+
+    private void ApplyTemporaryUnlockToPins(bool unlocked)
+    {
+        foreach (var pin in _openPins.ToArray())
+        {
+            pin.SetTemporaryClickThroughUnlock(pin.IsClickThrough && unlocked);
+        }
+    }
+
+    private void StopClickThroughMonitor(bool forceLockPins)
+    {
+        if (_clickThroughMonitor is { } monitor)
+        {
+            _clickThroughMonitor = null;
+            monitor.TemporaryUnlockChanged -= OnTemporaryUnlockChanged;
+            monitor.Dispose();
+        }
+        _clickThroughUnlockState.ForceLock();
+        if (forceLockPins)
+        {
+            foreach (var pin in _openPins.ToArray())
+            {
+                pin.SetTemporaryClickThroughUnlock(false);
+            }
+        }
     }
 
     private void AttachPin(PinWindow pin)
@@ -261,6 +345,7 @@ internal sealed class PinBoardManager : IDisposable
     private void OnPinStateChanged(object? sender, EventArgs args)
     {
         if (_shuttingDown || _disposed || sender is not PinWindow pin) return;
+        RefreshClickThroughMonitor();
         SyncOpenEntryInManifest(pin);
         ScheduleManifestSave();
         StateChanged?.Invoke(this, EventArgs.Empty);
@@ -270,6 +355,7 @@ internal sealed class PinBoardManager : IDisposable
     {
         pin.StateChanged -= OnPinStateChanged;
         _openPins.Remove(pin);
+        RefreshClickThroughMonitor();
         if (_shuttingDown || _disposed)
         {
             MemoryTrim.Schedule();

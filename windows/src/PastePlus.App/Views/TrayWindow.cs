@@ -51,6 +51,8 @@ internal sealed class TrayWindow : Window
     private readonly Func<HistoryTab?>? _lastHistoryTab;
     private readonly Func<bool>? _hasClickThroughPins;
     private readonly Action? _disableAllClickThrough;
+    private readonly Func<bool>? _hasRecentlyClosedPin;
+    private readonly Func<Task>? _reopenClosedPin;
     private readonly Grid _root = new();
     private readonly Debouncer _searchDelay;
     private readonly UiTimer _bannerTimer;
@@ -107,7 +109,7 @@ internal sealed class TrayWindow : Window
     private DateTimeOffset _openedAt;
     private readonly EventHandler _changed;
 
-    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null)
+    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null, Func<bool>? hasRecentlyClosedPin = null, Func<Task>? reopenClosedPin = null)
     {
         _history = history;
         _settings = settings;
@@ -116,6 +118,8 @@ internal sealed class TrayWindow : Window
         _lastHistoryTab = lastHistoryTab;
         _hasClickThroughPins = hasClickThroughPins;
         _disableAllClickThrough = disableAllClickThrough;
+        _hasRecentlyClosedPin = hasRecentlyClosedPin;
+        _reopenClosedPin = reopenClosedPin;
         _tab = _settings.Current.HistoryTabs.ResolveTab(_lastHistoryTab?.Invoke());
         Content = _root;
         Title = L("PastePlus 托盘", "PastePlus Tray");
@@ -185,6 +189,17 @@ internal sealed class TrayWindow : Window
     public HistoryTab CurrentTab => _tab;
 
     public bool IsPanelVisible => AppWindow.IsVisible;
+
+    /// <summary>贴图穿透状态或最近关闭贴图栈变化时刷新顶栏控制胶囊。</summary>
+    public void RefreshPinControls()
+    {
+        if (_destroying || _collectingHost is null) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_destroying || !AppWindow.IsVisible) return;
+            UpdateCollectingBanner();
+        });
+    }
 
     public void ApplyTabSettings()
     {
@@ -1260,33 +1275,126 @@ internal sealed class TrayWindow : Window
             : null;
         if (collecting is not null)
             _collectingHost.Children.Add(GroupCollectingChip(collecting, _palette, () => _history.StopCollecting()));
-        if (_hasClickThroughPins?.Invoke() == true)
-            _collectingHost.Children.Add(BuildClickThroughRecoveryBanner());
+        var hasClickThrough = _hasClickThroughPins?.Invoke() == true;
+        var hasRecentlyClosed = _hasRecentlyClosedPin?.Invoke() == true && _reopenClosedPin is not null;
+        if (hasClickThrough || hasRecentlyClosed)
+            _collectingHost.Children.Add(BuildPinControlsBar(hasClickThrough, hasRecentlyClosed));
         _collectingHost.Visibility = _collectingHost.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private Border BuildClickThroughRecoveryBanner()
+    /// <summary>托盘顶栏贴图控制双胶囊（对齐 macOS pinControlsBar）：取消全部贴图穿透 + 恢复最近关闭的贴图。</summary>
+    private UIElement BuildPinControlsBar(bool hasClickThrough, bool hasRecentlyClosed)
     {
-        var label = Label(L("取消全部贴图穿透", "Disable All Pin Click-Through"), 11, _palette.Accent, FontWeights.SemiBold);
+        Border? clickThroughPill = hasClickThrough
+            ? BuildPinControlCapsule(
+                Icons.Select,
+                L("取消全部贴图穿透", "Disable All Pin Click-Through"),
+                foreground: _palette.Accent,
+                normalBg: Palette.Alpha(_palette.Accent, 0.12),
+                hoverBg: Palette.Alpha(_palette.Accent, 0.18),
+                pressedBg: Palette.Alpha(_palette.Accent, 0.24),
+                border: Palette.Alpha(_palette.Accent, 0.36),
+                onTap: () =>
+                {
+                    _disableAllClickThrough?.Invoke();
+                    UpdateCollectingBanner();
+                })
+            : null;
+
+        Border? reopenPill = hasRecentlyClosed
+            ? BuildPinControlCapsule(
+                Icons.Undo,
+                L("恢复最近关闭的贴图", "Reopen Closed Pin"),
+                foreground: _palette.TextSecondary,
+                normalBg: _palette.SelectedFill,
+                hoverBg: _palette.BgHover,
+                pressedBg: _palette.PressedFill,
+                border: _palette.Border,
+                onTap: () =>
+                {
+                    Hide();
+                    _ = ReopenClosedPinFromBarAsync();
+                })
+            : null;
+
+        if (clickThroughPill is not null && reopenPill is not null)
+        {
+            clickThroughPill.HorizontalAlignment = HorizontalAlignment.Stretch;
+            reopenPill.HorizontalAlignment = HorizontalAlignment.Stretch;
+            var grid = new Grid { ColumnSpacing = 6 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(clickThroughPill, 0);
+            Grid.SetColumn(reopenPill, 1);
+            grid.Children.Add(clickThroughPill);
+            grid.Children.Add(reopenPill);
+            return grid;
+        }
+
+        var single = clickThroughPill ?? reopenPill!;
+        single.HorizontalAlignment = HorizontalAlignment.Left;
+        return single;
+    }
+
+    private Border BuildPinControlCapsule(
+        string glyph,
+        string text,
+        Color foreground,
+        Color normalBg,
+        Color hoverBg,
+        Color pressedBg,
+        Color border,
+        Action onTap)
+    {
+        var label = Label(text, 11, foreground, FontWeights.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
-        row.Children.Add(Glyph(Icons.Select, 12, _palette.Accent));
-        row.Children.Add(label);
-        var banner = new Border
+        var icon = Glyph(glyph, 11, foreground);
+        icon.VerticalAlignment = VerticalAlignment.Center;
+
+        var content = new Grid { ColumnSpacing = 5, HorizontalAlignment = HorizontalAlignment.Center };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(label, 1);
+        content.Children.Add(icon);
+        content.Children.Add(label);
+
+        var pill = new Border
         {
-            Padding = new Thickness(10, 6, 10, 6),
-            CornerRadius = new CornerRadius(_palette.ControlCorner),
-            Background = Palette.Brush(Palette.Alpha(_palette.Accent, 0.12)),
-            BorderBrush = Palette.Brush(Palette.Alpha(_palette.Accent, 0.36)),
+            Padding = new Thickness(9, 5, 9, 5),
+            CornerRadius = new CornerRadius(_palette.PillCorner),
+            Background = Palette.Brush(normalBg),
+            BorderBrush = Palette.Brush(border),
             BorderThickness = new Thickness(1),
-            Child = row,
+            Child = content,
         };
-        banner.Tapped += (_, _) =>
+        ToolTipService.SetToolTip(pill, text);
+        AutomationProperties.SetName(pill, text);
+
+        var hovering = false;
+        pill.PointerEntered += (_, _) => { hovering = true; pill.Background = Palette.Brush(hoverBg); };
+        pill.PointerExited += (_, _) => { hovering = false; pill.Background = Palette.Brush(normalBg); };
+        pill.PointerPressed += (_, _) => pill.Background = Palette.Brush(pressedBg);
+        pill.PointerReleased += (_, _) => pill.Background = Palette.Brush(hovering ? hoverBg : normalBg);
+        pill.Tapped += (_, e) =>
         {
-            _disableAllClickThrough?.Invoke();
-            UpdateCollectingBanner();
+            e.Handled = true;
+            onTap();
         };
-        return banner;
+        return pill;
+    }
+
+    private async Task ReopenClosedPinFromBarAsync()
+    {
+        if (_reopenClosedPin is not { } reopen) return;
+        try
+        {
+            await reopen();
+        }
+        catch (Exception error)
+        {
+            Log.Error("托盘顶栏恢复最近关闭贴图失败", error);
+        }
     }
 
     private void AppendFolderSection(IReadOnlyList<ClipboardGroupSummary> folders, bool hasRecords)

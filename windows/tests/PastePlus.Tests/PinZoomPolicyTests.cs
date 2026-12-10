@@ -237,4 +237,107 @@ public class PinZoomPolicyTests
         Assert.NotNull(nextGesture);
         Assert.True(nextGesture!.Value > 1.04);
     }
+
+    // ───────────── A3: Ctrl+Alt 穿透临时解锁状态机 ─────────────
+
+    [Theory]
+    [InlineData(true, true, false, false, true)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, true, true, false, false)]  // Ctrl+Alt+Shift 避开全局 Ctrl+Alt+Shift+P
+    [InlineData(true, true, false, true, false)]  // Ctrl+Alt+Win 避开系统组合键
+    [InlineData(true, true, true, true, false)]
+    public void PinModifierKeysRequiresExactCtrlAndAltWithoutShiftOrWin(
+        bool ctrl,
+        bool alt,
+        bool shift,
+        bool win,
+        bool expected)
+    {
+        var keys = new PinModifierKeys(ctrl, alt, shift, win);
+        Assert.Equal(expected, keys.IsTemporaryUnlockHeld);
+    }
+
+    [Fact]
+    public void ClickThroughUnlockStateOnlyMonitorsWhenClickThroughPinsExistAndLocksOnReleaseOrClear()
+    {
+        var state = new PinClickThroughUnlockState();
+        Assert.False(state.IsMonitorActive);
+        Assert.False(state.IsTemporarilyUnlocked);
+
+        // 无穿透贴图时：即便收到 Ctrl+Alt 也不会解锁或激活监听。
+        var ignored = state.UpdateModifiers(new PinModifierKeys(Ctrl: true, Alt: true, Shift: false, Win: false));
+        Assert.False(ignored.ShouldMonitorBeActive);
+        Assert.False(ignored.IsTemporarilyUnlocked);
+        Assert.False(state.IsMonitorActive);
+
+        // 存在穿透贴图时：按需启动监听。
+        var started = state.UpdateHasClickThroughPins(true);
+        Assert.True(started.ShouldMonitorBeActive);
+        Assert.False(started.IsTemporarilyUnlocked);
+        Assert.True(state.IsMonitorActive);
+
+        // 按住 Ctrl+Alt -> 临时解锁。
+        var unlocked = state.UpdateModifiers(new PinModifierKeys(Ctrl: true, Alt: true, Shift: false, Win: false));
+        Assert.True(unlocked.UnlockedChanged);
+        Assert.True(unlocked.IsTemporarilyUnlocked);
+        Assert.True(state.IsTemporarilyUnlocked);
+
+        // 额外按下 Shift（例如准备按 Ctrl+Alt+Shift+P）-> 立即恢复锁定。
+        var shiftPressed = state.UpdateModifiers(new PinModifierKeys(Ctrl: true, Alt: true, Shift: true, Win: false));
+        Assert.True(shiftPressed.UnlockedChanged);
+        Assert.False(shiftPressed.IsTemporarilyUnlocked);
+
+        // 再次仅按 Ctrl+Alt -> 重新临时解锁。
+        Assert.True(state.UpdateModifiers(new PinModifierKeys(Ctrl: true, Alt: true, Shift: false, Win: false)).IsTemporarilyUnlocked);
+
+        // 穿透贴图归零 -> 立即停监听并强制复位解锁态。
+        var cleared = state.UpdateHasClickThroughPins(false);
+        Assert.False(cleared.ShouldMonitorBeActive);
+        Assert.True(cleared.UnlockedChanged);
+        Assert.False(cleared.IsTemporarilyUnlocked);
+        Assert.False(state.IsMonitorActive);
+        Assert.False(state.IsTemporarilyUnlocked);
+    }
+
+    [Fact]
+    public void ClickThroughUnlockStateForceLockResetsEverything()
+    {
+        var state = new PinClickThroughUnlockState();
+        state.UpdateHasClickThroughPins(true);
+        state.UpdateModifiers(new PinModifierKeys(Ctrl: true, Alt: true, Shift: false, Win: false));
+        Assert.True(state.IsMonitorActive);
+        Assert.True(state.IsTemporarilyUnlocked);
+
+        var locked = state.ForceLock();
+        Assert.False(locked.ShouldMonitorBeActive);
+        Assert.True(locked.UnlockedChanged);
+        Assert.False(locked.IsTemporarilyUnlocked);
+        Assert.False(state.HasClickThroughPins);
+        Assert.False(state.IsMonitorActive);
+        Assert.False(state.IsTemporarilyUnlocked);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false, false)] // 非穿透贴图：始终接收鼠标
+    [InlineData(true, false, false, false, true)]   // 穿透贴图常规态：忽略鼠标
+    [InlineData(true, true, false, false, false)]   // 穿透贴图 + 按住 Ctrl+Alt：临时接收鼠标
+    [InlineData(true, false, true, false, false)]   // 穿透贴图拖拽中（即使中途松开 Ctrl+Alt）：继续完成拖拽
+    [InlineData(true, false, false, true, false)]   // 穿透贴图右键菜单打开中：保持可点击直到关闭菜单
+    public void ShouldIgnoreMouseInputRespectsTemporaryUnlockDragAndContextMenu(
+        bool isClickThrough,
+        bool isTemporarilyUnlocked,
+        bool isDragging,
+        bool isContextMenuOpen,
+        bool expectedIgnore)
+    {
+        Assert.Equal(
+            expectedIgnore,
+            PinClickThroughUnlockState.ShouldIgnoreMouseInput(
+                isClickThrough,
+                isTemporarilyUnlocked,
+                isDragging,
+                isContextMenuOpen));
+    }
 }

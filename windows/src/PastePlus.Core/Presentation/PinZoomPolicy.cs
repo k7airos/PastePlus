@@ -291,3 +291,95 @@ public sealed class PinScrollGestureFilter
             isMomentum: isPreciseDelta && _inMomentumTail);
     }
 }
+
+/// <summary>贴图点击穿透临时解锁的修饰键快照。</summary>
+public readonly record struct PinModifierKeys(bool Ctrl, bool Alt, bool Shift, bool Win)
+{
+    public static readonly PinModifierKeys None = new(false, false, false, false);
+
+    /// <summary>
+    /// Windows 临时解锁穿透组合键：同时按住左/右 Ctrl 与左/右 Alt，且未额外按 Shift/Win
+    /// （避开全局 <c>Ctrl+Alt+Shift+P</c> 等热键误触发）。
+    /// </summary>
+    public bool IsTemporaryUnlockHeld => Ctrl && Alt && !Shift && !Win;
+}
+
+/// <summary>贴图鼠标穿透临时解锁状态机转换结果。</summary>
+public readonly record struct PinClickThroughUnlockTransition(
+    bool ShouldMonitorBeActive,
+    bool UnlockedChanged,
+    bool IsTemporarilyUnlocked);
+
+/// <summary>
+/// 贴图点击穿透临时解锁状态机：
+/// 仅在存在至少 1 张穿透贴图时要求启动修饰键监听，全部关闭或重置时立即停监听并恢复锁定。
+/// </summary>
+public sealed class PinClickThroughUnlockState
+{
+    public bool HasClickThroughPins { get; private set; }
+    public bool IsMonitorActive { get; private set; }
+    public bool IsTemporarilyUnlocked { get; private set; }
+
+    /// <summary>判断某张贴图当前是否应保持鼠标穿透（忽略鼠标输入）。</summary>
+    public static bool ShouldIgnoreMouseInput(
+        bool isClickThrough,
+        bool isTemporarilyUnlocked,
+        bool isDragging,
+        bool isContextMenuOpen) =>
+        isClickThrough && !isTemporarilyUnlocked && !isDragging && !isContextMenuOpen;
+
+    public PinClickThroughUnlockTransition UpdateHasClickThroughPins(bool hasClickThroughPins)
+    {
+        HasClickThroughPins = hasClickThroughPins;
+        if (!hasClickThroughPins)
+        {
+            var wasUnlocked = IsTemporarilyUnlocked;
+            IsMonitorActive = false;
+            IsTemporarilyUnlocked = false;
+            return new PinClickThroughUnlockTransition(
+                ShouldMonitorBeActive: false,
+                UnlockedChanged: wasUnlocked,
+                IsTemporarilyUnlocked: false);
+        }
+
+        IsMonitorActive = true;
+        return new PinClickThroughUnlockTransition(
+            ShouldMonitorBeActive: true,
+            UnlockedChanged: false,
+            IsTemporarilyUnlocked: IsTemporarilyUnlocked);
+    }
+
+    public PinClickThroughUnlockTransition UpdateModifiers(PinModifierKeys keys)
+    {
+        if (!HasClickThroughPins || !IsMonitorActive)
+        {
+            var wasUnlocked = IsTemporarilyUnlocked;
+            IsTemporarilyUnlocked = false;
+            return new PinClickThroughUnlockTransition(
+                ShouldMonitorBeActive: false,
+                UnlockedChanged: wasUnlocked,
+                IsTemporarilyUnlocked: false);
+        }
+
+        var nextUnlocked = keys.IsTemporaryUnlockHeld;
+        var changed = nextUnlocked != IsTemporarilyUnlocked;
+        IsTemporarilyUnlocked = nextUnlocked;
+        return new PinClickThroughUnlockTransition(
+            ShouldMonitorBeActive: true,
+            UnlockedChanged: changed,
+            IsTemporarilyUnlocked: nextUnlocked);
+    }
+
+    /// <summary>关闭/退出/异常兜底：强制停止监听并恢复穿透锁定。</summary>
+    public PinClickThroughUnlockTransition ForceLock()
+    {
+        var wasUnlocked = IsTemporarilyUnlocked;
+        HasClickThroughPins = false;
+        IsMonitorActive = false;
+        IsTemporarilyUnlocked = false;
+        return new PinClickThroughUnlockTransition(
+            ShouldMonitorBeActive: false,
+            UnlockedChanged: wasUnlocked,
+            IsTemporarilyUnlocked: false);
+    }
+}
