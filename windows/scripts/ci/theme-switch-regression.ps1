@@ -191,16 +191,22 @@ function Scroll-Detail($window, [int] $delta) {
     Start-Sleep -Milliseconds 250
 }
 
+function Scroll-ToTop($window) {
+    for ($i = 0; $i -lt 4; $i++) {
+        Scroll-Detail $window 480
+    }
+}
+
 function Click-Theme($window, [string] $pattern, [string] $label) {
     if ($null -eq $window) { $window = Find-SettingsWindow; $script:win = $window }
-    $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20 -DetailOnly
-    if ($null -eq $el) {
-        Scroll-Detail $window -480
-        $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20 -DetailOnly
+    $el = Find-InWindow $window $pattern -TimeoutMs 1200 -MinWidth 20 -DetailOnly
+    for ($step = 0; $step -lt 3 -and $null -eq $el; $step++) {
+        Scroll-Detail $window -360
+        $el = Find-InWindow $window $pattern -TimeoutMs 1200 -MinWidth 20 -DetailOnly
     }
     if ($null -eq $el) {
-        Scroll-Detail $window 960
-        $el = Find-InWindow $window $pattern -TimeoutMs 1800 -MinWidth 20 -DetailOnly
+        Scroll-ToTop $window
+        $el = Find-InWindow $window $pattern -TimeoutMs 1500 -MinWidth 20 -DetailOnly
     }
     if ($null -eq $el) {
         Dump-WindowTree $window
@@ -220,14 +226,10 @@ $styles = @(
 )
 
 function Adjust-And-Reset-Opacity($window, [string] $styleLabel) {
-    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 1200 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
-    if ($null -eq $slider) {
+    $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 900 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
+    for ($step = 0; $step -lt 4 -and $null -eq $slider; $step++) {
         Scroll-Detail $window -360
-        $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 1800 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
-    }
-    if ($null -eq $slider) {
-        Scroll-Detail $window -360
-        $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 2000 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
+        $slider = Find-InWindow $window '^不透明度$|^Opacity$' -TimeoutMs 1200 -MinWidth 40 -DetailOnly -ControlType ([System.Windows.Automation.ControlType]::Slider)
     }
     if ($null -eq $slider) { Dump-WindowTree $window; throw "$styleLabel 未显示不透明度滑块" }
     $rect = $slider.Current.BoundingRectangle
@@ -265,7 +267,7 @@ try {
     }
 
     Step 'cards：流光玻璃切换曜石流光/冰蓝流光/跟随系统并调节不透明度' {
-        Scroll-Detail $script:win 720
+        Scroll-ToTop $script:win
         Click-Theme $script:win '^流光玻璃$|^Liquid Glass$' 'Liquid Glass'
         Click-Theme $script:win '^曜石流光$|^Obsidian Glass$' 'Obsidian Glass'
         Click-Theme $script:win '^跟随系统$|^System$' 'System (Glass)'
@@ -274,7 +276,7 @@ try {
     }
 
     Step 'cards：粗野主义切换报刊白纸/暗黑工业/跟随系统并调节不透明度' {
-        Scroll-Detail $script:win 720
+        Scroll-ToTop $script:win
         Click-Theme $script:win '^粗野主义$|^Brutalism$' 'Brutalism'
         Click-Theme $script:win '^报刊白纸$|^Newsprint$' 'Newsprint'
         Click-Theme $script:win '^跟随系统$|^System$' 'System (Brutalism)'
