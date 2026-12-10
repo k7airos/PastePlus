@@ -50,7 +50,7 @@ internal sealed class PinWindow : Window
     private readonly Grid _root = new();
     private readonly Grid _frame = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     private readonly Grid _contentBox = new() { Margin = new Thickness(PinShadow.ShadowPad), Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)) };
-    private readonly Palette _palette;
+    private Palette _palette;
     private readonly PinWindowServices _services;
     private readonly bool _isImage;
     private readonly string? _textContent;
@@ -104,8 +104,11 @@ internal sealed class PinWindow : Window
     private RectInt32 _shown;
     private readonly UiTimer _regionTimer;
     private MenuFlyout? _activeMenu;
+    private MenuFlyoutItem? _activeDeleteMenuItem;
     private GroupEditorView? _groupEditor;
     private Grid? _groupEditorBackdrop;
+    private Guid? _groupEditorRecordId;
+    private int _groupEditorInitialColor;
     private readonly PastePlus.App.Services.LiveObjects.Token _live = PastePlus.App.Services.LiveObjects.Track("钉图");
     private nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
 
@@ -238,7 +241,7 @@ internal sealed class PinWindow : Window
 
         // 在 FloatingWindow（TransparentBackdrop）里绝不使用 LayerVisual / DropShadow，改用 8 切片预乘 BGRA8 主题色高斯阴影。
         var tileScale = Math.Clamp(WindowHelper.ScaleFor(Hwnd), 1.0, 2.0);
-        var accentRgb = (uint)(palette.Accent.R << 16 | palette.Accent.G << 8 | palette.Accent.B);
+        var accentRgb = AccentRgb(palette);
         _normalShadow = ShadowLayer.Build(PinShadow.RenderSlices(accentRgb, _cornerRadius, tileScale, elevated: false), tileScale);
         _elevatedShadow = ShadowLayer.Build(PinShadow.RenderSlices(accentRgb, _cornerRadius, tileScale, elevated: true), tileScale);
         _elevatedShadow.Grid.Visibility = Visibility.Collapsed;
@@ -278,6 +281,7 @@ internal sealed class PinWindow : Window
             Activated -= OnWindowActivated;
             _activeMenu?.Hide();
             _activeMenu = null;
+            _activeDeleteMenuItem = null;
             CloseGroupEditor(restoreRegion: false);
             CancelZoomAnimations();
             _zoomTimer.Dispose();
@@ -487,9 +491,7 @@ internal sealed class PinWindow : Window
         };
         label.Measure(new Windows.Foundation.Size(340, 2000));
         var height = Math.Max(48, (int)Math.Ceiling(label.DesiredSize.Height) + 28);
-        var background = palette.SupportsTranslucency
-            ? Color.FromArgb((byte)Math.Round(ThemeSurfaceOpacity.Alpha(0.84, palette.SurfaceSolidity) * 255), 255, 255, 255)
-            : palette.BgElevated;
+        var background = TextCardBackground(palette);
         var card = new Border
         {
             Width = 376, Height = height, Padding = new Thickness(18, 14, 18, 14), CornerRadius = new CornerRadius(palette.CardCorner),
@@ -553,6 +555,80 @@ internal sealed class PinWindow : Window
         Host(area);
         Layout(exact: true);
         _root.IsTabStop = true;
+    }
+
+    /// <summary>
+    /// 主题或半透明表面不透明度切换时原地刷新钉图配色与阴影，
+    /// 不触发 Layout / SetWindowRgn，完整保持当前位置、缩放、透明度、穿透状态与标注内容。
+    /// </summary>
+    public void ApplyTheme(Palette palette)
+    {
+        if (_closed || palette == _palette) return;
+
+        var previousAccentRgb = AccentRgb(_palette);
+        var previousCornerRadius = _cornerRadius;
+
+        _palette = palette;
+        _root.RequestedTheme = palette.ElementTheme;
+        ApplySystemControlTheme(_root, palette);
+
+        if (!_isImage)
+        {
+            _cornerRadius = palette.CardCorner;
+            _style = _style with { CornerRadius = palette.CardCorner };
+            if (_view is Viewbox { Child: Border card })
+            {
+                card.CornerRadius = new CornerRadius(palette.CardCorner);
+                card.Background = Palette.Brush(TextCardBackground(palette));
+                card.BorderBrush = Palette.Brush(palette.Border);
+                if (card.Child is TextBlock label) label.Foreground = Palette.Brush(palette.TextPrimary);
+            }
+            // 文本钉图缓存的 PNG 快照基于旧主题渲染，换肤后清空以便导出/复制时按新主题重绘。
+            _png = null;
+        }
+
+        _hoverBorder.BorderBrush = Palette.Brush(palette.Accent);
+        _clickThroughCue.Stroke = Palette.Brush(Palette.Alpha(palette.Accent, 0.78));
+        UpdateCornerRadii();
+
+        if (AccentRgb(palette) != previousAccentRgb || Math.Abs(_cornerRadius - previousCornerRadius) > 0.1)
+        {
+            RebuildShadows();
+            if (double.IsFinite(_frame.Width) && double.IsFinite(_frame.Height) && _frame.Width > 0 && _frame.Height > 0)
+            {
+                _normalShadow.UpdateSize(_frame.Width, _frame.Height);
+                _elevatedShadow.UpdateSize(_frame.Width, _frame.Height);
+            }
+            UpdateInteractionVisuals();
+        }
+
+        if (_activeDeleteMenuItem is not null)
+        {
+            _activeDeleteMenuItem.Foreground = Palette.Brush(palette.Danger);
+        }
+
+        RebuildOpenGroupEditor();
+    }
+
+    private static uint AccentRgb(Palette palette) =>
+        (uint)(palette.Accent.R << 16 | palette.Accent.G << 8 | palette.Accent.B);
+
+    private static Color TextCardBackground(Palette palette) =>
+        palette.SupportsTranslucency
+            ? Color.FromArgb((byte)Math.Round(ThemeSurfaceOpacity.Alpha(0.84, palette.SurfaceSolidity) * 255), 255, 255, 255)
+            : palette.BgElevated;
+
+    private void UpdateCornerRadii()
+    {
+        var imgWidthDip = double.IsFinite(_frame.Width) ? Math.Max(0, _frame.Width - PinShadow.ShadowPad * 2) : 0;
+        var imgHeightDip = double.IsFinite(_frame.Height) ? Math.Max(0, _frame.Height - PinShadow.ShadowPad * 2) : 0;
+        var borderCorner = imgWidthDip > 0 && imgHeightDip > 0
+            ? (_cornerRadius > 0
+                ? PinShadow.ClampCornerRadius(_cornerRadius, imgWidthDip, imgHeightDip)
+                : Math.Min(3.0, Math.Min(imgWidthDip, imgHeightDip) * 0.5))
+            : (_cornerRadius > 0 ? _cornerRadius : 3);
+        _hoverBorder.CornerRadius = new CornerRadius(borderCorner);
+        _clickThroughCue.RadiusX = _clickThroughCue.RadiusY = borderCorner;
     }
 
     public async Task UpdateEditableImageAsync(PinCreationData updated)
@@ -690,7 +766,7 @@ internal sealed class PinWindow : Window
     private void RebuildShadows()
     {
         var tileScale = Math.Clamp(WindowHelper.ScaleFor(Hwnd), 1.0, 2.0);
-        var accentRgb = (uint)(_palette.Accent.R << 16 | _palette.Accent.G << 8 | _palette.Accent.B);
+        var accentRgb = AccentRgb(_palette);
 
         _frame.Children.Remove(_normalShadow.Grid);
         _frame.Children.Remove(_elevatedShadow.Grid);
@@ -701,8 +777,9 @@ internal sealed class PinWindow : Window
         _elevatedShadow = ShadowLayer.Build(PinShadow.RenderSlices(accentRgb, _cornerRadius, tileScale, elevated: true), tileScale);
         _normalShadow.Grid.Opacity = _opacity;
         _elevatedShadow.Grid.Opacity = _opacity;
-        _elevatedShadow.Grid.Visibility = _hovering || _dragStart is not null ? Visibility.Visible : Visibility.Collapsed;
-        _normalShadow.Grid.Visibility = _hovering || _dragStart is not null ? Visibility.Collapsed : Visibility.Visible;
+        var elevated = (!_isClickThrough || _isTemporarilyUnlocked) && (_hovering || _dragStart is not null);
+        _elevatedShadow.Grid.Visibility = elevated ? Visibility.Visible : Visibility.Collapsed;
+        _normalShadow.Grid.Visibility = elevated ? Visibility.Collapsed : Visibility.Visible;
 
         _frame.Children.Insert(0, _normalShadow.Grid);
         _frame.Children.Insert(1, _elevatedShadow.Grid);
@@ -1052,6 +1129,7 @@ internal sealed class PinWindow : Window
             if (ReferenceEquals(_activeMenu, menu))
             {
                 _activeMenu = null;
+                _activeDeleteMenuItem = null;
                 UpdateMouseInteractivity();
             }
         };
@@ -1069,6 +1147,7 @@ internal sealed class PinWindow : Window
             if (ReferenceEquals(_activeMenu, menu))
             {
                 _activeMenu = null;
+                _activeDeleteMenuItem = null;
                 UpdateMouseInteractivity();
             }
         }
@@ -1140,10 +1219,12 @@ internal sealed class PinWindow : Window
 
         // Group 4 — 删除 / 关闭
         menu.Items.Add(new MenuFlyoutSeparator());
+        _activeDeleteMenuItem = null;
         if (liveRecord is not null)
         {
             var delete = MenuItem(L("从历史中删除并关闭", "Delete from History & Close"), Icons.Delete, () => DeleteAndCloseAsync(liveRecord));
             delete.Foreground = Palette.Brush(_palette.Danger);
+            _activeDeleteMenuItem = delete;
             menu.Items.Add(delete);
         }
         menu.Items.Add(MenuItem(L("关闭钉图（Esc）", "Close Pin (Esc)"), Icons.Close, Close));
@@ -1422,18 +1503,9 @@ internal sealed class PinWindow : Window
 
         // 钉图是 TransparentBackdrop 分层窗口：严禁使用 withScrim: true（会创建 RoundedShadow / DropShadow 产生深色伪影），
         // 改为外包一层半透明纯色底板，同时把窗口区域暂时扩到整个工作区客户区，避免被 SetWindowRgn 裁切。
-        _groupEditor = new GroupEditorView(
-            _palette,
-            isNew: true,
-            defaultName,
-            nextColor,
-            initialCollects: false,
-            recordCount: 1,
-            (submittedName, submittedColor, submittedCollects) => _ = SaveNewGroupAsync(record.Id, submittedName, submittedColor, submittedCollects),
-            () => CloseGroupEditor(restoreRegion: true),
-            withScrim: false,
-            cardWidth: 340);
-        _groupEditor.Element.Tapped += (_, e) => e.Handled = true;
+        _groupEditorRecordId = record.Id;
+        _groupEditorInitialColor = nextColor;
+        _groupEditor = CreateGroupEditor(record.Id, defaultName, nextColor, initialCollects: false);
 
         var backdrop = new Grid { Background = Palette.Brush(Color.FromArgb(71, 0, 0, 0)) };
         backdrop.Tapped += (_, e) =>
@@ -1452,6 +1524,61 @@ internal sealed class PinWindow : Window
         WindowHelper.BringToForeground(Hwnd);
     }
 
+    private GroupEditorView CreateGroupEditor(Guid recordId, string initialName, int initialColorIndex, bool initialCollects)
+    {
+        var editor = new GroupEditorView(
+            _palette,
+            isNew: true,
+            initialName,
+            initialColorIndex,
+            initialCollects,
+            recordCount: 1,
+            (submittedName, submittedColor, submittedCollects) => _ = SaveNewGroupAsync(recordId, submittedName, submittedColor, submittedCollects),
+            () => CloseGroupEditor(restoreRegion: true),
+            withScrim: false,
+            cardWidth: 340);
+        editor.Element.Tapped += (_, e) => e.Handled = true;
+        return editor;
+    }
+
+    private void RebuildOpenGroupEditor()
+    {
+        if (_groupEditor is null || _groupEditorBackdrop is null || _groupEditorRecordId is not { } recordId) return;
+
+        var currentName = "";
+        var currentColor = _groupEditorInitialColor;
+        var currentCollects = false;
+        if (_groupEditor.Card.Child is StackPanel layout)
+        {
+            foreach (var child in layout.Children)
+            {
+                if (child is TextBox nameBox)
+                {
+                    currentName = nameBox.Text;
+                }
+                else if (child is CheckBox collectsBox)
+                {
+                    currentCollects = collectsBox.IsChecked == true;
+                }
+                else if (child is StackPanel colorsRow && colorsRow.Orientation == Orientation.Horizontal)
+                {
+                    for (var i = 0; i < colorsRow.Children.Count; i++)
+                    {
+                        if (colorsRow.Children[i] is Border { BorderBrush: SolidColorBrush { Color.A: > 0 } })
+                        {
+                            currentColor = i;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        _groupEditor = CreateGroupEditor(recordId, currentName, currentColor, currentCollects);
+        _groupEditorBackdrop.Children.Clear();
+        _groupEditorBackdrop.Children.Add(_groupEditor.Element);
+    }
+
     private void CloseGroupEditor(bool restoreRegion)
     {
         if (_groupEditorBackdrop is not null)
@@ -1460,6 +1587,7 @@ internal sealed class PinWindow : Window
             _groupEditorBackdrop = null;
         }
         _groupEditor = null;
+        _groupEditorRecordId = null;
         if (!_closed)
         {
             UpdateMouseInteractivity();

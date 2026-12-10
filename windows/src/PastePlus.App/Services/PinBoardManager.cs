@@ -23,6 +23,7 @@ internal sealed class PinBoardManager : IDisposable
     private readonly List<PinWindow> _openPins = [];
     private readonly PinClickThroughUnlockState _clickThroughUnlockState = new();
     private ClickThroughModifierMonitor? _clickThroughMonitor;
+    private Palette? _currentPalette;
     private PinManifest _manifest = PinManifest.Empty;
     private Task _writeQueue = Task.CompletedTask;
     private bool _shuttingDown;
@@ -38,10 +39,22 @@ internal sealed class PinBoardManager : IDisposable
 
     public IReadOnlyList<PinWindow> OpenPins => _openPins;
     public int OpenPinCount => _openPins.Count;
+    public Palette? CurrentPalette => _currentPalette;
     public bool HasAnyClickThrough => _openPins.Any(pin => pin.IsClickThrough);
     public bool HasRecentlyClosedPin => _manifest.RecentlyClosedPins.Count > 0;
 
     public event EventHandler? StateChanged;
+
+    /// <summary>向全部活跃钉图广播最新主题调色板，并记录供后续挂载的钉图同步对齐。</summary>
+    public void ApplyTheme(Palette palette)
+    {
+        if (_shuttingDown || _disposed) return;
+        _currentPalette = palette;
+        foreach (var pin in _openPins.ToArray())
+        {
+            pin.ApplyTheme(palette);
+        }
+    }
 
     public void RegisterNewPin(PinWindow pin, bool originalSize, byte[]? basePng = null, byte[]? renderedPng = null)
     {
@@ -352,6 +365,10 @@ internal sealed class PinBoardManager : IDisposable
     private void AttachPin(PinWindow pin)
     {
         _openPins.Add(pin);
+        if (_currentPalette is { } palette)
+        {
+            pin.ApplyTheme(palette);
+        }
         pin.StateChanged += OnPinStateChanged;
         pin.ClickThroughModifierSyncRequested += OnPinClickThroughModifierSyncRequested;
         pin.WhenClosed(() => OnPinClosed(pin));

@@ -52,8 +52,8 @@ internal sealed class CollageWindow : Window
     private sealed record SlotImage(BitmapImage Image, Guid? Record);
 
     private readonly HistoryService _history;
-    private readonly Palette _palette;
-    private readonly CaptureChrome _chrome;
+    private Palette _palette;
+    private CaptureChrome _chrome;
     private readonly Func<byte[], Task> _copy;
     private readonly SettingsService _settings;
     private readonly Debouncer _persist;
@@ -62,9 +62,12 @@ internal sealed class CollageWindow : Window
     private readonly Border _surface = new();
     private readonly StackPanel _sources = new() { Spacing = 8 };
     private readonly StackPanel _inspector = new() { Spacing = 20, Padding = new Thickness(14) };
-    private readonly TextBlock _sourceCount;
-    private readonly TextBlock _pixels;
-    private readonly TextBlock _canvasHint;
+    private ScrollViewer? _sourcesScroller;
+    private Viewbox? _canvasViewbox;
+    private ScrollViewer? _inspectorScroller;
+    private TextBlock _sourceCount = null!;
+    private TextBlock _pixels = null!;
+    private TextBlock _canvasHint = null!;
     private readonly Border _status;
     private readonly TextBlock _statusText;
     private readonly UiTimer _statusTimer;
@@ -74,6 +77,7 @@ internal sealed class CollageWindow : Window
     private readonly List<ClipboardRecord> _records = [];
     private SegmentedControl _aspectChoices = null!;
     private SegmentedControl _scaleChoices = null!;
+    private Palette? _pendingPalette;
     private int _layout;
     private int _aspect;
     private int _scale;
@@ -106,40 +110,10 @@ internal sealed class CollageWindow : Window
         _backgroundPath = saved.CollageBackgroundImage;
         _persist = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(400), Persist);
 
-        _root.RequestedTheme = palette.ElementTheme;
-        ApplyWindowBackdrop(this, _root, palette);
-        Native.Windowing.WindowHelper.UseDarkTitleBar(Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id), palette.IsDark);
-        ApplySystemControlTheme(_root, palette);
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
         _root.RowDefinitions.Add(new RowDefinition());
-        _pixels = Label("", 10, palette.TextDim, FontWeights.Medium);
-        _pixels.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        _pixels.MinWidth = 82;
-        _pixels.VerticalAlignment = VerticalAlignment.Center;
-        _root.Children.Add(BuildHeader());
-        AddHairline(_root, row: 1);
-
-        var body = new Grid();
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(212) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
-        body.ColumnDefinitions.Add(new ColumnDefinition());
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(252) });
-        Grid.SetRow(body, 2);
-        _root.Children.Add(body);
-        _sourceCount = Label("", 10, palette.TextDim, FontWeights.SemiBold);
-        body.Children.Add(BuildSourcePanel());
-        AddDivider(body, 1);
-        _canvasHint = Label("", 11, palette.TextDim);
-        var canvasArea = BuildCanvasArea();
-        Grid.SetColumn(canvasArea, 2);
-        body.Children.Add(canvasArea);
-        AddDivider(body, 3);
-        var inspector = new ScrollViewer { Content = _inspector, Background = Palette.Brush(palette.BgSidebar) };
-        Grid.SetColumn(inspector, 4);
-        body.Children.Add(inspector);
-
+        _surface.Child = _canvas;
         _statusText = Label("", 12, palette.TextPrimary, FontWeights.Medium);
         _status = new Border
         {
@@ -148,14 +122,14 @@ internal sealed class CollageWindow : Window
             Background = Palette.Brush(palette.BgElevated), BorderBrush = Palette.Brush(palette.Border), BorderThickness = new Thickness(1),
             Child = _statusText, Visibility = Visibility.Collapsed,
         };
-        Grid.SetRowSpan(_status, 3);
-        _root.Children.Add(_status);
+        BuildChrome();
         _statusTimer = new UiTimer(DispatcherQueue, TimeSpan.FromSeconds(2.5), () => _status.Visibility = Visibility.Collapsed);
         _root.PreviewKeyDown += OnKeyDown;
         Content = _root;
         this.WhenClosed(() =>
         {
             _closed = true;
+            _pendingPalette = null;
             _checkerboardBitmap = null;
             _statusTimer.Dispose();
             Persist();
@@ -174,6 +148,84 @@ internal sealed class CollageWindow : Window
         Render();
         _ = LoadSourcesAsync();
         if (_backgroundPath.Length > 0) _ = LoadInitialBackgroundAsync(_backgroundPath);
+    }
+
+    /// <summary>窗口骨架（背景材质、标题栏、顶栏、三栏与状态条）；换主题时重建并保留全部编辑状态。</summary>
+    private void BuildChrome()
+    {
+        // 先解除长生命周期内容控件的旧父级绑定，再清空根视觉树，避免 WinUI 重复挂载异常。
+        if (_sourcesScroller is not null) _sourcesScroller.Content = null;
+        if (_canvasViewbox is not null) _canvasViewbox.Child = null;
+        if (_inspectorScroller is not null) _inspectorScroller.Content = null;
+        _root.Children.Clear();
+
+        _root.RequestedTheme = _palette.ElementTheme;
+        ApplyWindowBackdrop(this, _root, _palette);
+        Native.Windowing.WindowHelper.UseDarkTitleBar(Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id), _palette.IsDark);
+        ApplySystemControlTheme(_root, _palette);
+
+        _pixels = Label("", 10, _palette.TextDim, FontWeights.Medium);
+        _pixels.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        _pixels.MinWidth = 82;
+        _pixels.VerticalAlignment = VerticalAlignment.Center;
+        _root.Children.Add(BuildHeader());
+        AddHairline(_root, row: 1);
+
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(212) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+        body.ColumnDefinitions.Add(new ColumnDefinition());
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(252) });
+        Grid.SetRow(body, 2);
+        _root.Children.Add(body);
+
+        _sourceCount = Label("", 10, _palette.TextDim, FontWeights.SemiBold);
+        body.Children.Add(BuildSourcePanel());
+        AddDivider(body, 1);
+
+        _canvasHint = Label("", 11, _palette.TextDim);
+        var canvasArea = BuildCanvasArea();
+        Grid.SetColumn(canvasArea, 2);
+        body.Children.Add(canvasArea);
+        AddDivider(body, 3);
+
+        _inspectorScroller = new ScrollViewer { Content = _inspector, Background = Palette.Brush(_palette.BgSidebar) };
+        Grid.SetColumn(_inspectorScroller, 4);
+        body.Children.Add(_inspectorScroller);
+
+        _statusText.Foreground = Palette.Brush(_palette.TextPrimary);
+        _status.CornerRadius = new CornerRadius(_palette.CardCorner);
+        _status.Background = Palette.Brush(_palette.BgElevated);
+        _status.BorderBrush = Palette.Brush(_palette.Border);
+        Grid.SetRowSpan(_status, 3);
+        _root.Children.Add(_status);
+    }
+
+    /// <summary>主题或半透明表面不透明度切换时实时刷新拼图界面，完整保留当前拼图进度与参数。</summary>
+    public void ApplyTheme(Palette palette)
+    {
+        if (_closed) return;
+        if (_exporting)
+        {
+            _pendingPalette = palette;
+            return;
+        }
+        if (palette == _palette) return;
+        _pendingPalette = null;
+        _palette = palette;
+        _chrome = new CaptureChrome(palette);
+        _pan = null;
+        BuildChrome();
+        Render();
+        RenderSources();
+    }
+
+    private void FlushPendingTheme()
+    {
+        if (_closed || _exporting || _pendingPalette is not { } pending) return;
+        _pendingPalette = null;
+        ApplyTheme(pending);
     }
 
     // ───────────── 顶栏 ─────────────
@@ -253,9 +305,9 @@ internal sealed class CollageWindow : Window
         fill.HorizontalAlignment = HorizontalAlignment.Right;
         head.Children.Add(fill);
         panel.Children.Add(head);
-        var scroller = new ScrollViewer { Content = _sources, Padding = new Thickness(12, 0, 12, 12) };
-        Grid.SetRow(scroller, 1);
-        panel.Children.Add(scroller);
+        _sourcesScroller = new ScrollViewer { Content = _sources, Padding = new Thickness(12, 0, 12, 12) };
+        Grid.SetRow(_sourcesScroller, 1);
+        panel.Children.Add(_sourcesScroller);
         var hint = Label(L("点击依次填入 · 拖到指定格子", "Click to fill next · Drag to any slot"), 11, _palette.TextDim);
         hint.HorizontalAlignment = HorizontalAlignment.Center;
         var footer = new Border { Padding = new Thickness(0, 8, 0, 8), BorderBrush = Palette.Brush(_palette.Border), BorderThickness = new Thickness(0, 1, 0, 0), Child = hint };
@@ -459,9 +511,8 @@ internal sealed class CollageWindow : Window
         var area = new Grid { Background = Checkerboard() };
         area.RowDefinitions.Add(new RowDefinition());
         area.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _surface.Child = _canvas;
-        var preview = new Viewbox { Child = _surface, Margin = new Thickness(28), Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both };
-        area.Children.Add(preview);
+        _canvasViewbox = new Viewbox { Child = _surface, Margin = new Thickness(28), Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both };
+        area.Children.Add(_canvasViewbox);
         var bar = new Grid { Padding = new Thickness(14, 8, 14, 8), Background = Palette.Brush(_palette.BgElevated), BorderBrush = Palette.Brush(_palette.Border), BorderThickness = new Thickness(0, 1, 0, 0) };
         _canvasHint.VerticalAlignment = VerticalAlignment.Center;
         _canvasHint.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -1122,13 +1173,13 @@ internal sealed class CollageWindow : Window
             if (_canvasRadius <= 0)
             {
                 try { png = await ImageRendering.PngAsync(_canvas, width, height); }
-                finally { _selectedSlot = selected; _exporting = false; Render(); _suppressInspector = false; }
+                finally { _selectedSlot = selected; _exporting = false; Render(); _suppressInspector = false; FlushPendingTheme(); }
             }
             else
             {
                 byte[] pixels;
                 try { pixels = await RenderCanvasPixelsAsync(_canvas, width, height); }
-                finally { _selectedSlot = selected; _exporting = false; Render(); _suppressInspector = false; }
+                finally { _selectedSlot = selected; _exporting = false; Render(); _suppressInspector = false; FlushPendingTheme(); }
                 var output = await Task.Run(() =>
                 {
                     Unpremultiply(pixels);
