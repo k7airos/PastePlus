@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Input;
@@ -84,7 +85,16 @@ internal sealed class PinWindow : Window
     private double _centerX;
     private double _centerY;
     private double _targetZoom = 1;
+    private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    private readonly PinScrollGestureFilter _scrollFilter = new();
+    private bool _isPinchManipulating;
+    private (double X, double Y) _pendingZoomAnchor;
+    private (double X, double Y) _lastZoomReferencePoint;
+    private bool _pendingZoomShowHud;
     private readonly UiTimer _zoomTimer;
+    private readonly UiTimer _zoomSettleTimer;
+    private readonly UiTimer _zoomAnimTimer;
+    private ZoomAnimationState? _zoomAnim;
     private readonly UiTimer _opacityTimer;
     private readonly UiTimer _hudTimer;
     /// <summary>宿主窗口客户区（屏幕物理像素），等于钉图所在屏幕的工作区。</summary>
@@ -97,6 +107,17 @@ internal sealed class PinWindow : Window
     private Grid? _groupEditorBackdrop;
     private readonly PastePlus.App.Services.LiveObjects.Token _live = PastePlus.App.Services.LiveObjects.Track("钉图");
     private nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+
+    private sealed record ZoomAnimationState(
+        long StartTick,
+        double DurationSeconds,
+        double StartZoom,
+        double TargetZoom,
+        double StartCenterX,
+        double StartCenterY,
+        double TargetCenterX,
+        double TargetCenterY,
+        bool NotifyOnComplete);
 
     public Guid PinId { get; }
     public bool IsEditableImage => _isImage && _basePng is { Length: > 0 };
@@ -230,7 +251,13 @@ internal sealed class PinWindow : Window
         Content = _root;
 
         // 触控板一次滚动会连发很多滚轮事件：累计到目标倍率/不透明度，每帧最多更新一次视觉树。
-        _zoomTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), () => ApplyZoom(_targetZoom));
+        _zoomTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), FlushPendingAnchoredZoom);
+        _zoomSettleTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(160), () =>
+        {
+            if (_closed || _dragStart is not null) return;
+            SettlePositionIntoVisibleScreen(_lastZoomReferencePoint.X, _lastZoomReferencePoint.Y);
+        });
+        _zoomAnimTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), StepZoomAnimation, repeating: true);
         _opacityTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), () => ApplyOpacity(_targetOpacity, showHud: true));
         _hudTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(1200), () => _hudToast.Visibility = Visibility.Collapsed);
         // 内容比窗口区域晚一帧更新：移动 / 缩放时区域先取新旧两块的并集，等内容画好再收回到图片与阴影大小。
@@ -246,7 +273,10 @@ internal sealed class PinWindow : Window
             _activeMenu?.Hide();
             _activeMenu = null;
             CloseGroupEditor(restoreRegion: false);
+            CancelZoomAnimations();
             _zoomTimer.Dispose();
+            _zoomSettleTimer.Dispose();
+            _zoomAnimTimer.Dispose();
             _opacityTimer.Dispose();
             _hudTimer.Dispose();
             _regionTimer.Dispose();
@@ -267,6 +297,9 @@ internal sealed class PinWindow : Window
         {
             if (_isClickThrough || _groupEditor is not null) return;
             if (!args.GetCurrentPoint(_contentBox).Properties.IsLeftButtonPressed) return;
+            CancelZoomAnimations();
+            _zoomTimer.Stop();
+            _isPinchManipulating = false;
             _dragStart = WindowHelper.CursorPosition();
             _dragCenter = (_centerX, _centerY);
             _contentBox.CapturePointer(args.Pointer);
@@ -282,32 +315,102 @@ internal sealed class PinWindow : Window
         };
         _contentBox.PointerReleased += (_, args) => { EndDrag(); _contentBox.ReleasePointerCapture(args.Pointer); };
         _contentBox.PointerCaptureLost += (_, _) => EndDrag();
+        // 仅启用 Scale 手势，避免与单指/鼠标拖拽（PointerPressed/PointerMoved）冲突。
+        _contentBox.ManipulationMode = ManipulationModes.Scale;
+        _contentBox.ManipulationStarted += (_, args) =>
+        {
+            if (_isClickThrough || _groupEditor is not null || _dragStart is not null) return;
+            _isPinchManipulating = true;
+            CancelZoomAnimations();
+            _zoomTimer.Stop();
+            args.Handled = true;
+        };
+        _contentBox.ManipulationDelta += (_, args) =>
+        {
+            if (_isClickThrough || _groupEditor is not null || _dragStart is not null) return;
+            var scaleFactor = args.Delta.Scale;
+            if (!double.IsFinite(scaleFactor) || Math.Abs(scaleFactor - 1.0) < 1e-4) return;
+            _isPinchManipulating = true;
+            var nextScale = PinZoomPolicy.ScaleAfterPinchFactor(_zoom, scaleFactor);
+            var (cursorX, cursorY) = WindowHelper.CursorPosition();
+            _lastZoomReferencePoint = (cursorX, cursorY);
+            ApplyAnchoredZoom(nextScale, cursorX, cursorY, showHud: true, notify: false);
+            args.Handled = true;
+        };
+        _contentBox.ManipulationCompleted += (_, args) =>
+        {
+            if (!_isPinchManipulating) return;
+            _isPinchManipulating = false;
+            if (!_closed && !_isClickThrough && _groupEditor is null && _dragStart is null)
+            {
+                var (cursorX, cursorY) = WindowHelper.CursorPosition();
+                SettlePositionIntoVisibleScreen(cursorX, cursorY);
+            }
+            args.Handled = true;
+        };
         _contentBox.PointerWheelChanged += (_, args) =>
         {
-            if (_isClickThrough || _groupEditor is not null) return;
-            var delta = args.GetCurrentPoint(_contentBox).Properties.MouseWheelDelta;
-            if (IsDown(VirtualKey.Menu))
+            if (_isClickThrough || _groupEditor is not null || _dragStart is not null) return;
+            var props = args.GetCurrentPoint(_contentBox).Properties;
+            var delta = props.MouseWheelDelta;
+            var ctrl = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) || IsDown(VirtualKey.Control);
+            var alt = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu) || IsDown(VirtualKey.Menu);
+
+            if (alt && !ctrl)
             {
+                if (props.IsHorizontalMouseWheel) return;
                 _targetOpacity = PinLayout.StepOpacityByWheel(_targetOpacity, delta);
                 if (!_opacityTimer.IsRunning) _opacityTimer.Start();
                 args.Handled = true;
                 return;
             }
-            // mac：exp(delta × 0.012)；滚轮一格（120）放大约 10%。
-            _targetZoom = Math.Clamp(_targetZoom * Math.Exp(delta / 120.0 * Math.Log(1.1)), MinimumZoom, MaximumZoom);
-            if (!_zoomTimer.IsRunning) _zoomTimer.Start();
+
+            if (ctrl)
+            {
+                // 若触控屏/直接操纵捏合正在进行，跳过系统可能同时合成的 Ctrl+Wheel，避免双重缩放。
+                if (_isPinchManipulating)
+                {
+                    args.Handled = true;
+                    return;
+                }
+                if (props.IsHorizontalMouseWheel || delta == 0) return;
+                // Windows 精确触控板双指捏合会投递带 MK_CONTROL 的 WM_MOUSEWHEEL。
+                var magnification = PinZoomPolicy.MagnificationFromWindowsPinchWheel(delta);
+                var nextPinchScale = PinZoomPolicy.ScaleAfterMagnification(_targetZoom, magnification);
+                QueueAnchoredZoom(nextPinchScale, showHud: true);
+                args.Handled = true;
+                return;
+            }
+
+            var nowMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+            var nextScrollZoom = _scrollFilter.ComputeNextZoom(
+                _targetZoom,
+                delta,
+                isHorizontal: props.IsHorizontalMouseWheel,
+                timestampMs: nowMs);
+            if (nextScrollZoom is null)
+            {
+                if (props.IsHorizontalMouseWheel) args.Handled = true;
+                return;
+            }
+            QueueAnchoredZoom(nextScrollZoom.Value, showHud: false);
             args.Handled = true;
         };
         _contentBox.DoubleTapped += (_, args) =>
         {
             if (_isClickThrough || _groupEditor is not null) return;
+            // 可编辑图片贴图保留双击进入标注再编辑（对齐 macOS）；
+            // 非可编辑贴图在 Windows 上无独立双指轻点 smartMagnify 事件，由双击切换 100% ↔ 150% 智能缩放，
+            // 所有贴图仍可通过 Ctrl+0 或右键菜单「恢复原始尺寸 (100%)」还原。
             if (IsEditableImage && _services.RequestEdit is { } requestEdit)
             {
                 _ = requestEdit(this);
             }
             else
             {
-                ApplyZoom(1);
+                var (cursorX, cursorY) = WindowHelper.CursorPosition();
+                var nextScale = PinZoomPolicy.ScaleAfterSmartMagnify(_zoom);
+                AnimateZoomToScale(nextScale, cursorX, cursorY, showHud: true);
             }
             args.Handled = true;
         };
@@ -447,6 +550,11 @@ internal sealed class PinWindow : Window
         var loaded = await ImageRendering.LoadAsync(updated.DisplayPng);
         if (_closed) return;
 
+        CancelZoomAnimations();
+        _zoomTimer.Stop();
+        _isPinchManipulating = false;
+        _scrollFilter.Reset();
+
         _basePng = updated.BasePng;
         _png = updated.DisplayPng;
         _annotations = updated.Annotations.ToArray();
@@ -481,6 +589,10 @@ internal sealed class PinWindow : Window
         }
         if (enabled)
         {
+            CancelZoomAnimations();
+            _zoomTimer.Stop();
+            _isPinchManipulating = false;
+            _scrollFilter.Reset();
             _activeMenu?.Hide();
             EndDrag();
             _hovering = false;
@@ -517,9 +629,6 @@ internal sealed class PinWindow : Window
         Annotations = _annotations,
         CreatedAtUtc = _createdAtUtc,
     };
-
-    private const double MinimumZoom = PinLayout.MinZoom;
-    private const double MaximumZoom = PinLayout.MaxZoom;
 
     private void RebuildShadows()
     {
@@ -573,9 +682,44 @@ internal sealed class PinWindow : Window
         _closeButton.Visibility = !_isClickThrough && _hovering && !dragging ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private PinRect CurrentImageRect()
+    {
+        var width = Math.Max(16.0, _width * _zoom);
+        var height = Math.Max(16.0, _height * _zoom);
+        return new PinRect(_centerX - width / 2.0, _centerY - height / 2.0, width, height);
+    }
+
+    private RectInt32 WorkAreaForPoint(double x, double y)
+    {
+        var px = double.IsFinite(x) ? (int)Math.Round(x) : (int)Math.Round(_centerX);
+        var py = double.IsFinite(y) ? (int)Math.Round(y) : (int)Math.Round(_centerY);
+        return DisplayArea.GetFromPoint(new PointInt32(px, py), DisplayAreaFallback.Nearest).WorkArea;
+    }
+
+    private void QueueAnchoredZoom(double nextScale, bool showHud)
+    {
+        CancelZoomAnimations();
+        _targetZoom = PinLayout.ClampZoom(nextScale);
+        var (cursorX, cursorY) = WindowHelper.CursorPosition();
+        _pendingZoomAnchor = (cursorX, cursorY);
+        _lastZoomReferencePoint = (cursorX, cursorY);
+        _pendingZoomShowHud |= showHud;
+        if (!_zoomTimer.IsRunning) _zoomTimer.Start();
+    }
+
+    private void FlushPendingAnchoredZoom()
+    {
+        if (_closed) return;
+        var showHud = _pendingZoomShowHud;
+        _pendingZoomShowHud = false;
+        ApplyAnchoredZoom(_targetZoom, _pendingZoomAnchor.X, _pendingZoomAnchor.Y, showHud: showHud, notify: false);
+        ScheduleZoomSettle(_lastZoomReferencePoint.X, _lastZoomReferencePoint.Y);
+    }
+
     private void ApplyZoom(double zoom, bool notify = true)
     {
         _zoomTimer.Stop();
+        CancelZoomAnimations();
         var clamped = PinLayout.ClampZoom(zoom);
         var changed = Math.Abs(clamped - _zoom) > 1e-4;
         _zoom = _targetZoom = clamped;
@@ -583,21 +727,187 @@ internal sealed class PinWindow : Window
         if (changed && notify) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private void ApplyAnchoredZoom(double targetZoom, double anchorX, double anchorY, bool showHud = false, bool notify = true)
+    {
+        _zoomTimer.Stop();
+        CancelZoomAnimations();
+        var clamped = PinLayout.ClampZoom(targetZoom);
+        var changed = Math.Abs(clamped - _zoom) > 1e-4;
+        if (changed)
+        {
+            var currentRect = CurrentImageRect();
+            var newWidth = Math.Max(16.0, _width * clamped);
+            var newHeight = Math.Max(16.0, _height * clamped);
+            var origin = PinZoomPolicy.ZoomedImageOrigin(currentRect, newWidth, newHeight, anchorX, anchorY);
+            var area = WorkAreaForPoint(anchorX, anchorY);
+            var visibleRect = new PinRect(area.X, area.Y, area.Width, area.Height);
+            var safeOrigin = PinZoomPolicy.ClampOriginDuringZoom(origin.X, origin.Y, newWidth, newHeight, visibleRect);
+            _zoom = _targetZoom = clamped;
+            _centerX = safeOrigin.X + newWidth / 2.0;
+            _centerY = safeOrigin.Y + newHeight / 2.0;
+            Layout();
+        }
+        else
+        {
+            _targetZoom = _zoom;
+        }
+        if (showHud) ShowHud(L($"缩放 {(int)Math.Round(_zoom * 100)}%", $"Zoom {(int)Math.Round(_zoom * 100)}%"));
+        if (changed && notify) StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ResetZoomToActualSize()
+    {
+        var (cursorX, cursorY) = WindowHelper.CursorPosition();
+        var rect = CurrentImageRect();
+        var inside = cursorX >= rect.X && cursorX <= rect.Right && cursorY >= rect.Y && cursorY <= rect.Bottom;
+        var anchorX = inside ? cursorX : _centerX;
+        var anchorY = inside ? cursorY : _centerY;
+        AnimateZoomToScale(1.0, anchorX, anchorY, showHud: true);
+    }
+
+    private void AnimateZoomToScale(double targetScale, double anchorX, double anchorY, bool showHud)
+    {
+        _zoomTimer.Stop();
+        CancelZoomAnimations();
+        var clamped = PinLayout.ClampZoom(targetScale);
+        var currentRect = CurrentImageRect();
+        var newWidth = Math.Max(16.0, _width * clamped);
+        var newHeight = Math.Max(16.0, _height * clamped);
+        var anchoredOrigin = PinZoomPolicy.ZoomedImageOrigin(currentRect, newWidth, newHeight, anchorX, anchorY);
+        var anchoredRect = new PinRect(anchoredOrigin.X, anchoredOrigin.Y, newWidth, newHeight);
+
+        var area = WorkAreaForPoint(anchorX, anchorY);
+        var scale = Math.Max(0.5, WindowHelper.DpiForRect(area.X, area.Y, area.Width, area.Height) / 96.0);
+        var visibleRect = new PinRect(area.X, area.Y, area.Width, area.Height);
+        var settledOrigin = PinZoomPolicy.SettledImageOrigin(anchoredRect, visibleRect, PinZoomPolicy.DefaultEdgeMarginDip * scale);
+        var targetCenterX = settledOrigin.X + newWidth / 2.0;
+        var targetCenterY = settledOrigin.Y + newHeight / 2.0;
+
+        if (showHud) ShowHud(L($"缩放 {(int)Math.Round(clamped * 100)}%", $"Zoom {(int)Math.Round(clamped * 100)}%"));
+        StartZoomAnimation(clamped, targetCenterX, targetCenterY, durationSeconds: 0.22, notifyOnComplete: true);
+    }
+
+    private void ScheduleZoomSettle(double referenceX, double referenceY)
+    {
+        if (_closed || _dragStart is not null) return;
+        _lastZoomReferencePoint = (referenceX, referenceY);
+        _zoomSettleTimer.Restart();
+    }
+
+    private void SettlePositionIntoVisibleScreen(double referenceX, double referenceY)
+    {
+        if (_closed || _dragStart is not null) return;
+        _zoomSettleTimer.Stop();
+        var currentRect = CurrentImageRect();
+        var area = WorkAreaForPoint(referenceX, referenceY);
+        var scale = Math.Max(0.5, WindowHelper.DpiForRect(area.X, area.Y, area.Width, area.Height) / 96.0);
+        var visibleRect = new PinRect(area.X, area.Y, area.Width, area.Height);
+        var settledOrigin = PinZoomPolicy.SettledImageOrigin(currentRect, visibleRect, PinZoomPolicy.DefaultEdgeMarginDip * scale);
+        var targetCenterX = settledOrigin.X + currentRect.Width / 2.0;
+        var targetCenterY = settledOrigin.Y + currentRect.Height / 2.0;
+
+        if (double.Hypot(targetCenterX - _centerX, targetCenterY - _centerY) > 1.0)
+        {
+            StartZoomAnimation(_zoom, targetCenterX, targetCenterY, durationSeconds: 0.22, notifyOnComplete: true);
+        }
+        else
+        {
+            Layout(exact: true);
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void StartZoomAnimation(
+        double targetZoom,
+        double targetCenterX,
+        double targetCenterY,
+        double durationSeconds,
+        bool notifyOnComplete)
+    {
+        CancelZoomAnimations();
+        var clampedZoom = PinLayout.ClampZoom(targetZoom);
+        var zoomChanged = Math.Abs(clampedZoom - _zoom) > 5e-4;
+        var centerChanged = double.Hypot(targetCenterX - _centerX, targetCenterY - _centerY) > 0.5;
+
+        if (!_animationsEnabled || durationSeconds <= 0.001 || (!zoomChanged && !centerChanged))
+        {
+            _zoom = _targetZoom = clampedZoom;
+            _centerX = targetCenterX;
+            _centerY = targetCenterY;
+            Layout(exact: true);
+            if (notifyOnComplete) StateChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        _targetZoom = clampedZoom;
+        _zoomAnim = new ZoomAnimationState(
+            StartTick: Stopwatch.GetTimestamp(),
+            DurationSeconds: durationSeconds,
+            StartZoom: _zoom,
+            TargetZoom: clampedZoom,
+            StartCenterX: _centerX,
+            StartCenterY: _centerY,
+            TargetCenterX: targetCenterX,
+            TargetCenterY: targetCenterY,
+            NotifyOnComplete: notifyOnComplete);
+        _zoomAnimTimer.Start();
+    }
+
+    private void StepZoomAnimation()
+    {
+        if (_closed || _zoomAnim is not { } anim)
+        {
+            CancelZoomAnimations();
+            return;
+        }
+        var elapsed = (Stopwatch.GetTimestamp() - anim.StartTick) / (double)Stopwatch.Frequency;
+        var t = Math.Clamp(elapsed / anim.DurationSeconds, 0.0, 1.0);
+        // 三次缓出（1 - (1 - t)^3），与 macOS 柔和回落曲线一致。
+        var eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+
+        if (t >= 1.0)
+        {
+            _zoomAnimTimer.Stop();
+            _zoomAnim = null;
+            _zoom = _targetZoom = anim.TargetZoom;
+            _centerX = anim.TargetCenterX;
+            _centerY = anim.TargetCenterY;
+            Layout(exact: true);
+            if (anim.NotifyOnComplete) StateChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        _zoom = anim.StartZoom + (anim.TargetZoom - anim.StartZoom) * eased;
+        _centerX = anim.StartCenterX + (anim.TargetCenterX - anim.StartCenterX) * eased;
+        _centerY = anim.StartCenterY + (anim.TargetCenterY - anim.StartCenterY) * eased;
+        Layout(exact: false);
+    }
+
+    private void CancelZoomAnimations()
+    {
+        _zoomSettleTimer.Stop();
+        _zoomAnimTimer.Stop();
+        _zoomAnim = null;
+    }
+
     /// <summary>
-    /// 按中心和倍率摆放图片，中心保持不动；至少留 40 像素在屏幕内（mac clampPinOrigin）。
+    /// 按中心和倍率摆放图片；过程期仅做 40px 可见兜底，缩放停顿后再由回落动画对齐工作区安全边距。
     /// 中心移到另一块屏幕时，宿主窗口跟着换到那块屏幕的工作区。
     /// </summary>
     private void Layout(bool exact = false)
     {
-        var area = DisplayArea.GetFromPoint(new PointInt32((int)_centerX, (int)_centerY), DisplayAreaFallback.Nearest).WorkArea;
+        var area = DisplayArea.GetFromPoint(new PointInt32((int)Math.Round(_centerX), (int)Math.Round(_centerY)), DisplayAreaFallback.Nearest).WorkArea;
         if (!area.Equals(_host)) { Host(area); exact = true; }
         var width = Math.Max(16, (int)Math.Round(_width * _zoom));
         var height = Math.Max(16, (int)Math.Round(_height * _zoom));
-        var x = (int)Math.Round(_centerX - width / 2.0);
-        var y = (int)Math.Round(_centerY - height / 2.0);
-        const int visible = 40;
-        x = Math.Clamp(x, area.X + visible - width, area.X + area.Width - visible);
-        y = Math.Clamp(y, area.Y + visible - height, area.Y + area.Height - visible);
+        var clampedOrigin = PinZoomPolicy.ClampOriginDuringZoom(
+            _centerX - width / 2.0,
+            _centerY - height / 2.0,
+            width,
+            height,
+            new PinRect(area.X, area.Y, area.Width, area.Height));
+        var x = (int)Math.Round(clampedOrigin.X);
+        var y = (int)Math.Round(clampedOrigin.Y);
         var scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
         var padPx = (int)Math.Ceiling(PinShadow.ShadowPad * scale);
         var previous = _shown;
@@ -734,7 +1044,7 @@ internal sealed class PinWindow : Window
 
         // Group 3 — 视图控制
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(MenuItem(L("恢复原始尺寸 (100%)（Ctrl+0）", "Actual Size (100%) (Ctrl+0)"), Icons.Image, () => { ApplyZoom(1); ShowHud("100%"); }));
+        menu.Items.Add(MenuItem(L("恢复原始尺寸 (100%)（Ctrl+0）", "Actual Size (100%) (Ctrl+0)"), Icons.Image, ResetZoomToActualSize));
         var opacitySub = new MenuFlyoutSubItem { Text = L("不透明度", "Opacity"), Icon = new FontIcon { Glyph = Icons.Palette } };
         foreach (var preset in PinLayout.OpacityPresets)
         {
@@ -824,8 +1134,7 @@ internal sealed class PinWindow : Window
         else if (ctrl && !alt && !shift && !win && args.Key is VirtualKey.Number0 or VirtualKey.NumberPad0)
         {
             args.Handled = true;
-            ApplyZoom(1);
-            ShowHud("100%");
+            ResetZoomToActualSize();
         }
         else if (!ctrl && alt && !shift && !win && args.Key is VirtualKey.Up or VirtualKey.Add or (VirtualKey)187)
         {
