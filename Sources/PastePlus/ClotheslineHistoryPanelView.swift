@@ -36,9 +36,6 @@ struct ClotheslineHistoryPanelView: View {
     @State private var collapseTask: Task<Void, Never>?
     /// 拖拽状态。提到可观察对象，面板隐藏时才能被外部强制复位。
     @StateObject private var dragState = ClotheslineDragState()
-    /// 已经播放完入场动画的那一次面板展示。
-    @State private var introEndedPresentation = -1
-    @State private var introTask: Task<Void, Never>?
     /// 是否正在请求下一页，避免卡片反复出现时重复请求。
     @State private var isLoadingMore = false
     /// 面板隐藏超过宽限期后卸载横向列表子树，彻底回收 macOS `LazyHStack` 保留的图层与 AppKit 视图。
@@ -130,7 +127,6 @@ struct ClotheslineHistoryPanelView: View {
                 Task { @MainActor in
                     model.searchFocusRequestID &+= 1
                 }
-                scheduleIntroEnd()
             }
             .onChange(of: appState.historyPresentationID) {
                 idleReclaimTask?.cancel()
@@ -138,7 +134,6 @@ struct ClotheslineHistoryPanelView: View {
                 isRailSuspended = false
                 model.resumeForPresentation(requestedTab: appState.consumePendingHistoryTab())
                 setToolbarExpanded(false, animated: false)
-                scheduleIntroEnd()
             }
             .onChange(of: appState.historyTabRequestID) {
                 if let tab = appState.consumeRequestedHistoryTab() {
@@ -231,8 +226,6 @@ struct ClotheslineHistoryPanelView: View {
                 model.cancelPendingSearch()
                 collapseTask?.cancel()
                 collapseTask = nil
-                introTask?.cancel()
-                introTask = nil
                 idleReclaimTask?.cancel()
                 idleReclaimTask = nil
                 // 视图消失说明面板被隐藏或形态被切换，进行中的拖放会话必须结束，
@@ -308,33 +301,6 @@ struct ClotheslineHistoryPanelView: View {
 
     // MARK: - Intro
 
-    /// 当前这次展示是否还在播放入场动画。
-    ///
-    /// 由「已结束的展示序号」推出而不是单独存一个开关：
-    /// 展示序号一变，同一次更新里新建的卡片就能读到 true，不存在先后顺序问题。
-    private var isIntroPlaying: Bool {
-        !reduceMotion && introEndedPresentation != appState.historyPresentationID
-    }
-
-    /// 入场动画只持续一小段时间，期间新建的卡片从偏转位置晃回静止角度。
-    private func scheduleIntroEnd() {
-        introTask?.cancel()
-        let presentation = appState.historyPresentationID
-        introTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            guard !Task.isCancelled else { return }
-            introEndedPresentation = presentation
-        }
-    }
-
-    /// 用户点了卡片就立即结束入场：整排卡片停止摆动，
-    /// 不再和选中、粘贴后的收起动画争抢渲染。
-    private func endIntroNow() {
-        introTask?.cancel()
-        introTask = nil
-        introEndedPresentation = appState.historyPresentationID
-    }
-
     /// 面板隐藏 2 秒后进入低内存挂起态：卸载离屏卡片滚动列表并清理缩略图缓存；
     /// 短时间内再次呼出则会取消该任务，保持秒开与原滚动位置。
     private func scheduleIdleMemoryReclaim() {
@@ -369,7 +335,6 @@ struct ClotheslineHistoryPanelView: View {
                 folderAnchorID: model.folderAnchorID,
                 liftedItemID: dragState.liftedItemID,
                 liftedRotation: dragState.liftedRotation,
-                playsIntro: isIntroPlaying,
                 resultsRevision: model.resultsRevision,
                 emptySymbol: empty.symbol,
                 emptyTitle: empty.title,
@@ -394,7 +359,6 @@ struct ClotheslineHistoryPanelView: View {
     private var slotActions: ClotheslineSlotActions {
         ClotheslineSlotActions(
             select: { item, modifiers in
-                endIntroNow()
                 model.handleClick(item, modifiers: modifiers)
             },
             activate: { item in

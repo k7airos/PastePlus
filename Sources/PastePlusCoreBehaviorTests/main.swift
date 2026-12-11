@@ -3070,6 +3070,22 @@ struct PastePlusCoreBehaviorTests {
         expectTrue(abs(fastRight + fastLeft) < 1e-9, "opposite scroll directions should produce symmetric opposite kicks")
         expectTrue(fastSoft > fastFirm, "softer rail should allow larger max pendulum amplitude")
 
+        expectEqual(
+            ClotheslineRailSoftness.scrollTiltDegrees(velocity: 40, softness: 0.5),
+            0,
+            "micro velocity should not tilt cards"
+        )
+        let tiltSlowRight = ClotheslineRailSoftness.scrollTiltDegrees(velocity: 400, softness: 0.5)
+        let tiltFastRight = ClotheslineRailSoftness.scrollTiltDegrees(velocity: 1800, softness: 0.5)
+        let tiltFastLeft = ClotheslineRailSoftness.scrollTiltDegrees(velocity: -1800, softness: 0.5)
+        let tiltFastSoft = ClotheslineRailSoftness.scrollTiltDegrees(velocity: 2400, softness: 1.0)
+        let tiltFastFirm = ClotheslineRailSoftness.scrollTiltDegrees(velocity: 2400, softness: 0.0)
+        expectTrue(tiltSlowRight < 0, "scrolling right should lean cards left (negative degrees)")
+        expectTrue(abs(tiltFastRight) > abs(tiltSlowRight), "faster scroll should tilt more than slower scroll")
+        expectTrue(abs(tiltFastRight + tiltFastLeft) < 1e-9, "opposite scroll directions should tilt symmetrically")
+        expectTrue(abs(tiltFastSoft) > abs(tiltFastFirm) && abs(tiltFastSoft) <= 5.0, "softer rail allows larger bounded tilt")
+        expectTrue(tiltFastRight < 0 && fastRight > 0, "active tilt leans left while stop inertia overshoots opposite")
+
         var settings = AppSettings()
         settings.themeStyle = .cyberpunk
         expectEqual(settings.effectiveClotheslineRailSoftness, 0.0)

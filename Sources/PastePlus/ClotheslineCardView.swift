@@ -1140,24 +1140,15 @@ struct ClotheslineSlotView: View, Equatable {
     let isLifted: Bool
     let liftRotation: Double
     let isNearEnd: Bool
-    /// 入场动画是否仍在进行。变为 false 时（到时或用户点了卡片）立即收住摆动。
-    let playsIntro: Bool
     let themeRevision: UInt
     let backdrop: PanelBackdropSnapshot
     let viewportSag: CGFloat
     let viewportWidth: CGFloat
-    let scrollSwingKick: Double
+    @ObservedObject var scrollMotion: ClotheslineScrollMotion
     let actions: ClotheslineSlotActions
 
     @State private var isHovering = false
     @State private var isPressed = false
-    /// 入场摆动是否已经落定。不需要入场动画的格子一创建就是落定状态，
-    /// 避免滚动时新出现的卡片先闪一下偏转角。
-    @State private var hasSettled: Bool
-    /// 入场被提前收住。只用来让角度产生一个看不见的变化，好让收住的弹簧接管仍在进行的摆动。
-    @State private var isIntroCut = false
-    /// 错开入场的延时任务。收住入场时取消，还没开始摆的卡片不再摆。
-    @State private var introTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -1169,13 +1160,12 @@ struct ClotheslineSlotView: View, Equatable {
         isFolderAnchor: Bool = false,
         isLifted: Bool,
         liftRotation: Double,
-        playsIntro: Bool,
         isNearEnd: Bool,
         themeRevision: UInt = 0,
         backdrop: PanelBackdropSnapshot = .inactive,
         viewportSag: CGFloat = 0,
         viewportWidth: CGFloat = 0,
-        scrollSwingKick: Double = 0,
+        scrollMotion: ClotheslineScrollMotion,
         actions: ClotheslineSlotActions
     ) {
         self.item = item
@@ -1187,14 +1177,12 @@ struct ClotheslineSlotView: View, Equatable {
         self.isLifted = isLifted
         self.liftRotation = liftRotation
         self.isNearEnd = isNearEnd
-        self.playsIntro = playsIntro
         self.themeRevision = themeRevision
         self.backdrop = backdrop
         self.viewportSag = viewportSag
         self.viewportWidth = viewportWidth
-        self.scrollSwingKick = scrollSwingKick
+        self.scrollMotion = scrollMotion
         self.actions = actions
-        _hasSettled = State(initialValue: !playsIntro)
     }
 
     /// 由卡片标识派生的稳定种子：同一张卡片永远是同一个姿态。
@@ -1219,22 +1207,12 @@ struct ClotheslineSlotView: View, Equatable {
         ClotheslineRailSoftness.restingAngle(seed: seed, softness: railSoftness)
     }
 
-    /// 入场时的额外偏转，左右交替，落定后消失。
-    private var introKick: Double {
-        let magnitude = 4.5 + 6.5 * railSoftness
-        return seed % 2 == 0 ? magnitude : -magnitude
-    }
-
-    /// 悬停和选中时卡片摆正，其余时候保持各自的随性角度，并叠加滚动停下时的惯性摆动。
+    /// 悬停和选中时卡片摆正，其余时候保持各自的随性角度，并叠加滚动中的倾斜与停下时的惯性摆动。
     private var angle: Double {
         if isLifted { return liftRotation }
-        if !hasSettled { return restingAngle + introKick }
         let baseAngle = (isHovering || isSelected) ? restingAngle * 0.15 : restingAngle
         let kickVariance = 0.88 + Double(seed % 7) * 0.04
-        let combined = baseAngle + scrollSwingKick * kickVariance
-        // 值不变 SwiftUI 不会发起新动画，进行中的入场摆动也就收不住；
-        // 加一个肉眼不可见的偏移，让收住的弹簧接管并保留当前速度。
-        return isIntroCut ? combined + 0.001 : combined
+        return baseAngle + scrollMotion.angle * kickVariance
     }
 
     var body: some View {
@@ -1303,18 +1281,6 @@ struct ClotheslineSlotView: View, Equatable {
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isLifted)
         .onAppear {
             if isNearEnd { actions.loadMore() }
-            playIntroIfNeeded()
-        }
-        .onChange(of: playsIntro) {
-            if playsIntro {
-                replayIntro()
-            } else {
-                cutIntro()
-            }
-        }
-        .onDisappear {
-            introTask?.cancel()
-            introTask = nil
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(item.accessibilityLabel)
@@ -1337,18 +1303,6 @@ struct ClotheslineSlotView: View, Equatable {
         )
     }
 
-    /// 入场摆动。用 `.spring` 而不是 `interpolatingSpring`：前者遇到同一属性上的
-    /// 新弹簧会被接替并保留速度，收住入场时才能立刻接管，而不是叠加着继续摆。
-    private var introAnimation: Animation {
-        let s = railSoftness
-        return .spring(
-            response: 0.38 + 0.24 * s,
-            dampingFraction: 0.72 - 0.30 * s
-        )
-    }
-    /// 收住入场摆动：临界阻尼，很快停稳且不回弹。
-    private static let introCutAnimation = Animation.spring(response: 0.2, dampingFraction: 1)
-
     private func setHovering(_ value: Bool) {
         guard isHovering != value else { return }
         if reduceMotion {
@@ -1367,56 +1321,6 @@ struct ClotheslineSlotView: View, Equatable {
         }
     }
 
-    /// 入场时卡片从偏转位置晃回静止角度。
-    ///
-    /// 延迟按种子错开，整排卡片先后落下，而不是同时抖一下。
-    /// 延迟用可取消的任务而不是 `.delay`：收住入场时，还没开始摆的卡片直接落定。
-    private func playIntroIfNeeded() {
-        guard !hasSettled else { return }
-        guard !reduceMotion, playsIntro else {
-            hasSettled = true
-            return
-        }
-        let delay = Double(seed % 7) * 0.03
-        introTask?.cancel()
-        introTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
-            withAnimation(introAnimation) {
-                hasSettled = true
-            }
-        }
-    }
-
-    /// 面板再次打开：卡片视图是复用的，把姿态瞬间拨回偏转位置，再晃回静止角度。
-    /// 面板刚才是隐藏的，拨回这一下看不见。
-    private func replayIntro() {
-        guard !reduceMotion else { return }
-        introTask?.cancel()
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            hasSettled = false
-            isIntroCut = false
-        }
-        playIntroIfNeeded()
-    }
-
-    /// 收住入场摆动：尚未开始的直接落定，正在摆的由临界阻尼弹簧接管，很快停稳。
-    private func cutIntro() {
-        introTask?.cancel()
-        introTask = nil
-        guard !reduceMotion else {
-            hasSettled = true
-            return
-        }
-        guard !isIntroCut else { return }
-        withAnimation(Self.introCutAnimation) {
-            hasSettled = true
-            isIntroCut = true
-        }
-    }
-
     nonisolated static func == (lhs: ClotheslineSlotView, rhs: ClotheslineSlotView) -> Bool {
         lhs.item == rhs.item
             && lhs.isSelected == rhs.isSelected
@@ -1426,14 +1330,18 @@ struct ClotheslineSlotView: View, Equatable {
             && lhs.isFolderAnchor == rhs.isFolderAnchor
             && lhs.isLifted == rhs.isLifted
             && lhs.liftRotation == rhs.liftRotation
-            && lhs.playsIntro == rhs.playsIntro
             && lhs.isNearEnd == rhs.isNearEnd
             && lhs.themeRevision == rhs.themeRevision
             && lhs.backdrop == rhs.backdrop
             && lhs.viewportSag == rhs.viewportSag
             && lhs.viewportWidth == rhs.viewportWidth
-            && lhs.scrollSwingKick == rhs.scrollSwingKick
     }
+}
+
+/// 隔离滚动倾斜与停下回摆状态，避免每帧倾斜更新触发 `ClotheslineRailView` 全列表重算。
+@MainActor
+final class ClotheslineScrollMotion: ObservableObject {
+    @Published var angle: Double = 0
 }
 
 /// 最近一次由鼠标点击发起的选中。
@@ -1502,7 +1410,6 @@ struct ClotheslineRailView: View, Equatable {
     let folderAnchorID: HistoryPanelItemID?
     let liftedItemID: HistoryPanelItemID?
     let liftedRotation: Double
-    let playsIntro: Bool
     /// 结果换代序号，变化时列表回到起点。
     let resultsRevision: Int
     let emptySymbol: String
@@ -1516,8 +1423,7 @@ struct ClotheslineRailView: View, Equatable {
     @Environment(\.panelBackdropViewportSize) private var viewportSize
     /// 鼠标点中的卡片。用引用盒子而不是普通状态，记录它不会触发重绘。
     @State private var pointerSelection = ClotheslinePointerSelection()
-    /// 滚动停下时的惯性摆动角（度）；滚动中保持 0，停下瞬间触发一次冲量并由弹簧回摆。
-    @State private var scrollSwingKick: Double = 0
+    @StateObject private var scrollMotion = ClotheslineScrollMotion()
     @State private var scrollSwingTask: Task<Void, Never>?
 
     nonisolated static func == (lhs: ClotheslineRailView, rhs: ClotheslineRailView) -> Bool {
@@ -1528,7 +1434,6 @@ struct ClotheslineRailView: View, Equatable {
             && lhs.folderAnchorID == rhs.folderAnchorID
             && lhs.liftedItemID == rhs.liftedItemID
             && lhs.liftedRotation == rhs.liftedRotation
-            && lhs.playsIntro == rhs.playsIntro
             && lhs.resultsRevision == rhs.resultsRevision
             && lhs.emptySymbol == rhs.emptySymbol
             && lhs.emptyTitle == rhs.emptyTitle
@@ -1623,13 +1528,12 @@ struct ClotheslineRailView: View, Equatable {
                             isFolderAnchor: openFolderID != nil && folderAnchorID == item.id,
                             isLifted: liftedItemID == item.id,
                             liftRotation: liftedRotation,
-                            playsIntro: playsIntro,
                             isNearEnd: tail.contains(item.id),
                             themeRevision: themeRevision,
                             backdrop: backdrop,
                             viewportSag: sag,
                             viewportWidth: viewportWidth,
-                            scrollSwingKick: scrollSwingKick,
+                            scrollMotion: scrollMotion,
                             actions: slotActions
                         )
                         .equatable()
@@ -1641,6 +1545,7 @@ struct ClotheslineRailView: View, Equatable {
                 .background(
                     ClotheslineScrollInertiaObserver(
                         onScrollStart: handleScrollStart,
+                        onScrollVelocity: handleScrollVelocity,
                         onScrollStop: handleScrollStop
                     )
                     .allowsHitTesting(false)
@@ -1651,7 +1556,15 @@ struct ClotheslineRailView: View, Equatable {
             .onDisappear {
                 scrollSwingTask?.cancel()
                 scrollSwingTask = nil
-                scrollSwingKick = 0
+                scrollMotion.angle = 0
+            }
+            .onChange(of: liftedItemID) {
+                guard liftedItemID != nil else { return }
+                scrollSwingTask?.cancel()
+                scrollSwingTask = nil
+                if scrollMotion.angle != 0 {
+                    scrollMotion.angle = 0
+                }
             }
             .onChange(of: resultsRevision) {
                 // 新结果从头开始看；首项没变时选中不会变化，也要回到起点。
@@ -1683,66 +1596,96 @@ struct ClotheslineRailView: View, Equatable {
     private func handleScrollStart() {
         scrollSwingTask?.cancel()
         scrollSwingTask = nil
-        guard scrollSwingKick != 0 else { return }
-        if reduceMotion {
-            scrollSwingKick = 0
-        } else {
-            withAnimation(.easeOut(duration: 0.12)) {
-                scrollSwingKick = 0
+        if reduceMotion && scrollMotion.angle != 0 {
+            scrollMotion.angle = 0
+        }
+    }
+
+    private func handleScrollVelocity(_ velocity: Double) {
+        guard !reduceMotion, !items.isEmpty, liftedItemID == nil else {
+            if scrollMotion.angle != 0 {
+                scrollMotion.angle = 0
             }
+            return
+        }
+        scrollSwingTask?.cancel()
+        scrollSwingTask = nil
+        let target = ClotheslineRailSoftness.scrollTiltDegrees(
+            velocity: velocity,
+            softness: PanelDesign.Clothesline.railSoftness
+        )
+        guard abs(target - scrollMotion.angle) >= 0.2 || (target == 0 && scrollMotion.angle != 0) else {
+            return
+        }
+        withAnimation(.easeOut(duration: 0.14)) {
+            scrollMotion.angle = target
         }
     }
 
     private func handleScrollStop(peakVelocity: Double, totalTravel: Double) {
-        guard !reduceMotion, !items.isEmpty, liftedItemID == nil else { return }
+        scrollSwingTask?.cancel()
+        scrollSwingTask = nil
+        guard !reduceMotion, !items.isEmpty, liftedItemID == nil else {
+            if scrollMotion.angle != 0 {
+                scrollMotion.angle = 0
+            }
+            return
+        }
         let softness = PanelDesign.Clothesline.railSoftness
         let kick = ClotheslineRailSoftness.scrollStopKickDegrees(
             peakVelocity: peakVelocity,
             totalTravel: totalTravel,
             softness: softness
         )
-        guard abs(kick) >= 0.4 else { return }
-
-        scrollSwingTask?.cancel()
-        withAnimation(.easeOut(duration: 0.055)) {
-            scrollSwingKick = kick
-        }
         let settleSpring = Animation.spring(
-            response: 0.36 + 0.12 * softness,
+            response: 0.36 + 0.10 * softness,
             dampingFraction: 0.50 - 0.10 * softness
         )
-        scrollSwingTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(55))
-            guard !Task.isCancelled else { return }
+        if abs(kick) >= 0.35 {
+            withAnimation(.easeOut(duration: 0.06)) {
+                scrollMotion.angle = kick
+            }
+            scrollSwingTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return }
+                withAnimation(settleSpring) {
+                    scrollMotion.angle = 0
+                }
+            }
+        } else if scrollMotion.angle != 0 {
             withAnimation(settleSpring) {
-                scrollSwingKick = 0
+                scrollMotion.angle = 0
             }
         }
     }
 }
 
 /// 监听所在 `NSScrollView` 的横向滚动与停止事件：
-/// 滚动期间仅在 AppKit 侧记录峰值速度与位移，不触发 SwiftUI 状态更新；
+/// 滚动期间按节流实时输出平滑速度以驱动持续微倾；
 /// 停止瞬间回调一次 `onScrollStop`，驱动所有可见卡片完成物理惯性钟摆。
 private struct ClotheslineScrollInertiaObserver: NSViewRepresentable {
     var onScrollStart: () -> Void
+    var onScrollVelocity: (Double) -> Void
     var onScrollStop: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> ScrollInertiaMonitorView {
         let view = ScrollInertiaMonitorView()
         view.onScrollStart = onScrollStart
+        view.onScrollVelocity = onScrollVelocity
         view.onScrollStop = onScrollStop
         return view
     }
 
     func updateNSView(_ nsView: ScrollInertiaMonitorView, context: Context) {
         nsView.onScrollStart = onScrollStart
+        nsView.onScrollVelocity = onScrollVelocity
         nsView.onScrollStop = onScrollStop
     }
 }
 
 private final class ScrollInertiaMonitorView: NSView {
     var onScrollStart: () -> Void = {}
+    var onScrollVelocity: (Double) -> Void = { _ in }
     var onScrollStop: (Double, Double) -> Void = { _, _ in }
 
     private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
@@ -1755,6 +1698,8 @@ private final class ScrollInertiaMonitorView: NSView {
     private var lastEventTime: CFTimeInterval = 0
     private var gestureTravel: Double = 0
     private var peakVelocity: Double = 0
+    private var smoothedVelocity: Double = 0
+    private var lastTiltEmitTime: CFTimeInterval = 0
     private var hasActiveGesture = false
     private var isInLiveScroll = false
 
@@ -1768,6 +1713,8 @@ private final class ScrollInertiaMonitorView: NSView {
         hasBaselineOrigin = false
         hasActiveGesture = false
         isInLiveScroll = false
+        smoothedVelocity = 0
+        lastTiltEmitTime = 0
         guard window != nil, let scrollView = findEnclosingScrollView() else { return }
         let clipView = scrollView.contentView
         clipView.postsBoundsChangedNotifications = true
@@ -1856,6 +1803,8 @@ private final class ScrollInertiaMonitorView: NSView {
         lastEventTime = CACurrentMediaTime()
         gestureTravel = 0
         peakVelocity = 0
+        smoothedVelocity = 0
+        lastTiltEmitTime = 0
         onScrollStart()
     }
 
@@ -1875,12 +1824,25 @@ private final class ScrollInertiaMonitorView: NSView {
             hasActiveGesture = true
             gestureTravel = 0
             peakVelocity = 0
+            smoothedVelocity = 0
+            lastTiltEmitTime = 0
             lastEventTime = now - 0.016
             onScrollStart()
         }
 
         let dt = min(max(now - lastEventTime, 0.008), 0.12)
         let instantVelocity = dx / dt
+        let flippedDirection = smoothedVelocity != 0 && (instantVelocity * smoothedVelocity < 0)
+        if flippedDirection {
+            smoothedVelocity = instantVelocity
+        } else {
+            let alpha = 1.0 - exp(-dt / 0.045)
+            smoothedVelocity += (instantVelocity - smoothedVelocity) * alpha
+        }
+        if flippedDirection || (now - lastTiltEmitTime) >= 0.032 {
+            lastTiltEmitTime = now
+            onScrollVelocity(smoothedVelocity)
+        }
         if peakVelocity != 0 && (instantVelocity * peakVelocity < 0) {
             peakVelocity = instantVelocity
             gestureTravel = dx
@@ -1918,6 +1880,8 @@ private final class ScrollInertiaMonitorView: NSView {
         let travel = gestureTravel
         peakVelocity = 0
         gestureTravel = 0
+        smoothedVelocity = 0
+        lastTiltEmitTime = 0
         onScrollStop(velocity, travel)
     }
 }

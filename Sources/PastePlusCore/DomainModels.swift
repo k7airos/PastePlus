@@ -1379,6 +1379,23 @@ public enum ClotheslineRailSoftness {
         return ClotheslineLayout.restingAngle(seed: seed) * (0.35 + 0.55 * s)
     }
 
+    /// 滚动过程中的持续微倾角（度）。
+    /// 正速度（向右滚、内容左移）返回负角度（逆时针，卡片向左微倾）；负速度相反。
+    public static func scrollTiltDegrees(
+        velocity: Double,
+        softness: Double
+    ) -> Double {
+        guard velocity.isFinite else { return 0 }
+        let absSpeed = abs(velocity)
+        guard absSpeed >= 90 else { return 0 }
+        let direction = velocity >= 0 ? -1.0 : 1.0
+        let speedFactor = min(1.0, pow((absSpeed - 90) / 1800.0, 0.70))
+        let s = clamped(softness)
+        let maxTilt = 2.6 + 2.4 * s
+        let magnitude = max(0.6, maxTilt * speedFactor)
+        return direction * min(maxTilt, magnitude)
+    }
+
     /// 根据横向滚动峰值速度（pt/s）与位移距离计算停下时的惯性摆动角（度）。
     /// 正速度（内容左移、向右滚）产生正角度（顺时针，卡片底部向左甩出）；负速度相反。
     public static func scrollStopKickDegrees(
@@ -1394,8 +1411,8 @@ public enum ClotheslineRailSoftness {
         let speedFactor = min(1.0, pow((absSpeed - 120) / 2600.0, 0.72))
         let travelFactor = min(1.0, absTravel / 110.0)
         let s = clamped(softness)
-        let maxKick = 3.2 + 3.3 * s
-        let magnitude = max(0.9, maxKick * speedFactor) * travelFactor
+        let maxKick = 2.0 + 2.2 * s
+        let magnitude = max(0.6, maxKick * speedFactor) * travelFactor
         return direction * min(maxKick, magnitude)
     }
 }
