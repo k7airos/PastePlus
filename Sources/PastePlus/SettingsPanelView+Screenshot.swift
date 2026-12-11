@@ -11,8 +11,8 @@ extension SettingsPanelView {
             SettingsGroup(
                 title: L("截图流程", "Capture Action"),
                 footer: L(
-                    "非「进入标注」模式下，松手前按住 ⌥ 可临时进入完整标注。",
-                    "When using a direct action, hold ⌥ before releasing to temporarily enter full annotation."
+                    "直出模式下松手前按住 ⌥ 可临时进入标注。",
+                    "Hold ⌥ before releasing to annotate instead."
                 )
             ) {
                 SettingsRow(title: L("选区后默认动作", "After Selection")) {
@@ -33,7 +33,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("输出样式", "Output Style"),
-                footer: L("应用于复制与导出截图；屏幕贴图仅保留圆角，不保留外边距。", "Applies when copying or exporting; screen pins keep corner radius without padding.")
+                help: L("应用于复制与导出截图；屏幕贴图仅保留圆角，不保留外边距。", "Applies when copying or exporting; screen pins keep corner radius without padding.")
             ) {
                 SettingsRow(title: L("截图圆角", "Corner Radius")) {
                     SettingsNumericControl(value: screenshotCornerBinding, range: 0...200, unit: "pt")
@@ -49,7 +49,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("截图阴影", "Shadow"),
-                    detail: L("随间距缩放，间距为 0 时自动隐藏", "Scales with padding; hidden at 0 pt")
+                    help: L("随间距缩放，间距为 0 时自动隐藏。", "Scales with padding; hidden at 0 pt.")
                 ) {
                     SettingsToggle(isOn: screenshotShadowBinding)
                 }
@@ -58,31 +58,27 @@ extension SettingsPanelView {
             SettingsGroup(title: L("截图记忆", "Capture Memory")) {
                 SettingsRow(
                     title: L("记住最近截图", "Remember Recent Captures"),
-                    detail: L("保留最近 5 次截图画面与标注，关闭立即清除", "Keeps last 5 captures and annotations; turning off clears them")
+                    detail: L("保留最近 5 次截图与标注", "Keeps last 5 captures and annotations")
                 ) {
                     SettingsToggle(isOn: rememberScreenshotScreenBinding)
                 }
 
                 SettingsDivider()
 
-                SettingsRow(
-                    title: L("启动时恢复贴图", "Restore Pins on Launch"),
-                    detail: L("重启后恢复未关闭的贴图、位置与可编辑标注", "Restores unclosed pins, positions, and editable annotations on launch")
-                ) {
+                SettingsRow(title: L("启动时恢复贴图", "Restore Pins on Launch")) {
                     SettingsToggle(isOn: restorePinsOnLaunchBinding)
                 }
             }
 
             SettingsAdvancedSection(
                 isExpanded: advancedBinding(for: .screenshot),
-                subtitle: L("元素吸附延迟与标注工具习惯", "Element snap delay and annotation behavior"),
                 hasUnseenBadge: appState.settings.settingsGuidance.hasUnseenFeatures(in: .screenshot, isAdvanced: true),
                 customizedCount: screenshotAdvancedCustomizedCount(elementSnapDelayMs: elementSnapDelayMs)
             ) {
                 SettingsGroup(title: L("选区与吸附", "Selection & Snapping")) {
                     SettingsRow(
                         title: L("元素吸附延迟", "Element Snap Delay"),
-                        detail: L("0 ms 为即时吸附界面元素，调大需悬停更久", "0 ms snaps immediately to UI elements; higher waits longer")
+                        help: L("0 ms 为即时吸附界面元素，调大需悬停更久。", "0 ms snaps immediately to UI elements; higher waits longer.")
                     ) {
                         SettingsSliderControl(
                             value: screenshotElementSnapDelayBinding,
@@ -134,7 +130,7 @@ extension SettingsPanelView {
 
                     SettingsRow(
                         title: L("编号自动重排", "Auto-Renumber"),
-                        detail: L("删除带编号标注后自动顺延补齐序号", "Closes numbering gaps after deleting a numbered item")
+                        help: L("删除带编号标注后自动顺延补齐序号。", "Closes numbering gaps after deleting a numbered item.")
                     ) {
                         SettingsToggle(isOn: screenshotRenumberBinding)
                     }
@@ -202,7 +198,7 @@ extension SettingsPanelView {
 
             SettingsGroup {
                 if screenshotQuickPresets.isEmpty {
-                    Text(L("暂无预设，点击右上角添加。", "No presets yet. Click Add Preset to create one."))
+                    Text(L("暂无预设", "No presets yet"))
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)

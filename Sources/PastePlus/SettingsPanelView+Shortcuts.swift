@@ -12,7 +12,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("全局快捷键", "Global Shortcuts"),
-                footer: L("按下新组合键后立即生效；F1–F20 支持单键绑定，按 Delete 清空。", "Takes effect immediately upon recording. F1–F20 work without modifiers; press Delete to clear.")
+                footer: L("F1–F20 支持单键绑定，按 Delete 清空。", "F1–F20 work solo; press Delete to clear.")
             ) {
                 SettingsRow(title: L("剪贴板历史", "Clipboard History")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .history))
@@ -28,10 +28,7 @@ extension SettingsPanelView {
 
                 SettingsDivider()
 
-                SettingsRow(
-                    title: L("截图文字识别（OCR）", "Screenshot OCR"),
-                    detail: L("框选后直接识别文字并可一键翻译", "Recognizes text right after selection with optional translation")
-                ) {
+                SettingsRow(title: L("截图文字识别（OCR）", "Screenshot OCR")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .ocrScreenshot))
                         .frame(width: 170, height: 28)
                 }
@@ -77,10 +74,7 @@ extension SettingsPanelView {
 
                 SettingsDivider()
 
-                SettingsRow(
-                    title: L("切换贴图穿透", "Toggle Pin Click-Through"),
-                    detail: L("一键切换全部屏幕贴图的鼠标穿透状态", "Globally toggles click-through on all floating pins")
-                ) {
+                SettingsRow(title: L("切换贴图穿透", "Toggle Pin Click-Through")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pinClickThroughToggle))
                         .frame(width: 170, height: 28)
                 }
@@ -88,10 +82,6 @@ extension SettingsPanelView {
 
             SettingsAdvancedSection(
                 isExpanded: advancedBinding(for: .shortcuts),
-                subtitle: L(
-                    "面板内快捷键、截图面板快捷键、快速操作与固定按键速查",
-                    "In-panel, screenshot tools, quick actions, and built-in key reference"
-                ),
                 hasUnseenBadge: guidance.hasUnseenFeatures(in: .shortcuts, isAdvanced: true),
                 customizedCount: shortcutsAdvancedCustomizedCount
             ) {
@@ -121,13 +111,6 @@ extension SettingsPanelView {
 
                     Spacer()
                 }
-
-                SettingsFootnote(
-                    L(
-                        "冲突时覆盖原项（截图快捷键优先）；按 Delete 清空。",
-                        "Conflicts replace previous bindings (screenshot shortcuts protected). Press Delete to clear."
-                    )
-                )
             }
         }
     }
@@ -135,22 +118,16 @@ extension SettingsPanelView {
     private var inPanelShortcutsGroup: some View {
         SettingsGroup(
             title: L("面板内快捷键", "In-Panel Shortcuts"),
-            footer: L("仅在历史面板或截图标注激活时生效。", "Active only while History or Screenshot annotation is open.")
+            help: L("仅在历史面板或截图标注激活时生效。", "Active only while History or Screenshot annotation is open.")
         ) {
-            SettingsRow(
-                title: L("贴图到屏幕", "Pin to Screen"),
-                detail: L("将当前截图或选中的历史项钉在桌面最前", "Pins the active capture or selected history item")
-            ) {
+            SettingsRow(title: L("贴图到屏幕", "Pin to Screen")) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .pin))
                     .frame(width: 170, height: 28)
             }
 
             SettingsDivider()
 
-            SettingsRow(
-                title: L("收藏／取消收藏", "Toggle Favorite"),
-                detail: L("切换当前选中历史项的星标收藏状态", "Stars or unstars the selected history item")
-            ) {
+            SettingsRow(title: L("收藏／取消收藏", "Toggle Favorite")) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .favorite))
                     .frame(width: 170, height: 28)
             }
@@ -160,7 +137,7 @@ extension SettingsPanelView {
     private var screenshotPanelShortcutsGroup: some View {
         SettingsGroup(
             title: L("截图面板快捷键", "Screenshot Panel Shortcuts"),
-            footer: L(
+            help: L(
                 "仅在截图遮罩打开时生效；输入文字标注期间单键快捷键自动暂停，避免误触。",
                 "Active only during capture; single-key shortcuts pause automatically while typing text annotations."
             ),
@@ -295,10 +272,7 @@ extension SettingsPanelView {
             ("Esc", L("清搜索 / 退多选 / 关闭", "Clear Search / Exit / Close"))
         ]
 
-        return SettingsGroup(
-            title: L("历史面板固定按键速查", "History Panel Key Reference"),
-            footer: L("以上按键在历史面板内固定可用，无需配置。", "These shortcuts are built into the History panel.")
-        ) {
+        return SettingsGroup(title: L("历史面板固定按键速查", "History Panel Key Reference")) {
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(minimum: 180), spacing: 12),

@@ -29,7 +29,7 @@ struct SettingsNewBadge: View {
 struct SettingsAdvancedSection<Content: View>: View {
     @Binding var isExpanded: Bool
     var title: String = L("高级设置", "Advanced")
-    var subtitle: String
+    var subtitle: String? = nil
     var hasUnseenBadge: Bool = false
     var customizedCount: Int = 0
     @ViewBuilder var content: () -> Content
@@ -56,11 +56,13 @@ struct SettingsAdvancedSection<Content: View>: View {
                         Text(title)
                             .font(PanelDesign.labelFont)
                             .foregroundStyle(PanelDesign.textPrimary)
-                        Text(subtitle)
-                            .font(PanelDesign.captionFont)
-                            .foregroundStyle(PanelDesign.textMuted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(PanelDesign.captionFont)
+                                .foregroundStyle(PanelDesign.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
 
                     Spacer(minLength: 8)
@@ -68,14 +70,14 @@ struct SettingsAdvancedSection<Content: View>: View {
                     trailingPill
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(isHovering ? PanelDesign.bgHighlight : PanelDesign.settingsGroup)
+                .background(isHovering ? PanelDesign.bgHighlight : PanelDesign.settingsGroup.opacity(0.7))
                 .clipShape(PanelChromeShape(role: .card))
                 .overlay(
                     PanelChromeBorder(
                         role: .card,
-                        color: isExpanded ? PanelDesign.accent.opacity(0.38) : PanelDesign.borderSubtle,
+                        color: isExpanded ? PanelDesign.accent.opacity(0.4) : PanelDesign.hairline,
                         calibrationColor: PanelDesign.accent
                     )
                 )

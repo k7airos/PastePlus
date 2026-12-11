@@ -91,18 +91,7 @@ struct HistoryTabsSettingsView: View {
 
                 SettingsDivider()
 
-                HStack(alignment: .center, spacing: 12) {
-                    Text(
-                        L(
-                            "卡片栏、晾衣架与跟随光标面板共用此配置；重开会保留上次标签。",
-                            "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."
-                        )
-                    )
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textMuted)
-                    .lineSpacing(1.5)
-                    .fixedSize(horizontal: false, vertical: true)
-
+                HStack {
                     Spacer(minLength: 8)
 
                     Button(L("恢复默认", "Reset")) {
@@ -111,8 +100,8 @@ struct HistoryTabsSettingsView: View {
                     .buttonStyle(CapsuleActionButtonStyle())
                     .disabled(tabs == .default)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
             }
 
             SettingsDivider()
@@ -286,17 +275,23 @@ struct HistoryTabsSettingsView: View {
         .padding(.vertical, 8)
         .frame(minHeight: 46)
         .opacity(isVisible ? 1 : 0.56)
-        .background(isDragging ? PanelDesign.selectedFill : Color.clear)
-        .overlay(
-            PanelChromeBorder(
-                role: .control,
-                color: isDragging ? PanelDesign.accent.opacity(0.65) : Color.clear,
-                calibrationColor: PanelDesign.accentSecondary,
-                corner: 6
-            )
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-        )
+        .background {
+            if isDragging {
+                PanelDesign.selectedFill
+            }
+        }
+        .overlay {
+            if isDragging {
+                PanelChromeBorder(
+                    role: .control,
+                    color: PanelDesign.accent.opacity(0.65),
+                    calibrationColor: PanelDesign.accentSecondary,
+                    corner: 6
+                )
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+            }
+        }
         .contentShape(Rectangle())
         .onDrag {
             draggedTab = tab

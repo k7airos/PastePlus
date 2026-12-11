@@ -6,8 +6,8 @@ import SwiftUI
 
 extension SettingsPanelView {
     var permissionSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SettingsGroup {
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsGroup(title: L("系统授权", "System Permissions")) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         AppIcon(
@@ -16,7 +16,7 @@ extension SettingsPanelView {
                             style: .badge(Color.indigo)
                         )
                         Text(L("辅助功能权限", "Accessibility Permission"))
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(PanelDesign.textPrimary)
                         Spacer()
                         Label(
@@ -27,7 +27,7 @@ extension SettingsPanelView {
                         .foregroundStyle(accessibilityGranted ? PanelDesign.success : PanelDesign.warning)
                     }
 
-                    Text(appState.permissionMessage ?? L("用于自动粘贴与按键显示；未授权仍可复制。", "For auto-paste and keystroke HUD; copying still works without it."))
+                    Text(appState.permissionMessage ?? L("用于自动粘贴与按键显示", "For auto-paste and keystroke HUD"))
                         .font(.system(size: 12))
                         .foregroundStyle(PanelDesign.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -52,10 +52,10 @@ extension SettingsPanelView {
                         .buttonStyle(CapsuleActionButtonStyle())
                     }
                 }
-                .padding(14)
-            }
+                .padding(16)
 
-            SettingsGroup {
+                SettingsDivider()
+
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         AppIcon(
@@ -64,7 +64,7 @@ extension SettingsPanelView {
                             style: .badge(Color.red)
                         )
                         Text(L("屏幕录制权限", "Screen Recording Permission"))
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(PanelDesign.textPrimary)
                         Spacer()
                         Label(
@@ -75,7 +75,7 @@ extension SettingsPanelView {
                         .foregroundStyle(screenCaptureGranted ? PanelDesign.success : PanelDesign.warning)
                     }
 
-                    Text(L("用于截图与录屏；更新版本后可能需重新授权。", "For screenshots and recording; may need re-granting after updates."))
+                    Text(L("用于截图与录屏", "For screenshots and recording"))
                         .font(.system(size: 12))
                         .foregroundStyle(PanelDesign.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -113,20 +113,22 @@ extension SettingsPanelView {
                         .buttonStyle(CapsuleActionButtonStyle())
                     }
                 }
-                .padding(14)
+                .padding(16)
             }
 
-            SettingsFootnote(
-                L(
-                    "若系统设置中已勾选仍显示未授权，请选中 PastePlus 点「-」移除后重新添加。",
-                    "If PastePlus is already checked in System Settings but still shows Not Granted, select PastePlus, click \"-\" to remove it, and add it again."
+            if !accessibilityGranted || !screenCaptureGranted {
+                SettingsFootnote(
+                    L(
+                        "若系统设置中已勾选仍显示未授权，请选中 PastePlus 点「-」移除后重新添加。",
+                        "If PastePlus is already checked in System Settings but still shows Not Granted, select PastePlus, click \"-\" to remove it, and add it again."
+                    )
                 )
-            )
+            }
         }
     }
 
     var diagnosticsSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             SettingsGroup {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -147,12 +149,12 @@ extension SettingsPanelView {
                     }
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
                 }
-                .padding(14)
+                .padding(16)
             }
 
             SettingsGroup {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(L("仅记录运行与权限状态，不包含剪贴板、待办或截图内容。", "Logs runtime and permission status only — never clipboard, todos, or screenshots."))
+                    Text(L("仅含运行与权限状态，不含剪贴板或截图内容。", "Runtime & permission status only — never clipboard or screenshots."))
                         .font(.system(size: 12))
                         .foregroundStyle(PanelDesign.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -194,7 +196,7 @@ extension SettingsPanelView {
                         .foregroundStyle(diagnosticsSucceeded ? PanelDesign.success : PanelDesign.danger)
                     }
                 }
-                .padding(14)
+                .padding(16)
             }
         }
     }

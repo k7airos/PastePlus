@@ -21,7 +21,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("默认时长", "Default Duration"),
-                    detail: recordDurationDetail ?? L("MP4 支持不限时长手动停止", "MP4 supports unlimited manual stop"),
+                    detail: recordDurationDetail,
                     isNew: unlimitedBadge
                 ) {
                     HStack(spacing: 8) {
@@ -64,7 +64,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("声音", "Audio"),
-                footer: L("仅 MP4 支持录音；系统声音与麦克风同时开启时自动混成单轨。", "Audio is recorded in MP4 only; both sources mix automatically into one track.")
+                help: L("仅 MP4 支持录音；系统声音与麦克风同时开启时自动混成单轨。", "Audio is recorded in MP4 only; both sources mix automatically into one track.")
             ) {
                 SettingsRow(title: L("录制系统声音", "Record System Audio")) {
                     SettingsToggle(isOn: recordSystemAudioBinding)
@@ -74,7 +74,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("录制麦克风", "Record Microphone"),
-                    detail: recordMicrophoneDetail ?? L("使用系统默认输入设备", "Uses system default input device")
+                    detail: recordMicrophoneDetail
                 ) {
                     SettingsToggle(isOn: recordMicrophoneBinding)
                         .disabled(!ScreenRecordMicrophoneCapture.isSupported)
@@ -83,7 +83,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("自动运镜", "Auto Zoom"),
-                footer: L("录制完成后按鼠标点击位置平滑推拉镜头，仅 MP4 生效。", "Smoothly zooms toward mouse clicks after recording (MP4 only).")
+                help: L("录制完成后按鼠标点击位置平滑推拉镜头，仅 MP4 生效。", "Smoothly zooms toward mouse clicks after recording (MP4 only).")
             ) {
                 SettingsRow(title: L("启用自动运镜", "Enable Auto Zoom")) {
                     SettingsToggle(isOn: recordAutoZoomBinding)
@@ -92,10 +92,7 @@ extension SettingsPanelView {
                 if recordSettings.autoZoomEnabled {
                     SettingsDivider()
 
-                    SettingsRow(
-                        title: L("推近幅度", "Zoom Depth"),
-                        detail: L("远最高 1.5×，近最高 2.2×", "Wide up to 1.5×, Tight up to 2.2×")
-                    ) {
+                    SettingsRow(title: L("推近幅度", "Zoom Depth")) {
                         SettingsSegmentedPicker(
                             selection: recordAutoZoomIntensityBinding,
                             options: ScreenRecordAutoZoomIntensity.allCases.map {
@@ -106,10 +103,7 @@ extension SettingsPanelView {
 
                     SettingsDivider()
 
-                    SettingsRow(
-                        title: L("跟随灵敏度", "Sensitivity"),
-                        detail: L("高在空闲时更快拉远，低则停留更久", "High pulls back faster when idle; Low holds longer")
-                    ) {
+                    SettingsRow(title: L("跟随灵敏度", "Sensitivity")) {
                         SettingsSegmentedPicker(
                             selection: recordAutoZoomSensitivityBinding,
                             options: ScreenRecordAutoZoomSensitivity.allCases.map {
@@ -122,7 +116,6 @@ extension SettingsPanelView {
 
             SettingsAdvancedSection(
                 isExpanded: advancedBinding(for: .recording),
-                subtitle: L("帧率与画面叠加元素（倒计时、光标、点击与按键）", "Frame rate and visual overlays (countdown, cursor, clicks, keystrokes)"),
                 hasUnseenBadge: appState.settings.settingsGuidance.hasUnseenFeatures(in: .recording, isAdvanced: true),
                 customizedCount: recordingAdvancedCustomizedCount
             ) {
@@ -158,7 +151,7 @@ extension SettingsPanelView {
 
                     SettingsRow(
                         title: L("按键显示", "Keystroke HUD"),
-                        detail: L("需授予辅助功能权限，密码框输入自动屏蔽", "Requires Accessibility permission; masked automatically in password fields")
+                        help: L("需授予辅助功能权限，密码框输入自动屏蔽。", "Requires Accessibility permission; masked automatically in password fields.")
                     ) {
                         SettingsToggle(isOn: recordKeyHUDBinding)
                     }

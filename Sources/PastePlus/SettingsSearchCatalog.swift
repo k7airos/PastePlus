@@ -148,7 +148,7 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "app.palette",
                 section: .appearance,
-                groupTitle: L("配色与物理质感", "Palette & Physical Feel"),
+                groupTitle: L("配色方案", "Color Scheme"),
                 title: L("配色方案与跟随系统明暗", "Color Scheme & Follow System"),
                 summary: L("切换绯樱和纸、暗夜墨色、曜石流光、报刊白纸或跟随系统", "Sakura Paper, Midnight Ink, Obsidian Glass, Newsprint, or Follow System"),
                 keywords: "palette color dark light sakura 配色 深色 浅色 暗黑 绯樱 跟随系统"
@@ -156,7 +156,7 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "app.opacity",
                 section: .appearance,
-                groupTitle: L("配色与物理质感", "Palette & Physical Feel"),
+                groupTitle: L("质感与物理", "Surface & Physics"),
                 title: L("表面不透明度与系统毛玻璃", "Surface Opacity & Frosted Glass"),
                 summary: L("在 50%–100% 间调节各形态面板通透度与原生磨砂玻璃效果", "Adjust 50%–100% translucency and native macOS frosted glass"),
                 keywords: "opacity transparency frosted blur glass 透明度 不透明度 毛玻璃 磨砂 半透明"
@@ -164,7 +164,7 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "app.softness",
                 section: .appearance,
-                groupTitle: L("配色与物理质感", "Palette & Physical Feel"),
+                groupTitle: L("质感与物理", "Surface & Physics"),
                 title: L("晾衣杆软硬度", "Clothesline Rail Softness"),
                 summary: L("调节晾衣架横杆自然下垂弧度与卡片倾斜物理感", "Adjust natural catenary sag and hanging card tilt"),
                 keywords: "clothesline rail softness sag 晾衣杆 软硬度 下垂 弧度"

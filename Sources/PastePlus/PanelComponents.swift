@@ -500,9 +500,12 @@ private struct ThemeStyleOptionButton: View {
                     definition: definition
                 )
             )
+            .contentShape(Rectangle())
             .offset(y: isHovering && !isBrutal ? -1 : 0)
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
                 isHovering = hovering
@@ -724,8 +727,11 @@ private struct ThemePaletteOptionChip: View {
                     lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1
                 )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
                 isHovering = hovering
@@ -836,7 +842,7 @@ struct SettingsGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             if let title {
                 SettingsGroupHeader(title: title, help: help, isNew: isNew)
             }
@@ -848,16 +854,16 @@ struct SettingsGroup<Content: View>: View {
                 PanelChromeShape(role: .card)
                     .fill(PanelDesign.settingsGroup)
                     .shadow(
-                        color: PanelDesign.cardShadow(isSelected: false),
-                        radius: PanelDesign.usesHardShadow ? 0 : 6,
+                        color: PanelDesign.usesHardShadow ? PanelDesign.cardShadow(isSelected: false) : .clear,
+                        radius: 0,
                         x: PanelDesign.usesHardShadow ? 3 : 0,
-                        y: PanelDesign.usesHardShadow ? 3 : 1
+                        y: PanelDesign.usesHardShadow ? 3 : 0
                     )
             )
             .overlay(
                 PanelChromeBorder(
                     role: .card,
-                    color: PanelDesign.borderSubtle,
+                    color: PanelDesign.hairline,
                     calibrationColor: PanelDesign.accent
                 )
             )
@@ -879,8 +885,9 @@ struct SettingsGroupHeader<Accessory: View>: View {
         HStack(alignment: .center, spacing: 8) {
             HStack(alignment: .center, spacing: 5) {
                 Text(title)
-                    .font(PanelDesign.labelFont)
-                    .foregroundStyle(PanelDesign.textSecondary)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .tracking(0.2)
+                    .foregroundStyle(PanelDesign.textMuted)
                 if isNew {
                     SettingsNewBadge()
                 }
@@ -891,7 +898,7 @@ struct SettingsGroupHeader<Accessory: View>: View {
             Spacer(minLength: 8)
             accessory()
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 2)
     }
 }
 
@@ -953,20 +960,26 @@ struct SettingsRow<Trailing: View>: View {
             Spacer(minLength: 16)
             trailing()
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 9)
         // 统一行高：开关、菜单、数字框混排时不再高低不齐。
-        .frame(minHeight: 46)
-        .background(isHighlighted ? PanelDesign.accent.opacity(0.12) : Color.clear)
-        .overlay(
-            PanelChromeBorder(
-                role: .control,
-                color: isHighlighted ? PanelDesign.accent.opacity(0.55) : Color.clear,
-                calibrationColor: PanelDesign.accentSecondary,
-                corner: 6
-            )
-            .padding(2)
-        )
+        .frame(minHeight: 42)
+        .background {
+            if isHighlighted {
+                PanelDesign.accent.opacity(0.12)
+            }
+        }
+        .overlay {
+            if isHighlighted {
+                PanelChromeBorder(
+                    role: .control,
+                    color: PanelDesign.accent.opacity(0.55),
+                    calibrationColor: PanelDesign.accentSecondary,
+                    corner: 6
+                )
+                .padding(2)
+            }
+        }
         .opacity(isEnabled ? 1 : 0.56)
     }
 }
@@ -974,9 +987,9 @@ struct SettingsRow<Trailing: View>: View {
 struct SettingsDivider: View {
     var body: some View {
         Rectangle()
-            .fill(PanelDesign.borderSubtle)
-            .frame(height: 1)
-            .padding(.leading, 14)
+            .fill(PanelDesign.hairline.opacity(0.8))
+            .frame(height: PanelDesign.isBrutal || PanelDesign.usesHardShadow ? 1 : 0.5)
+            .padding(.horizontal, 16)
     }
 }
 

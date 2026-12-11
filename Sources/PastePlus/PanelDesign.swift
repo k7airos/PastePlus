@@ -2539,18 +2539,22 @@ private struct PanelHoverSurface: ViewModifier {
     func body(content: Content) -> some View {
         let _ = themeController.revision
         return content
-            .background(
-                PanelChromeShape(role: .control, corner: cornerRadius)
-                    .fill(isHovering ? PanelDesign.bgHighlight : Color.clear)
-            )
-            .overlay(
-                PanelChromeBorder(
-                    role: .control,
-                    color: isHovering ? PanelDesign.accent.opacity(0.28) : Color.clear,
-                    calibrationColor: PanelDesign.accentSecondary,
-                    corner: cornerRadius
-                )
-            )
+            .background {
+                if isHovering {
+                    PanelChromeShape(role: .control, corner: cornerRadius)
+                        .fill(PanelDesign.bgHighlight)
+                }
+            }
+            .overlay {
+                if isHovering {
+                    PanelChromeBorder(
+                        role: .control,
+                        color: PanelDesign.accent.opacity(0.28),
+                        calibrationColor: PanelDesign.accentSecondary,
+                        corner: cornerRadius
+                    )
+                }
+            }
             .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isHovering)
             .onHover { isHovering = $0 }
     }

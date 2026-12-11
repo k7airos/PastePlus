@@ -420,17 +420,12 @@ struct SettingsPanelView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if isSearching {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(L("搜索结果", "Search Results"))
-                                    .font(PanelDesign.pageTitleFont)
-                                    .foregroundStyle(PanelDesign.textPrimary)
-                                Text(L("\(searchMatches.count) 项", "\(searchMatches.count) matches"))
-                                    .font(PanelDesign.captionFont.weight(.medium))
-                                    .foregroundStyle(PanelDesign.textMuted)
-                            }
-                            Text(L("回车直达第一项，或点击任意条目定位到对应设置", "Press Return for the top match, or click any item to jump directly"))
-                                .font(PanelDesign.captionFont)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(L("搜索结果", "Search Results"))
+                                .font(PanelDesign.pageTitleFont)
+                                .foregroundStyle(PanelDesign.textPrimary)
+                            Text(L("\(searchMatches.count) 项", "\(searchMatches.count) matches"))
+                                .font(PanelDesign.captionFont.weight(.medium))
                                 .foregroundStyle(PanelDesign.textMuted)
                         }
                         .padding(.top, 26)
@@ -443,16 +438,11 @@ struct SettingsPanelView: View {
                             onClear: { searchQuery = "" }
                         )
                     } else {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(selectedSection.title)
-                                .font(PanelDesign.pageTitleFont)
-                                .foregroundStyle(PanelDesign.textPrimary)
-                            Text(selectedSection.subtitle)
-                                .font(PanelDesign.captionFont)
-                                .foregroundStyle(PanelDesign.textMuted)
-                        }
-                        .padding(.top, 26)
-                        .padding(.bottom, 2)
+                        Text(selectedSection.title)
+                            .font(PanelDesign.pageTitleFont)
+                            .foregroundStyle(PanelDesign.textPrimary)
+                            .padding(.top, 26)
+                            .padding(.bottom, 2)
 
                         if let persistenceMessage = appState.persistenceMessage {
                             Label(persistenceMessage, appSymbol: "exclamationmark.triangle.fill")
@@ -711,19 +701,6 @@ enum SettingsSection: CaseIterable, Identifiable {
         case .recording: L("录屏", "Recording")
         case .permissions: L("权限", "Permissions")
         case .diagnostics: L("诊断", "Diagnostics")
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .general: L("语言、面板布局、音效与文件保存", "Language, panel layout, sound cues, and file saving")
-        case .appearance: L("主题形态、物理材质、毛玻璃与背景图", "Theme styles, physical feel, frosted glass, and backdrop")
-        case .shortcuts: L("全局、面板内与截图快捷键（即录即生效）", "Global, in-panel, and capture shortcuts (saved automatically)")
-        case .history: L("历史保留期限、配额与存储清理", "Retention period, storage budgets, and cleanup")
-        case .screenshot: L("选区动作、圆角阴影与标注习惯", "Post-selection flow, output framing, and annotation defaults")
-        case .recording: L("录屏格式、双轨混音与自动运镜", "Format, audio mixing, and automatic camera zoom")
-        case .permissions: L("系统授权状态与快捷跳转", "macOS permission status and quick links")
-        case .diagnostics: L("问题反馈与隐私安全的运行日志", "Feedback and privacy-safe runtime logs")
         }
     }
 

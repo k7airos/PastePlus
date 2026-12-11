@@ -93,7 +93,7 @@ extension SettingsPanelView {
 
             SettingsGroup(
                 title: L("文件保存", "File Saving"),
-                footer: L(
+                help: L(
                     "应用于截图保存、贴图保存、历史图片下载、拼图与二维码导出；不影响剪贴板复制粘贴。",
                     "Applies to saved screenshots, pins, history downloads, collages, and QR exports; clipboard copy & paste are unaffected."
                 )
@@ -158,7 +158,6 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("自动检查更新", "Check Automatically"),
-                    detail: L("每小时检查一次，有新版本时提醒", "Checks hourly and notifies on new versions"),
                     isEnabled: updates.isConfigured
                 ) {
                     SettingsToggle(isOn: Binding(
@@ -171,10 +170,6 @@ extension SettingsPanelView {
 
             SettingsAdvancedSection(
                 isExpanded: advancedBinding(for: .general),
-                subtitle: L(
-                    "面板交互、历史标签栏排序、录屏/Markdown 导出目录与测试版通道",
-                    "Panel behavior, history tabs order, Markdown/recording folders, and beta channel"
-                ),
                 hasUnseenBadge: isFeatureNew(FeatureBadgeCatalog.historyTabs),
                 customizedCount: generalAdvancedCustomizedCount
             ) {
@@ -186,15 +181,10 @@ extension SettingsPanelView {
     private var basicSoundFeedbackGroup: some View {
         let isEnabled = appState.settings.soundFeedback.isEnabled
         let hasCustomEventSounds = appState.settings.soundFeedback.eventSounds != SoundFeedbackSettings.defaultEventSounds()
-        return SettingsGroup(
-            title: L("操作音效", "Sound Feedback"),
-            footer: isEnabled ? nil : L(
-                "仅在关键操作完成时播放轻柔提示音，录屏期间自动静音。",
-                "Plays subtle cues when key actions finish; automatically muted during screen recording."
-            )
-        ) {
+        return SettingsGroup(title: L("操作音效", "Sound Feedback")) {
             SettingsRow(
                 title: L("启用操作音效", "Enable Sound Feedback"),
+                detail: L("录屏时自动静音", "Muted while recording"),
                 isNew: isFeatureNew(FeatureBadgeCatalog.soundFeedback)
             ) {
                 SettingsToggle(isOn: soundFeedbackEnabledBinding)
@@ -203,10 +193,7 @@ extension SettingsPanelView {
             if isEnabled {
                 SettingsDivider()
 
-                SettingsRow(
-                    title: L("音量", "Volume"),
-                    detail: L("录屏期间自动静音", "Automatically muted while recording")
-                ) {
+                SettingsRow(title: L("音量", "Volume")) {
                     SettingsSliderControl(
                         value: $soundVolumeDraft,
                         range: 0...1,
@@ -278,7 +265,7 @@ extension SettingsPanelView {
             SettingsRow(
                 title: L("待办面板位置", "Todo Panel Position"),
                 detail: appState.settings.openTodoInHistoryPanel
-                    ? L("待办快捷键当前在历史面板中打开；独立待办面板仍按此位置停靠。", "Todos shortcut currently opens in History; standalone Todo panel still docks here.")
+                    ? L("仅作用于独立待办窗口", "Applies to standalone Todo window only")
                     : nil
             ) {
                 SettingsSegmentedPicker(
@@ -352,7 +339,6 @@ extension SettingsPanelView {
         SettingsGroup(title: L("更新方式", "Update Behavior")) {
             SettingsRow(
                 title: L("自动下载并安装", "Auto-Install Updates"),
-                detail: L("后台静默下载，面板空闲时自动更新", "Downloads in background and installs while idle"),
                 isEnabled: updates.isConfigured && updates.automaticallyChecks
             ) {
                 SettingsToggle(isOn: Binding(
@@ -366,10 +352,7 @@ extension SettingsPanelView {
 
             SettingsRow(
                 title: L("接收测试版更新", "Receive Beta Updates"),
-                detail: L(
-                    "提前体验新功能，可能不够稳定；关闭后会在下一个正式版自动切回稳定通道。",
-                    "Try new features early; may be less stable. Turning this off returns to stable on the next official release."
-                ),
+                detail: L("提前体验新功能，关闭后下个正式版切回稳定版", "Early access; returns to stable on next release"),
                 isEnabled: updates.isConfigured
             ) {
                 SettingsToggle(isOn: Binding(
@@ -448,12 +431,7 @@ extension SettingsPanelView {
         SettingsDivider()
 
         HStack(alignment: .center, spacing: 12) {
-            Text(
-                L(
-                    "可将自定义音频放入 ~/Library/Sounds/ 后重开设置选用。",
-                    "Place custom audio files in ~/Library/Sounds/ and reopen Settings."
-                )
-            )
+            Text(L("支持 ~/Library/Sounds/ 自定义音频", "Custom audio: ~/Library/Sounds/"))
             .font(PanelDesign.captionFont)
             .foregroundStyle(PanelDesign.textMuted)
             .lineSpacing(1.5)

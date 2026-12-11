@@ -43,13 +43,13 @@ extension SettingsPanelView {
 
                 SettingsGroup(
                     footer: L(
-                        "收藏与收藏夹长期保留，不计入普通历史上限；放宽配额立即自动保存。",
-                        "Favorites and collections are kept indefinitely and excluded from limits; expanding limits saves automatically."
+                        "收藏项长期保留，不计入上限。",
+                        "Favorites are kept indefinitely and excluded from limits."
                     )
                 ) {
                     SettingsRow(
                         title: L("历史保留时间", "Retention Period"),
-                        detail: L("选「永久」时仍受总条数与磁盘配额保护", "\"Forever\" remains bounded by item count and storage caps")
+                        help: L("选「永久」时仍受总条数与磁盘配额保护。", "\"Forever\" remains bounded by item count and storage caps.")
                     ) {
                         VStack(alignment: .trailing, spacing: 8) {
                             SettingsSegmentedPicker(
@@ -106,7 +106,7 @@ extension SettingsPanelView {
             SettingsGroup(title: L("清空", "Clear")) {
                 SettingsRow(
                     title: L("清空历史记录", "Clear History"),
-                    detail: L("默认保留收藏与收藏夹；待办与二维码不受影响", "Keeps favorites & collections by default; todos and QR codes stay intact")
+                    detail: L("默认保留收藏、待办与二维码", "Keeps favorites, todos, and QR codes")
                 ) {
                     Button {
                         confirmClearHistory()
@@ -129,17 +129,11 @@ extension SettingsPanelView {
 
             SettingsAdvancedSection(
                 isExpanded: advancedBinding(for: .history),
-                title: L("高级存储与内存保护预算", "Advanced Storage & Memory Budgets"),
-                subtitle: L("单条文本、文本总量、单张图片与磁盘空间配额", "Per-item limits, pixel caps, and disk budgets"),
+                title: L("高级存储配额", "Advanced Storage Budgets"),
                 hasUnseenBadge: appState.settings.settingsGuidance.hasUnseenFeatures(in: .history, isAdvanced: true),
                 customizedCount: historyAdvancedCustomizedCount
             ) {
-                SettingsGroup(
-                    footer: L(
-                        "防止超大文本或海量图片占满磁盘与内存；修改失焦或按回车即自动保存（若触发旧记录清理会先提示确认）。",
-                        "Protects disk and memory from oversized pastes. Changes save automatically (prompts first if old items would be pruned)."
-                    )
-                ) {
+                SettingsGroup {
                     budgetRow(
                         title: L("单条文本上限", "Max Text Item Size"),
                         text: $historyTextItemText,
@@ -250,63 +244,183 @@ extension SettingsPanelView {
     private var historyUsageSummaryCard: some View {
         let usage = appState.historyUsage
         let limits = appState.settings.historyLimits
+        let totalBytes = usage.textBytes + usage.imageBytes
+        let totalBudgetBytes = max(1, limits.maximumTotalTextBytes + limits.maximumImageDiskBytes)
+        let totalSize = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        let totalBudget = ByteCountFormatter.string(fromByteCount: totalBudgetBytes, countStyle: .file)
         let textSize = ByteCountFormatter.string(fromByteCount: usage.textBytes, countStyle: .file)
         let imageSize = ByteCountFormatter.string(fromByteCount: usage.imageBytes, countStyle: .file)
+        let textBudget = ByteCountFormatter.string(fromByteCount: limits.maximumTotalTextBytes, countStyle: .file)
         let diskBudget = ByteCountFormatter.string(fromByteCount: limits.maximumImageDiskBytes, countStyle: .file)
         let diskRatio = limits.maximumImageDiskBytes > 0
             ? min(1.0, max(0.0, Double(usage.imageBytes) / Double(limits.maximumImageDiskBytes)))
             : 0
+        let totalRatio = min(1.0, max(0.0, Double(totalBytes) / Double(totalBudgetBytes)))
+        let usagePercent = Int((totalRatio * 100).rounded())
         let isNearDiskBudget = diskRatio >= 0.8
+        let imageColor = isNearDiskBudget ? PanelDesign.warning : PanelDesign.accent
 
-        return SettingsGroup(title: L("当前用量", "Current Usage")) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(L("已存储记录", "Stored History"))
-                        .font(PanelDesign.bodyFont.weight(.medium))
-                        .foregroundStyle(PanelDesign.textPrimary)
-                    Spacer()
-                    Text("\(usage.recordCount) \(L("条", "items"))")
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(totalSize)
+                        .font(.system(size: 24, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(PanelDesign.textPrimary)
-                }
-
-                GeometryReader { proxy in
-                    let barWidth = max(4, proxy.size.width * diskRatio)
-                    ZStack(alignment: .leading) {
-                        PanelChromeShape(role: .capsule)
-                            .fill(PanelDesign.bgHighlight)
-                        if usage.imageBytes > 0 || usage.textBytes > 0 {
-                            PanelChromeShape(role: .capsule)
-                                .fill(isNearDiskBudget ? PanelDesign.warning : PanelDesign.accent)
-                                .frame(width: max(6, barWidth))
-                        }
-                    }
-                }
-                .frame(height: 6)
-
-                HStack {
-                    Text(L("文本 \(textSize) · 图片 \(imageSize) / \(diskBudget)", "Text \(textSize) · Images \(imageSize) / \(diskBudget)"))
+                    Text("/ \(totalBudget)")
                         .font(PanelDesign.captionFont)
+                        .monospacedDigit()
                         .foregroundStyle(PanelDesign.textMuted)
-                    Spacer()
-                    if isNearDiskBudget {
-                        Button(L("扩容磁盘预算 →", "Expand Budget →")) {
-                            navigateTo(
-                                section: .history,
-                                expandAdvanced: true,
-                                highlightID: "history_disk_budget"
-                            )
+                }
+
+                Spacer(minLength: 8)
+
+                if isNearDiskBudget {
+                    Button {
+                        navigateTo(
+                            section: .history,
+                            expandAdvanced: true,
+                            highlightID: "history_disk_budget"
+                        )
+                    } label: {
+                        Text(L("扩容预算 →", "Expand Budget →"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PanelDesign.warning)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(PanelDesign.warning.opacity(0.14))
+                            .clipShape(PanelChromeShape(role: .capsule))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("\(usagePercent)%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(PanelDesign.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(PanelDesign.bgHighlight)
+                        .clipShape(PanelChromeShape(role: .capsule))
+                }
+            }
+
+            GeometryReader { proxy in
+                let trackWidth = max(0, proxy.size.width)
+                let fillWidth = totalBytes > 0 ? min(trackWidth, max(12, trackWidth * totalRatio)) : 0
+                let hasImages = usage.imageBytes > 0
+                let hasText = usage.textBytes > 0
+                let segmentSpacing: CGFloat = (hasImages && hasText) ? 2 : 0
+                let usableWidth = max(0, fillWidth - segmentSpacing)
+                let imageShare = totalBytes > 0 ? Double(usage.imageBytes) / Double(totalBytes) : 0
+                let (imageWidth, textWidth): (CGFloat, CGFloat) = {
+                    guard hasImages || hasText else { return (0, 0) }
+                    if hasImages && hasText {
+                        let minSeg: CGFloat = min(5, usableWidth * 0.5)
+                        let rawImg = usableWidth * imageShare
+                        let img = min(max(minSeg, rawImg), usableWidth - minSeg)
+                        let txt = max(0, usableWidth - img)
+                        return (img, txt)
+                    }
+                    return hasImages ? (fillWidth, 0) : (0, fillWidth)
+                }()
+
+                ZStack(alignment: .leading) {
+                    PanelChromeShape(role: .capsule)
+                        .fill(PanelDesign.bgHighlight)
+
+                    if totalBytes > 0 {
+                        HStack(spacing: segmentSpacing) {
+                            if hasImages {
+                                Rectangle()
+                                    .fill(imageColor)
+                                    .frame(width: imageWidth)
+                            }
+                            if hasText {
+                                Rectangle()
+                                    .fill(PanelDesign.accentSecondary)
+                                    .frame(width: textWidth)
+                            }
                         }
-                        .font(PanelDesign.captionFont.weight(.semibold))
-                        .foregroundStyle(PanelDesign.warning)
-                        .buttonStyle(.plain)
+                        .frame(width: fillWidth, height: 10, alignment: .leading)
+                        .clipShape(PanelChromeShape(role: .capsule))
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .frame(height: 10)
+
+            Rectangle()
+                .fill(PanelDesign.hairline.opacity(0.75))
+                .frame(height: 0.5)
+
+            HStack(spacing: 0) {
+                storageMetricColumn(
+                    dotColor: imageColor,
+                    label: L("图片", "Images"),
+                    value: imageSize,
+                    budget: diskBudget
+                )
+                Rectangle()
+                    .fill(PanelDesign.hairline.opacity(0.65))
+                    .frame(width: 0.5, height: 24)
+                storageMetricColumn(
+                    dotColor: PanelDesign.accentSecondary,
+                    label: L("文本", "Text"),
+                    value: textSize,
+                    budget: textBudget
+                )
+                .padding(.leading, 14)
+                Rectangle()
+                    .fill(PanelDesign.hairline.opacity(0.65))
+                    .frame(width: 0.5, height: 24)
+                storageMetricColumn(
+                    dotColor: PanelDesign.textDim,
+                    label: L("记录", "Items"),
+                    value: "\(usage.recordCount)",
+                    budget: "\(limits.maximumRecordCount)"
+                )
+                .padding(.leading, 14)
+            }
         }
+        .padding(16)
+        .background(PanelDesign.settingsGroup)
+        .clipShape(PanelChromeShape(role: .card))
+        .overlay(
+            PanelChromeBorder(
+                role: .card,
+                color: isNearDiskBudget ? PanelDesign.warning.opacity(0.45) : PanelDesign.hairline,
+                calibrationColor: PanelDesign.accent
+            )
+        )
+    }
+
+    private func storageMetricColumn(
+        dotColor: Color,
+        label: String,
+        value: String,
+        budget: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PanelDesign.textMuted)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(PanelDesign.textPrimary)
+                Text("/ \(budget)")
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var retentionPresetBinding: Binding<RetentionPreset> {
