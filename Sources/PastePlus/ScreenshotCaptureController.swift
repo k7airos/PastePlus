@@ -959,16 +959,17 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         currentHoverWindowID = initialWindow?.windowID
         hoverWindow = initialWindow?.rect
+        let initialDisplayBounds = displayBoundsRect(at: mouse)
         hoverSnapHierarchy = ScreenshotSnapHierarchy.build(
             candidates: [],
             preferredRect: nil,
             windowRect: hoverWindow,
-            screenBounds: screenBoundsRect
+            screenBounds: initialDisplayBounds
         )
         hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
             element: nil,
             window: hoverWindow,
-            screenBounds: screenBoundsRect
+            screenBounds: initialDisplayBounds
         )
         if hoverTarget != .none {
             hoverTarget = .none
@@ -3960,6 +3961,7 @@ final class ScreenshotCaptureController: ObservableObject {
     private func handleSelectingPointerMove(to location: NSPoint) {
         let x = Double(location.x)
         let y = Double(location.y)
+        let currentDisplayBounds = displayBoundsRect(at: location)
 
         guard let query = spatialIndex.query(atX: x, y: y) else {
             // Empty desktop: update synchronously to fullScreen with zero AX IPC.
@@ -3971,14 +3973,14 @@ final class ScreenshotCaptureController: ObservableObject {
                 candidates: [],
                 preferredRect: nil,
                 windowRect: nil,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             )
             hasDetectedElementsForCurrentPoint = true
             uiElementCandidatePoint = location
             hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                 element: nil,
                 window: nil,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             )
             return
         }
@@ -4013,12 +4015,12 @@ final class ScreenshotCaptureController: ObservableObject {
                     candidates: query.candidates,
                     preferredRect: query.preferred,
                     windowRect: window.rect,
-                    screenBounds: screenBoundsRect
+                    screenBounds: currentDisplayBounds
                 )
                 hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                     element: query.preferred,
                     window: window.rect,
-                    screenBounds: screenBoundsRect
+                    screenBounds: currentDisplayBounds
                 )
             }
 
@@ -4041,12 +4043,12 @@ final class ScreenshotCaptureController: ObservableObject {
                 candidates: [],
                 preferredRect: nil,
                 windowRect: window.rect,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             )
             hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                 element: nil,
                 window: window.rect,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             )
         } else if query.hitExploredLeaf,
                   hoverSnapTarget?.rect.contains(x: x, y: y) == true,
@@ -4070,6 +4072,7 @@ final class ScreenshotCaptureController: ObservableObject {
         _ query: ScreenshotSpatialIndex.QueryResult,
         at location: NSPoint
     ) {
+        let currentDisplayBounds = displayBoundsRect(at: location)
         currentHoverWindowID = query.window.windowID
         hoverWindow = query.window.rect
         hoverUIElement = query.preferred
@@ -4077,14 +4080,14 @@ final class ScreenshotCaptureController: ObservableObject {
             candidates: query.candidates,
             preferredRect: query.preferred,
             windowRect: query.window.rect,
-            screenBounds: screenBoundsRect
+            screenBounds: currentDisplayBounds
         )
         hasDetectedElementsForCurrentPoint = true
         uiElementCandidatePoint = location
         hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
             element: query.preferred,
             window: query.window.rect,
-            screenBounds: screenBoundsRect
+            screenBounds: currentDisplayBounds
         )
     }
 
@@ -4155,6 +4158,7 @@ final class ScreenshotCaptureController: ObservableObject {
         let x = Double(location.x)
         let y = Double(location.y)
         guard let query = spatialIndex.query(atX: x, y: y) else {
+            let currentDisplayBounds = displayBoundsRect(at: location)
             currentHoverWindowID = nil
             hoverWindow = nil
             hoverUIElement = nil
@@ -4162,14 +4166,14 @@ final class ScreenshotCaptureController: ObservableObject {
                 candidates: [],
                 preferredRect: nil,
                 windowRect: nil,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             )
             hasDetectedElementsForCurrentPoint = true
             uiElementCandidatePoint = location
             hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                 element: nil,
                 window: nil,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             )
             return
         }
@@ -4206,15 +4210,17 @@ final class ScreenshotCaptureController: ObservableObject {
                 return (target, winID)
             }
             if target.kind == .fullScreen,
+               target.rect.contains(x: Double(point.x), y: Double(point.y)),
                spatialIndex.window(atX: Double(point.x), y: Double(point.y)) == nil {
                 return (target, nil)
             }
         }
+        let currentDisplayBounds = displayBoundsRect(at: point)
         if let query = spatialIndex.query(atX: Double(point.x), y: Double(point.y)) {
             guard let target = ScreenshotHoverPolicy.resolve(
                 element: query.hitExploredLeaf ? query.preferred : nil,
                 window: query.window.rect,
-                screenBounds: screenBoundsRect
+                screenBounds: currentDisplayBounds
             ) else {
                 return nil
             }
@@ -4227,7 +4233,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 y: Double(point.y),
                 windows: windows
             ),
-            screenBounds: screenBoundsRect
+            screenBounds: currentDisplayBounds
         ) else {
             return nil
         }
@@ -4293,7 +4299,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 candidates: cachedQuery?.candidates ?? [],
                 preferredRect: cachedQuery?.preferred ?? hoverUIElement,
                 windowRect: cachedQuery?.window.rect,
-                screenBounds: screenBoundsRect
+                screenBounds: displayBoundsRect(at: location)
             )
             if cachedQuery?.hitExploredLeaf == true {
                 hasDetectedElementsForCurrentPoint = true
@@ -4398,6 +4404,7 @@ final class ScreenshotCaptureController: ObservableObject {
             let x = Double(location.x)
             let y = Double(location.y)
             guard let query = spatialIndex.query(atX: x, y: y) else {
+                let currentDisplayBounds = displayBoundsRect(at: location)
                 currentHoverWindowID = nil
                 hoverUIElement = nil
                 hoverWindow = nil
@@ -4405,13 +4412,13 @@ final class ScreenshotCaptureController: ObservableObject {
                     candidates: [],
                     preferredRect: nil,
                     windowRect: nil,
-                    screenBounds: screenBoundsRect
+                    screenBounds: currentDisplayBounds
                 )
                 hasDetectedElementsForCurrentPoint = true
                 hoverSnapTarget = hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                     element: nil,
                     window: nil,
-                    screenBounds: screenBoundsRect
+                    screenBounds: currentDisplayBounds
                 )
                 uiElementCandidatePoint = location
                 return
@@ -4434,7 +4441,7 @@ final class ScreenshotCaptureController: ObservableObject {
         let requestID = UUID()
         uiElementDetectionRequestID = requestID
         let sessionID = captureSessionID
-        let bounds = screenBoundsRect
+        let bounds = displayBoundsRect(at: location)
 
         uiElementDetectionTask = Task { @MainActor [weak self] in
             do {
@@ -4508,7 +4515,8 @@ final class ScreenshotCaptureController: ObservableObject {
         let screenTop = Double(
             NSScreen.screens.first?.frame.maxY ?? screenFrame.maxY
         )
-        let bounds = screenBoundsRect
+        let detectionBounds = screenBoundsRect
+        let displayBounds = displayBoundsRect(at: location)
         let point = CGPoint(x: location.x, y: location.y)
         let context = axSessionContext
         let cancellation = ScreenshotUIElementDetector.CancellationFlag()
@@ -4526,7 +4534,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 processID: window.processID,
                 accessibilityScreenTop: screenTop,
                 windowRect: window.rect,
-                screenBounds: bounds,
+                screenBounds: detectionBounds,
                 generation: generation,
                 sessionContext: context,
                 cancellation: cancellation
@@ -4639,7 +4647,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 candidates: finalCandidates,
                 preferredRect: finalPreferred,
                 windowRect: window.rect,
-                screenBounds: bounds
+                screenBounds: displayBounds
             )
             self.hasDetectedElementsForCurrentPoint = true
             self.uiElementCandidatePoint = location
@@ -4658,7 +4666,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 self.hoverSnapTarget = self.hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                     element: finalPreferred,
                     window: window.rect,
-                    screenBounds: bounds
+                    screenBounds: displayBounds
                 )
             }
 
@@ -4754,6 +4762,7 @@ final class ScreenshotCaptureController: ObservableObject {
                         let candidates = (merged?.candidates.isEmpty == false)
                             ? merged!.candidates
                             : detection.candidates
+                        let currentDisplayBounds = self.displayBoundsRect(at: currentMouse)
                         self.currentHoverWindowID = window.windowID
                         self.hoverWindow = window.rect
                         self.hoverUIElement = preferred
@@ -4761,14 +4770,14 @@ final class ScreenshotCaptureController: ObservableObject {
                             candidates: candidates,
                             preferredRect: preferred,
                             windowRect: window.rect,
-                            screenBounds: bounds
+                            screenBounds: currentDisplayBounds
                         )
                         self.hasDetectedElementsForCurrentPoint = true
                         self.uiElementCandidatePoint = currentMouse
                         self.hoverSnapTarget = self.hoverSnapHierarchy.current ?? ScreenshotHoverPolicy.resolve(
                             element: preferred,
                             window: window.rect,
-                            screenBounds: bounds
+                            screenBounds: currentDisplayBounds
                         )
                     }
                     self.uiElementWakeRetryTask = nil
@@ -4785,6 +4794,23 @@ final class ScreenshotCaptureController: ObservableObject {
             y: Double(screenFrame.minY),
             width: Double(screenFrame.width),
             height: Double(screenFrame.height)
+        )
+    }
+
+    private func displayBoundsRect(at point: NSPoint) -> ScreenshotRect {
+        let displayFrames = displaySnapshots.map {
+            ScreenshotRect(
+                x: Double($0.frame.minX),
+                y: Double($0.frame.minY),
+                width: Double($0.frame.width),
+                height: Double($0.frame.height)
+            )
+        }
+        return ScreenshotMultiDisplayGeometry.displayFrame(
+            atX: Double(point.x),
+            y: Double(point.y),
+            in: displayFrames,
+            fallback: screenBoundsRect
         )
     }
 

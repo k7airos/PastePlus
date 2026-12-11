@@ -64,6 +64,30 @@ public enum ScreenshotMultiDisplayGeometry {
         return ScreenshotRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
     }
 
+    /// Returns the single display frame containing `(x, y)` (falling back to the nearest display
+    /// frame on outer edges, or `fallback` when `displays` is empty).
+    public static func displayFrame(
+        atX x: Double,
+        y: Double,
+        in displays: [ScreenshotRect],
+        fallback: ScreenshotRect
+    ) -> ScreenshotRect {
+        guard !displays.isEmpty else { return fallback.standardized }
+        if let containing = displays.first(where: { $0.contains(x: x, y: y) }) {
+            return containing.standardized
+        }
+        let nearest = displays.min { lhs, rhs in
+            let l = lhs.standardized
+            let r = rhs.standardized
+            let ldx = max(0, max(l.minX - x, x - l.maxX))
+            let ldy = max(0, max(l.minY - y, y - l.maxY))
+            let rdx = max(0, max(r.minX - x, x - r.maxX))
+            let rdy = max(0, max(r.minY - y, y - r.maxY))
+            return (ldx * ldx + ldy * ldy) < (rdx * rdx + rdy * rdy)
+        }
+        return (nearest ?? fallback).standardized
+    }
+
     /// Computes which displays intersect `selection` and maps each slice to source & destination pixels.
     public static func plan(
         selection rawSelection: ScreenshotRect,

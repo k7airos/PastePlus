@@ -9701,6 +9701,32 @@ extension PastePlusCoreBehaviorTests {
         )
         expectTrue(clamped.x <= 1440 - 40)
         expectTrue(clamped.y >= -200 + 40)
+
+        // 5. Auto-snap fullScreen fallback resolves to the single display under the pointer (not multi-display union).
+        let builtIn = ScreenshotRect(x: 0, y: 0, width: 1440, height: 900)
+        let external = ScreenshotRect(x: 1440, y: 0, width: 2560, height: 1440)
+        let union = ScreenshotMultiDisplayGeometry.unionBounds(of: [builtIn, external])
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.displayFrame(atX: 500, y: 400, in: [builtIn, external], fallback: union),
+            builtIn
+        )
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.displayFrame(atX: 1440, y: 400, in: [builtIn, external], fallback: union),
+            external
+        )
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.displayFrame(atX: 2800, y: 900, in: [builtIn, external], fallback: union),
+            external
+        )
+        // Outer right/top edge clamps to the nearest display rather than falling back to the union.
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.displayFrame(atX: 4000, y: 1440, in: [builtIn, external], fallback: union),
+            external
+        )
+        expectEqual(
+            ScreenshotMultiDisplayGeometry.displayFrame(atX: 100, y: 100, in: [], fallback: union),
+            union
+        )
     }
 
     private static func pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning() throws {
