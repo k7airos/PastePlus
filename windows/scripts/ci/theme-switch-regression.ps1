@@ -164,10 +164,10 @@ function Open-ThemeSettings {
         Show-Diagnostics
         throw '未找到 PastePlus 设置窗口'
     }
-    # 把设置窗口挪到屏幕上半区（Y=10..450），避免被底部置顶的 HistoryWindow（Y=475..720）遮挡点击。
+    # 把设置窗口挪到屏幕上半区（Y=10..430），避免被底部置顶的 HistoryWindow（晾衣架模式 Y=430..720）遮挡点击。
     $hwnd = [IntPtr]$win.Current.NativeWindowHandle
     if ($hwnd -ne [IntPtr]::Zero) {
-        [void][ThemeInput]::MoveWindow($hwnd, 172, 10, 680, 440, $true)
+        [void][ThemeInput]::MoveWindow($hwnd, 172, 10, 680, 420, $true)
         Start-Sleep -Milliseconds 300
     }
     $script:win = $win

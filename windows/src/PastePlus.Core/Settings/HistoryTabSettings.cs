@@ -143,14 +143,14 @@ public sealed class HistoryTabSettings : IEquatable<HistoryTabSettings>
     private readonly HistoryTab[] _order;
     private readonly HistoryTab[] _hidden;
     private readonly HistoryTab[] _visibleTabs;
-    private readonly HashSet<HistoryTab> _hiddenSet;
+    private readonly uint _hiddenMask;
 
-    private HistoryTabSettings(HistoryTab[] order, HistoryTab[] hidden, HistoryTab[] visibleTabs, HashSet<HistoryTab> hiddenSet)
+    private HistoryTabSettings(HistoryTab[] order, HistoryTab[] hidden, HistoryTab[] visibleTabs, uint hiddenMask)
     {
         _order = order;
         _hidden = hidden;
         _visibleTabs = visibleTabs;
-        _hiddenSet = hiddenSet;
+        _hiddenMask = hiddenMask;
     }
 
     public IReadOnlyList<HistoryTab> Order => _order;
@@ -167,84 +167,153 @@ public sealed class HistoryTabSettings : IEquatable<HistoryTabSettings>
 
     public static HistoryTabSettings Create(IEnumerable<HistoryTab>? order, IEnumerable<HistoryTab>? hidden)
     {
-        var normalizedOrder = new List<HistoryTab>(HistoryTabs.AllTabs.Count);
-        var seenOrder = new HashSet<HistoryTab>();
+        var totalTabs = HistoryTabs.AllTabs.Count;
+        var normalizedOrder = new HistoryTab[totalTabs];
+        var orderCount = 0;
+        uint seenOrderMask = 0;
         if (order is not null)
         {
             foreach (var tab in order)
             {
-                if (HistoryTabs.IsKnown(tab) && seenOrder.Add(tab))
-                    normalizedOrder.Add(tab);
+                if (TryTabBit(tab, out var bit) && (seenOrderMask & bit) == 0)
+                {
+                    seenOrderMask |= bit;
+                    normalizedOrder[orderCount++] = tab;
+                }
             }
         }
-        foreach (var tab in HistoryTabs.AllTabs)
+        if (orderCount < totalTabs)
         {
-            if (seenOrder.Add(tab))
-                normalizedOrder.Add(tab);
+            for (var i = 0; i < totalTabs; i++)
+            {
+                var tab = HistoryTabs.AllTabs[i];
+                if (TryTabBit(tab, out var bit) && (seenOrderMask & bit) == 0)
+                {
+                    seenOrderMask |= bit;
+                    normalizedOrder[orderCount++] = tab;
+                }
+            }
         }
 
-        var rawHidden = new HashSet<HistoryTab>();
+        uint rawHiddenMask = 0;
+        var rawHiddenCount = 0;
         if (hidden is not null)
         {
             foreach (var tab in hidden)
             {
-                if (HistoryTabs.IsKnown(tab))
-                    rawHidden.Add(tab);
+                if (TryTabBit(tab, out var bit) && (rawHiddenMask & bit) == 0)
+                {
+                    rawHiddenMask |= bit;
+                    rawHiddenCount++;
+                }
             }
         }
 
-        var normalizedHidden = new List<HistoryTab>(rawHidden.Count);
-        foreach (var tab in normalizedOrder)
+        if (rawHiddenCount == 0)
         {
-            if (rawHidden.Contains(tab))
-                normalizedHidden.Add(tab);
+            return new HistoryTabSettings(
+                normalizedOrder,
+                Array.Empty<HistoryTab>(),
+                normalizedOrder,
+                0u);
         }
 
-        if (normalizedHidden.Count >= normalizedOrder.Count && normalizedOrder.Count > 0)
+        if (rawHiddenCount >= totalTabs && totalTabs > 0 && TryTabBit(normalizedOrder[0], out var firstBit))
         {
-            var first = normalizedOrder[0];
-            normalizedHidden.Remove(first);
-            rawHidden.Remove(first);
+            rawHiddenMask &= ~firstBit;
+            rawHiddenCount--;
         }
 
-        var visible = new List<HistoryTab>(normalizedOrder.Count - normalizedHidden.Count);
-        foreach (var tab in normalizedOrder)
+        var normalizedHidden = new HistoryTab[rawHiddenCount];
+        var visible = new HistoryTab[totalTabs - rawHiddenCount];
+        var hiddenIndex = 0;
+        var visibleIndex = 0;
+        for (var i = 0; i < totalTabs; i++)
         {
-            if (!rawHidden.Contains(tab))
-                visible.Add(tab);
+            var tab = normalizedOrder[i];
+            if (TryTabBit(tab, out var bit) && (rawHiddenMask & bit) != 0)
+                normalizedHidden[hiddenIndex++] = tab;
+            else
+                visible[visibleIndex++] = tab;
         }
 
-        return new HistoryTabSettings(
-            normalizedOrder.ToArray(),
-            normalizedHidden.ToArray(),
-            visible.ToArray(),
-            rawHidden);
+        return new HistoryTabSettings(normalizedOrder, normalizedHidden, visible, rawHiddenMask);
     }
 
-    public bool IsVisible(HistoryTab tab) => HistoryTabs.IsKnown(tab) && !_hiddenSet.Contains(tab);
+    public bool IsVisible(HistoryTab tab) => TryTabBit(tab, out var bit) && (_hiddenMask & bit) == 0;
 
     public bool CanHide(HistoryTab tab) => IsVisible(tab) && _visibleTabs.Length > 1;
 
-    public HistoryTabSettings Normalize() => this;
+    /// <summary>零分配快路径：当当前 Order 与 Hidden 已完全合法规范时直接返回原实例，避免额外集合分配。</summary>
+    public HistoryTabSettings Normalize() => IsAlreadyNormalized() ? this : Create(_order, _hidden);
+
+    private bool IsAlreadyNormalized()
+    {
+        var totalTabs = HistoryTabs.AllTabs.Count;
+        if (_order.Length != totalTabs || _hidden.Length >= totalTabs)
+            return false;
+
+        uint seenOrderMask = 0;
+        uint hiddenMask = 0;
+        var hiddenCursor = 0;
+        var visibleCursor = 0;
+        for (var i = 0; i < _order.Length; i++)
+        {
+            var tab = _order[i];
+            if (!TryTabBit(tab, out var bit) || (seenOrderMask & bit) != 0)
+                return false;
+            seenOrderMask |= bit;
+
+            if (hiddenCursor < _hidden.Length && _hidden[hiddenCursor] == tab)
+            {
+                hiddenMask |= bit;
+                hiddenCursor++;
+            }
+            else if (visibleCursor >= _visibleTabs.Length || _visibleTabs[visibleCursor++] != tab)
+            {
+                return false;
+            }
+        }
+
+        return hiddenCursor == _hidden.Length
+            && visibleCursor == _visibleTabs.Length
+            && _hiddenMask == hiddenMask;
+    }
+
+    private static bool TryTabBit(HistoryTab tab, out uint bit)
+    {
+        switch (tab)
+        {
+            case HistoryTab.All: bit = 1u << 0; return true;
+            case HistoryTab.Favorites: bit = 1u << 1; return true;
+            case HistoryTab.Text: bit = 1u << 2; return true;
+            case HistoryTab.Link: bit = 1u << 3; return true;
+            case HistoryTab.Image: bit = 1u << 4; return true;
+            case HistoryTab.Todos: bit = 1u << 5; return true;
+            case HistoryTab.QrCodes: bit = 1u << 6; return true;
+            default: bit = 0; return false;
+        }
+    }
 
     public HistoryTabSettings SetVisible(HistoryTab tab, bool visible)
     {
-        if (!HistoryTabs.IsKnown(tab)) return this;
+        if (!TryTabBit(tab, out var bit)) return this;
         if (visible)
         {
-            if (!_hiddenSet.Contains(tab)) return this;
-            var nextHidden = new List<HistoryTab>(_hidden.Length - 1);
-            foreach (var item in _hidden)
+            if ((_hiddenMask & bit) == 0) return this;
+            var nextHidden = new HistoryTab[_hidden.Length - 1];
+            var write = 0;
+            for (var i = 0; i < _hidden.Length; i++)
             {
-                if (item != tab) nextHidden.Add(item);
+                if (_hidden[i] != tab) nextHidden[write++] = _hidden[i];
             }
             return Create(_order, nextHidden);
         }
 
         if (!CanHide(tab)) return this;
-        var addedHidden = new List<HistoryTab>(_hidden.Length + 1);
-        addedHidden.AddRange(_hidden);
-        addedHidden.Add(tab);
+        var addedHidden = new HistoryTab[_hidden.Length + 1];
+        Array.Copy(_hidden, addedHidden, _hidden.Length);
+        addedHidden[_hidden.Length] = tab;
         return Create(_order, addedHidden);
     }
 
@@ -255,9 +324,21 @@ public sealed class HistoryTabSettings : IEquatable<HistoryTabSettings>
         var clamped = Math.Clamp(toOrderIndex, 0, _order.Length - 1);
         if (clamped == currentIndex) return this;
 
-        var nextOrder = new List<HistoryTab>(_order);
-        nextOrder.RemoveAt(currentIndex);
-        nextOrder.Insert(clamped, tab);
+        var nextOrder = new HistoryTab[_order.Length];
+        if (clamped < currentIndex)
+        {
+            Array.Copy(_order, 0, nextOrder, 0, clamped);
+            nextOrder[clamped] = tab;
+            Array.Copy(_order, clamped, nextOrder, clamped + 1, currentIndex - clamped);
+            Array.Copy(_order, currentIndex + 1, nextOrder, currentIndex + 1, _order.Length - currentIndex - 1);
+        }
+        else
+        {
+            Array.Copy(_order, 0, nextOrder, 0, currentIndex);
+            Array.Copy(_order, currentIndex + 1, nextOrder, currentIndex, clamped - currentIndex);
+            nextOrder[clamped] = tab;
+            Array.Copy(_order, clamped + 1, nextOrder, clamped + 1, _order.Length - clamped - 1);
+        }
         return Create(nextOrder, _hidden);
     }
 

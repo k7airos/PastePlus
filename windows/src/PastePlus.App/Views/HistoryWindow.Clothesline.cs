@@ -1,8 +1,9 @@
+using System.Diagnostics;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
@@ -20,7 +21,8 @@ using L = PastePlus.Core.Presentation.ClotheslineLayout;
 namespace PastePlus.App.Views;
 
 /// <summary>
-/// 晾衣架形态（mac 版 ClotheslineHistoryPanelView）：背景完全透明，一根横杆贯穿屏幕，每条记录是夹在杆上的一张卡片。
+/// 晾衣架形态（mac 版 ClotheslineHistoryPanelView）：背景完全透明，一根视口级悬链横杆贯穿屏幕，
+/// 每条记录通过主题定制悬挂件挂在杆上，随滚动沿悬链弧线微倾并带停稳惯性余摆。
 /// 顶部悬浮一条工具条，平时收成一个小胶囊，鼠标移上去展开。
 /// 只有工具条、横杆区和提示条接收鼠标，其余透明区域的点击直接落到下层应用；
 /// 用户点穿进某个应用后，那个应用就是之后的粘贴目标。卡片可以拖到其他应用里。
@@ -30,6 +32,10 @@ public sealed partial class HistoryWindow
     private static readonly TimeSpan ToolbarCollapseDelay = TimeSpan.FromSeconds(1.5);
     /// <summary>每次呼出后这段时间内创建的卡片播放入场摆动。</summary>
     private static readonly TimeSpan IntroDuration = TimeSpan.FromSeconds(0.9);
+    /// <summary>横向滚动停止检测防抖窗口（75ms，对齐 macOS ScrollInertiaMonitorView）。</summary>
+    private static readonly TimeSpan ScrollStopDebounce = TimeSpan.FromMilliseconds(75);
+    /// <summary>悬链卸力回弹与软硬度切换的弹簧积分帧间隔。</summary>
+    private static readonly TimeSpan RailSagFrameInterval = TimeSpan.FromMilliseconds(16);
 
     private readonly bool _clothesline;
     private readonly UiTimer _collapseTimer;
@@ -37,6 +43,9 @@ public sealed partial class HistoryWindow
     private readonly bool _animations = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
     private readonly List<ClotheslineSlot> _slots = [];
     private readonly Dictionary<Guid, ClotheslineSlot> _slotCache = [];
+    private ClotheslineRailSoftnessMap _clotheslineRailSoftness = ClotheslineRailSoftnessMap.Empty;
+    private Grid? _railHost;
+    private ClotheslineViewportRailView? _viewportRail;
     private Grid? _toolbarHost;
     private Border? _toolbarCollapsed;
     private Border? _toolbarExpanded;
@@ -50,11 +59,63 @@ public sealed partial class HistoryWindow
     private ClotheslineDropPolicy.SessionTracker _dragSession;
     private bool IsDragging => _dragSession.IsActive;
     private ClotheslineSlot? _liftedSlot;
+    private bool _isAnyCardLifted;
     /// <summary>拖拽结束后立即卸载的 Esc 监听，不拦截用户按键。</summary>
     private DragCancellationMonitor? _dragCancellation;
     private (int X, int Y) _dragOrigin;
 
+    // 悬链下垂与卸力回弹状态
+    private double _currentRailSag;
+    private double _targetRailSag;
+    private double _railSagVelocity;
+    private long _railSagLastTick;
+    private UiTimer? _railSagTimer;
+    private bool _catenaryApplied;
+
+    // 横向滚动惯性速度追踪状态（仅在 ViewChanged 回调内更新，滚动期间不触发布局重排）
+    private bool _hasScrollBaseline;
+    private double _lastScrollOffset;
+    private long _lastScrollTimestamp;
+    private bool _scrollGestureActive;
+    private double _scrollPeakVelocity;
+    private double _scrollTravel;
+    private UiTimer? _scrollStopTimer;
+
     private WindowHandle PasteTargetWindow => _clothesline && !_recentTarget.IsEmpty ? _recentTarget : _target;
+
+    private double CurrentRailSoftness => _clotheslineRailSoftness.Get(_palette.Style);
+
+    private double TargetRailSag => ClotheslineRailSoftness.ViewportSag(CurrentRailSoftness, _isAnyCardLifted);
+
+    /// <summary>
+    /// 应用新的晾衣杆软硬度配置（由 App / 设置页在设置变更时调用）。
+    /// 不依赖未合入的 <c>AppSettings</c> 属性，便于在集成阶段直接接线。
+    /// </summary>
+    internal void ApplyClotheslineRailSoftness(ClotheslineRailSoftnessMap? softness)
+    {
+        var next = softness ?? ClotheslineRailSoftnessMap.Empty;
+        if (next.Equals(_clotheslineRailSoftness)) return;
+        _clotheslineRailSoftness = next;
+        if (!_clothesline || _destroying) return;
+
+        var activeSoftness = CurrentRailSoftness;
+        foreach (var slot in _slots)
+        {
+            slot.SetRailSoftness(activeSoftness);
+        }
+        UpdateRailSagTarget(animate: _animations && AppWindow.IsVisible);
+    }
+
+    /// <summary>清理全局共享悬挂件位图缓存（供隐藏 2s 空闲内存回收调用）。</summary>
+    internal static void ClearClotheslineHardwareCache() => ClotheslineHardwareRenderer.ClearCache();
+
+    /// <summary>释放晾衣架物理计时器并清空共享悬挂件位图缓存（供隐藏 2s 空闲回收与销毁时调用）。</summary>
+    internal void ReclaimClotheslineHardwareCache()
+    {
+        StopRailSagAnimation();
+        ResetScrollInertiaTracking();
+        ClotheslineHardwareRenderer.ClearCache();
+    }
 
     // ───────────── 界面 ─────────────
 
@@ -66,22 +127,34 @@ public sealed partial class HistoryWindow
         _root.Children.Add(BuildFloatingToolbar());
     }
 
-    /// <summary>横杆区：一根金属横杆贯穿屏幕，两端圆头，卡片一格一格挂在杆下，可以横向滚动。</summary>
-    private ScrollViewer BuildRail()
+    /// <summary>
+    /// 横杆区：视口固定层绘制 5 套主题定制悬链横杆与端帽（不随卡片滚动）；
+    /// 滚动层仅包含横向卡片列表，滚动每帧仅更新可视区卡片的 <c>CompositeTransform</c>，零布局重排。
+    /// </summary>
+    private Grid BuildRail()
     {
-        _list = new StackPanel { Orientation = Orientation.Horizontal, Padding = new Thickness(L.EdgePadding, 0, L.EdgePadding, 0) };
-        var content = new Grid { Height = L.RailHeight };
-        content.Children.Add(Rod());
-        content.Children.Add(Finial(HorizontalAlignment.Left));
-        content.Children.Add(Finial(HorizontalAlignment.Right));
-        content.Children.Add(_list);
+        _railSagTimer?.Dispose();
+        _railSagTimer = null;
+        ResetScrollInertiaTracking();
+        _scrollStopTimer?.Dispose();
+        _scrollStopTimer = new UiTimer(DispatcherQueue, ScrollStopDebounce, () =>
+        {
+            try { FireScrollStopInertiaKick(); }
+            catch (Exception error) { Log.Warn($"触发晾衣架横滚余摆失败：{error.Message}"); }
+        });
+
+        _list = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Padding = new Thickness(L.EdgePadding, 0, L.EdgePadding, 0),
+            Height = ClotheslineHardware.CatenaryRailHeight,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
 
         _scroller = new ScrollViewer
         {
-            Content = content,
-            Height = L.RailHeight,
-            Margin = new Thickness(0, L.ToolbarZoneHeight, 0, 0),
-            VerticalAlignment = VerticalAlignment.Top,
+            Content = _list,
+            VerticalAlignment = VerticalAlignment.Stretch,
             HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
             VerticalScrollMode = ScrollMode.Disabled,
@@ -89,77 +162,297 @@ public sealed partial class HistoryWindow
             IsTabStop = true,
             UseSystemFocusVisuals = false,
         };
-        // 卡片少时横杆也铺满整个屏幕宽度，右端圆头停在屏幕边上。
-        _scroller.SizeChanged += (_, e) => content.MinWidth = e.NewSize.Width;
-        _scroller.ViewChanged += (_, _) => LoadMoreIfNeeded();
+        _scroller.ViewChanged += (_, e) => OnClotheslineScrollViewChanged(e);
         ScrollHorizontallyWithWheel(_scroller);
-        return _scroller;
+
+        _viewportRail = new ClotheslineViewportRailView(_palette);
+        _currentRailSag = TargetRailSag;
+        _targetRailSag = _currentRailSag;
+        _railSagVelocity = 0;
+        _catenaryApplied = _currentRailSag > 0.05;
+
+        _railHost = new Grid
+        {
+            Margin = new Thickness(0, L.ToolbarZoneHeight, 0, 0),
+            VerticalAlignment = VerticalAlignment.Stretch,
+            MinHeight = L.RailHeight,
+        };
+        _railHost.Children.Add(_viewportRail.Root);
+        _railHost.Children.Add(_scroller);
+        _railHost.SizeChanged += (_, e) => OnClotheslineRailViewportResized(e.NewSize.Width);
+
+        var initialWidth = ResolveClotheslineViewportWidth();
+        if (initialWidth > ClotheslineRailSoftness.AnchorInset * 2 + 2)
+        {
+            _viewportRail.Update(initialWidth, _currentRailSag);
+        }
+        return _railHost;
     }
 
-    /// <summary>横杆：顶部高光、底部压暗的金属渐变，下方投一道细长阴影。</summary>
-    private static StackPanel Rod()
+    private double ResolveClotheslineViewportWidth()
     {
-        var metal = new Grid
-        {
-            Height = L.RodThickness,
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0.5, 0),
-                EndPoint = new Windows.Foundation.Point(0.5, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Gray(0.97), Offset = 0 },
-                    new GradientStop { Color = Gray(0.80), Offset = 0.5 },
-                    new GradientStop { Color = Gray(0.56), Offset = 1 },
-                },
-            },
-        };
-        metal.Children.Add(new Rectangle { Height = 0.5, VerticalAlignment = VerticalAlignment.Top, Fill = Palette.Brush(Color.FromArgb(217, 255, 255, 255)) });
-        metal.Children.Add(new Rectangle { Height = 0.5, VerticalAlignment = VerticalAlignment.Bottom, Fill = Palette.Brush(Color.FromArgb(71, 0, 0, 0)) });
-        var shadow = new Rectangle
-        {
-            Height = 8,
-            Fill = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0.5, 0),
-                EndPoint = new Windows.Foundation.Point(0.5, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(51, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = 1 },
-                },
-            },
-        };
-        var rod = new StackPanel { Margin = new Thickness(0, L.RodInset, 0, 0), VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
-        rod.Children.Add(metal);
-        rod.Children.Add(shadow);
-        return rod;
+        if (_railHost is { ActualWidth: > 1 }) return _railHost.ActualWidth;
+        if (_scroller is { ViewportWidth: > 1 }) return _scroller.ViewportWidth;
+        if (_frame.Width > 0 && _scale > 0) return _frame.Width / _scale;
+        return 1280.0;
     }
 
-    /// <summary>横杆两端的圆头，告诉用户列表从哪里开始、到哪里结束。</summary>
-    private static Ellipse Finial(HorizontalAlignment side) => new()
+    private void OnClotheslineRailViewportResized(double newWidth)
     {
-        Width = 14,
-        Height = 14,
-        HorizontalAlignment = side,
-        VerticalAlignment = VerticalAlignment.Top,
-        Margin = new Thickness(side == HorizontalAlignment.Left ? 4 : 0, L.RodInset + L.RodThickness / 2 - 7, side == HorizontalAlignment.Right ? 4 : 0, 0),
-        Fill = new RadialGradientBrush
+        if (_destroying || !_clothesline || newWidth <= 1) return;
+        _viewportRail?.Update(newWidth, _currentRailSag);
+        UpdateVisibleSlotsCatenary();
+        UpdateHitRegion();
+    }
+
+    /// <summary>
+    /// 更新悬链中心目标垂度（软硬度变更或拖拽拎起/落手 18% 卸力回弹）。
+    /// 遵循 <see cref="_animations"/>：系统关闭动画时直接跳到终点。
+    /// </summary>
+    private void UpdateRailSagTarget(bool animate)
+    {
+        var target = TargetRailSag;
+        _targetRailSag = target;
+        if (!animate || _destroying || !AppWindow.IsVisible || _hiding || Math.Abs(_currentRailSag - target) < 0.05)
         {
-            Center = new Windows.Foundation.Point(0.35, 0.3),
-            GradientOrigin = new Windows.Foundation.Point(0.35, 0.3),
-            RadiusX = 9.0 / 14,
-            RadiusY = 9.0 / 14,
-            GradientStops =
+            StopRailSagAnimation();
+            _currentRailSag = target;
+            _railSagVelocity = 0;
+            _viewportRail?.Update(ResolveClotheslineViewportWidth(), _currentRailSag);
+            UpdateVisibleSlotsCatenary(forceZeroReset: _currentRailSag <= 0.05);
+            return;
+        }
+
+        _railSagTimer ??= new UiTimer(DispatcherQueue, RailSagFrameInterval, () =>
+        {
+            try { StepRailSagSpring(); }
+            catch (Exception error)
             {
-                new GradientStop { Color = Gray(0.98), Offset = 0 },
-                new GradientStop { Color = Gray(0.60), Offset = 1 },
-            },
-        },
-        Stroke = Palette.Brush(Color.FromArgb(64, 0, 0, 0)),
-        StrokeThickness = 0.5,
-        IsHitTestVisible = false,
-    };
+                Log.Warn($"更新晾衣杆悬链回弹失败：{error.Message}");
+                StopRailSagAnimation();
+            }
+        }, repeating: true);
+        _railSagLastTick = Stopwatch.GetTimestamp();
+        if (!_railSagTimer.IsRunning)
+        {
+            _railSagTimer.Start();
+        }
+    }
+
+    private void StepRailSagSpring()
+    {
+        if (_destroying || !_clothesline)
+        {
+            StopRailSagAnimation();
+            return;
+        }
+        if (!AppWindow.IsVisible || _hiding)
+        {
+            // 面板隐藏后立刻落定并停表，避免后台空转 60fps 弹簧帧。
+            StopRailSagAnimation();
+            _currentRailSag = _targetRailSag;
+            _railSagVelocity = 0;
+            _viewportRail?.Update(ResolveClotheslineViewportWidth(), _currentRailSag);
+            UpdateVisibleSlotsCatenary(forceZeroReset: _currentRailSag <= 0.05);
+            return;
+        }
+        var now = Stopwatch.GetTimestamp();
+        var dt = Math.Clamp((now - _railSagLastTick) / (double)Stopwatch.Frequency, 0.004, 0.033);
+        _railSagLastTick = now;
+
+        // 对齐 macOS .spring(response: 0.34, dampingFraction: 0.62)
+        const double omega = 2.0 * Math.PI / 0.34;
+        const double damping = 0.62;
+        var displacement = _currentRailSag - _targetRailSag;
+        var acceleration = -omega * omega * displacement - 2.0 * damping * omega * _railSagVelocity;
+        _railSagVelocity += acceleration * dt;
+        _currentRailSag += _railSagVelocity * dt;
+
+        if (_currentRailSag < 0)
+        {
+            _currentRailSag = 0;
+            if (_railSagVelocity < 0) _railSagVelocity = 0;
+        }
+
+        if (Math.Abs(_currentRailSag - _targetRailSag) < 0.05 && Math.Abs(_railSagVelocity) < 0.5)
+        {
+            _currentRailSag = _targetRailSag;
+            _railSagVelocity = 0;
+            StopRailSagAnimation();
+        }
+
+        _viewportRail?.Update(ResolveClotheslineViewportWidth(), _currentRailSag);
+        UpdateVisibleSlotsCatenary(forceZeroReset: _currentRailSag <= 0.05);
+    }
+
+    private void StopRailSagAnimation()
+    {
+        _railSagTimer?.Stop();
+    }
+
+    /// <summary>
+    /// 仅更新当前可视区（及左右各 2 张缓冲）卡片的悬链下垂位移与 0.90 倾角。
+    /// 纯算术坐标 + <c>CompositeTransform</c>，滚动期间零布局重排、零树遍历。
+    /// </summary>
+    private void UpdateVisibleSlotsCatenary(bool forceZeroReset = false)
+    {
+        if (!_clothesline || _slots.Count == 0) return;
+
+        var sag = _currentRailSag;
+        if (sag <= 0.05)
+        {
+            if (!_catenaryApplied && !forceZeroReset) return;
+            foreach (var slot in _slots)
+            {
+                slot.UpdateCatenary(0, 0);
+            }
+            _catenaryApplied = false;
+            return;
+        }
+
+        var viewportWidth = ResolveClotheslineViewportWidth();
+        if (viewportWidth <= ClotheslineRailSoftness.AnchorInset * 2 + 1) return;
+
+        _catenaryApplied = true;
+        var scrollOffset = _scroller?.HorizontalOffset ?? 0.0;
+        var (first, last) = VisibleSlotRange(scrollOffset, viewportWidth, bufferSlots: 2);
+        for (var i = first; i <= last; i++)
+        {
+            ApplyCatenaryToSlot(i, scrollOffset, viewportWidth, sag);
+        }
+    }
+
+    private void ApplyCatenaryToSlot(int index, double scrollOffset, double viewportWidth, double sag)
+    {
+        if (index < 0 || index >= _slots.Count) return;
+        if (sag <= 0.05 || viewportWidth <= ClotheslineRailSoftness.AnchorInset * 2 + 1)
+        {
+            _slots[index].UpdateCatenary(0, 0);
+            return;
+        }
+        var centerX = L.EdgePadding + index * L.CardPitch + L.CardPitch * 0.5 - scrollOffset;
+        var sagY = ClotheslineRailSoftness.CatenaryOffsetY(centerX, viewportWidth, sag);
+        var tiltDeg = ClotheslineRailSoftness.CardTiltAngleAtX(centerX, viewportWidth, sag);
+        _slots[index].UpdateCatenary(sagY, tiltDeg);
+    }
+
+    private (int First, int Last) VisibleSlotRange(double scrollOffset, double viewportWidth, int bufferSlots)
+    {
+        if (_slots.Count == 0) return (0, -1);
+        var first = Math.Max(0, (int)Math.Floor((scrollOffset - L.EdgePadding) / L.CardPitch) - bufferSlots);
+        var last = Math.Min(_slots.Count - 1, (int)Math.Ceiling((scrollOffset + viewportWidth - L.EdgePadding) / L.CardPitch) + bufferSlots);
+        return (first, last);
+    }
+
+    // ───────────── 横向滚动速度追踪与停稳惯性余摆 ─────────────
+
+    private void OnClotheslineScrollViewChanged(ScrollViewerViewChangedEventArgs e)
+    {
+        LoadMoreIfNeeded();
+        UpdateVisibleSlotsCatenary();
+        if (!_clothesline || _destroying || !AppWindow.IsVisible || _hiding) return;
+
+        var offset = _scroller.HorizontalOffset;
+        var now = Stopwatch.GetTimestamp();
+        if (!_hasScrollBaseline)
+        {
+            _hasScrollBaseline = true;
+            _lastScrollOffset = offset;
+            _lastScrollTimestamp = now;
+            return;
+        }
+
+        var dx = offset - _lastScrollOffset;
+        if (Math.Abs(dx) >= 0.25)
+        {
+            if (!_scrollGestureActive)
+            {
+                _scrollGestureActive = true;
+                _scrollPeakVelocity = 0;
+                _scrollTravel = 0;
+                _lastScrollTimestamp = now - (long)(0.016 * Stopwatch.Frequency);
+                CancelVisibleScrollSwingKicks();
+            }
+
+            var dt = Math.Clamp((now - _lastScrollTimestamp) / (double)Stopwatch.Frequency, 0.008, 0.12);
+            var instantVelocity = dx / dt;
+            if (_scrollPeakVelocity != 0 && instantVelocity * _scrollPeakVelocity < 0)
+            {
+                _scrollPeakVelocity = instantVelocity;
+                _scrollTravel = dx;
+            }
+            else
+            {
+                var decayedPeak = _scrollPeakVelocity * Math.Exp(-dt * 1.4);
+                _scrollPeakVelocity = Math.Abs(instantVelocity) > Math.Abs(decayedPeak) ? instantVelocity : decayedPeak;
+                _scrollTravel += dx;
+            }
+            _lastScrollOffset = offset;
+            _lastScrollTimestamp = now;
+        }
+
+        if (!e.IsIntermediate)
+        {
+            FireScrollStopInertiaKick();
+        }
+        else if (_scrollGestureActive)
+        {
+            _scrollStopTimer?.Restart();
+        }
+    }
+
+    private void CancelVisibleScrollSwingKicks()
+    {
+        if (_slots.Count == 0) return;
+        var (first, last) = VisibleSlotRange(_scroller?.HorizontalOffset ?? 0.0, ResolveClotheslineViewportWidth(), bufferSlots: 1);
+        for (var i = first; i <= last; i++)
+        {
+            _slots[i].CancelScrollSwingKick();
+        }
+    }
+
+    private void FireScrollStopInertiaKick()
+    {
+        _scrollStopTimer?.Stop();
+        if (!_scrollGestureActive) return;
+
+        var peakVelocity = _scrollPeakVelocity;
+        var totalTravel = _scrollTravel;
+        _scrollGestureActive = false;
+        _scrollPeakVelocity = 0;
+        _scrollTravel = 0;
+
+        if (!_animations || _destroying || !AppWindow.IsVisible || _hiding || _isAnyCardLifted || _slots.Count == 0)
+        {
+            return;
+        }
+
+        var softness = CurrentRailSoftness;
+        var (first, last) = VisibleSlotRange(_scroller?.HorizontalOffset ?? 0.0, ResolveClotheslineViewportWidth(), bufferSlots: 1);
+        for (var i = first; i <= last; i++)
+        {
+            var slot = _slots[i];
+            var kick = ClotheslineRailSoftness.ScrollSwingKick(
+                peakVelocity,
+                slot.Seed,
+                reduceMotion: !_animations,
+                softness: softness,
+                totalTravelPx: totalTravel);
+            if (Math.Abs(kick) >= 0.4)
+            {
+                slot.ApplyScrollSwingKick(kick);
+            }
+        }
+    }
+
+    private void ResetScrollInertiaTracking()
+    {
+        _scrollStopTimer?.Stop();
+        _hasScrollBaseline = false;
+        _scrollGestureActive = false;
+        _scrollPeakVelocity = 0;
+        _scrollTravel = 0;
+    }
 
     /// <summary>
     /// 居中悬浮在横杆上方的工具条：收起时是“🔍 N 条”的小胶囊，鼠标移上去展开成完整工具条，
@@ -328,12 +621,14 @@ public sealed partial class HistoryWindow
     private void BeginPresentation()
     {
         _pointerOverToolbar = false;
+        ResetScrollInertiaTracking();
         // Windows 收起胶囊不含 _search（与 CanCollapseToolbar 一致，区别于 macOS 始终展示 PanelSearchField），有搜索词时保持展开。
         if (_search.Text.Length > 0) ExpandToolbar();
         else CollapseToolbar();
         UpdateCollapsedFilterChip();
         _trackingTarget = true;
         _introUntil = DateTimeOffset.Now + IntroDuration;
+        UpdateRailSagTarget(animate: false);
     }
 
     /// <summary>用户点了卡片就立即结束入场，整排卡片停止摆动。</summary>
@@ -344,21 +639,25 @@ public sealed partial class HistoryWindow
         foreach (var slot in _slots) slot.CutIntro();
     }
 
-    /// <summary>卡片复用时连同它的格子（夹子、摆动、拖拽）一起复用；刚呼出时重新播放入场摆动。</summary>
+    /// <summary>卡片复用时连同它的格子（悬挂件、摆动、拖拽）一起复用；刚呼出时重新播放入场摆动。</summary>
     private ClotheslineSlot SlotFor(IPanelCard card, Color? stackTint = null)
     {
         var intro = DateTimeOffset.Now < _introUntil;
+        var softness = CurrentRailSoftness;
         if (_slotCache.TryGetValue(card.Id, out var slot) && ReferenceEquals(slot.Card, card))
         {
+            slot.SetRailSoftness(softness);
             if (intro) slot.PlayIntro();
         }
         else
         {
-            slot = new ClotheslineSlot(card, _palette, playIntro: intro, _animations, stackTint);
+            slot = new ClotheslineSlot(card, _palette, playIntro: intro, _animations, stackTint, softness, _scale);
             if (card is HistoryCard) AttachDrag(slot);
             _slotCache[card.Id] = slot;
         }
+        var index = _slots.Count;
         _slots.Add(slot);
+        ApplyCatenaryToSlot(index, _scroller?.HorizontalOffset ?? 0.0, ResolveClotheslineViewportWidth(), _currentRailSag);
         return slot;
     }
 
@@ -373,7 +672,12 @@ public sealed partial class HistoryWindow
         if (!_clothesline || _root.XamlRoot is null || _frame.Width == 0) return;
         var scale = Math.Max(0.5, _root.XamlRoot.RasterizationScale);
         int Px(double value) => (int)Math.Round(value * scale);
-        var rects = new List<(int X, int Y, int Width, int Height)> { (0, Px(L.ToolbarZoneHeight), _frame.Width, Px(L.RailHeight)) };
+        var railTopPx = Px(L.ToolbarZoneHeight);
+        var railZoneDip = _railHost is { ActualHeight: > 0 }
+            ? Math.Max(L.RailHeight, _railHost.ActualHeight)
+            : ClotheslineHardware.CatenaryRailHeight;
+        var railHeightPx = Math.Min(Math.Max(0, _frame.Height - railTopPx), Px(railZoneDip));
+        var rects = new List<(int X, int Y, int Width, int Height)> { (0, railTopPx, _frame.Width, railHeightPx) };
         void Add(FrameworkElement? element, double side, double top, double bottom)
         {
             if (element is null || element.ActualWidth == 0) return;
@@ -452,6 +756,8 @@ public sealed partial class HistoryWindow
             return false;
         }
         slot?.SetLifted(true);
+        _isAnyCardLifted = true;
+        UpdateRailSagTarget(animate: _animations);
         _root.Opacity = 0.25;
         TransparentWindow.SetMouseTransparent(Hwnd, true);
         return true;
@@ -464,7 +770,7 @@ public sealed partial class HistoryWindow
 
     private void ResetDragState()
     {
-        var hadState = _dragSession.IsActive || _dragCancellation is not null || _liftedSlot is not null || (_clothesline && _root.Opacity < 1);
+        var hadState = _dragSession.IsActive || _dragCancellation is not null || _liftedSlot is not null || _isAnyCardLifted || (_clothesline && _root.Opacity < 1);
         _dragSession.Reset();
         _dragCancellation?.Dispose();
         _dragCancellation = null;
@@ -474,12 +780,26 @@ public sealed partial class HistoryWindow
             lifted.ClearPointerState();
             _liftedSlot = null;
         }
+        _isAnyCardLifted = false;
         _folderGrid?.ResetDragVisuals();
+        ResetScrollInertiaTracking();
+        if (_destroying)
+        {
+            _railSagTimer?.Dispose();
+            _railSagTimer = null;
+            _scrollStopTimer?.Dispose();
+            _scrollStopTimer = null;
+            _viewportRail = null;
+        }
         if (_clothesline)
         {
             _root.Opacity = 1;
             TransparentWindow.SetMouseTransparent(Hwnd, false);
-            if (!_destroying) UpdateHitRegion();
+            if (!_destroying)
+            {
+                UpdateRailSagTarget(animate: _animations && AppWindow.IsVisible && !_hiding);
+                UpdateHitRegion();
+            }
         }
         if (hadState && !_destroying) DrainPendingReload();
     }
@@ -577,9 +897,11 @@ public sealed partial class HistoryWindow
             slot.ClearPointerState();
         }
         _liftedSlot = null;
+        _isAnyCardLifted = false;
         _folderGrid?.ResetDragVisuals();
         if (closesFolder) _folderGrid?.ClosePopup(refocusParent: false);
         TransparentWindow.SetMouseTransparent(Hwnd, false);
+        UpdateRailSagTarget(animate: _animations && AppWindow.IsVisible);
         UpdateHitRegion();
         _root.Opacity = 1;
 
@@ -620,11 +942,5 @@ public sealed partial class HistoryWindow
             Log.Error("拖放粘贴失败", error);
             Notice?.Invoke(this, L($"粘贴失败：{error.Message}", $"Paste failed: {error.Message}"));
         }
-    }
-
-    private static Color Gray(double white)
-    {
-        var value = (byte)Math.Round(white * 255);
-        return Color.FromArgb(0xFF, value, value, value);
     }
 }

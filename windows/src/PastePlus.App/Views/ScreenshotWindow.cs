@@ -98,6 +98,7 @@ internal sealed partial class ScreenshotWindow
     private readonly Func<PinCreationData, Task> _pin;
     private readonly Action _finish;
     private readonly Action<string> _notice;
+    private readonly Action? _onScreenshotSaved;
     private readonly MultiMonitorCaptureSession? _session;
     private readonly int _monitorIndex;
     private readonly PinEditOptions? _pinEdit;
@@ -186,7 +187,7 @@ internal sealed partial class ScreenshotWindow
 
     public ScreenshotWindow(CaptureHost host, ScreenFrame frame, Palette palette, IReadOnlyList<CaptureWindowInfo> windows, SettingsService settings,
         Func<byte[], Task> copy, Func<string, Task> copyText, Func<PinCreationData, Task> pin, Action finish, Action<string> notice, bool imageMode = false,
-        CaptureSpatialIndex? spatialIndex = null, MultiMonitorCaptureSession? session = null, int monitorIndex = 0, PinEditOptions? pinEdit = null, string? customTitle = null)
+        CaptureSpatialIndex? spatialIndex = null, MultiMonitorCaptureSession? session = null, int monitorIndex = 0, PinEditOptions? pinEdit = null, string? customTitle = null, Action? onScreenshotSaved = null)
     {
         _host = host;
         _frame = frame;
@@ -226,6 +227,7 @@ internal sealed partial class ScreenshotWindow
         _pin = pin;
         _finish = finish;
         _notice = notice;
+        _onScreenshotSaved = onScreenshotSaved;
         _selection = new Rectangle { Stroke = Palette.Brush(palette.Accent), StrokeThickness = 2, IsHitTestVisible = false };
         _hint = Label("", 13, palette.TextPrimary);
         _text = new TextBox
@@ -2188,7 +2190,7 @@ internal sealed partial class ScreenshotWindow
                 try { _finish(); }
                 catch { detachedPrerender.Abort(); throw; }
                 handedOff = true;
-                _ = CompleteDetachedSaveAsync(detachedPrerender, path, snapshot, notice);
+                _ = CompleteDetachedSaveAsync(detachedPrerender, path, snapshot, notice, _onScreenshotSaved);
                 return;
             }
 
@@ -2334,13 +2336,15 @@ internal sealed partial class ScreenshotWindow
         DetachedSavePrerender prerender,
         string path,
         CaptureExportSnapshot snapshot,
-        Action<string> notice)
+        Action<string> notice,
+        Action? onScreenshotSaved)
     {
         try
         {
             var data = await prerender.Task;
             await Task.Run(() => ImageRendering.WriteFileAtomicAsync(path, data));
             QueueMemorySave(snapshot.MemoryFrame, snapshot.DisplayKey, snapshot.Region, snapshot.Annotations);
+            onScreenshotSaved?.Invoke();
             notice(L("截图已保存。", "Screenshot saved."));
         }
         catch (Exception error)

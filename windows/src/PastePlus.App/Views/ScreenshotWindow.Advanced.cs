@@ -90,12 +90,13 @@ internal sealed partial class ScreenshotWindow
             var copyText = _copyText;
             var pin = _pin;
             var notice = _notice;
+            var onScreenshotSaved = _onScreenshotSaved;
             var mediaOpened = MediaWindowOpened;
             window = new ScrollingCaptureWindow(
                 new(_frame.X + _region.X, _frame.Y + _region.Y, _region.Width, _region.Height),
                 palette,
                 copy,
-                frame => OpenLongImageAsync(frame, palette, settings, copy, copyText, pin, notice, mediaOpened));
+                frame => OpenLongImageAsync(frame, palette, settings, copy, copyText, pin, notice, mediaOpened, onScreenshotSaved));
             mediaOpened?.Invoke(this, window);
             _finish();
             await window.StartAsync();
@@ -265,6 +266,7 @@ internal sealed partial class ScreenshotWindow
         var copyText = _copyText;
         var pin = _pin;
         var notice = _notice;
+        var onScreenshotSaved = _onScreenshotSaved;
         var copyGeneration = action == ScreenshotPostSelectionAction.Copy ? CopyOrderGate.BeginCopy() : 0;
 
         // 跳过工具条与背景解锁，立即隐藏遮罩并释放宿主池；所有裁剪、圆角阴影与编解码放后台执行。
@@ -288,7 +290,8 @@ internal sealed partial class ScreenshotWindow
             copy,
             copyText,
             pin,
-            notice);
+            notice,
+            onScreenshotSaved);
     }
 
     private static async Task RunDetachedDirectActionAsync(
@@ -309,7 +312,8 @@ internal sealed partial class ScreenshotWindow
         Func<byte[], Task> copy,
         Func<string, Task> copyText,
         Func<PinCreationData, Task> pin,
-        Action<string> notice)
+        Action<string> notice,
+        Action? onScreenshotSaved)
     {
         try
         {
@@ -324,6 +328,7 @@ internal sealed partial class ScreenshotWindow
                     return;
                 }
                 await copyText(recognized);
+                onScreenshotSaved?.Invoke();
                 notice(L("已识别并复制文字。", "Text recognized and copied."));
                 return;
             }
@@ -376,6 +381,7 @@ internal sealed partial class ScreenshotWindow
                     var encoded = await RenderExportBytesAsync(saveSnapshot, CancellationToken.None).ConfigureAwait(false);
                     ClipboardRecordExport.SaveImage(encoded, targetDir, format);
                 });
+                onScreenshotSaved?.Invoke();
                 QueueMemorySave(memoryFrame, displayKey, region, Array.Empty<CaptureAnnotation>());
                 notice(ExportPaths.SavedNotice(targetDir) + L("。", "."));
                 return;
@@ -629,12 +635,13 @@ internal sealed partial class ScreenshotWindow
         Func<string, Task> copyText,
         Func<PinCreationData, Task> pin,
         Action<string> notice,
-        EventHandler<Window>? mediaOpened)
+        EventHandler<Window>? mediaOpened,
+        Action? onScreenshotSaved)
     {
         ScreenshotWindow? editor = null;
         try
         {
-            editor = new ScreenshotWindow(new CaptureHost(reusable: false), frame, palette, [], settings, copy, copyText, pin, () => editor?.Dismiss(), notice, imageMode: true);
+            editor = new ScreenshotWindow(new CaptureHost(reusable: false), frame, palette, [], settings, copy, copyText, pin, () => editor?.Dismiss(), notice, imageMode: true, onScreenshotSaved: onScreenshotSaved);
             mediaOpened?.Invoke(null, editor.Host);
             await editor.PrepareAsync();
             editor.Present(focus: true);

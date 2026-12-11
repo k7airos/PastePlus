@@ -581,6 +581,8 @@ public sealed partial class SettingsWindow : Window
         SyncLayoutHints(current.HistoryPanelStyle);
         page.Children.Add(layoutGroup);
 
+        BuildSoundFeedbackGroup(page);
+
         Action expandGeneralAdvanced = null!;
         var exportControl = FolderPickerControl(
             current.ExportDirectoryPath,
@@ -710,7 +712,12 @@ public sealed partial class SettingsWindow : Window
             Refresh(_updates.State);
             EventHandler<UpdateState> onChanged = (_, state) => DispatcherQueue.TryEnqueue(() => Refresh(state));
             _updates.StateChanged += onChanged;
-            _detachPage = () => _updates.StateChanged -= onChanged;
+            var previousDetach = _detachPage;
+            _detachPage = () =>
+            {
+                previousDetach?.Invoke();
+                _updates.StateChanged -= onChanged;
+            };
             button.Click += async (_, _) =>
             {
                 try
@@ -1026,6 +1033,12 @@ public sealed partial class SettingsWindow : Window
             page,
             _settings.Current.PanelBackdrop,
             next => _settings.Update(s => s with { PanelBackdrop = next }));
+
+        BuildClotheslineRailSoftnessGroup(
+            page,
+            _settings.Current.ClotheslineRailSoftness,
+            currentStyle,
+            next => _settings.Update(s => s with { ClotheslineRailSoftness = next }));
     }
 
     private void BindResponsiveGrid(Grid grid, List<Border> items, double wideBreakpoint, int wideColumns, int narrowColumns)

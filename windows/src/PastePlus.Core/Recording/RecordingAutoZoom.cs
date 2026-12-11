@@ -400,6 +400,7 @@ public static class RecordingAutoZoom
         var followY = new Spring(0.5);
         int? activeShot = null;
         var shotIndex = 0;
+        var cursorIndex = 0;
         var keyframes = new List<RecordingCameraKeyframe>(frameCount);
 
         for (var frame = 0; frame < frameCount; frame++)
@@ -431,7 +432,7 @@ public static class RecordingAutoZoom
                     move = null;
                 }
                 // 镜头到位后轻轻跟着指针，指针始终在画面里。
-                if (shot is { } inShot && time >= shots[inShot].AnchorTime && CursorPosition(cursor, time) is { } position)
+                if (shot is { } inShot && time >= shots[inShot].AnchorTime && MonotonicCursorPosition(cursor, ref cursorIndex, time) is { } position)
                 {
                     followTarget = Follow(followTarget, position, camera.Scale, tuning.SafeZoneInset);
                     followX.Step(followTarget.X, tuning.FollowStiffness, dt);
@@ -517,6 +518,28 @@ public static class RecordingAutoZoom
         if (cursor.Y < y - reach) y = cursor.Y + reach;
         if (cursor.Y > y + reach) y = cursor.Y - reach;
         return ClampCenter(x, y, scale);
+    }
+
+    /// <summary>沿已排序指针采样单调推进 <paramref name="index"/> 并返回插值后的选区内位置；在选区外或没有记录时为 null。</summary>
+    internal static (double X, double Y)? MonotonicCursorPosition(List<RecordingCursorSample> samples, ref int index, double time)
+    {
+        if (samples.Count == 0) return null;
+        if (index < 0) index = 0;
+        else if (index > samples.Count) index = samples.Count;
+        if (index > 0 && samples[index - 1].Time >= time) index = 0;
+        while (index < samples.Count && samples[index].Time < time)
+            index++;
+        RecordingCursorSample? after = index < samples.Count ? samples[index] : null;
+        RecordingCursorSample? before = index > 0 ? samples[index - 1] : null;
+        if (before is { } b && after is { } a && a.Time > b.Time)
+        {
+            if (!b.IsInsideSelection || !a.IsInsideSelection) return null;
+            var t = (time - b.Time) / (a.Time - b.Time);
+            return (b.X + (a.X - b.X) * t, b.Y + (a.Y - b.Y) * t);
+        }
+        if (before is { } onlyBefore) return onlyBefore.IsInsideSelection ? (onlyBefore.X, onlyBefore.Y) : null;
+        if (after is { } onlyAfter) return onlyAfter.IsInsideSelection ? (onlyAfter.X, onlyAfter.Y) : null;
+        return null;
     }
 
     /// <summary>插值得到的选区内指针位置；在选区外或没有记录时为 null。</summary>

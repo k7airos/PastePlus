@@ -53,6 +53,12 @@ public sealed class HistoryService : IAsyncDisposable
     /// <summary>历史有增删改时触发（在后台线程），界面收到后重新查询。</summary>
     public event EventHandler? Changed;
 
+    /// <summary>外部剪贴板变化真实入库时触发（在后台线程），排除暂停监听、被策略拒绝与 PastePlus 自写内容。</summary>
+    public event EventHandler<ClipboardRecord>? RecordCaptured;
+
+    /// <summary>粘贴操作成功向目标窗口发送粘贴指令后触发（排除仅复制未粘贴的情况）。</summary>
+    public event EventHandler<ClipboardRecord>? PasteCompleted;
+
     private long _version;
 
     /// <summary>
@@ -142,6 +148,10 @@ public sealed class HistoryService : IAsyncDisposable
         var outcome = target.IsEmpty ? PasteOutcome.CopiedOnly : await _pasteTarget.PasteIntoAsync(target);
         _store.MarkUsed(record.Id, _clock.GetUtcNow());
         NotifyChanged();
+        if (outcome == PasteOutcome.Pasted)
+        {
+            PasteCompleted?.Invoke(this, record);
+        }
         return outcome;
     }
 
@@ -313,9 +323,9 @@ public sealed class HistoryService : IAsyncDisposable
 
     /// <summary>读取当前剪贴板并入库。暂停监听时直接跳过。</summary>
     internal Task IngestCurrentAsync(SourceApp? source) =>
-        _settings.Current.IsMonitoringPaused ? Task.CompletedTask : IngestAsync(null, source);
+        _settings.Current.IsMonitoringPaused ? Task.CompletedTask : IngestAsync(null, source, isExternalCapture: true);
 
-    private async Task<ClipboardRecord?> IngestAsync(ClipboardPayload? payload, SourceApp? source)
+    private async Task<ClipboardRecord?> IngestAsync(ClipboardPayload? payload, SourceApp? source, bool isExternalCapture = false)
     {
         var settings = _settings.Current;
         try
@@ -327,6 +337,10 @@ public sealed class HistoryService : IAsyncDisposable
             var imageBytes = (payload as ClipboardPayload.Image)?.Png;
             var persisted = _store.Upsert(record, settings.HistoryLimits, addingToGroup: CollectingGroupId, imageBytes: imageBytes);
             NotifyChanged();
+            if (isExternalCapture && persisted is not null)
+            {
+                RecordCaptured?.Invoke(this, persisted);
+            }
             return persisted;
         }
         catch (ClipboardRejectedException rejected)

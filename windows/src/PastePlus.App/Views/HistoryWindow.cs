@@ -227,6 +227,7 @@ public sealed partial class HistoryWindow : Window
         _folderGrid?.Destroy();
         _folderGrid = null;
         ClearPanelBackdrop(_palette, clearStoreCache: true, releaseStoreReference: true);
+        ReclaimClotheslineHardwareCache();
         ClearCardCache();
         Close();
     }
@@ -401,7 +402,14 @@ public sealed partial class HistoryWindow : Window
         var gen = ++_reloadGeneration;
         var now = DateTimeOffset.Now;
         foreach (var item in _items) item.RefreshTime(now);
-        if (_clothesline && now < _introUntil) foreach (var slot in _slots) slot.PlayIntro();
+        if (_clothesline)
+        {
+            foreach (var slot in _slots)
+            {
+                slot.RefreshScale(_scale);
+                if (now < _introUntil) slot.PlayIntro();
+            }
+        }
         if (preserveView)
         {
             if (_items.Count == 0)
@@ -428,6 +436,7 @@ public sealed partial class HistoryWindow : Window
         {
             _pendingScrollOffset = null;
             Select(0, animate: false);
+            if (_clothesline) ResetScrollInertiaTracking();
             _scroller.ChangeView(0, null, null, disableAnimation: true);
         }
     }
@@ -442,6 +451,7 @@ public sealed partial class HistoryWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_destroying || generation != _reloadGeneration || !AppWindow.IsVisible) return;
+            if (_clothesline) ResetScrollInertiaTracking();
             _scroller.ChangeView(Math.Min(offset, _scroller.ScrollableWidth), null, null, disableAnimation: true);
         });
     }
@@ -496,6 +506,7 @@ public sealed partial class HistoryWindow : Window
 
         FileThumbnails.Clear();
         ClearPanelBackdrop(_palette, clearStoreCache: true);
+        ReclaimClotheslineHardwareCache();
         MemoryTrim.Schedule();
     }
 
@@ -566,7 +577,9 @@ public sealed partial class HistoryWindow : Window
         AppWindow.Move(new PointInt32(area.X, area.Y));
         var scale = _scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
         var height = (int)((_clothesline
-            ? ClotheslineLayout.PanelHeight(area.Height / scale)
+            ? Math.Max(
+                ClotheslineLayout.PanelHeight(area.Height / scale),
+                ClotheslineLayout.ToolbarZoneHeight + ClotheslineHardware.CatenaryRailHeight)
             : HeaderHeight + 1 + HistoryCard.Size + 2 * CardStripPadding) * scale);
         // 系统边框会占掉一部分客户区，按实际客户区补足高度，否则卡片底边会被裁掉。
         AppWindow.Resize(new SizeInt32(area.Width, height));
@@ -606,6 +619,7 @@ public sealed partial class HistoryWindow : Window
         if (_clothesline)
         {
             BuildClotheslineChrome();
+            ApplyClotheslineRailSoftness(_settings.Current.ClotheslineRailSoftness);
         }
         else
         {
@@ -1164,6 +1178,7 @@ public sealed partial class HistoryWindow : Window
             if (!preserveScroll)
             {
                 _pendingScrollOffset = null;
+                if (_clothesline) ResetScrollInertiaTracking();
                 _scroller.ChangeView(0, null, null, disableAnimation: true);
             }
             else if (_items.Count > 0 && savedOffset > 0)
@@ -1318,6 +1333,7 @@ public sealed partial class HistoryWindow : Window
             if (!preserveScroll)
             {
                 _pendingScrollOffset = null;
+                if (_clothesline) ResetScrollInertiaTracking();
                 _scroller.ChangeView(0, null, null, disableAnimation: true);
             }
             else if (_items.Count > 0 && savedOffset > 0)
