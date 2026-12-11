@@ -523,6 +523,8 @@ public sealed record AppSettings
     public ThemeStyleSolidityMap ThemeStyleSurfaceSolidity { get; init; } = ThemeStyleSolidityMap.Empty;
     /// <summary>自定义面板背景图配置（与 macOS panelBackdrop JSON 对齐）。</summary>
     public Presentation.PanelBackdropSettings PanelBackdrop { get; init; } = Presentation.PanelBackdropSettings.Default;
+    /// <summary>操作音效反馈配置（默认关闭，与 macOS soundFeedback JSON 对齐）。</summary>
+    public SoundFeedbackSettings SoundFeedback { get; init; } = SoundFeedbackSettings.Default;
 
     /// <summary>当前主题形态下的配色选择。</summary>
     public ThemeColorSelection ThemeColorSelection => (ThemePalettes ?? ThemePaletteMap.Empty).Get(ThemeStyle);

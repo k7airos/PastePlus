@@ -581,6 +581,8 @@ public sealed partial class SettingsWindow : Window
         SyncLayoutHints(current.HistoryPanelStyle);
         page.Children.Add(layoutGroup);
 
+        BuildSoundFeedbackGroup(page);
+
         Action expandGeneralAdvanced = null!;
         var exportControl = FolderPickerControl(
             current.ExportDirectoryPath,
@@ -710,7 +712,12 @@ public sealed partial class SettingsWindow : Window
             Refresh(_updates.State);
             EventHandler<UpdateState> onChanged = (_, state) => DispatcherQueue.TryEnqueue(() => Refresh(state));
             _updates.StateChanged += onChanged;
-            _detachPage = () => _updates.StateChanged -= onChanged;
+            var previousDetach = _detachPage;
+            _detachPage = () =>
+            {
+                previousDetach?.Invoke();
+                _updates.StateChanged -= onChanged;
+            };
             button.Click += async (_, _) =>
             {
                 try

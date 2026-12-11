@@ -91,6 +91,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private readonly List<CaptureHost> _captureHosts = [];
     private PinBoardManager _pinBoard = null!;
     private PanelBackdropImageStore _backdropStore = null!;
+    private SoundFeedbackService _soundFeedback = null!;
     private MultiMonitorCaptureSession? _captureSession;
     private readonly ScreenshotCaptureFlightState _captureFlight = new();
     private bool _shuttingDown;
@@ -144,6 +145,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _settings.ReconcileGuidanceOnLaunch(AppInfo.Version);
         _backdropStore = Track(new PanelBackdropImageStore(paths));
         _backdropStore.UpdateSettings(_settings.Current.PanelBackdrop);
+        _soundFeedback = Track(new SoundFeedbackService(
+            _settings,
+            () => _mediaWindows.OfType<RecordingWindow>().Any(window => window.IsRecordingActive)));
+        _soundFeedback.UpdateSettings(_settings.Current.SoundFeedback);
         OcrService.Initialize(_settings, paths);
         _lastHistoryTab = _settings.Current.LastHistoryTab;
         _lastHistoryTabSave = new Debouncer(_dispatcher, LastHistoryTabSaveDelay, () =>
@@ -164,6 +169,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _clipboard = clipboard;
         _pasteTarget = new PasteTarget();
         _history = new HistoryService(_store, images, _settings, clipboard, new ProcessInfo(), _pasteTarget);
+        _history.RecordCaptured += (_, _) => _soundFeedback.Play(SoundFeedbackEvent.CopyCaptured);
+        _history.PasteCompleted += (_, _) => _soundFeedback.Play(SoundFeedbackEvent.PasteCompleted);
         _history.Start();
         StartMaintenance();
 
@@ -516,6 +523,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             _backdropStore.UpdateSettings(settings.PanelBackdrop);
             _historyWindow.ApplyPanelBackdrop(settings.PanelBackdrop, _backdropStore, Palette.For(settings));
+        }
+        if (previous is null || !Equals(settings.SoundFeedback, previous.SoundFeedback))
+        {
+            _soundFeedback.UpdateSettings(settings.SoundFeedback);
         }
         if (previous is not null && languageChanged)
             ApplyLanguage();
@@ -888,7 +899,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 frames,
                 Palette.For(_settings.Current),
                 _settings,
-                _history.CopyImageAsync,
+                CopyScreenshotImageAsync,
                 _history.CopyTextAsync,
                 PinScreenshotAsync,
                 EndScreenshot,
@@ -905,8 +916,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 host.Placement = placement;
                 try
                 {
-                    var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, _history.CopyImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
-                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index) { OcrOnSelection = intent.AutoOpenOcr, ActivePreset = intent.Preset };
+                    var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, CopyScreenshotImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
+                        message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index,
+                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured)) { OcrOnSelection = intent.AutoOpenOcr, ActivePreset = intent.Preset };
                     window.MediaWindowOpened += (_, media) => TrackMediaWindow(media);
                     session.RegisterWindow(window);
                     _captureWindows.Add(window);
@@ -945,7 +957,18 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private void TrackMediaWindow(Window media)
     {
         _mediaWindows.Add(media);
+        if (media is RecordingWindow recording)
+        {
+            recording.RecordingStarting += () => _soundFeedback.Play(SoundFeedbackEvent.RecordingStarted);
+            recording.RecordingStopped += () => _soundFeedback.Play(SoundFeedbackEvent.RecordingStopped);
+        }
         media.WhenClosed(() => { _mediaWindows.Remove(media); MemoryTrim.Schedule(); });
+    }
+
+    private async Task CopyScreenshotImageAsync(byte[] png)
+    {
+        await _history.CopyImageAsync(png);
+        _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured);
     }
 
     private void EndScreenshot()
@@ -1069,6 +1092,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 {
                     await pin.UpdateEditableImageAsync(updated);
                     _pinBoard.NotifyPinEdited(pin, updated.DisplayPng);
+                    _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured);
                 });
             editor = new ScreenshotWindow(
                 host,
@@ -1076,13 +1100,14 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 Palette.For(_settings.Current),
                 [],
                 _settings,
-                _history.CopyImageAsync,
+                CopyScreenshotImageAsync,
                 _history.CopyTextAsync,
                 PinScreenshotAsync,
                 () => editor?.Dismiss(),
                 message => _notifier.Show("PastePlus", message),
                 imageMode: true,
-                pinEdit: pinEdit);
+                pinEdit: pinEdit,
+                onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured));
             TrackMediaWindow(editor.Host);
             await editor.PrepareAsync();
             if (_shuttingDown) { editor.Dismiss(); return; }
@@ -1127,6 +1152,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
             style: data.Style,
             usesRenderedPngForExport: data.Annotations.Count > 0);
         _pinBoard.RegisterNewPin(pin, originalSize: true, basePng: data.BasePng, renderedPng: data.DisplayPng);
+        _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured);
     }
 
     private async Task PinImageAsync(byte[] png, bool originalSize = false, double cornerRadius = 0, Guid? linkedRecordId = null)
@@ -1169,6 +1195,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             _settingsWindow = new SettingsWindow(_settings, _history, _updates, AppPaths.Default, RestartForUpdate, RestartToMoveData);
             _settingsWindow.SetPanelBackdropStore(_backdropStore);
+            _settingsWindow.SetSoundFeedbackService(_soundFeedback);
             _settingsWindow.WhenClosed(() => _settingsWindow = null);
             _settingsWindow.ApplyTheme(_settings.Current);
         }

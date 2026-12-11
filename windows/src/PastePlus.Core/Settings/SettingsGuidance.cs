@@ -14,6 +14,7 @@ public sealed record FeatureBadgeInfo(
 public static class FeatureBadgeCatalog
 {
     public const string HistoryTabsId = "history_tabs";
+    public const string SoundFeedbackId = "sound_feedback";
     public const string ImageExportFormatId = "image_export_format";
     public const string RecordingUnlimitedMp4Id = "recording_unlimited_mp4";
     public const string ScreenshotPanelShortcutsId = "screenshot_panel_shortcuts";
@@ -21,6 +22,7 @@ public static class FeatureBadgeCatalog
     public static readonly IReadOnlyList<FeatureBadgeInfo> All =
     [
         new(HistoryTabsId, "general", IsAdvanced: true, "0.15.0"),
+        new(SoundFeedbackId, "general", IsAdvanced: false, "0.19.0"),
         new(ImageExportFormatId, "general", IsAdvanced: true, "0.15.1"),
         new(RecordingUnlimitedMp4Id, "recording", IsAdvanced: false, "0.15.1"),
         new(ScreenshotPanelShortcutsId, "shortcuts", IsAdvanced: true, "0.18.1"),
