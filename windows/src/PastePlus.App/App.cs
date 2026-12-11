@@ -92,6 +92,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private PinBoardManager _pinBoard = null!;
     private PanelBackdropImageStore _backdropStore = null!;
     private SoundFeedbackService _soundFeedback = null!;
+    private int _activeRecordingCount;
     private MultiMonitorCaptureSession? _captureSession;
     private readonly ScreenshotCaptureFlightState _captureFlight = new();
     private bool _shuttingDown;
@@ -147,7 +148,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _backdropStore.UpdateSettings(_settings.Current.PanelBackdrop);
         _soundFeedback = Track(new SoundFeedbackService(
             _settings,
-            () => _mediaWindows.OfType<RecordingWindow>().Any(window => window.IsRecordingActive)));
+            () => Volatile.Read(ref _activeRecordingCount) > 0));
         _soundFeedback.UpdateSettings(_settings.Current.SoundFeedback);
         OcrService.Initialize(_settings, paths);
         _lastHistoryTab = _settings.Current.LastHistoryTab;
@@ -961,6 +962,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             recording.RecordingStarting += () => _soundFeedback.Play(SoundFeedbackEvent.RecordingStarted);
             recording.RecordingStopped += () => _soundFeedback.Play(SoundFeedbackEvent.RecordingStopped);
+            recording.RecordingActiveChanged += active =>
+            {
+                if (active) Interlocked.Increment(ref _activeRecordingCount);
+                else Interlocked.Decrement(ref _activeRecordingCount);
+            };
         }
         media.WhenClosed(() => { _mediaWindows.Remove(media); MemoryTrim.Schedule(); });
     }

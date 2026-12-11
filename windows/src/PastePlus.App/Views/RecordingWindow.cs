@@ -58,18 +58,31 @@ internal sealed class RecordingWindow : Window
     private bool _exportFailed;
     private bool _closed;
     private bool _allowClose;
+    private int _isRecordingActive;
 
     /// <summary>正在准备、录制、导出，或录好了还没保存：退出和更新前要先处理。</summary>
     public bool HasUnsavedWork => _starting || _recorder is not null || _stopping || _recording is not null;
 
     /// <summary>当前是否处于实际录屏采集阶段（供操作音效服务自动静音其他杂音）。</summary>
-    public bool IsRecordingActive { get; private set; }
+    public bool IsRecordingActive => Volatile.Read(ref _isRecordingActive) != 0;
 
     /// <summary>倒计时结束、即将开始录制瞬间触发；返回 true 表示已播放开始提示音，稍作 120ms 过渡再启动采集。</summary>
     public event Func<bool>? RecordingStarting;
 
     /// <summary>录制正常停止（非取消/异常中断）后触发。</summary>
     public event Action? RecordingStopped;
+
+    /// <summary>录制活跃态发生真实切换（false↔true）时触发，严格成对调用，供跨线程原子计数。</summary>
+    public event Action<bool>? RecordingActiveChanged;
+
+    private void SetRecordingActive(bool active)
+    {
+        var next = active ? 1 : 0;
+        if (Interlocked.Exchange(ref _isRecordingActive, next) != next)
+        {
+            RecordingActiveChanged?.Invoke(active);
+        }
+    }
 
     public RecordingWindow(CaptureRegion region, Palette palette, SettingsService settings, Action<string> notice)
     {
@@ -158,7 +171,7 @@ internal sealed class RecordingWindow : Window
         this.WhenClosed(() =>
         {
             _closed = true;
-            IsRecordingActive = false;
+            SetRecordingActive(false);
             _cancellation.Cancel();
             // 原生对象握着的回调都退订，关掉的浮条才能被回收（见 UiTimer、WindowEvents）。
             _timer.Dispose();
@@ -213,7 +226,7 @@ internal sealed class RecordingWindow : Window
                 await Task.Delay(120, token);
                 if (_closed || token.IsCancellationRequested) return;
             }
-            IsRecordingActive = true;
+            SetRecordingActive(true);
             var accentColor = _palette.Accent;
             var options = new ScreenRecorderOptions
             {
@@ -236,7 +249,7 @@ internal sealed class RecordingWindow : Window
                 Accent = (uint)(accentColor.R << 16 | accentColor.G << 8 | accentColor.B),
             };
             var recorder = await ScreenRecorder.StartAsync(options);
-            if (_closed || token.IsCancellationRequested) { IsRecordingActive = false; recorder.Cancel(); return; }
+            if (_closed || token.IsCancellationRequested) { SetRecordingActive(false); recorder.Cancel(); return; }
             _recorder = recorder;
             if (_maximumDuration is not null)
             {
@@ -264,11 +277,11 @@ internal sealed class RecordingWindow : Window
         }
         catch (OperationCanceledException)
         {
-            IsRecordingActive = false;
+            SetRecordingActive(false);
         }
         catch (Exception error)
         {
-            IsRecordingActive = false;
+            SetRecordingActive(false);
             Log.Error("启动录屏失败", error);
             if (!_closed)
             {
@@ -299,12 +312,12 @@ internal sealed class RecordingWindow : Window
             _recording = await recorder.StopAsync();
             _recorder = null;
             recorder.Dispose();
-            IsRecordingActive = false;
+            SetRecordingActive(false);
             if (!_closed) RecordingStopped?.Invoke();
         }
         catch (Exception error)
         {
-            IsRecordingActive = false;
+            SetRecordingActive(false);
             Log.Error("录屏失败", error);
             _recorder = null;
             _stopping = false;
@@ -401,7 +414,7 @@ internal sealed class RecordingWindow : Window
     private void Discard()
     {
         if (_closed || _allowClose) return;
-        IsRecordingActive = false;
+        SetRecordingActive(false);
         _cancellation.Cancel();
         _timer.Stop();
         _recorder?.Cancel();
