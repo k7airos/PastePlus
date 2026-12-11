@@ -23,6 +23,29 @@ enum ScreenshotHDRCapture {
         let display: SCDisplay
     }
 
+    struct ExcludedWindowsSnapshot: @unchecked Sendable {
+        let displaysByID: [CGDirectDisplayID: SCDisplay]
+        let excludedWindows: [SCWindow]
+
+        static func resolve(excludingWindowIDs: Set<CGWindowID>) async -> ExcludedWindowsSnapshot? {
+            guard !excludingWindowIDs.isEmpty else { return nil }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(
+                    true,
+                    onScreenWindowsOnly: true
+                )
+                let displays = Dictionary(
+                    uniqueKeysWithValues: content.displays.map { ($0.displayID, $0) }
+                )
+                let excluded = content.windows.filter { excludingWindowIDs.contains($0.windowID) }
+                return ExcludedWindowsSnapshot(displaysByID: displays, excludedWindows: excluded)
+            } catch {
+                DiagnosticLogger.warn(.screenshot, "excluded windows sck lookup failed=\(error.localizedDescription)")
+                return nil
+            }
+        }
+    }
+
     private struct RawCapturePayload: @unchecked Sendable {
         let image: CGImage
         let lookupMs: Int
@@ -222,11 +245,13 @@ enum ScreenshotHDRCapture {
     /// Returns `nil` if the display is SDR, HDR tone mapping is disabled, or floating-point capture is unavailable.
     static func captureAndToneMapHDR(
         input: ScreenCaptureInput,
-        display: SCDisplay? = nil
+        display: SCDisplay? = nil,
+        excludedSnapshot: ExcludedWindowsSnapshot? = nil
     ) async -> CGImage? {
         guard input.isHDREnabled else { return nil }
         let startTime = CFAbsoluteTimeGetCurrent()
-        let providedDisplay = display.flatMap { $0.displayID == input.displayID ? SendableSCDisplay(display: $0) : nil }
+        let providedDisplay = (display ?? excludedSnapshot?.displaysByID[input.displayID])
+            .flatMap { $0.displayID == input.displayID ? SendableSCDisplay(display: $0) : nil }
 
         let (payload, timedOut) = await runWithTimeout(nanoseconds: hdrCaptureTimeoutNanoseconds) { () async -> RawCapturePayload? in
             let lookupStart = CFAbsoluteTimeGetCurrent()
@@ -252,7 +277,10 @@ enum ScreenshotHDRCapture {
             let lookupMs = Int((CFAbsoluteTimeGetCurrent() - lookupStart) * 1000)
             guard !Task.isCancelled else { return nil }
 
-            let filter = SCContentFilter(display: resolvedDisplay, excludingWindows: [])
+            let filter = SCContentFilter(
+                display: resolvedDisplay,
+                excludingWindows: excludedSnapshot?.excludedWindows ?? []
+            )
             let pixels = ScreenCaptureGeometry.nativePixelSize(
                 pointWidth: input.pointWidth,
                 pointHeight: input.pointHeight,

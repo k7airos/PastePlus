@@ -1594,9 +1594,13 @@ public enum ScreenshotWindowHitTest {
         ownPID: Int32,
         layer: Int,
         snappableSelfWindowIDs: Set<UInt32>,
+        excludedWindowIDs: Set<UInt32> = [],
         allowSelfSnap: Bool = false,
         maxSelfSnapLayer: Int = 0
     ) -> Bool {
+        if excludedWindowIDs.contains(windowID) {
+            return false
+        }
         if ownerPID != ownPID {
             return layer == 0
         }

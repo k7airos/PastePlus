@@ -1,0 +1,791 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import PastePlusCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// 独立的区域录屏会话控制器。
+///
+/// 点击“开始录制”后即接管录屏红框、计时/停止浮条、自动运镜与文件导出，
+/// 与 `ScreenshotCaptureController` 完全解耦，使录屏期间仍可正常发起区域截图、OCR、快速预设与贴图编辑。
+@MainActor
+final class ScreenRecordController: ObservableObject {
+    @Published private(set) var phase: ScreenRecordOverlayPhase = .idle {
+        didSet {
+            let wasActive = oldValue != .idle
+            let nowActive = phase != .idle
+            if wasActive != nowActive {
+                onActiveStateChanged?(nowActive)
+            }
+        }
+    }
+    @Published private(set) var recordElapsed: TimeInterval = 0
+    @Published private(set) var recordRemaining: TimeInterval = 0
+    @Published private(set) var recordTotalDuration: TimeInterval = ScreenRecordSettings.defaultDurationSeconds
+    @Published private(set) var recordCountdownValue: Int?
+    @Published private(set) var statusMessage: String?
+
+    var onActiveStateChanged: ((Bool) -> Void)?
+    /// 弹出录屏保存对话框时若当前正好开着 `.screenSaver` 截图遮罩，先临时降层以免盖住 `NSSavePanel`。
+    var suspendScreenshotOverlayForModalDialog: (() -> (() -> Void))?
+
+    var isActive: Bool { phase != .idle }
+    var hasActiveSavePanel: Bool { activeSavePanel != nil }
+
+    /// 录屏自身浮层窗口（选区红框、顶部计时条、倒计时数字），从录屏流与新截图画面中排除。
+    var chromeWindowIDs: [CGWindowID] {
+        [hudPanel, framePanel, countdownPanel].compactMap { window in
+            guard let window, window.windowNumber > 0 else { return nil }
+            return CGWindowID(window.windowNumber)
+        }
+    }
+
+    private weak var appState: AppState?
+    private var selection: ScreenshotRect = ScreenshotRect(x: 0, y: 0, width: 1, height: 1)
+    private var activeSettings: ScreenRecordSettings = .default
+    private var recordSession: ScreenRecordSession?
+    private var recordOverlay = ScreenRecordInputOverlay()
+    private var pendingRecordingResult: ScreenRecordSession.Result?
+    private var autoZoomPrerender: Task<URL, Error>?
+    private var recordPrepareTask: Task<Void, Never>?
+    private var recordExportTask: Task<Void, Never>?
+    private var recordingSessionID = UUID()
+    private var framePanel: NSPanel?
+    private var hudPanel: NSPanel?
+    private var hudHostingView: NSView?
+    private var countdownPanel: NSPanel?
+    private var countdownHosting: NSHostingView<RecordCountdownView>?
+    private var activeSavePanel: NSSavePanel?
+    private var localKeyMonitor: Any?
+
+    func configure(appState: AppState) {
+        self.appState = appState
+    }
+
+    func startRecording(
+        selection: ScreenshotRect,
+        screenFrame: CGRect,
+        displayID: CGDirectDisplayID,
+        settings: ScreenRecordSettings
+    ) {
+        guard phase == .idle, activeSavePanel == nil else { return }
+
+        var sanitized = settings
+        sanitized.durationSeconds = ScreenRecordSettings.clampDuration(
+            settings.durationSeconds,
+            format: settings.exportFormat
+        )
+        self.selection = selection.standardized
+        self.activeSettings = sanitized
+
+        recordElapsed = 0
+        recordTotalDuration = sanitized.isUnlimited ? 0 : sanitized.durationSeconds
+        recordRemaining = sanitized.isUnlimited ? 0 : sanitized.durationSeconds
+        recordCountdownValue = nil
+        statusMessage = nil
+        let sessionID = UUID()
+        recordingSessionID = sessionID
+        phase = sanitized.countdownEnabled ? .countdown : .recording
+
+        installKeyMonitor()
+        showRegionFrame(selection: self.selection)
+        showHUDPanel(makeKey: true)
+        refreshChrome()
+
+        recordPrepareTask?.cancel()
+        recordPrepareTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                if sanitized.countdownEnabled {
+                    self.phase = .countdown
+                    self.refreshChrome()
+                    for n in stride(from: ScreenRecordSettings.countdownSeconds, through: 1, by: -1) {
+                        try Task.checkCancellation()
+                        self.recordCountdownValue = n
+                        self.refreshChrome()
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                        guard self.recordingSessionID == sessionID else {
+                            throw CancellationError()
+                        }
+                    }
+                    self.recordCountdownValue = nil
+                    self.hideCountdownPanel()
+                    self.refreshChrome()
+                }
+
+                try Task.checkCancellation()
+                guard self.recordingSessionID == sessionID else {
+                    throw CancellationError()
+                }
+                let playedStart = SoundFeedbackManager.shared.play(.recordingStart)
+                if playedStart {
+                    try await Task.sleep(nanoseconds: 120_000_000)
+                    try Task.checkCancellation()
+                    guard self.recordingSessionID == sessionID else {
+                        throw CancellationError()
+                    }
+                }
+                SoundFeedbackManager.shared.setRecordingSuppressed(true)
+                defer { SoundFeedbackManager.shared.setRecordingSuppressed(false) }
+
+                self.phase = .recording
+                self.recordElapsed = 0
+                self.recordRemaining = sanitized.isUnlimited ? 0 : sanitized.durationSeconds
+                self.refreshChrome()
+
+                let session = ScreenRecordSession()
+                self.recordSession = session
+                let result = try await session.start(
+                    selection: self.selection,
+                    screenFrame: screenFrame,
+                    displayID: displayID,
+                    excludedWindowIDs: self.chromeWindowIDs,
+                    settings: sanitized,
+                    overlay: self.recordOverlay,
+                    accent: ScreenRecordAccent(PanelDesign.nsAccent),
+                    onProgress: { [weak self] elapsed, remaining in
+                        guard let self, self.recordingSessionID == sessionID else { return }
+                        self.recordElapsed = elapsed
+                        self.recordRemaining = remaining
+                    }
+                )
+                guard self.recordingSessionID == sessionID else {
+                    self.discardRecordingResult(result)
+                    return
+                }
+                SoundFeedbackManager.shared.setRecordingSuppressed(false)
+                SoundFeedbackManager.shared.play(.recordingStop)
+                self.pendingRecordingResult = result
+                if result.autoZoom == nil {
+                    Self.logAutoZoomPlan(result.telemetry, settings: sanitized)
+                } else if let mp4Temp = result.mp4TempURL {
+                    self.autoZoomPrerender = Task { @MainActor [weak self] in
+                        guard let self else { throw CancellationError() }
+                        return try await self.applyAutoZoomIfNeeded(
+                            result.autoZoom,
+                            to: mp4Temp,
+                            sessionID: sessionID
+                        )
+                    }
+                }
+                if !sanitized.isUnlimited {
+                    self.recordElapsed = min(max(self.recordElapsed, 0), self.recordTotalDuration)
+                }
+                self.recordRemaining = 0
+                self.phase = .exporting
+                if result.stoppedDueToLowDiskSpace {
+                    let title = L("磁盘空间不足，已自动停止录屏", "Low Disk Space — Recording Stopped")
+                    let body = L(
+                        "可用磁盘空间低于 500 MB，已保存已录制内容。",
+                        "Available disk space dropped below 500 MB. Exporting what was recorded."
+                    )
+                    self.statusMessage = title
+                    self.appState?.permissionMessage = "\(title)：\(body)"
+                    AppNotificationCenter.shared.post(
+                        id: "local.pasteplus.record.lowDiskSpace",
+                        title: title,
+                        body: body,
+                        category: .screenshot
+                    )
+                }
+                self.refreshChrome()
+                self.finishRecordingExport(settings: sanitized, sessionID: sessionID)
+            } catch is CancellationError {
+                guard self.recordingSessionID == sessionID else { return }
+                self.tearDown()
+            } catch {
+                guard self.recordingSessionID == sessionID else { return }
+                let message = L("录屏失败：\(error.localizedDescription)", "Recording failed: \(error.localizedDescription)")
+                self.reportFailure(title: L("录屏失败", "Recording Failed"), message: message)
+                self.tearDown()
+            }
+        }
+    }
+
+    func stopRecordingEarly() {
+        guard phase == .recording else { return }
+        recordSession?.stopAndExport()
+    }
+
+    func cancelRecording() {
+        tearDown()
+    }
+
+    func cancelForTermination() {
+        tearDown()
+    }
+
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard activeSavePanel == nil,
+              PanelEventRouting.accepts(event, in: hudPanel),
+              !PanelEventRouting.hasMarkedText(in: hudPanel) else {
+            return false
+        }
+        switch phase {
+        case .idle:
+            return false
+        case .countdown:
+            if event.keyCode == 53 {
+                cancelRecording()
+                return true
+            }
+            return true
+        case .recording:
+            switch event.keyCode {
+            case 53: // Escape — discard
+                cancelRecording()
+                return true
+            case 49: // Space — stop and export
+                stopRecordingEarly()
+                return true
+            default:
+                return true
+            }
+        case .exporting:
+            if event.keyCode == 53 {
+                cancelRecording()
+                return true
+            }
+            return true
+        }
+    }
+
+    // MARK: - Chrome windows
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            self?.handleKey(event) == true ? nil : event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
+    }
+
+    private func activeScreen(for rect: ScreenshotRect) -> NSScreen? {
+        let mid = NSPoint(x: rect.midX, y: rect.midY)
+        return NSScreen.screens.first(where: { $0.frame.contains(mid) }) ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func showRegionFrame(selection: ScreenshotRect) {
+        framePanel?.orderOut(nil)
+        framePanel?.close()
+
+        let pad: CGFloat = 3
+        let sel = selection.standardized
+        let frame = NSRect(
+            x: sel.minX - pad,
+            y: sel.minY - pad,
+            width: max(4, sel.width + pad * 2),
+            height: max(4, sel.height + pad * 2)
+        )
+        let border = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        border.isOpaque = false
+        border.backgroundColor = .clear
+        border.hasShadow = false
+        border.level = .statusBar
+        border.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        border.hidesOnDeactivate = false
+        border.ignoresMouseEvents = true
+        border.becomesKeyOnlyIfNeeded = true
+
+        let hosting = NSHostingView(rootView: RecordRegionFrameView())
+        hosting.frame = NSRect(origin: .zero, size: frame.size)
+        border.contentView = hosting
+        framePanel = border
+        border.orderFrontRegardless()
+    }
+
+    private func showHUDPanel(makeKey: Bool) {
+        hudPanel?.orderOut(nil)
+        hudPanel?.close()
+
+        let hudSize = NSSize(width: 400, height: 76)
+        let screen = activeScreen(for: selection)
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+        let origin = NSPoint(
+            x: visible.midX - hudSize.width / 2,
+            y: visible.maxY - hudSize.height - 24
+        )
+        let panel = RecordHUDPanel(
+            contentRect: NSRect(origin: origin, size: hudSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.isMovableByWindowBackground = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.ignoresMouseEvents = false
+        panel.appearance = PanelTheme.nsAppearance
+
+        let root = RecordSessionHUDView(controller: self)
+        let hosting = NSHostingView(rootView: root)
+        hosting.appearance = PanelTheme.nsAppearance
+        hosting.frame = NSRect(origin: .zero, size: hudSize)
+        panel.contentView = hosting
+        hudHostingView = hosting
+        hudPanel = panel
+        panel.orderFrontRegardless()
+        if makeKey {
+            panel.makeKey()
+        }
+    }
+
+    private func refreshChrome() {
+        updateCountdownPanel()
+    }
+
+    private func updateCountdownPanel() {
+        guard let value = recordCountdownValue else {
+            hideCountdownPanel()
+            return
+        }
+        let sel = selection.standardized
+        let size = NSSize(width: 120, height: 120)
+        let origin = NSPoint(
+            x: sel.midX - size.width / 2,
+            y: sel.midY - size.height / 2
+        )
+        if countdownPanel == nil {
+            let panel = NSPanel(
+                contentRect: NSRect(origin: origin, size: size),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.level = .statusBar
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            panel.hidesOnDeactivate = false
+            panel.ignoresMouseEvents = true
+            let hosting = NSHostingView(rootView: RecordCountdownView(value: value))
+            hosting.frame = NSRect(origin: .zero, size: size)
+            panel.contentView = hosting
+            countdownHosting = hosting
+            countdownPanel = panel
+            panel.orderFrontRegardless()
+        } else {
+            countdownPanel?.setFrame(NSRect(origin: origin, size: size), display: true)
+            countdownHosting?.rootView = RecordCountdownView(value: value)
+            countdownPanel?.orderFrontRegardless()
+        }
+    }
+
+    private func hideCountdownPanel() {
+        countdownPanel?.orderOut(nil)
+        countdownPanel?.close()
+        countdownPanel = nil
+        countdownHosting = nil
+    }
+
+    private func hideRecordingChrome() {
+        recordCountdownValue = nil
+        hideCountdownPanel()
+        framePanel?.orderOut(nil)
+        framePanel?.close()
+        framePanel = nil
+        hudPanel?.orderOut(nil)
+        hudPanel?.close()
+        hudPanel = nil
+        hudHostingView = nil
+    }
+
+    private func tearDown() {
+        SoundFeedbackManager.shared.setRecordingSuppressed(false)
+        recordingSessionID = UUID()
+        let savePanel = activeSavePanel
+        activeSavePanel = nil
+        savePanel?.cancel(nil)
+        recordExportTask?.cancel()
+        recordExportTask = nil
+        recordPrepareTask?.cancel()
+        recordPrepareTask = nil
+        recordSession?.cancel()
+        recordSession = nil
+        recordOverlay.stop()
+        recordOverlay.discardHistory()
+        cancelAutoZoomPrerender()
+        discardRecordingResult(pendingRecordingResult)
+        pendingRecordingResult = nil
+        removeKeyMonitor()
+        hideRecordingChrome()
+        statusMessage = nil
+        phase = .idle
+    }
+
+    // MARK: - Auto-zoom & export
+
+    private static func logAutoZoomPlan(_ telemetry: ScreenRecordTelemetry?, settings: ScreenRecordSettings) {
+        guard let telemetry else { return }
+        let intensity = settings.autoZoomIntensity
+        let sensitivity = settings.autoZoomSensitivity
+        let fps = settings.framesPerSecond
+        Task.detached(priority: .utility) {
+            let plan = ScreenRecordAutoZoom.plan(
+                telemetry: telemetry,
+                intensity: intensity,
+                framesPerSecond: fps,
+                tuning: sensitivity.tuning
+            )
+            let clicks = telemetry.events.filter { $0.kind == .mouseDown }.count
+            DiagnosticLogger.info(
+                .screenshot,
+                "record autoZoom duration=\(String(format: "%.1f", telemetry.duration))"
+                    + " size=\(Int(telemetry.selectionWidth))x\(Int(telemetry.selectionHeight))"
+                    + " cursor=\(telemetry.cursor.count) clicks=\(clicks)"
+                    + " intensity=\(intensity.rawValue) sensitivity=\(sensitivity.rawValue)"
+                    + " \(plan.summary)"
+            )
+        }
+    }
+
+    private static var autoZoomWaitingLines: [String] {
+        [
+            L("正在打磨你的大师运镜", "Polishing your camera moves"),
+            L("镜头师傅正在赶来，请稍等", "Framing the shot, hang tight"),
+            L("正在给每次点击安排特写", "Adding close-ups for every click"),
+            L("摄影指导已就位，马上开拍", "Setting up the director's cut"),
+            L("运镜正在排练推拉摇移", "Rehearsing pans and zooms"),
+            L("正在把重点拍出电影感", "Giving the highlights a cinematic touch"),
+            L("导演喊了声“再来一条”，快好了", "One last take — almost ready")
+        ]
+    }
+
+    private func applyAutoZoomIfNeeded(
+        _ source: ScreenRecordAutoZoomSource?,
+        to video: URL,
+        sessionID: UUID
+    ) async throws -> URL {
+        guard let source else { return video }
+        let plan = await Task.detached(priority: .userInitiated) {
+            ScreenRecordAutoZoom.plan(
+                telemetry: source.telemetry,
+                intensity: source.intensity,
+                framesPerSecond: source.framesPerSecond,
+                tuning: source.sensitivity.tuning
+            )
+        }.value
+        let telemetry = source.telemetry
+        let clicks = telemetry.events.filter { $0.kind == .mouseDown }.count
+        DiagnosticLogger.info(
+            .screenshot,
+            "record autoZoom duration=\(String(format: "%.1f", telemetry.duration))"
+                + " size=\(Int(telemetry.selectionWidth))x\(Int(telemetry.selectionHeight))"
+                + " output=\(source.outputWidth)x\(source.outputHeight)"
+                + " cursor=\(telemetry.cursor.count) clicks=\(clicks)"
+                + " intensity=\(source.intensity.rawValue) sensitivity=\(source.sensitivity.rawValue)"
+                + " \(plan.summary)"
+        )
+        guard !plan.isIdentity || source.hasOverlays else { return video }
+        try Task.checkCancellation()
+
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PastePlus-AutoZoom-\(UUID().uuidString).mp4")
+        let label = plan.isIdentity
+            ? L("正在合成画面", "Compositing frames")
+            : Self.autoZoomWaitingLines.randomElement() ?? L("正在生成运镜", "Rendering auto-zoom")
+        statusMessage = "\(label)…"
+        let started = ProcessInfo.processInfo.systemUptime
+        do {
+            try await ScreenRecordAutoZoomRenderer.render(
+                input: video,
+                output: output,
+                track: plan.track,
+                source: source,
+                onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.recordingSessionID == sessionID else { return }
+                        self.statusMessage = "\(label)… \(Int(progress * 100))%"
+                    }
+                }
+            )
+            DiagnosticLogger.info(
+                .screenshot,
+                "record autoZoom rendered seconds=\(String(format: "%.1f", ProcessInfo.processInfo.systemUptime - started))"
+            )
+            return output
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            DiagnosticLogger.error(.screenshot, "record autoZoom failed=\(error.localizedDescription)")
+            appState?.permissionMessage = L("自动运镜失败，已导出原始录屏。", "Auto-zoom failed; exported the original recording instead.")
+            return video
+        }
+    }
+
+    private func finishRecordingExport(settings: ScreenRecordSettings, sessionID: UUID) {
+        let format = settings.exportFormat
+        if settings.canAutoSaveWithoutPrompt {
+            let directory = ScreenRecordExporter.resolvedOutputDirectory(settings: settings)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            } catch {
+                exportRecordedFrames(format: format, preferredURL: nil, sessionID: sessionID)
+                return
+            }
+            let url = ScreenRecordExporter.makeOutputURL(
+                directory: directory,
+                format: format,
+                timestamp: formattedTimestamp()
+            )
+            exportRecordedFrames(format: format, preferredURL: url, sessionID: sessionID)
+        } else {
+            exportRecordedFrames(format: format, preferredURL: nil, sessionID: sessionID)
+        }
+    }
+
+    private func exportRecordedFrames(
+        format: ScreenRecordFileFormat,
+        preferredURL: URL?,
+        sessionID: UUID
+    ) {
+        guard recordingSessionID == sessionID, let result = pendingRecordingResult else {
+            reportFailure(
+                title: L("录屏导出失败", "Recording Export Failed"),
+                message: L("没有可导出的内容。", "Nothing to export.")
+            )
+            tearDown()
+            return
+        }
+        let fps = activeSettings.framesPerSecond
+        let mp4Temp = result.mp4TempURL
+        let gifSpool = result.gifSpool
+
+        if format == .mp4, mp4Temp == nil {
+            reportFailure(
+                title: L("录屏导出失败", "Recording Export Failed"),
+                message: L("没有可导出的视频。", "No video to export.")
+            )
+            tearDown()
+            return
+        }
+        if format == .gif, gifSpool == nil {
+            reportFailure(
+                title: L("录屏导出失败", "Recording Export Failed"),
+                message: L("没有可导出的帧。", "No frames to export.")
+            )
+            tearDown()
+            return
+        }
+
+        let write: (URL) -> Void = { [weak self] url in
+            guard let self else { return }
+            guard self.recordingSessionID == sessionID else {
+                self.discardRecordingResult(result)
+                return
+            }
+            if self.hudPanel == nil {
+                self.showHUDPanel(makeKey: false)
+            }
+            self.statusMessage = L("正在保存…", "Saving…")
+            self.recordExportTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                var renderedTemp: URL?
+                do {
+                    switch format {
+                    case .mp4:
+                        guard let mp4Temp else {
+                            throw ScreenRecordSession.SessionError.noFrames
+                        }
+                        let finishedTemp = try await self.finishAutoZoom(
+                            result.autoZoom,
+                            to: mp4Temp,
+                            sessionID: sessionID
+                        )
+                        if finishedTemp != mp4Temp {
+                            renderedTemp = finishedTemp
+                        }
+                        try await ScreenRecordExporter.installFinishedFileOffMain(
+                            from: finishedTemp,
+                            to: url,
+                            onProgress: { [weak self] progress in
+                                Task { @MainActor [weak self] in
+                                    guard let self, self.recordingSessionID == sessionID else { return }
+                                    self.statusMessage = L("正在保存视频… \(Int(progress * 100))%", "Saving video… \(Int(progress * 100))%")
+                                }
+                            }
+                        )
+                        if renderedTemp != nil {
+                            renderedTemp = nil
+                            try? FileManager.default.removeItem(at: mp4Temp)
+                        }
+                    case .gif:
+                        guard let gifSpool else {
+                            throw ScreenRecordSession.SessionError.noFrames
+                        }
+                        try await ScreenRecordExporter.exportGIF(
+                            spool: gifSpool,
+                            fps: min(fps, ScreenRecordSettings.gifMaxFPS),
+                            to: url,
+                            onProgress: { [weak self] progress in
+                                Task { @MainActor [weak self] in
+                                    guard let self, self.recordingSessionID == sessionID else { return }
+                                    self.statusMessage = L("正在保存 GIF… \(Int(progress * 100))%", "Saving GIF… \(Int(progress * 100))%")
+                                }
+                            }
+                        )
+                        await ScreenRecordExporter.discardSpool(gifSpool)
+                    }
+                    guard self.recordingSessionID == sessionID else {
+                        try? FileManager.default.removeItem(at: url)
+                        self.discardRecordingResult(result)
+                        return
+                    }
+                    self.pendingRecordingResult = nil
+                    self.recordExportTask = nil
+                    self.recordSession = nil
+                    self.tearDown()
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } catch is CancellationError {
+                    self.recordExportTask = nil
+                    if let renderedTemp {
+                        try? FileManager.default.removeItem(at: renderedTemp)
+                    }
+                    guard self.recordingSessionID == sessionID else {
+                        self.discardRecordingResult(result)
+                        return
+                    }
+                    self.tearDown()
+                } catch {
+                    self.recordExportTask = nil
+                    if let renderedTemp {
+                        try? FileManager.default.removeItem(at: renderedTemp)
+                    }
+                    guard self.recordingSessionID == sessionID else { return }
+                    // Keep temp output at recoveryPath for user recovery; clear pendingRecordingResult before tearDown so it isn't deleted.
+                    self.pendingRecordingResult = nil
+                    let recoveryPath = result.mp4TempURL?.path ?? result.gifSpool?.directory.path
+                    let message = recoveryPath.map {
+                        L("导出失败：\(error.localizedDescription)。临时文件保留在 \($0)", "Export failed: \(error.localizedDescription). Temporary file kept at \($0)")
+                    } ?? L("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)")
+                    self.reportFailure(title: L("录屏导出失败", "Recording Export Failed"), message: message)
+                    self.tearDown()
+                }
+            }
+        }
+
+        if let preferredURL {
+            write(preferredURL)
+            return
+        }
+
+        hideRecordingChrome()
+        phase = .exporting
+        let restoreOverlay = suspendScreenshotOverlayForModalDialog?()
+
+        let savePanel = NSSavePanel()
+        activeSavePanel = savePanel
+        savePanel.allowedContentTypes = [ScreenRecordExporter.contentType(for: format)]
+        savePanel.canCreateDirectories = true
+        savePanel.isExtensionHidden = false
+        savePanel.nameFieldStringValue = ScreenRecordExporter.exportFileName(
+            timestamp: formattedTimestamp(),
+            pathExtension: format.pathExtension
+        )
+        savePanel.message = L("将录屏保存为 \(format.displayName)", "Save recording as \(format.displayName)")
+        if let dir = appState?.settings.screenRecordSettings.outputDirectoryPath,
+           !dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            savePanel.directoryURL = URL(fileURLWithPath: dir, isDirectory: true)
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        savePanel.begin { [weak self] response in
+            restoreOverlay?()
+            guard let self, self.activeSavePanel === savePanel else { return }
+            self.activeSavePanel = nil
+            guard self.recordingSessionID == sessionID else {
+                self.discardRecordingResult(result)
+                return
+            }
+            guard response == .OK, let url = savePanel.url else {
+                self.tearDown()
+                return
+            }
+            write(url)
+        }
+    }
+
+    private func finishAutoZoom(
+        _ source: ScreenRecordAutoZoomSource?,
+        to video: URL,
+        sessionID: UUID
+    ) async throws -> URL {
+        guard let task = autoZoomPrerender else {
+            return try await applyAutoZoomIfNeeded(source, to: video, sessionID: sessionID)
+        }
+        autoZoomPrerender = nil
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func cancelAutoZoomPrerender() {
+        guard let task = autoZoomPrerender else { return }
+        autoZoomPrerender = nil
+        task.cancel()
+        let original = pendingRecordingResult?.mp4TempURL
+        Task.detached(priority: .utility) {
+            if let rendered = try? await task.value, rendered != original {
+                try? FileManager.default.removeItem(at: rendered)
+            }
+        }
+    }
+
+    private func discardRecordingResult(_ result: ScreenRecordSession.Result?) {
+        cancelAutoZoomPrerender()
+        guard let result else { return }
+        let mp4URL = result.mp4TempURL
+        let spoolDirectory = result.gifSpool?.directory
+        Task.detached(priority: .utility) {
+            if let mp4URL {
+                try? FileManager.default.removeItem(at: mp4URL)
+            }
+            if let spoolDirectory {
+                try? FileManager.default.removeItem(at: spoolDirectory)
+            }
+        }
+    }
+
+    private func reportFailure(title: String, message: String) {
+        appState?.permissionMessage = message
+        AppNotificationCenter.shared.post(
+            id: "local.pasteplus.record.error.\(UUID().uuidString)",
+            title: title,
+            body: message,
+            category: .screenshot
+        )
+    }
+
+    private func formattedTimestamp() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: Date())
+    }
+
+    #if PASTEPLUS_DEBUG_TOOLS
+    func debugWindowSnapshots() -> [(key: String, windowNumber: Int, level: Int, frame: NSRect)] {
+        guard let p = hudPanel, p.isVisible else { return [] }
+        return [("record-hud", p.windowNumber, p.level.rawValue, p.frame)]
+    }
+    #endif
+}

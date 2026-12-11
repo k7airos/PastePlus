@@ -216,6 +216,7 @@ struct PastePlusCoreBehaviorTests {
         testUpdateChannelPolicy()
         pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe()
         try occludedWindowSettingAndSpatialIndexZOrderOcclusion()
+        screenRecordConcurrencyAllowsScreenshotAndExcludesRecordChrome()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -10109,5 +10110,106 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(indexWithOwnSettings.window(atX: 300, y: 300)?.windowID, settingsWinID)
         expectEqual(indexWithOwnSettings.window(atX: 1050, y: 300)?.windowID, 601)
         expectTrue(indexWithOwnSettings.isOccluded(windowID: 601))
+    }
+
+    private static func screenRecordConcurrencyAllowsScreenshotAndExcludesRecordChrome() {
+        // Active recording (countdown / recording / background exporting) never blocks screenshots or panels.
+        for phase in [ScreenRecordOverlayPhase.countdown, .recording, .exporting] {
+            expectFalse(
+                ScreenRecordConcurrencyPolicy.blocksScreenshotStart(
+                    screenshotPhaseIsBlocking: false,
+                    hasScreenshotSavePanel: false,
+                    hasRecordingSavePanel: false
+                )
+            )
+            expectFalse(
+                ScreenRecordConcurrencyPolicy.blocksGlobalPanelActions(
+                    screenshotPhaseIsBlocking: false,
+                    hasScreenshotSavePanel: false,
+                    hasRecordingSavePanel: false
+                )
+            )
+            expectFalse(
+                ScreenRecordConcurrencyPolicy.canStartNewRecording(
+                    recordingPhase: phase,
+                    isLongImageSession: false,
+                    isEditingPin: false
+                )
+            )
+            expectTrue(
+                ScreenRecordConcurrencyPolicy.isBusyForAutomaticUpdate(
+                    screenshotActive: false,
+                    recordingPhase: phase
+                )
+            )
+        }
+
+        // Idle recording allows starting a new recording (except long-image or pin-edit sessions).
+        expectTrue(
+            ScreenRecordConcurrencyPolicy.canStartNewRecording(
+                recordingPhase: .idle,
+                isLongImageSession: false,
+                isEditingPin: false
+            )
+        )
+        expectFalse(
+            ScreenRecordConcurrencyPolicy.canStartNewRecording(
+                recordingPhase: .idle,
+                isLongImageSession: true,
+                isEditingPin: false
+            )
+        )
+        expectFalse(
+            ScreenRecordConcurrencyPolicy.canStartNewRecording(
+                recordingPhase: .idle,
+                isLongImageSession: false,
+                isEditingPin: true
+            )
+        )
+        expectFalse(
+            ScreenRecordConcurrencyPolicy.isBusyForAutomaticUpdate(
+                screenshotActive: false,
+                recordingPhase: .idle
+            )
+        )
+
+        // Open save dialogs (from either screenshot or recording) or scrolling capture still block new starts.
+        expectTrue(
+            ScreenRecordConcurrencyPolicy.blocksScreenshotStart(
+                screenshotPhaseIsBlocking: false,
+                hasScreenshotSavePanel: false,
+                hasRecordingSavePanel: true
+            )
+        )
+        expectTrue(
+            ScreenRecordConcurrencyPolicy.blocksGlobalPanelActions(
+                screenshotPhaseIsBlocking: false,
+                hasScreenshotSavePanel: false,
+                hasRecordingSavePanel: true
+            )
+        )
+        expectTrue(
+            ScreenRecordConcurrencyPolicy.blocksScreenshotStart(
+                screenshotPhaseIsBlocking: true,
+                hasScreenshotSavePanel: false,
+                hasRecordingSavePanel: false
+            )
+        )
+
+        // Recording chrome windows stay excluded from window-snap candidates even with debug allowSelfSnap.
+        let ownPID: Int32 = 900
+        let recordHUDWinID: UInt32 = 701
+        expectFalse(
+            ScreenshotWindowHitTest.shouldIncludeCandidateWindow(
+                windowID: recordHUDWinID,
+                ownerPID: ownPID,
+                ownPID: ownPID,
+                layer: 25,
+                snappableSelfWindowIDs: [recordHUDWinID],
+                excludedWindowIDs: [recordHUDWinID],
+                allowSelfSnap: true,
+                maxSelfSnapLayer: 101
+            )
+        )
     }
 }

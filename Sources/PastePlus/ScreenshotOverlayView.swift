@@ -148,7 +148,7 @@ private struct ScreenshotDimOverlayView: View {
 
     private var activeSelection: ScreenshotRect? {
         switch phase {
-        case .annotating, .countdown, .recording, .exporting, .scrollingCapture:
+        case .annotating, .exporting, .scrollingCapture:
             return selection
         case .selecting, .idle:
             return selectionDragState.draftSelection ?? selection
@@ -298,7 +298,7 @@ private struct ScreenshotSelectionChromeView: View {
 
     private var activeSelection: ScreenshotRect? {
         switch phase {
-        case .annotating, .countdown, .recording, .exporting, .scrollingCapture:
+        case .annotating, .exporting, .scrollingCapture:
             return selection
         case .selecting, .idle:
             return selectionDragState.draftSelection ?? selection
@@ -1743,6 +1743,9 @@ struct ScreenshotOverlayView: View {
     }
 
     private var recordHelpText: String {
+        if controller.isRecordingActive {
+            return L("当前已有录屏进行中", "Recording already in progress")
+        }
         if let key = controller.recordHotKeyDisplay {
             return L("录制选区并导出 GIF / MP4（\(key)）", "Record region as GIF / MP4 (\(key))")
         }
@@ -1891,8 +1894,8 @@ struct ScreenshotOverlayView: View {
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.showRecordPopover))
                 .help(recordHelpText)
-                .disabled(controller.isLongImageSession || controller.isEditingPin)
-                .opacity((controller.isLongImageSession || controller.isEditingPin) ? 0.45 : 1)
+                .disabled(controller.isLongImageSession || controller.isEditingPin || controller.isRecordingActive)
+                .opacity((controller.isLongImageSession || controller.isEditingPin || controller.isRecordingActive) ? 0.45 : 1)
                 .screenshotToolbarTooltip(.record, state: tooltipState)
 
                 Button {

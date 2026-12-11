@@ -643,3 +643,47 @@ public enum ScreenRecordDiskSpacePolicy {
         return availableBytes < minimumAvailableBytes
     }
 }
+
+/// 独立区域录屏控制器的交互阶段（与截图遮罩生命周期解耦）。
+public enum ScreenRecordOverlayPhase: String, Equatable, Sendable {
+    case idle
+    case countdown
+    case recording
+    case exporting
+}
+
+/// 录屏与截图/全局面板并发门禁策略：
+/// 录屏（含倒计时与后台导出）期间允许正常唤起截图、OCR、贴图编辑与全部面板，
+/// 仅在长截图、截图导出或模态保存对话框打开时拦截全局动作，并禁止并发开启第二段录屏。
+public enum ScreenRecordConcurrencyPolicy {
+    public static func blocksGlobalPanelActions(
+        screenshotPhaseIsBlocking: Bool,
+        hasScreenshotSavePanel: Bool,
+        hasRecordingSavePanel: Bool
+    ) -> Bool {
+        screenshotPhaseIsBlocking || hasScreenshotSavePanel || hasRecordingSavePanel
+    }
+
+    public static func blocksScreenshotStart(
+        screenshotPhaseIsBlocking: Bool,
+        hasScreenshotSavePanel: Bool,
+        hasRecordingSavePanel: Bool
+    ) -> Bool {
+        screenshotPhaseIsBlocking || hasScreenshotSavePanel || hasRecordingSavePanel
+    }
+
+    public static func canStartNewRecording(
+        recordingPhase: ScreenRecordOverlayPhase,
+        isLongImageSession: Bool,
+        isEditingPin: Bool
+    ) -> Bool {
+        recordingPhase == .idle && !isLongImageSession && !isEditingPin
+    }
+
+    public static func isBusyForAutomaticUpdate(
+        screenshotActive: Bool,
+        recordingPhase: ScreenRecordOverlayPhase
+    ) -> Bool {
+        screenshotActive || recordingPhase != .idle
+    }
+}

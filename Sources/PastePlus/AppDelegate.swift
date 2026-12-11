@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updateManager = UpdateManager()
     private var pasteTargetApplication: NSRunningApplication?
     private let externalApplicationTracker = ExternalApplicationTracker()
+    private let screenRecordController = ScreenRecordController()
     private let screenshotController = ScreenshotCaptureController()
     private var historyPrewarmTask: Task<Void, Never>?
     private var settingsTeardownTask: Task<Void, Never>?
@@ -106,8 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             clipboardCoordinator.start()
         }
 
+        screenRecordController.configure(appState: appState)
         screenshotController.configure(
             appState: appState,
+            screenRecordController: screenRecordController,
             onPermissionNeeded: { [weak self] in self?.showSettingsPanel() }
         )
         #if PASTEPLUS_DEBUG_TOOLS
@@ -168,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if PASTEPLUS_DEBUG_TOOLS
         debugTools.stopControlPlane()
         #endif
+        screenRecordController.cancelForTermination()
         clipboardCoordinator.stop()
         PinPersistenceStore.shared.flush()
         appState.flushPendingSave()
@@ -352,7 +356,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 自动更新会重启应用：用户正在用 PastePlus（截图、录屏、面板或贴图在屏幕上）时先不装。
     private var isBusyForAutomaticUpdate: Bool {
-        screenshotController.phase != .idle
+        ScreenRecordConcurrencyPolicy.isBusyForAutomaticUpdate(
+            screenshotActive: screenshotController.phase != .idle,
+            recordingPhase: screenRecordController.phase
+        )
             || historyPanel?.isVisible == true
             || todoPanel?.isVisible == true
             || settingsPanel?.isVisible == true
@@ -1153,7 +1160,8 @@ extension AppDelegate {
 
     /// 用户正在进行真实截图/录屏（不是控制通道打开的演示会话）。此时遮罩窗口里是整屏画面，不允许自截图。
     var debugIsRealCaptureSessionActive: Bool {
-        screenshotController.phase != .idle && !screenshotController.isDemoSessionActive
+        (screenshotController.phase != .idle && !screenshotController.isDemoSessionActive)
+            || screenRecordController.isActive
     }
 
     func debugWindowSnapshots(backdropWindowNumber: Int?, backdropFrame: NSRect?) -> [DebugWindowSnapshot] {
@@ -1177,7 +1185,7 @@ extension AppDelegate {
         for (idx, pin) in ScreenshotPinBoard.shared.windowFrames.enumerated() {
             result.append(DebugWindowSnapshot(key: "pin-\(idx)", windowNumber: pin.windowNumber, isVisible: true, level: pin.level, frame: pin.frame))
         }
-        for snap in screenshotController.debugWindowSnapshots() {
+        for snap in screenshotController.debugWindowSnapshots() + screenRecordController.debugWindowSnapshots() {
             result.append(DebugWindowSnapshot(key: snap.key, windowNumber: snap.windowNumber, isVisible: true, level: snap.level, frame: snap.frame))
         }
         return result
