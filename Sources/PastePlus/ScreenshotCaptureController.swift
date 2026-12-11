@@ -812,6 +812,7 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         let primaryTop = Double(allScreens.first?.frame.maxY ?? pointerScreen.frame.maxY)
         let allowSelf = allowSelfSnap
+        let snappableSelfWindowIDs = Self.currentSnappableSelfWindowIDs()
         let appSnapshot = ScreenshotUIElementDetector.snapshotRunningApps()
 
         async let windowAndAXTask: ([ScreenshotWindowCandidate], ScreenshotUIElementDetector.SessionContext) =
@@ -819,6 +820,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 let candidates = Self.collectWindowCandidates(
                     screenRects: screenRects,
                     primaryTop: primaryTop,
+                    snappableSelfWindowIDs: snappableSelfWindowIDs,
                     allowSelfSnap: allowSelf
                 )
                 let context = ScreenshotUIElementDetector.makeSessionContext(
@@ -4624,6 +4626,11 @@ final class ScreenshotCaptureController: ObservableObject {
         }
 
         let window = query.window
+        if window.processID == ProcessInfo.processInfo.processIdentifier {
+            cancelInFlightElementDetection(clearWakeRetry: true)
+            commitSpatialQuery(query, at: location)
+            return
+        }
         let windowChanged = currentHoverWindowID != window.windowID
         let delayMs = configuredElementSnapDelayMilliseconds
 
@@ -4808,7 +4815,7 @@ final class ScreenshotCaptureController: ObservableObject {
             )
             return
         }
-        if query.hitExploredLeaf {
+        if query.hitExploredLeaf || query.window.processID == ProcessInfo.processInfo.processIdentifier {
             commitSpatialQuery(query, at: location)
             return
         }
@@ -5051,7 +5058,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 uiElementCandidatePoint = location
                 return
             }
-            if query.hitExploredLeaf && pendingScrollStep == 0 {
+            if (query.hitExploredLeaf || query.window.processID == ProcessInfo.processInfo.processIdentifier) && pendingScrollStep == 0 {
                 commitSpatialQuery(query, at: location)
                 return
             }
@@ -5112,7 +5119,7 @@ final class ScreenshotCaptureController: ObservableObject {
             }
 
             // Tier-0 spatial cache hit after dwell (<0.1 ms, 0 AX IPCs).
-            if query.hitExploredLeaf && pendingScrollStep == 0 {
+            if (query.hitExploredLeaf || query.window.processID == ProcessInfo.processInfo.processIdentifier) && pendingScrollStep == 0 {
                 self.uiElementDetectionTask = nil
                 self.commitSpatialQuery(query, at: location)
                 return
@@ -6631,9 +6638,26 @@ final class ScreenshotCaptureController: ObservableObject {
         return NSScreen.screens.first { self.displayUUID(for: $0) == displayUUID }
     }
 
+    private static func currentSnappableSelfWindowIDs() -> Set<CGWindowID> {
+        Set(
+            NSApp.windows.compactMap { window in
+                guard window.isVisible,
+                      !window.isMiniaturized,
+                      window.windowNumber > 0,
+                      window.level == .normal,
+                      window.styleMask.contains(.titled),
+                      !window.ignoresMouseEvents else {
+                    return nil
+                }
+                return CGWindowID(window.windowNumber)
+            }
+        )
+    }
+
     private nonisolated static func collectWindowCandidates(
         screenRects: [ScreenshotRect],
         primaryTop: Double,
+        snappableSelfWindowIDs: Set<CGWindowID>,
         allowSelfSnap: Bool
     ) -> [ScreenshotWindowCandidate] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
@@ -6641,6 +6665,7 @@ final class ScreenshotCaptureController: ObservableObject {
             return []
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        let maxSelfSnapLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
         let unionRect = ScreenshotMultiDisplayGeometry.unionBounds(of: screenRects)
 
         var result: [ScreenshotWindowCandidate] = []
@@ -6649,9 +6674,16 @@ final class ScreenshotCaptureController: ObservableObject {
                   let windowNumber = window[kCGWindowNumber as String] as? Int,
                   windowNumber > 0,
                   let ownerPID = window[kCGWindowOwnerPID as String] as? Int,
-                  (allowSelfSnap || ownerPID != Int(ownPID)),
                   let layer = window[kCGWindowLayer as String] as? Int,
-                  (layer == 0 || (allowSelfSnap && ownerPID == Int(ownPID) && layer <= Int(CGWindowLevelForKey(.popUpMenuWindow)))),
+                  ScreenshotWindowHitTest.shouldIncludeCandidateWindow(
+                      windowID: CGWindowID(windowNumber),
+                      ownerPID: pid_t(ownerPID),
+                      ownPID: ownPID,
+                      layer: layer,
+                      snappableSelfWindowIDs: snappableSelfWindowIDs,
+                      allowSelfSnap: allowSelfSnap,
+                      maxSelfSnapLayer: maxSelfSnapLayer
+                  ),
                   let boundsDictionary = window[kCGWindowBounds as String] as? NSDictionary,
                   let quartzFrame = CGRect(dictionaryRepresentation: boundsDictionary),
                   quartzFrame.width >= 40,

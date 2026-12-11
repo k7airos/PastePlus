@@ -10049,5 +10049,65 @@ extension PastePlusCoreBehaviorTests {
         // Hit-test Z-order remains strictly unchanged when pointer moves from lower window back onto upper window.
         expectEqual(index.window(atX: 500, y: 250)?.windowID, 102)
         expectEqual(index.window(atX: 350, y: 250)?.windowID, 101)
+
+        // Own normal-level titled windows (Settings / Collage) participate in snapping and lower-window occlusion,
+        // while own borderless/elevated panels stay excluded unless debug allowSelfSnap is enabled.
+        let ownPID: Int32 = 777
+        let settingsWinID: UInt32 = 501
+        let drawerWinID: UInt32 = 502
+        let overlayWinID: UInt32 = 503
+        expectTrue(
+            ScreenshotWindowHitTest.shouldIncludeCandidateWindow(
+                windowID: settingsWinID,
+                ownerPID: ownPID,
+                ownPID: ownPID,
+                layer: 0,
+                snappableSelfWindowIDs: [settingsWinID]
+            )
+        )
+        expectFalse(
+            ScreenshotWindowHitTest.shouldIncludeCandidateWindow(
+                windowID: drawerWinID,
+                ownerPID: ownPID,
+                ownPID: ownPID,
+                layer: 3,
+                snappableSelfWindowIDs: [settingsWinID]
+            )
+        )
+        expectFalse(
+            ScreenshotWindowHitTest.shouldIncludeCandidateWindow(
+                windowID: overlayWinID,
+                ownerPID: ownPID,
+                ownPID: ownPID,
+                layer: 0,
+                snappableSelfWindowIDs: [settingsWinID]
+            )
+        )
+        expectTrue(
+            ScreenshotWindowHitTest.shouldIncludeCandidateWindow(
+                windowID: drawerWinID,
+                ownerPID: ownPID,
+                ownPID: ownPID,
+                layer: 3,
+                snappableSelfWindowIDs: [settingsWinID],
+                allowSelfSnap: true,
+                maxSelfSnapLayer: 101
+            )
+        )
+
+        let ownSettingsEntry = ScreenshotSpatialIndex.WindowEntry(
+            windowID: settingsWinID,
+            rect: ScreenshotRect(x: 120, y: 120, width: 792, height: 588),
+            processID: ownPID
+        )
+        let lowerBehindSettings = ScreenshotSpatialIndex.WindowEntry(
+            windowID: 601,
+            rect: ScreenshotRect(x: 400, y: 200, width: 800, height: 600),
+            processID: 888
+        )
+        let indexWithOwnSettings = ScreenshotSpatialIndex(windows: [ownSettingsEntry, lowerBehindSettings])
+        expectEqual(indexWithOwnSettings.window(atX: 300, y: 300)?.windowID, settingsWinID)
+        expectEqual(indexWithOwnSettings.window(atX: 1050, y: 300)?.windowID, 601)
+        expectTrue(indexWithOwnSettings.isOccluded(windowID: 601))
     }
 }

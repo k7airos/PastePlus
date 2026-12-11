@@ -1587,6 +1587,24 @@ public enum ScreenshotWindowHitTest {
     ) -> ScreenshotRect? {
         windows.first { $0.contains(x: x, y: y) }
     }
+
+    public static func shouldIncludeCandidateWindow(
+        windowID: UInt32,
+        ownerPID: Int32,
+        ownPID: Int32,
+        layer: Int,
+        snappableSelfWindowIDs: Set<UInt32>,
+        allowSelfSnap: Bool = false,
+        maxSelfSnapLayer: Int = 0
+    ) -> Bool {
+        if ownerPID != ownPID {
+            return layer == 0
+        }
+        if layer == 0 && snappableSelfWindowIDs.contains(windowID) {
+            return true
+        }
+        return allowSelfSnap && layer <= maxSelfSnapLayer
+    }
 }
 
 public enum ScreenshotHoverTargetKind: Equatable, Sendable {

@@ -218,7 +218,8 @@ enum ScreenshotUIElementDetector {
         sessionContext: SessionContext,
         generation: UInt64
     ) {
-        guard sessionContext.isAccessibilityTrusted else { return }
+        guard sessionContext.isAccessibilityTrusted,
+              processID != ProcessInfo.processInfo.processIdentifier else { return }
         let resolved = sessionContext.resolved(for: processID)
         guard resolved.requiresWake else { return }
         let axPID = resolved.axPID
@@ -254,6 +255,7 @@ enum ScreenshotUIElementDetector {
         cancellation: CancellationFlag
     ) async -> DetectionResult {
         guard sessionContext.isAccessibilityTrusted,
+              processID != ProcessInfo.processInfo.processIdentifier,
               !cancellation.isCancelled,
               windowRect.area > 0,
               screenBounds.area > 0 else {
