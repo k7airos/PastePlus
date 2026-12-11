@@ -132,6 +132,7 @@ public static class SettingsCodec
             ThemeStyleSurfaceOpacity = themeStyleOpacity,
             ThemeStyleSurfaceSolidity = themeStyleSolidity,
             PanelBackdrop = Presentation.PanelBackdropCodec.Decode(root[Presentation.PanelBackdropCodec.JsonKey]),
+            ClotheslineRailSoftness = Presentation.ClotheslineRailSoftnessCodec.DecodeFrom(root),
             SoundFeedback = SoundFeedbackCodec.Decode(root[SoundFeedbackCodec.JsonKey]),
             Language = Localization.AppLocalization.Decode(ReadString(root, "language")),
             HistoryPanelStyle = DecodePanelStyle(ReadString(root, "historyPanelStyle")) ?? defaults.HistoryPanelStyle,
@@ -227,6 +228,7 @@ public static class SettingsCodec
         if (root["screenshotStyle"] is not JsonObject) root["screenshotStyle"] = screenshot;
         EncodeTwoLayerTheme(root, settings);
         root[Presentation.PanelBackdropCodec.JsonKey] = Presentation.PanelBackdropCodec.Encode(settings.PanelBackdrop);
+        Presentation.ClotheslineRailSoftnessCodec.WriteTo(root, settings.ClotheslineRailSoftness);
         root[SoundFeedbackCodec.JsonKey] = SoundFeedbackCodec.Encode(settings.SoundFeedback, root[SoundFeedbackCodec.JsonKey] as JsonObject);
         root["language"] = Localization.AppLocalization.Encode(settings.Language);
         root["historyPanelStyle"] = settings.HistoryPanelStyle switch

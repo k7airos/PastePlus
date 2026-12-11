@@ -329,4 +329,20 @@ public class ClotheslineHardwareTests
             ShadowOffsetX: style == ThemeStyle.Pixel ? 2.0 : 0.0,
             ShadowOffsetY: style == ThemeStyle.Brutalism ? 0.0 : 1.5);
     }
+
+    [Fact]
+    public void SettingsCodec_RoundTripsClotheslineRailSoftness()
+    {
+        var original = new AppSettings
+        {
+            ClotheslineRailSoftness = ClotheslineRailSoftnessMap.Empty
+                .With(ThemeStyle.Standard, 0.55)
+                .With(ThemeStyle.Pixel, 0.80),
+        };
+        var bytes = SettingsCodec.Encode(original);
+        var decoded = SettingsCodec.Decode(JsonNode.Parse(bytes)!.AsObject());
+        Assert.Equal(0.55, decoded.ClotheslineRailSoftness.Get(ThemeStyle.Standard), 6);
+        Assert.Equal(0.80, decoded.ClotheslineRailSoftness.Get(ThemeStyle.Pixel), 6);
+        Assert.Equal(0.15, decoded.ClotheslineRailSoftness.Get(ThemeStyle.Glass), 6);
+    }
 }

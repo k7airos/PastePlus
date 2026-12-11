@@ -288,6 +288,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _historyWindow.CollageRequested += async (_, record) => await AddToCollageAsync(record);
         _historyWindow.TodoRequested += async (_, record) => await CreateTodoFromRecordAsync(record);
         _historyWindow.QrRequested += async (_, record) => await CreateQrFromRecordAsync(record);
+        _historyWindow.ApplyClotheslineRailSoftness(_settings.Current.ClotheslineRailSoftness);
     }
 
     /// <summary>另一个实例转来的命令：null 打开历史面板；<c>settings:分区</c> 打开设置的那一页。</summary>
@@ -525,6 +526,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _backdropStore.UpdateSettings(settings.PanelBackdrop);
             _historyWindow.ApplyPanelBackdrop(settings.PanelBackdrop, _backdropStore, Palette.For(settings));
         }
+        if (previous is null || styleChanged || !Equals(settings.ClotheslineRailSoftness, previous.ClotheslineRailSoftness))
+        {
+            _historyWindow.ApplyClotheslineRailSoftness(settings.ClotheslineRailSoftness);
+        }
         if (previous is null || !Equals(settings.SoundFeedback, previous.SoundFeedback))
         {
             _soundFeedback.UpdateSettings(settings.SoundFeedback);
@@ -614,6 +619,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _backdropStore.UpdateSettings(settings.PanelBackdrop);
         _historyWindow.ApplyTheme(palette);
         _historyWindow.ApplyPanelBackdrop(settings.PanelBackdrop, _backdropStore, palette);
+        _historyWindow.ApplyClotheslineRailSoftness(settings.ClotheslineRailSoftness);
         _settingsWindow?.ApplyTheme(settings);
         _trayWindow.ApplyTheme(palette);
         _collageWindow?.ApplyTheme(palette);

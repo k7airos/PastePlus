@@ -227,6 +227,7 @@ public sealed partial class HistoryWindow : Window
         _folderGrid?.Destroy();
         _folderGrid = null;
         ClearPanelBackdrop(_palette, clearStoreCache: true, releaseStoreReference: true);
+        ReclaimClotheslineHardwareCache();
         ClearCardCache();
         Close();
     }
@@ -496,6 +497,7 @@ public sealed partial class HistoryWindow : Window
 
         FileThumbnails.Clear();
         ClearPanelBackdrop(_palette, clearStoreCache: true);
+        ReclaimClotheslineHardwareCache();
         MemoryTrim.Schedule();
     }
 
@@ -566,7 +568,9 @@ public sealed partial class HistoryWindow : Window
         AppWindow.Move(new PointInt32(area.X, area.Y));
         var scale = _scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
         var height = (int)((_clothesline
-            ? ClotheslineLayout.PanelHeight(area.Height / scale)
+            ? Math.Max(
+                ClotheslineLayout.PanelHeight(area.Height / scale),
+                ClotheslineLayout.ToolbarZoneHeight + ClotheslineHardware.CatenaryRailHeight)
             : HeaderHeight + 1 + HistoryCard.Size + 2 * CardStripPadding) * scale);
         // 系统边框会占掉一部分客户区，按实际客户区补足高度，否则卡片底边会被裁掉。
         AppWindow.Resize(new SizeInt32(area.Width, height));
@@ -606,6 +610,7 @@ public sealed partial class HistoryWindow : Window
         if (_clothesline)
         {
             BuildClotheslineChrome();
+            ApplyClotheslineRailSoftness(_settings.Current.ClotheslineRailSoftness);
         }
         else
         {

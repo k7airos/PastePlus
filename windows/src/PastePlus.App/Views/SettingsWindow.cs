@@ -1033,6 +1033,12 @@ public sealed partial class SettingsWindow : Window
             page,
             _settings.Current.PanelBackdrop,
             next => _settings.Update(s => s with { PanelBackdrop = next }));
+
+        BuildClotheslineRailSoftnessGroup(
+            page,
+            _settings.Current.ClotheslineRailSoftness,
+            currentStyle,
+            next => _settings.Update(s => s with { ClotheslineRailSoftness = next }));
     }
 
     private void BindResponsiveGrid(Grid grid, List<Border> items, double wideBreakpoint, int wideColumns, int narrowColumns)
