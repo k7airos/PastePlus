@@ -52,7 +52,7 @@
 
 | Platform | Latest | Direct Download | Package Manager |
 | --- | --- | --- | --- |
-| **macOS** (14+ Apple Silicon) | `v0.24.0` | [GitHub Releases (.dmg / .tar.xz)](https://github.com/k7airos/PastePlus/releases/latest) · [Website](https://pasteplus.akang.store/en) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
+| **macOS** (14+ Apple Silicon) | `v0.25.0` | [GitHub Releases (.dmg / .tar.xz)](https://github.com/k7airos/PastePlus/releases/latest) · [Website](https://pasteplus.akang.store/en) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
 | **Windows** (10/11 x64) | `v0.18.0` | [GitHub Releases (Setup.exe / Portable.zip)](https://github.com/k7airos/PastePlus/releases) · [Website](https://pasteplus.akang.store/en) | `winget install k7airos.PastePlus` *(coming at launch)* |
 
 - **macOS:** Signed with Developer ID and notarized by Apple. On first launch, grant **Accessibility** (direct paste & key overlay) and **Screen Recording** (screenshot, scrolling capture & recording).
@@ -72,12 +72,12 @@ Most desktop workflows piece together 3–4 separate paid apps (a clipboard mana
 
 ## Features
 
-| Area | Highlights | macOS (`v0.24.0`) | Windows (`v0.18.0`) |
+| Area | Highlights | macOS (`v0.25.0`) | Windows (`v0.18.0`) |
 | --- | --- | :---: | :---: |
 | **Clipboard History** | Text, links, colors, images, files (path-only, never loads files into RAM), fuzzy content & source-app search | ✅ | ✅ |
 | **3 Panel Modes** | Transparent **Clothesline** (drag-and-drop), bottom/top **Cards**, and **Follow Cursor** (multi-tab quick switcher) | ✅ | ✅ |
 | **Favorite Folders** | Color-coded folders, **Collecting Mode** (auto-file new copies), multi-select batch actions | ✅ | ✅ |
-| **Screenshot & Annotate** | Multi-monitor cross-screen snap & HDR tone mapping, direct post-selection presets, step stamps, ellipse, highlighter, eraser, curved arrows, mosaic, corner/padding/shadow, **Long Scrolling Capture** | ✅ | ✅ |
+| **Screenshot & Annotate** | Multi-monitor cross-screen snap, occluded lower-window capture & HDR tone mapping, direct post-selection presets, step stamps, ellipse, highlighter, eraser, curved arrows, mosaic, corner/padding/shadow, **Long Scrolling Capture** | ✅ | ✅ |
 | **OCR & Translation** | Native on-device OCR + optional user-configured OpenAI-compatible HTTPS translation | ✅ | ✅ |
 | **Region Recording** | MP4 & GIF, system audio + microphone mixed track, cursor/click/key overlays, **Auto-Zoom** with adjustable zoom & trigger sensitivity | ✅ | ✅ |
 | **Pin-to-Screen & Collage** | Float pins with scroll-zoom, opacity, click-through (`⇧⌥⌘P` / `Ctrl+Alt+Shift+P`), editable annotations & launch restore; 10-layout collage builder (1x–3x export) | ✅ | ✅ |
