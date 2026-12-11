@@ -71,8 +71,9 @@ public class ClotheslineHardwareTests
     public void CodecRoundTripsMapAndHandlesMacScalarAndMalformedValues()
     {
         Assert.Equal("clotheslineRailSoftness", ClotheslineRailSoftnessCodec.JsonKey);
+        Assert.Equal("windowsClotheslineRailSoftnessByStyle", ClotheslineRailSoftnessCodec.WindowsByStyleJsonKey);
 
-        // 1. 按主题形态映射 JSON 往返
+        // 1. 按主题形态映射写入 Windows 独立键，绝不向 macOS 标量键写入对象
         var map = ClotheslineRailSoftnessMap.Empty
             .With(ThemeStyle.Standard, 0.75)
             .With(ThemeStyle.Glass, 0.50)
@@ -80,7 +81,8 @@ public class ClotheslineHardwareTests
 
         var root = new JsonObject();
         ClotheslineRailSoftnessCodec.WriteTo(root, map);
-        Assert.NotNull(root[ClotheslineRailSoftnessCodec.JsonKey]);
+        Assert.Null(root[ClotheslineRailSoftnessCodec.JsonKey]);
+        Assert.NotNull(root[ClotheslineRailSoftnessCodec.WindowsByStyleJsonKey]);
 
         var decoded = ClotheslineRailSoftnessCodec.DecodeFrom(root);
         Assert.Equal(map, decoded);
@@ -89,17 +91,44 @@ public class ClotheslineHardwareTests
         Assert.Equal(0.20, decoded.Get(ThemeStyle.Brutalism), 6);
         Assert.Equal(0.35, decoded.Get(ThemeStyle.Pixel), 6);
 
-        // 清空回默认时移除根键
+        // 清空回默认时移除 Windows 键（无 macOS 标量共存）
         ClotheslineRailSoftnessCodec.WriteTo(root, ClotheslineRailSoftnessMap.Empty);
+        Assert.Null(root[ClotheslineRailSoftnessCodec.WindowsByStyleJsonKey]);
         Assert.Null(root[ClotheslineRailSoftnessCodec.JsonKey]);
 
-        // 2. 兼容 macOS dfaec04 标量覆盖与越界裁剪
+        // 2. 兼容 macOS dfaec04 标量覆盖：读取展开且 Windows 写回时原样保留 macOS 标量不破坏
         var macScalar = JsonNode.Parse("""{"clotheslineRailSoftness": 0.85}""") as JsonObject;
         var fromScalar = ClotheslineRailSoftnessCodec.DecodeFrom(macScalar);
         foreach (var style in ThemeStyles.All)
         {
             Assert.Equal(0.85, fromScalar.Get(style), 6);
         }
+
+        ClotheslineRailSoftnessCodec.WriteTo(macScalar!, fromScalar.With(ThemeStyle.Standard, 0.50));
+        Assert.True(macScalar![ClotheslineRailSoftnessCodec.JsonKey] is JsonValue);
+        Assert.Equal(0.85, macScalar[ClotheslineRailSoftnessCodec.JsonKey]!.GetValue<double>(), 6);
+        var roundTrippedWithMacScalar = ClotheslineRailSoftnessCodec.DecodeFrom(macScalar);
+        Assert.Equal(0.50, roundTrippedWithMacScalar.Get(ThemeStyle.Standard), 6);
+        Assert.Equal(0.85, roundTrippedWithMacScalar.Get(ThemeStyle.Pixel), 6);
+
+        // Windows 全部重置回默认时保留 macOS 标量并写空对象，防止下次启动重新导入标量
+        ClotheslineRailSoftnessCodec.WriteTo(macScalar, ClotheslineRailSoftnessMap.Empty);
+        Assert.Equal(0.85, macScalar[ClotheslineRailSoftnessCodec.JsonKey]!.GetValue<double>(), 6);
+        Assert.IsType<JsonObject>(macScalar[ClotheslineRailSoftnessCodec.WindowsByStyleJsonKey]);
+        Assert.Equal(ClotheslineRailSoftnessMap.Empty, ClotheslineRailSoftnessCodec.DecodeFrom(macScalar));
+
+        // 未知形态键在 Windows 映射内保留不丢
+        var withUnknownStyle = JsonNode.Parse("""
+        {
+            "windowsClotheslineRailSoftnessByStyle": {
+                "standard": 0.60,
+                "futureTheme": 0.42
+            }
+        }
+        """) as JsonObject;
+        ClotheslineRailSoftnessCodec.WriteTo(withUnknownStyle!, ClotheslineRailSoftnessMap.Empty.With(ThemeStyle.Standard, 0.70));
+        Assert.Equal(0.70, withUnknownStyle!["windowsClotheslineRailSoftnessByStyle"]!["standard"]!.GetValue<double>(), 6);
+        Assert.Equal(0.42, withUnknownStyle["windowsClotheslineRailSoftnessByStyle"]!["futureTheme"]!.GetValue<double>(), 6);
 
         var clampedHigh = ClotheslineRailSoftnessCodec.DecodeFrom(
             JsonNode.Parse("""{"clotheslineRailSoftness": 5.0}""") as JsonObject);
@@ -115,7 +144,7 @@ public class ClotheslineHardwareTests
             Assert.Equal(0.0, clampedLow.Get(style), 6);
         }
 
-        // 3. 混合合法与异常键/值时安全裁剪并忽略非法项
+        // 3. 兼容并自动迁移早期预览版写入的 clotheslineRailSoftness 对象格式
         var messy = JsonNode.Parse("""
         {
             "clotheslineRailSoftness": {
@@ -132,6 +161,9 @@ public class ClotheslineHardwareTests
         Assert.Equal(0.0, decodedMessy.Get(ThemeStyle.Pixel), 6);
         Assert.Equal(0.0, decodedMessy.Get(ThemeStyle.Cyberpunk), 6);
         Assert.Equal(0.15, decodedMessy.Get(ThemeStyle.Glass), 6);
+        ClotheslineRailSoftnessCodec.WriteTo(messy!, decodedMessy);
+        Assert.Null(messy![ClotheslineRailSoftnessCodec.JsonKey]);
+        Assert.NotNull(messy[ClotheslineRailSoftnessCodec.WindowsByStyleJsonKey]);
         Assert.Equal(ClotheslineRailSoftnessMap.Empty, ClotheslineRailSoftnessCodec.Decode(JsonNode.Parse("[1, 2, 3]")));
     }
 

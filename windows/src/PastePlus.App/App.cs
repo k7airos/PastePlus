@@ -911,7 +911,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 PinScreenshotAsync,
                 EndScreenshot,
                 message => _notifier.Show("PastePlus", message),
-                TrackMediaWindow);
+                TrackMediaWindow,
+                onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured));
             for (var index = 0; index < frames.Length; index++)
             {
                 var frame = frames[index];

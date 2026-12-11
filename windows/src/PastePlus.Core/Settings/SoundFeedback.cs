@@ -539,20 +539,19 @@ public static class WavVolumeScaler
         }
 
         var riffDeclaredSize = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(4, 4));
-        if (riffDeclaredSize < 4)
+        var declaredEnd = (long)riffDeclaredSize + 8L;
+        if (riffDeclaredSize < 4 || declaredEnd > source.Length || declaredEnd < MinimumHeaderBytes)
         {
             return false;
         }
-        var effectiveEnd = (int)Math.Min((long)source.Length, (long)riffDeclaredSize + 8L);
-        if (effectiveEnd < MinimumHeaderBytes)
-        {
-            return false;
-        }
+        var effectiveEnd = (int)declaredEnd;
 
         var hasFmt = false;
         ushort formatTag = 0;
         ushort channels = 0;
         uint sampleRate = 0;
+        uint avgBytesPerSec = 0;
+        ushort blockAlign = 0;
         ushort bitsPerSample = 0;
 
         var dataOffset = -1;
@@ -580,9 +579,11 @@ public static class WavVolumeScaler
                 formatTag = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(payloadStart, 2));
                 channels = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(payloadStart + 2, 2));
                 sampleRate = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(payloadStart + 4, 4));
+                avgBytesPerSec = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(payloadStart + 8, 4));
+                blockAlign = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(payloadStart + 12, 2));
                 bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(source.Slice(payloadStart + 14, 2));
 
-                if (channels == 0 || channels > 32 || sampleRate == 0)
+                if (channels == 0 || channels > 32 || sampleRate == 0 || avgBytesPerSec == 0 || blockAlign == 0)
                 {
                     return false;
                 }
@@ -597,13 +598,24 @@ public static class WavVolumeScaler
                         else if (subTag == FormatIeeeFloat) formatTag = FormatIeeeFloat;
                     }
                 }
+                if (formatTag == FormatPcm && bitsPerSample == 0)
+                {
+                    return false;
+                }
+                if (formatTag == FormatIeeeFloat && bitsPerSample != 32)
+                {
+                    return false;
+                }
                 hasFmt = true;
             }
             else if (chunkId0 == (byte)'d' && chunkId1 == (byte)'a' && chunkId2 == (byte)'t' && chunkId3 == (byte)'a')
             {
-                if (sizeInt == 0) return false;
-                dataOffset = payloadStart;
-                dataLength = sizeInt;
+                if (dataOffset < 0)
+                {
+                    if (sizeInt == 0) return false;
+                    dataOffset = payloadStart;
+                    dataLength = sizeInt;
+                }
             }
 
             var nextOffset = (long)payloadStart + chunkSize + (chunkSize & 1U);
@@ -615,13 +627,36 @@ public static class WavVolumeScaler
             offset = (int)nextOffset;
         }
 
-        if (!hasFmt || dataOffset < 0 || dataLength <= 0)
+        // RIFF 声明长度内存在无法构成 chunk 头的 1..7 字节残余数据时按损坏文件拒绝。
+        if (offset < effectiveEnd || !hasFmt || dataOffset < 0 || dataLength <= 0)
+        {
+            return false;
+        }
+
+        // 所有采样字节长度前置校验必须在 volume == 1.0 快速路径之前完成，避免满音量绕过损坏样本校验。
+        if (formatTag == FormatPcm)
+        {
+            var minSampleBytes = bitsPerSample switch
+            {
+                8 => 1,
+                16 => 2,
+                24 => 3,
+                32 => 4,
+                _ => 0,
+            };
+            if (minSampleBytes > 0 && dataLength < minSampleBytes)
+            {
+                return false;
+            }
+        }
+        else if (formatTag == FormatIeeeFloat && bitsPerSample == 32 && dataLength < 4)
         {
             return false;
         }
 
         var clampedVolume = SoundFeedbackSettings.ClampVolume(volume);
-        var output = source.ToArray();
+        // 严格按已验证的 RIFF 声明范围切片拷贝，确保传给 PlaySoundW(SND_MEMORY) 的缓冲区与 RIFF 头完全一致。
+        var output = source.Slice(0, effectiveEnd).ToArray();
 
         if (clampedVolume >= 0.9999)
         {
@@ -640,17 +675,14 @@ public static class WavVolumeScaler
                     volumeApplied = true;
                     break;
                 case 16:
-                    if (dataLength < 2) return false;
                     ScalePcm16(dataSpan, clampedVolume);
                     volumeApplied = true;
                     break;
                 case 24:
-                    if (dataLength < 3) return false;
                     ScalePcm24(dataSpan, clampedVolume);
                     volumeApplied = true;
                     break;
                 case 32:
-                    if (dataLength < 4) return false;
                     ScalePcm32(dataSpan, clampedVolume);
                     volumeApplied = true;
                     break;
@@ -661,7 +693,6 @@ public static class WavVolumeScaler
         }
         else if (formatTag == FormatIeeeFloat && bitsPerSample == 32)
         {
-            if (dataLength < 4) return false;
             ScaleFloat32(dataSpan, clampedVolume);
             volumeApplied = true;
         }

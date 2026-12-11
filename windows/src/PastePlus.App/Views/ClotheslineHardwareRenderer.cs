@@ -27,7 +27,11 @@ internal static class ClotheslineHardwareRenderer
         ThemeStyle Style,
         ThemePaletteId PaletteId,
         bool Selected,
-        int DpiBucket);
+        int DpiBucket,
+        byte BgBaseAlpha,
+        byte BgElevatedAlpha,
+        byte BgHighlightAlpha,
+        byte BgHoverAlpha);
 
     private const int MaxCacheEntries = 32;
     private static readonly Dictionary<FastenerCacheKey, WriteableBitmap> FastenerCache = [];
@@ -37,7 +41,15 @@ internal static class ClotheslineHardwareRenderer
     {
         ArgumentNullException.ThrowIfNull(palette);
         var bucket = ClotheslineFastenerRasterizer.DpiBucket(scale);
-        var key = new FastenerCacheKey(palette.Style, palette.PaletteId, selected, bucket);
+        var key = new FastenerCacheKey(
+            palette.Style,
+            palette.PaletteId,
+            selected,
+            bucket,
+            palette.BgBase.A,
+            palette.BgElevated.A,
+            palette.BgHighlight.A,
+            palette.BgHover.A);
         if (FastenerCache.TryGetValue(key, out var cached))
         {
             return cached;
@@ -211,6 +223,8 @@ internal sealed class ClotheslineViewportRailView
 
     private double _lastWidth = -1;
     private double _lastSag = -1;
+    private double _lastPixelChainWidth = -1;
+    private double _lastPixelChainQuantizedSag = double.NaN;
 
     public ClotheslineViewportRailView(Palette palette)
     {
@@ -308,21 +322,18 @@ internal sealed class ClotheslineViewportRailView
         {
             case ClotheslineRailStyle.BrushedMetal:
             {
+                // 悬链弯曲时 RelativeToBoundingBox 垂直渐变会被整段垂度外接盒拉长变形，
+                // 改用沿二次悬链等厚贴合的分层实色/半透明带，确保 0%–100% 软硬度下金属明暗与投影一致。
                 if (_shadowHeight > 0)
                 {
-                    AddRibbon(_thickness, _thickness + _shadowHeight * 0.72, VerticalGradient(
-                        ClotheslineHardwareRenderer.BlackColor(0.20),
-                        ClotheslineHardwareRenderer.BlackColor(0.0)));
+                    AddRibbon(_thickness, _thickness + _shadowHeight * 0.36,
+                        Palette.Brush(ClotheslineHardwareRenderer.BlackColor(0.16)));
+                    AddRibbon(_thickness + _shadowHeight * 0.36, _thickness + _shadowHeight * 0.72,
+                        Palette.Brush(ClotheslineHardwareRenderer.BlackColor(0.07)));
                 }
-                AddRibbon(0, _thickness, isDark
-                    ? VerticalGradient(
-                        ClotheslineHardwareRenderer.GrayColor(0.72),
-                        ClotheslineHardwareRenderer.GrayColor(0.56),
-                        ClotheslineHardwareRenderer.GrayColor(0.38))
-                    : VerticalGradient(
-                        ClotheslineHardwareRenderer.GrayColor(0.97),
-                        ClotheslineHardwareRenderer.GrayColor(0.80),
-                        ClotheslineHardwareRenderer.GrayColor(0.56)));
+                AddRibbon(0, _thickness, Palette.Brush(ClotheslineHardwareRenderer.GrayColor(isDark ? 0.56 : 0.80)));
+                AddRibbon(0, _thickness * 0.36, Palette.Brush(ClotheslineHardwareRenderer.GrayColor(isDark ? 0.72 : 0.95)));
+                AddRibbon(_thickness * 0.66, _thickness, Palette.Brush(ClotheslineHardwareRenderer.GrayColor(isDark ? 0.38 : 0.58)));
                 AddCurve(0.4, 0.6, Palette.Brush(ClotheslineHardwareRenderer.WhiteColor(isDark ? 0.45 : 0.85)));
                 AddCurve(_thickness - 0.4, 0.6, Palette.Brush(ClotheslineHardwareRenderer.BlackColor(0.28)));
                 break;
@@ -335,9 +346,11 @@ internal sealed class ClotheslineViewportRailView
                     AddRibbon(_thickness, _thickness + _shadowHeight * 0.65,
                         Palette.Brush(ClotheslineHardwareRenderer.BlackColor(0.20 * 0.42)));
                 }
-                AddRibbon(0, _thickness, isDark
-                    ? VerticalGradient(ClotheslineHardwareRenderer.WhiteColor(0.24), p.BgElevated, ClotheslineHardwareRenderer.BlackColor(0.32))
-                    : VerticalGradient(ClotheslineHardwareRenderer.WhiteColor(0.88), p.BgElevated, Palette.Alpha(p.Border, 0.55)));
+                AddRibbon(0, _thickness, Palette.Brush(p.BgElevated));
+                AddRibbon(0, _thickness * 0.38, Palette.Brush(ClotheslineHardwareRenderer.WhiteColor(isDark ? 0.22 : 0.74)));
+                AddRibbon(_thickness * 0.66, _thickness, Palette.Brush(isDark
+                    ? ClotheslineHardwareRenderer.BlackColor(0.28)
+                    : Palette.Alpha(p.Border, 0.44)));
                 AddRibbon(0.4, 2.0, Palette.Brush(ClotheslineHardwareRenderer.WhiteColor(isDark ? 0.42 : 0.92)));
                 AddRibbon(_thickness - 2.2, _thickness - 0.4, Palette.Brush(p.AccentSecondary, isDark ? 0.24 : 0.16));
                 AddCurve(0.4, 0.5, Palette.Brush(ClotheslineHardwareRenderer.WhiteColor(isDark ? 0.42 : 0.92)));
@@ -352,7 +365,8 @@ internal sealed class ClotheslineViewportRailView
                     AddRibbon(_thickness, _thickness + _shadowHeight * 0.60,
                         Palette.Brush(ClotheslineHardwareRenderer.BlackColor(0.34 * 0.65)));
                 }
-                AddRibbon(0, _thickness, VerticalGradient(p.BgElevated, p.BgBase));
+                AddRibbon(0, _thickness, Palette.Brush(p.BgElevated));
+                AddRibbon(_thickness * 0.55, _thickness, Palette.Brush(p.BgBase, 0.78));
                 AddRibbon(2.5, Math.Max(3.5, _thickness - 2.5), Palette.Brush(p.BgBase, 0.92));
                 AddCurve(0.5, 1.0, Palette.Brush(p.AccentSecondary, 0.85));
                 AddCurve(_thickness - 0.4, 0.8, Palette.Brush(p.Border));
@@ -411,6 +425,15 @@ internal sealed class ClotheslineViewportRailView
 
     private void UpdatePixelChain(double width, double startX, double endX, double sag)
     {
+        // 像素链节的垂度按 2 DIP 阶梯量化，0.5 DIP 级别以下的变化几乎不改变像素阶梯，跳过高频弹簧帧重绘。
+        var quantizedSag = sag <= 0.05 ? 0.0 : Math.Round(sag * 2.0) * 0.5;
+        if (Math.Abs(width - _lastPixelChainWidth) < 0.5 && quantizedSag == _lastPixelChainQuantizedSag)
+        {
+            return;
+        }
+        _lastPixelChainWidth = width;
+        _lastPixelChainQuantizedSag = quantizedSag;
+
         var shadow = _tiledLayers[0].Begin();
         var body = _tiledLayers[1].Begin();
         var topHi = _tiledLayers[2].Begin();
@@ -419,20 +442,50 @@ internal sealed class ClotheslineViewportRailView
         var ringHole = _tiledLayers[5].Begin();
         var connector = _tiledLayers[6].Begin();
 
+        // 对连续 4 层（shadow/body/topHi/bottomEdge）按相同量化高度 qy 合并水平游程，减少 ~80% 矩形图元数。
+        var hasRun = false;
+        var runStartX = 0.0;
+        var runWidth = 0.0;
+        var runQy = 0.0;
+
+        void FlushContinuousRun()
+        {
+            if (!hasRun || runWidth <= 0) return;
+            if (_shadowHeight > 0)
+            {
+                shadow.AddRect(runStartX, runQy + _thickness, runWidth, _shadowHeight);
+            }
+            body.AddRect(runStartX, runQy, runWidth, _thickness);
+            topHi.AddRect(runStartX, runQy, runWidth, 2.0);
+            bottomEdge.AddRect(runStartX, runQy + _thickness - 2.0, runWidth, 2.0);
+        }
+
         const double period = 10.0;
         for (var x = startX; x < endX; x += period)
         {
             var segW = Math.Min(period, endX - x);
             var centerX = x + segW * 0.5;
-            var qy = Math.Round(SagAt(centerX, width, sag) / 2.0) * 2.0;
+            var qy = Math.Round(SagAt(centerX, width, quantizedSag) / 2.0) * 2.0;
 
-            if (_shadowHeight > 0)
+            if (!hasRun)
             {
-                shadow.AddRect(x, qy + _thickness, segW, _shadowHeight);
+                hasRun = true;
+                runStartX = x;
+                runWidth = segW;
+                runQy = qy;
             }
-            body.AddRect(x, qy, segW, _thickness);
-            topHi.AddRect(x, qy, segW, 2.0);
-            bottomEdge.AddRect(x, qy + _thickness - 2.0, segW, 2.0);
+            else if (qy == runQy)
+            {
+                runWidth += segW;
+            }
+            else
+            {
+                FlushContinuousRun();
+                runStartX = x;
+                runWidth = segW;
+                runQy = qy;
+            }
+
             if (segW >= 8.0)
             {
                 ringOuter.AddRect(x, qy + 2.0, 8.0, 4.0);
@@ -443,6 +496,8 @@ internal sealed class ClotheslineViewportRailView
                 }
             }
         }
+        FlushContinuousRun();
+
         for (var i = 0; i < _tiledLayers.Count; i++)
         {
             _tiledLayers[i].Commit();

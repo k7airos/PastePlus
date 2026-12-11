@@ -30,6 +30,7 @@ internal sealed class MultiMonitorCaptureSession
     private readonly Action _finish;
     private readonly Action<string> _notice;
     private readonly Action<Window> _trackMediaWindow;
+    private readonly Action? _onScreenshotSaved;
 
     private bool _dragging;
     private int _ownerIndex;
@@ -47,7 +48,8 @@ internal sealed class MultiMonitorCaptureSession
         Func<PinCreationData, Task> pin,
         Action finish,
         Action<string> notice,
-        Action<Window> trackMediaWindow)
+        Action<Window> trackMediaWindow,
+        Action? onScreenshotSaved = null)
     {
         _dispatcher = dispatcher;
         _monitors = monitors;
@@ -60,6 +62,7 @@ internal sealed class MultiMonitorCaptureSession
         _finish = finish;
         _notice = notice;
         _trackMediaWindow = trackMediaWindow;
+        _onScreenshotSaved = onScreenshotSaved;
     }
 
     public bool HasMultipleMonitors => _monitors.Count > 1;
@@ -238,7 +241,8 @@ internal sealed class MultiMonitorCaptureSession
                         () => editor?.Dismiss(),
                         _notice,
                         imageMode: true,
-                        customTitle: L("PastePlus 跨屏截图标注", "PastePlus Multi-Monitor Screenshot"))
+                        customTitle: L("PastePlus 跨屏截图标注", "PastePlus Multi-Monitor Screenshot"),
+                        onScreenshotSaved: _onScreenshotSaved)
                     {
                         OcrOnSelection = ocrOnSelection,
                     };
@@ -289,6 +293,7 @@ internal sealed class MultiMonitorCaptureSession
                 return;
             }
             await _copyText(recognized).ConfigureAwait(false);
+            _onScreenshotSaved?.Invoke();
             _notice(L("已识别并复制文字。", "Text recognized and copied."));
             return;
         }
@@ -324,6 +329,7 @@ internal sealed class MultiMonitorCaptureSession
                 : ExportDirectory.Resolve(saveDirectoryPath, defaultExportDir);
             var encoded = await ImageCodec.EncodeImageAsync(displayPng, format).ConfigureAwait(false);
             ClipboardRecordExport.SaveImage(encoded, targetDir, format);
+            _onScreenshotSaved?.Invoke();
             _notice(ExportPaths.SavedNotice(targetDir) + L("。", "."));
             return;
         }

@@ -12,16 +12,24 @@ namespace PastePlus.App.Services;
 internal sealed class SoundFeedbackService : IDisposable
 {
     private const int MaxWavCacheEntries = 32;
+    private const long MaxWavCacheBytes = 24L * 1024 * 1024;
+
+    private sealed record CachedWavEntry(
+        LinkedListNode<string> Node,
+        DateTime LastWriteUtc,
+        long FileLength,
+        byte[] Bytes);
 
     private readonly SettingsService _settings;
     private readonly Func<bool>? _isRecordingActive;
     private readonly SoundPlayer _player = new();
     private readonly SoundFeedbackCooldownTracker _cooldown = new();
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, (DateTime LastWriteUtc, long Length, byte[] Bytes)> _wavCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<string> _wavCacheOrder = [];
+    private readonly Dictionary<string, CachedWavEntry> _wavCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _wavCacheOrder = new();
     private readonly long _startTicks = Stopwatch.GetTimestamp();
 
+    private long _wavCacheTotalBytes;
     private IReadOnlyList<SystemSoundItem>? _catalog;
     private long _playbackGeneration;
     private bool _recordingSuppressed;
@@ -67,14 +75,13 @@ internal sealed class SoundFeedbackService : IDisposable
 
     public void UpdateSettings(SoundFeedbackSettings settings)
     {
-        var clamped = (settings ?? SoundFeedbackSettings.Default).Clamped();
-        if (!clamped.IsEnabled)
+        var raw = settings ?? SoundFeedbackSettings.Default;
+        if (!raw.IsEnabled)
         {
             Stop();
             lock (_gate)
             {
-                _wavCache.Clear();
-                _wavCacheOrder.Clear();
+                ClearWavCacheLocked();
             }
         }
     }
@@ -84,7 +91,13 @@ internal sealed class SoundFeedbackService : IDisposable
     {
         if (Volatile.Read(ref _disposed)) return false;
 
-        var settings = _settings.Current.SoundFeedback.Clamped();
+        var rawSettings = _settings.Current.SoundFeedback;
+        if (!rawSettings.IsEnabled)
+        {
+            return false;
+        }
+
+        var settings = rawSettings.Clamped();
         var isSuppressed = IsRecordingSuppressed();
         if (!SoundFeedbackPolicy.CanPlay(settings, ev, isSuppressed))
         {
@@ -102,14 +115,7 @@ internal sealed class SoundFeedbackService : IDisposable
         }
 
         var choice = settings.ChoiceFor(ev);
-        var path = ResolvePlayablePath(choice, ev);
-        if (path is null)
-        {
-            Log.Info($"操作音效跳过（事件={ev}，原因=未找到可用音频）");
-            return false;
-        }
-
-        SchedulePlay(path, settings.Volume);
+        ScheduleResolveAndPlay(choice, ev, settings.Volume, isPreview: false);
         return true;
     }
 
@@ -131,21 +137,27 @@ internal sealed class SoundFeedbackService : IDisposable
         var clampedVolume = SoundFeedbackSettings.ClampVolume(volume);
         if (clampedVolume <= SoundFeedbackSettings.MinPlayableVolume) return;
 
-        Stop();
-        var path = ResolvePlayablePath(choice, fallbackEvent);
-        if (path is null)
-        {
-            Log.Info($"音效试听跳过（选择={choice.Kind}:{choice.Value ?? ""}，原因=未找到可用音频）");
-            return;
-        }
-
-        SchedulePlay(path, clampedVolume);
+        ScheduleResolveAndPlay(choice, fallbackEvent, clampedVolume, isPreview: true);
     }
 
+    /// <summary>取消在途播放并异步停止当前声音（不在 UI/剪贴板线程阻塞等待音频驱动锁）。</summary>
     public void Stop()
     {
-        Interlocked.Increment(ref _playbackGeneration);
-        _player.Stop();
+        var stopGeneration = Interlocked.Increment(ref _playbackGeneration);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (!Volatile.Read(ref _disposed) && Volatile.Read(ref _playbackGeneration) == stopGeneration)
+                {
+                    _player.Stop();
+                }
+            }
+            catch (Exception error)
+            {
+                Log.Warn($"后台停止操作音效失败：{error.Message}");
+            }
+        });
     }
 
     public void Dispose()
@@ -154,8 +166,7 @@ internal sealed class SoundFeedbackService : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _wavCache.Clear();
-            _wavCacheOrder.Clear();
+            ClearWavCacheLocked();
         }
         Interlocked.Increment(ref _playbackGeneration);
         _player.Dispose();
@@ -209,26 +220,48 @@ internal sealed class SoundFeedbackService : IDisposable
         _ => null,
     };
 
-    private void SchedulePlay(string filePath, double volume)
+    private static string FormatChoiceForLog(SoundChoice choice) => choice.Kind switch
+    {
+        SoundChoiceKind.UserSound => $"UserSound:{(string.IsNullOrWhiteSpace(choice.Value) ? "" : Path.GetFileName(choice.Value))}",
+        _ => $"{choice.Kind}:{choice.Value ?? ""}",
+    };
+
+    private void ScheduleResolveAndPlay(SoundChoice choice, SoundFeedbackEvent? fallbackEvent, double volume, bool isPreview)
     {
         var generation = Interlocked.Increment(ref _playbackGeneration);
+        bool IsCurrentGeneration() =>
+            !Volatile.Read(ref _disposed) && Volatile.Read(ref _playbackGeneration) == generation;
+
         _ = Task.Run(() =>
         {
             try
             {
-                if (Volatile.Read(ref _disposed) || Volatile.Read(ref _playbackGeneration) != generation)
+                if (!IsCurrentGeneration()) return;
+
+                var filePath = ResolvePlayablePath(choice, fallbackEvent);
+                if (filePath is null)
                 {
+                    if (isPreview)
+                    {
+                        Log.Info($"音效试听跳过（选择={FormatChoiceForLog(choice)}，原因=未找到可用音频）");
+                        if (IsCurrentGeneration()) _player.Stop();
+                    }
+                    else
+                    {
+                        Log.Info($"操作音效跳过（事件={fallbackEvent}，原因=未找到可用音频）");
+                    }
                     return;
                 }
+
+                if (!IsCurrentGeneration()) return;
                 if (!TryGetCachedWavBytes(filePath, out var rawBytes))
                 {
+                    if (isPreview && IsCurrentGeneration()) _player.Stop();
                     return;
                 }
-                if (Volatile.Read(ref _disposed) || Volatile.Read(ref _playbackGeneration) != generation)
-                {
-                    return;
-                }
-                _player.PlayWavBytes(rawBytes, volume);
+
+                if (!IsCurrentGeneration()) return;
+                _player.PlayWavBytes(rawBytes, volume, IsCurrentGeneration);
             }
             catch (Exception error)
             {
@@ -254,10 +287,10 @@ internal sealed class SoundFeedbackService : IDisposable
             {
                 if (_wavCache.TryGetValue(filePath, out var cached)
                     && cached.LastWriteUtc == lastWriteUtc
-                    && cached.Length == length)
+                    && cached.FileLength == length)
                 {
-                    _wavCacheOrder.Remove(filePath);
-                    _wavCacheOrder.Add(filePath);
+                    _wavCacheOrder.Remove(cached.Node);
+                    _wavCacheOrder.AddLast(cached.Node);
                     bytes = cached.Bytes;
                     return true;
                 }
@@ -268,22 +301,43 @@ internal sealed class SoundFeedbackService : IDisposable
                 return false;
             }
 
+            // 入缓存前完成 RIFF/WAVE 结构校验与裁剪，防止损坏的超大文件占满缓存预算。
+            if (!WavVolumeScaler.TryPrepareScaledWav(loaded, 1.0, out var validated, out _))
+            {
+                return false;
+            }
+
             lock (_gate)
             {
                 if (!_disposed)
                 {
-                    if (!_wavCache.ContainsKey(filePath) && _wavCache.Count >= MaxWavCacheEntries && _wavCacheOrder.Count > 0)
+                    if (_wavCache.TryGetValue(filePath, out var existing))
                     {
-                        var oldest = _wavCacheOrder[0];
-                        _wavCacheOrder.RemoveAt(0);
-                        _wavCache.Remove(oldest);
+                        _wavCacheOrder.Remove(existing.Node);
+                        _wavCacheTotalBytes -= existing.Bytes.Length;
+                        _wavCache.Remove(filePath);
                     }
-                    _wavCache[filePath] = (lastWriteUtc, length, loaded);
-                    _wavCacheOrder.Remove(filePath);
-                    _wavCacheOrder.Add(filePath);
+
+                    if (validated.Length <= MaxWavCacheBytes)
+                    {
+                        while ((_wavCache.Count >= MaxWavCacheEntries || _wavCacheTotalBytes + validated.Length > MaxWavCacheBytes)
+                            && _wavCacheOrder.First is { } oldestNode)
+                        {
+                            var oldestKey = oldestNode.Value;
+                            _wavCacheOrder.RemoveFirst();
+                            if (_wavCache.Remove(oldestKey, out var evicted))
+                            {
+                                _wavCacheTotalBytes -= evicted.Bytes.Length;
+                            }
+                        }
+
+                        var node = _wavCacheOrder.AddLast(filePath);
+                        _wavCache[filePath] = new CachedWavEntry(node, lastWriteUtc, length, validated);
+                        _wavCacheTotalBytes += validated.Length;
+                    }
                 }
             }
-            bytes = loaded;
+            bytes = validated;
             return true;
         }
         catch (Exception error)
@@ -291,5 +345,12 @@ internal sealed class SoundFeedbackService : IDisposable
             Log.Warn($"读取缓存音效失败：{error.Message}");
             return false;
         }
+    }
+
+    private void ClearWavCacheLocked()
+    {
+        _wavCache.Clear();
+        _wavCacheOrder.Clear();
+        _wavCacheTotalBytes = 0;
     }
 }

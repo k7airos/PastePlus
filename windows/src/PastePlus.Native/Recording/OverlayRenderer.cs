@@ -9,10 +9,12 @@ namespace PastePlus.Native.Recording;
 /// 把点击波纹和按键提示画到输出帧上（mac ScreenRecordCompositor.drawOverlays）：
 /// 波纹按选区逻辑像素换算到输出像素，左键用强调色实线、右键白色虚线，中间一点淡淡的填充；
 /// 按键标签贴在左下角，深色圆角底、白色等宽字，并按 (文案, 字号/缩放, 配色) 缓存预渲染 BGRA 胶囊像素，避免每帧重复光栅化。
+/// <para>线程模型：本类为单线程渲染器，由录制合成线程独占调用，不支持并发重入。</para>
 /// </summary>
 internal sealed unsafe class OverlayRenderer : IDisposable
 {
     private const int MaxKeyPillCacheEntries = 64;
+    private const long MaxKeyPillCacheBytes = 16L * 1024 * 1024;
     private const long MaxKeyPillPixelCount = 4_000_000;
 
     private readonly record struct KeyPillPalette(
@@ -44,6 +46,7 @@ internal sealed unsafe class OverlayRenderer : IDisposable
     private readonly byte _accentR, _accentG, _accentB;
     private readonly Dictionary<KeyPillCacheKey, LinkedListNode<(KeyPillCacheKey Key, CachedKeyPill Pill)>> _keyPillCache = [];
     private readonly LinkedList<(KeyPillCacheKey Key, CachedKeyPill Pill)> _keyPillLru = [];
+    private long _keyPillCacheBytes;
     private HFONT _font;
     private int _fontSize;
 
@@ -65,6 +68,7 @@ internal sealed unsafe class OverlayRenderer : IDisposable
     {
         if (pulses.Count == 0 && keys.Count == 0) return;
         if (surface.Width <= 0 || surface.Height <= 0 || surface.Pixels.IsEmpty) return;
+        if (!double.IsFinite(pointsWidth) || !double.IsFinite(pointsHeight)) return;
         var scaleX = surface.Width / Math.Max(pointsWidth, 1);
         var scaleY = surface.Height / Math.Max(pointsHeight, 1);
         var average = (scaleX + scaleY) / 2;
@@ -108,6 +112,7 @@ internal sealed unsafe class OverlayRenderer : IDisposable
     {
         _keyPillCache.Clear();
         _keyPillLru.Clear();
+        _keyPillCacheBytes = 0;
     }
 
     private CachedKeyPill? GetOrRenderKeyPill(HDC measureDc, string label, int fontSize, int padXQuarterPx, int padYQuarterPx, KeyPillPalette palette)
@@ -126,13 +131,20 @@ internal sealed unsafe class OverlayRenderer : IDisposable
         var rendered = RenderKeyPill(measureDc, label, fontSize, padXQuarterPx / 4.0, padYQuarterPx / 4.0, palette);
         if (rendered is null) return null;
 
-        if (_keyPillCache.Count >= MaxKeyPillCacheEntries && _keyPillLru.First is { } oldest)
+        var pillBytes = rendered.Pixels.Length;
+        if (pillBytes <= MaxKeyPillCacheBytes)
         {
-            _keyPillLru.RemoveFirst();
-            _keyPillCache.Remove(oldest.Value.Key);
+            while ((_keyPillCache.Count >= MaxKeyPillCacheEntries || _keyPillCacheBytes + pillBytes > MaxKeyPillCacheBytes)
+                && _keyPillLru.First is { } oldest)
+            {
+                _keyPillLru.RemoveFirst();
+                _keyPillCache.Remove(oldest.Value.Key);
+                _keyPillCacheBytes -= oldest.Value.Pill.Pixels.Length;
+            }
+            var node = _keyPillLru.AddLast((key, rendered));
+            _keyPillCache[key] = node;
+            _keyPillCacheBytes += pillBytes;
         }
-        var node = _keyPillLru.AddLast((key, rendered));
-        _keyPillCache[key] = node;
         return rendered;
     }
 
@@ -157,6 +169,12 @@ internal sealed unsafe class OverlayRenderer : IDisposable
         if (size.Width <= 0 || size.Height <= 0) return null;
         var chipWidth = size.Width + padX * 2;
         var chipHeight = size.Height + padY * 2;
+        if (!double.IsFinite(chipWidth) || !double.IsFinite(chipHeight)
+            || chipWidth <= 0 || chipHeight <= 0
+            || chipWidth > MaxKeyPillPixelCount || chipHeight > MaxKeyPillPixelCount)
+        {
+            return null;
+        }
         var pixelWidth = Math.Max(1, (int)Math.Ceiling(chipWidth));
         var pixelHeight = Math.Max(1, (int)Math.Ceiling(chipHeight));
         if ((long)pixelWidth * pixelHeight > MaxKeyPillPixelCount) return null;
@@ -261,7 +279,7 @@ internal sealed unsafe class OverlayRenderer : IDisposable
         CachedKeyPill pill, int destX, int destY, double opacity)
     {
         var opScale = (int)Math.Round(Math.Clamp(opacity, 0.0, 1.0) * 255.0);
-        if (opScale <= 0 || targetWidth <= 0 || targetHeight <= 0 || targetStride < targetWidth * 4) return;
+        if (opScale <= 0 || targetWidth <= 0 || targetHeight <= 0 || targetStride < (long)targetWidth * 4) return;
         if ((long)targetStride * targetHeight > target.Length) return;
 
         var startX = Math.Max(0, -destX);

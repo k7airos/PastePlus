@@ -273,7 +273,7 @@ public static class ScrollingOverlap
     /// </summary>
     public static int StationaryBottomRowCount(ScrollingPixels previous, ScrollingPixels next, double maximumFraction = 0.25, double rowErrorThreshold = 2.5, int minimumRows = 4)
     {
-        if (previous.Width != next.Width || previous.Height != next.Height) return 0;
+        if (previous.Width <= 0 || previous.Height <= 0 || previous.Width != next.Width || previous.Height != next.Height) return 0;
         var maximumRows = Math.Min(previous.Height, Math.Max(0, (int)Math.Floor(previous.Height * maximumFraction)));
         if (maximumRows < minimumRows) return 0;
         var width = previous.Width;

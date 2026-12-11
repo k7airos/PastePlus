@@ -309,6 +309,60 @@ public sealed class SoundFeedbackTests
         Assert.False(SoundFeedbackCatalog.IsSafeSystemSoundName(@"C:\Windows\Media\ding.wav"));
     }
 
+    [Fact]
+    public void WavVolumeScalerRejectsForgedRiffLengthTrailingGarbageAndInvalidFmt()
+    {
+        // 1. 伪造 RIFF 声明长度大于实际缓冲区：必须拒绝，防止 PlaySoundW(SND_MEMORY) 越界读堆。
+        var forged = BuildPcm16Wav([1000, -1000, 2000, -2000]);
+        BinaryPrimitives.WriteUInt32LittleEndian(forged.AsSpan(4, 4), 0x7FFF_FFFFu);
+        Assert.False(WavVolumeScaler.TryPrepareScaledWav(forged, 1.0, out _, out _));
+        Assert.False(WavVolumeScaler.TryPrepareScaledWav(forged, 0.5, out _, out _));
+
+        // 2. RIFF 声明长度内含 1..7 字节残余不完整 chunk 头：必须拒绝。
+        var valid = BuildPcm16Wav([1000, -1000]);
+        var withStrayHeader = new byte[valid.Length + 4];
+        valid.CopyTo(withStrayHeader, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(withStrayHeader.AsSpan(4, 4), (uint)(withStrayHeader.Length - 8));
+        Assert.False(WavVolumeScaler.TryPrepareScaledWav(withStrayHeader, 0.5, out _, out _));
+
+        // 3. 缓冲区末尾有 RIFF 声明外的附加字节时严格按声明长度切片输出。
+        var withTrailingExtra = new byte[valid.Length + 16];
+        valid.CopyTo(withTrailingExtra, 0);
+        Assert.True(WavVolumeScaler.TryPrepareScaledWav(withTrailingExtra, 1.0, out var trimmed, out _));
+        Assert.Equal(valid.Length, trimmed.Length);
+
+        // 4. volume == 1.0 时同样执行 PCM16 dataLength >= 2 校验，不允许绕过。
+        var tooShortPcm16 = BuildRawWav(formatTag: 1, channels: 1, sampleRate: 44100, bitsPerSample: 16, data: [0x7F]);
+        Assert.False(WavVolumeScaler.TryPrepareScaledWav(tooShortPcm16, 1.0, out _, out _));
+
+        // 5. nBlockAlign == 0 或 PCM bitsPerSample == 0 拒绝。
+        var zeroBlockAlign = BuildPcm16Wav([1000, -1000]);
+        BinaryPrimitives.WriteUInt16LittleEndian(zeroBlockAlign.AsSpan(32, 2), 0);
+        Assert.False(WavVolumeScaler.TryPrepareScaledWav(zeroBlockAlign, 0.5, out _, out _));
+
+        var zeroBits = BuildPcm16Wav([1000, -1000]);
+        BinaryPrimitives.WriteUInt16LittleEndian(zeroBits.AsSpan(34, 2), 0);
+        Assert.False(WavVolumeScaler.TryPrepareScaledWav(zeroBits, 0.5, out _, out _));
+
+        // 6. 存在多个 data chunk 时只缩放首个 data chunk（对齐 winmm 播放行为）。
+        var first = BuildPcm16Wav([2000, -2000]);
+        using var multiData = new MemoryStream();
+        multiData.Write(first);
+        multiData.Write("data"u8);
+        multiData.Write(BitConverter.GetBytes(4u));
+        multiData.Write(BitConverter.GetBytes((short)10000));
+        multiData.Write(BitConverter.GetBytes((short)-10000));
+        var multiBytes = multiData.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(multiBytes.AsSpan(4, 4), (uint)(multiBytes.Length - 8));
+        Assert.True(WavVolumeScaler.TryPrepareScaledWav(multiBytes, 0.5, out var scaledMulti, out var applied));
+        Assert.True(applied);
+        // 首个 data chunk（偏移 44..47）应减半为 1000 / -1000，第二个 data chunk（末尾 4B）保持原样 10000 / -10000。
+        Assert.Equal((short)1000, BinaryPrimitives.ReadInt16LittleEndian(scaledMulti.AsSpan(44, 2)));
+        Assert.Equal((short)-1000, BinaryPrimitives.ReadInt16LittleEndian(scaledMulti.AsSpan(46, 2)));
+        Assert.Equal((short)10000, BinaryPrimitives.ReadInt16LittleEndian(scaledMulti.AsSpan(scaledMulti.Length - 4, 2)));
+        Assert.Equal((short)-10000, BinaryPrimitives.ReadInt16LittleEndian(scaledMulti.AsSpan(scaledMulti.Length - 2, 2)));
+    }
+
     private static byte[] BuildPcm16Wav(short[] samples, bool includeOddJunkChunk = false)
     {
         var dataBytes = new byte[samples.Length * 2];

@@ -225,6 +225,70 @@ public sealed class CoreMicroPerfTests
         var blankPrev = new ScrollingPixels(40, 60, Enumerable.Repeat((byte)240, 40 * 60 * 4).ToArray());
         var blankNext = new ScrollingPixels(40, 60, Enumerable.Repeat((byte)240, 40 * 60 * 4).ToArray());
         Assert.Equal(0, ScrollingOverlap.StationaryBottomRowCount(blankPrev, blankNext));
+
+        // 零宽度/零高度退化输入不除零、不抛异常。
+        var zeroWidth = new ScrollingPixels(0, 20, Array.Empty<byte>());
+        Assert.Equal(0, ScrollingOverlap.StationaryBottomRowCount(zeroWidth, zeroWidth));
+
+        // 极小图（1×1 / 2×2）、bands > 32、宽预览（> 256）边界验证。
+        foreach (var (w, h) in new[] { (1, 1), (2, 2) })
+        {
+            var tinyPixels = new byte[w * h * 4];
+            rng.NextBytes(tinyPixels);
+            var tinyReg = ScrollingPixels.Registration(tinyPixels, w, h);
+            var actualTiny = ScrollingRowFeatures.Make(tinyReg, bands: 40);
+            var expectedTiny = ReferenceRowFeatures(tinyReg, bands: 40);
+            Assert.Equal(expectedTiny.Values, actualTiny.Values);
+            Assert.Equal(expectedTiny.Weights, actualTiny.Weights);
+        }
+
+        var wideSession = new ScrollingCaptureSession(320, 120);
+        var widePage = MakePatternedPage(320, 320);
+        wideSession.Accept(MakeFrameWithFooter(widePage, 320, 120, 0, 0));
+        var wideComposed = wideSession.Compose(out var wideHeight);
+        var (widePrevPx, widePrevW, widePrevH) = wideSession.Preview(300, 200);
+        var expectedWidePrev = ReferencePreview(wideComposed, 320, wideHeight, 300, 200);
+        Assert.Equal(expectedWidePrev.Width, widePrevW);
+        Assert.Equal(expectedWidePrev.Height, widePrevH);
+        Assert.Equal(expectedWidePrev.Pixels, widePrevPx);
+    }
+
+    [Fact]
+    public void MonotonicCursorPositionRecoversFromOutOfOrderIndexAndCaptureIndexHandlesLargeTieBuckets()
+    {
+        var samples = new List<RecordingCursorSample>
+        {
+            new(0.0, 0.1, 0.2),
+            new(0.5, 0.4, 0.5),
+            new(1.0, 0.8, 0.9),
+        };
+
+        // 传入越界或滞后于目标时间的游标索引时应自动回退并与二分查找严格等价。
+        var index = samples.Count;
+        var atEarly = RecordingAutoZoom.MonotonicCursorPosition(samples, ref index, 0.25);
+        var expectedEarly = RecordingAutoZoom.CursorPosition(samples, 0.25);
+        Assert.Equal(expectedEarly, atEarly);
+
+        index = 2;
+        var atZero = RecordingAutoZoom.MonotonicCursorPosition(samples, ref index, 0.0);
+        Assert.Equal(RecordingAutoZoom.CursorPosition(samples, 0.0), atZero);
+
+        // 超过 16 个四键相同的候选框（不同位置但同面积/同周长/同深度/同角色，验证 CaptureSpatialIndex 动态排序稳定性）。
+        var windowBounds = new CaptureRegion(0, 0, 800, 600);
+        var index2d = new CaptureSpatialIndex();
+        var many = new List<CachedCaptureElement>();
+        for (var i = 0; i < 24; i++)
+        {
+            many.Add(new CachedCaptureElement(
+                new CaptureRegion(100 + i, 100 + i, 200, 200),
+                CaptureElementKind.Preferred,
+                Depth: 3,
+                IsTerminalLeaf: true));
+        }
+        index2d.AddRange(1, many);
+        var result = index2d.LookupWindow(1, windowBounds, 150, 150);
+        Assert.Equal(24, result.Candidates.Count);
+        Assert.NotNull(result.Preferred);
     }
 
     private static ScrollingPixels ReferenceRegistration(ReadOnlySpan<byte> bgra, int width, int height, int targetWidth)

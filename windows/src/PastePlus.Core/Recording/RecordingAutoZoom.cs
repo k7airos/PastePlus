@@ -526,6 +526,7 @@ public static class RecordingAutoZoom
         if (samples.Count == 0) return null;
         if (index < 0) index = 0;
         else if (index > samples.Count) index = samples.Count;
+        if (index > 0 && samples[index - 1].Time >= time) index = 0;
         while (index < samples.Count && samples[index].Time < time)
             index++;
         RecordingCursorSample? after = index < samples.Count ? samples[index] : null;

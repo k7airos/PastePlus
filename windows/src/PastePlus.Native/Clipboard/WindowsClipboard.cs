@@ -74,7 +74,7 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
     private async Task<Snapshot?> ReadSnapshotAsync(ClipboardHistoryLimits limits)
     {
         var maximumImageBytes = limits.MaximumImageBytes;
-        if (PInvoke.GetClipboardSequenceNumber() == _ownSequence) return null;
+        if (PInvoke.GetClipboardSequenceNumber() == Volatile.Read(ref _ownSequence)) return null;
         if (!await TryOpenAsync(HWND.Null)) return null;
         try
         {
@@ -220,7 +220,7 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
         }
         finally
         {
-            _ownSequence = PInvoke.GetClipboardSequenceNumber();
+            Volatile.Write(ref _ownSequence, PInvoke.GetClipboardSequenceNumber());
             PInvoke.CloseClipboard();
         }
     }

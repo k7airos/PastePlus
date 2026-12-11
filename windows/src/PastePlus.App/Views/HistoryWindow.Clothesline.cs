@@ -69,7 +69,7 @@ public sealed partial class HistoryWindow
     private double _targetRailSag;
     private double _railSagVelocity;
     private long _railSagLastTick;
-    private DispatcherQueueTimer? _railSagTimer;
+    private UiTimer? _railSagTimer;
     private bool _catenaryApplied;
 
     // 横向滚动惯性速度追踪状态（仅在 ViewChanged 回调内更新，滚动期间不触发布局重排）
@@ -133,7 +133,8 @@ public sealed partial class HistoryWindow
     /// </summary>
     private Grid BuildRail()
     {
-        StopRailSagAnimation();
+        _railSagTimer?.Dispose();
+        _railSagTimer = null;
         ResetScrollInertiaTracking();
         _scrollStopTimer?.Dispose();
         _scrollStopTimer = new UiTimer(DispatcherQueue, ScrollStopDebounce, () =>
@@ -212,7 +213,7 @@ public sealed partial class HistoryWindow
     {
         var target = TargetRailSag;
         _targetRailSag = target;
-        if (!animate || _destroying || Math.Abs(_currentRailSag - target) < 0.05)
+        if (!animate || _destroying || !AppWindow.IsVisible || _hiding || Math.Abs(_currentRailSag - target) < 0.05)
         {
             StopRailSagAnimation();
             _currentRailSag = target;
@@ -222,21 +223,15 @@ public sealed partial class HistoryWindow
             return;
         }
 
-        if (_railSagTimer is null)
+        _railSagTimer ??= new UiTimer(DispatcherQueue, RailSagFrameInterval, () =>
         {
-            _railSagTimer = DispatcherQueue.CreateTimer();
-            _railSagTimer.Interval = RailSagFrameInterval;
-            _railSagTimer.IsRepeating = true;
-            _railSagTimer.Tick += (_, _) =>
+            try { StepRailSagSpring(); }
+            catch (Exception error)
             {
-                try { StepRailSagSpring(); }
-                catch (Exception error)
-                {
-                    Log.Warn($"更新晾衣杆悬链回弹失败：{error.Message}");
-                    StopRailSagAnimation();
-                }
-            };
-        }
+                Log.Warn($"更新晾衣杆悬链回弹失败：{error.Message}");
+                StopRailSagAnimation();
+            }
+        }, repeating: true);
         _railSagLastTick = Stopwatch.GetTimestamp();
         if (!_railSagTimer.IsRunning)
         {
@@ -249,6 +244,16 @@ public sealed partial class HistoryWindow
         if (_destroying || !_clothesline)
         {
             StopRailSagAnimation();
+            return;
+        }
+        if (!AppWindow.IsVisible || _hiding)
+        {
+            // 面板隐藏后立刻落定并停表，避免后台空转 60fps 弹簧帧。
+            StopRailSagAnimation();
+            _currentRailSag = _targetRailSag;
+            _railSagVelocity = 0;
+            _viewportRail?.Update(ResolveClotheslineViewportWidth(), _currentRailSag);
+            UpdateVisibleSlotsCatenary(forceZeroReset: _currentRailSag <= 0.05);
             return;
         }
         var now = Stopwatch.GetTimestamp();
@@ -780,7 +785,7 @@ public sealed partial class HistoryWindow
         ResetScrollInertiaTracking();
         if (_destroying)
         {
-            StopRailSagAnimation();
+            _railSagTimer?.Dispose();
             _railSagTimer = null;
             _scrollStopTimer?.Dispose();
             _scrollStopTimer = null;
@@ -792,7 +797,7 @@ public sealed partial class HistoryWindow
             TransparentWindow.SetMouseTransparent(Hwnd, false);
             if (!_destroying)
             {
-                UpdateRailSagTarget(animate: _animations && AppWindow.IsVisible);
+                UpdateRailSagTarget(animate: _animations && AppWindow.IsVisible && !_hiding);
                 UpdateHitRegion();
             }
         }

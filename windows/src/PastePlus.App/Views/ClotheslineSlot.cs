@@ -4,6 +4,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using PastePlus.Core.Presentation;
 using Windows.UI;
@@ -23,10 +24,16 @@ internal sealed class ClotheslineSlot : IDisposable
     private const double GroupTop = ClotheslineHardware.RodCenterY;
 
     private readonly Palette _palette;
-    private readonly double _scale;
+    private double _scale;
+    private int _scaleBucket;
     private readonly CompositeTransform _catenaryTransform;
     private readonly Visual _group;
     private readonly Image _fastener;
+    private readonly PointerEventHandler _onPointerEntered;
+    private readonly PointerEventHandler _onPointerExited;
+    private readonly PointerEventHandler _onPointerPressed;
+    private readonly PointerEventHandler _onPointerReleased;
+    private readonly PointerEventHandler _onPointerCaptureLost;
     private readonly uint _seed;
     private readonly bool _animate;
     private double _railSoftness;
@@ -57,6 +64,7 @@ internal sealed class ClotheslineSlot : IDisposable
         _palette = palette;
         _animate = animate;
         _scale = double.IsFinite(scale) && scale > 0 ? scale : 1.0;
+        _scaleBucket = ClotheslineFastenerRasterizer.DpiBucket(_scale);
         _seed = L.Seed(card.Id);
         _railSoftness = ClotheslineRailSoftness.Clamped(railSoftness);
         _restingAngle = ClotheslineRailSoftness.RestingAngle(_seed, _railSoftness);
@@ -121,11 +129,17 @@ internal sealed class ClotheslineSlot : IDisposable
         _group = ElementCompositionPreview.GetElementVisual(group);
         _group.CenterPoint = new Vector3((float)(L.CardWidth * 0.5), 0, 0);
 
-        card.Element.PointerEntered += (_, _) => SetHover(true);
-        card.Element.PointerExited += (_, _) => { SetPressed(false); SetHover(false); };
-        card.Element.PointerPressed += (_, _) => SetPressed(true);
-        card.Element.PointerReleased += (_, _) => SetPressed(false);
-        card.Element.PointerCaptureLost += (_, _) => SetPressed(false);
+        _onPointerEntered = (_, _) => SetHover(true);
+        _onPointerExited = (_, _) => { SetPressed(false); SetHover(false); };
+        _onPointerPressed = (_, _) => SetPressed(true);
+        _onPointerReleased = (_, _) => SetPressed(false);
+        _onPointerCaptureLost = (_, _) => SetPressed(false);
+
+        card.Element.PointerEntered += _onPointerEntered;
+        card.Element.PointerExited += _onPointerExited;
+        card.Element.PointerPressed += _onPointerPressed;
+        card.Element.PointerReleased += _onPointerReleased;
+        card.Element.PointerCaptureLost += _onPointerCaptureLost;
 
         Paint();
         if (playIntro) PlayIntro();
@@ -249,9 +263,20 @@ internal sealed class ClotheslineSlot : IDisposable
         Rotate(TargetAngle, response: 0.16, damping: 0.92);
     }
 
+    /// <summary>跨不同 DPI 显示器复用面板时同步刷新共享悬挂件位图清晰度。</summary>
+    public void RefreshScale(double scale)
+    {
+        if (_disposed || !double.IsFinite(scale) || scale <= 0) return;
+        var nextBucket = ClotheslineFastenerRasterizer.DpiBucket(scale);
+        if (nextBucket == _scaleBucket) return;
+        _scale = scale;
+        _scaleBucket = nextBucket;
+        Paint();
+    }
+
     public void SetSelected(bool selected)
     {
-        if (_selected == selected) return;
+        if (_disposed || _selected == selected) return;
         _selected = selected;
         Card.SetSelected(selected);
         Paint();
@@ -261,7 +286,7 @@ internal sealed class ClotheslineSlot : IDisposable
 
     public void SetChecked(bool isChecked)
     {
-        if (_checked == isChecked) return;
+        if (_disposed || _checked == isChecked) return;
         _checked = isChecked;
         Paint();
     }
@@ -272,7 +297,7 @@ internal sealed class ClotheslineSlot : IDisposable
     /// <summary>拖拽等场景下指针可能离开窗口而收不到 PointerExited，主动清除悬停和按下态并恢复角度与缩放。</summary>
     public void ClearPointerState()
     {
-        if (!_hover && !_pressed) return;
+        if (_disposed || (!_hover && !_pressed)) return;
         _hover = false;
         _pressed = false;
         _pressOffsetY = 0;
@@ -288,7 +313,7 @@ internal sealed class ClotheslineSlot : IDisposable
     /// <summary>用户点了卡片：入场摆动立刻收住，临界阻尼，很快停稳且不回弹。</summary>
     public void CutIntro()
     {
-        if (_settled) return;
+        if (_disposed || _settled) return;
         _introTimer?.Dispose();
         _introTimer = null;
         _settled = true;
@@ -300,10 +325,16 @@ internal sealed class ClotheslineSlot : IDisposable
         : _hover || _selected ? _restingAngle * 0.15
         : _restingAngle;
 
-    /// <summary>移出可视树前退订入场回调、停止合成动画并释放共享位图引用。</summary>
+    /// <summary>移出可视树前退订入场回调与指针事件、停止合成动画并释放共享位图引用。</summary>
     public void Dispose()
     {
+        if (_disposed) return;
         _disposed = true;
+        Card.Element.PointerEntered -= _onPointerEntered;
+        Card.Element.PointerExited -= _onPointerExited;
+        Card.Element.PointerPressed -= _onPointerPressed;
+        Card.Element.PointerReleased -= _onPointerReleased;
+        Card.Element.PointerCaptureLost -= _onPointerCaptureLost;
         _introTimer?.Dispose();
         _introTimer = null;
         _scrollKickActive = false;
@@ -314,6 +345,7 @@ internal sealed class ClotheslineSlot : IDisposable
 
     private void ApplyCatenaryTransform()
     {
+        if (_disposed) return;
         var targetY = _catenarySagY + _pressOffsetY;
         if (Math.Abs(_catenaryTransform.TranslateY - targetY) >= 0.01)
         {
@@ -327,7 +359,7 @@ internal sealed class ClotheslineSlot : IDisposable
 
     private void SetHover(bool hover)
     {
-        if (_hover == hover) return;
+        if (_disposed || _hover == hover) return;
         _hover = hover;
         if (!_settled) return;
         var (response, damping) = ClotheslineRailSoftness.SwingSpring(_railSoftness);
@@ -337,7 +369,7 @@ internal sealed class ClotheslineSlot : IDisposable
 
     private void SetPressed(bool pressed)
     {
-        if (_pressed == pressed) return;
+        if (_disposed || _pressed == pressed) return;
         _pressed = pressed;
         _pressOffsetY = _pressed ? _railSoftness * 2.5 : 0;
         ApplyCatenaryTransform();

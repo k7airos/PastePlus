@@ -403,36 +403,63 @@ public sealed class ClotheslineRailSoftnessMap : IEquatable<ClotheslineRailSoftn
 
 /// <summary>
 /// <see cref="ClotheslineRailSoftnessMap"/> 的无反射 AOT 安全 JSON 编解码器。
-/// 根键 <c>clotheslineRailSoftness</c> 对齐 macOS <c>dfaec04</c>，同时兼容 macOS 标量覆盖与 Windows 按主题形态映射两种格式。
+/// <para>
+/// 跨端兼容约定：macOS 根键 <c>clotheslineRailSoftness</c> 为标量 <c>Double?</c>，
+/// Windows 按主题形态映射独立存放在 <c>windowsClotheslineRailSoftnessByStyle</c>，避免写回时覆写破坏 macOS 配置；
+/// 读取时优先读 <c>windowsClotheslineRailSoftnessByStyle</c>，缺省时回退导入 macOS 标量或早期 Windows 预览版的对象格式。
+/// </para>
 /// </summary>
 public static class ClotheslineRailSoftnessCodec
 {
+    /// <summary>macOS 标量软硬度键名（只读兼容，Windows 写回时不覆写为对象）。</summary>
     public const string JsonKey = "clotheslineRailSoftness";
 
-    public static JsonObject Encode(ClotheslineRailSoftnessMap? map)
+    /// <summary>Windows 按主题形态独立存储的软硬度映射键名。</summary>
+    public const string WindowsByStyleJsonKey = "windowsClotheslineRailSoftnessByStyle";
+
+    public static JsonObject Encode(ClotheslineRailSoftnessMap? map) => Encode(map, existing: null);
+
+    public static JsonObject Encode(ClotheslineRailSoftnessMap? map, JsonObject? existing)
     {
-        var obj = new JsonObject();
-        if (map is null || map.Entries.Count == 0) return obj;
+        var obj = existing?.DeepClone() as JsonObject ?? new JsonObject();
         foreach (var style in ThemeStyles.All)
         {
-            if (map.Entries.TryGetValue(style, out var value))
+            var key = style.RawValue();
+            if (map is not null && map.Entries.TryGetValue(style, out var value))
             {
-                obj[style.RawValue()] = ClotheslineRailSoftness.Clamped(value);
+                obj[key] = ClotheslineRailSoftness.Clamped(value);
+            }
+            else
+            {
+                obj.Remove(key);
             }
         }
         return obj;
     }
 
-    /// <summary>向设置根对象写入或清理 <see cref="JsonKey"/>（无自定义值时移除键保持精简）。</summary>
+    /// <summary>
+    /// 向设置根对象写入或清理 <see cref="WindowsByStyleJsonKey"/>。
+    /// 若原 JSON 含 macOS 标量 <see cref="JsonKey"/> 则原样保留，重置为空时写入空对象避免下次启动重复导入标量；
+    /// 若原 JSON 含早期 Windows 写入的非标量 <see cref="JsonKey"/> 对象则顺带迁移清理。
+    /// </summary>
     public static void WriteTo(JsonObject root, ClotheslineRailSoftnessMap? map)
     {
         ArgumentNullException.ThrowIfNull(root);
-        if (map is null || map.Entries.Count == 0)
+
+        var hasMacScalar = root[JsonKey] is JsonValue;
+        if (!hasMacScalar && root[JsonKey] is JsonObject)
         {
             root.Remove(JsonKey);
+        }
+
+        var existingByStyle = root[WindowsByStyleJsonKey] as JsonObject;
+        var encoded = Encode(map, existingByStyle);
+        if (encoded.Count == 0 && !hasMacScalar)
+        {
+            root.Remove(WindowsByStyleJsonKey);
             return;
         }
-        root[JsonKey] = Encode(map);
+        root[WindowsByStyleJsonKey] = encoded;
     }
 
     public static ClotheslineRailSoftnessMap Decode(JsonNode? node)
@@ -464,8 +491,15 @@ public static class ClotheslineRailSoftnessCodec
         return map;
     }
 
-    public static ClotheslineRailSoftnessMap DecodeFrom(JsonObject? root) =>
-        root is null ? ClotheslineRailSoftnessMap.Empty : Decode(root[JsonKey]);
+    public static ClotheslineRailSoftnessMap DecodeFrom(JsonObject? root)
+    {
+        if (root is null) return ClotheslineRailSoftnessMap.Empty;
+        if (root.TryGetPropertyValue(WindowsByStyleJsonKey, out var byStyleNode) && byStyleNode is JsonObject)
+        {
+            return Decode(byStyleNode);
+        }
+        return Decode(root[JsonKey]);
+    }
 
     private static bool TryReadFiniteDouble(JsonNode? node, out double result)
     {
@@ -1060,68 +1094,118 @@ public static class ClotheslineFastenerRasterizer
         public void CompositeShadowOf(BgraCanvas source, Rgba32 shadowColor, double radiusDip, double offsetXDip, double offsetYDip)
         {
             if (shadowColor.A == 0) return;
-            var count = _width * _height;
-            var alphaMask = new float[count];
+
             var dxPx = (int)Math.Round(offsetXDip * _scale);
             var dyPx = (int)Math.Round(offsetYDip * _scale);
 
-            for (var py = 0; py < _height; py++)
+            // 先扫描前景非透明紧凑包围盒，仅对脏区域 + 高斯半径范围执行卷积并使用 ArrayPool 复用水池，
+            // 避免 184×50 DIP 宽画布在 250–300% DPI 下全画布 23-tap 卷积与 MB 级临时数组分配。
+            var minX = _width;
+            var minY = _height;
+            var maxX = -1;
+            var maxY = -1;
+            for (var sy = 0; sy < _height; sy++)
             {
-                var sy = py - dyPx;
-                if (sy < 0 || sy >= _height) continue;
-                var dstRow = py * _width;
+                var py = sy + dyPx;
+                if (py < 0 || py >= _height) continue;
                 var srcRow = sy * _width;
-                for (var px = 0; px < _width; px++)
+                for (var sx = 0; sx < _width; sx++)
                 {
-                    var sx = px - dxPx;
-                    if (sx < 0 || sx >= _width) continue;
-                    alphaMask[dstRow + px] = source._a[srcRow + sx];
+                    if (source._a[srcRow + sx] <= 1e-5f) continue;
+                    var px = sx + dxPx;
+                    if (px < 0 || px >= _width) continue;
+                    if (px < minX) minX = px;
+                    if (px > maxX) maxX = px;
+                    if (py < minY) minY = py;
+                    if (py > maxY) maxY = py;
                 }
             }
+            if (maxX < minX || maxY < minY) return;
 
-            if (radiusDip > 0.05)
+            var blur = radiusDip > 0.05;
+            var sigmaPx = radiusDip * _scale;
+            var kernelRadius = blur ? Math.Clamp((int)Math.Ceiling(sigmaPx * 2.2), 1, 12) : 0;
+
+            var roiX0 = Math.Max(0, minX - kernelRadius);
+            var roiY0 = Math.Max(0, minY - kernelRadius);
+            var roiX1 = Math.Min(_width - 1, maxX + kernelRadius);
+            var roiY1 = Math.Min(_height - 1, maxY + kernelRadius);
+            var roiW = roiX1 - roiX0 + 1;
+            var roiH = roiY1 - roiY0 + 1;
+            var roiCount = roiW * roiH;
+
+            var alphaMask = System.Buffers.ArrayPool<float>.Shared.Rent(roiCount);
+            float[]? temp = null;
+            try
             {
-                var sigmaPx = radiusDip * _scale;
-                var kernelRadius = Math.Clamp((int)Math.Ceiling(sigmaPx * 2.2), 1, 12);
-                var kernel = BuildGaussianKernel(kernelRadius, Math.Max(0.35, sigmaPx));
-                var temp = new float[count];
-
-                // 水平分离卷积
-                for (var py = 0; py < _height; py++)
+                Array.Clear(alphaMask, 0, roiCount);
+                for (var py = minY; py <= maxY; py++)
                 {
-                    var row = py * _width;
-                    for (var px = 0; px < _width; px++)
+                    var sy = py - dyPx;
+                    var dstRow = (py - roiY0) * roiW;
+                    var srcRow = sy * _width;
+                    for (var px = minX; px <= maxX; px++)
                     {
-                        var sum = 0.0f;
-                        for (var k = -kernelRadius; k <= kernelRadius; k++)
-                        {
-                            var sx = Math.Clamp(px + k, 0, _width - 1);
-                            sum += alphaMask[row + sx] * kernel[k + kernelRadius];
-                        }
-                        temp[row + px] = sum;
+                        var sx = px - dxPx;
+                        alphaMask[dstRow + (px - roiX0)] = source._a[srcRow + sx];
                     }
                 }
-                // 垂直分离卷积
-                for (var py = 0; py < _height; py++)
+
+                if (blur)
                 {
-                    var row = py * _width;
-                    for (var px = 0; px < _width; px++)
+                    var kernel = BuildGaussianKernel(kernelRadius, Math.Max(0.35, sigmaPx));
+                    temp = System.Buffers.ArrayPool<float>.Shared.Rent(roiCount);
+                    Array.Clear(temp, 0, roiCount);
+
+                    // 水平分离卷积（仅处理非零行范围 [minY..maxY]）
+                    for (var py = minY; py <= maxY; py++)
                     {
-                        var sum = 0.0f;
-                        for (var k = -kernelRadius; k <= kernelRadius; k++)
+                        var ry = py - roiY0;
+                        var row = ry * roiW;
+                        for (var rx = 0; rx < roiW; rx++)
                         {
-                            var sy = Math.Clamp(py + k, 0, _height - 1);
-                            sum += temp[sy * _width + px] * kernel[k + kernelRadius];
+                            var sum = 0.0f;
+                            for (var k = -kernelRadius; k <= kernelRadius; k++)
+                            {
+                                var sx = Math.Clamp(rx + k, 0, roiW - 1);
+                                sum += alphaMask[row + sx] * kernel[k + kernelRadius];
+                            }
+                            temp[row + rx] = sum;
                         }
-                        alphaMask[row + px] = sum;
+                    }
+
+                    // 垂直分离卷积
+                    for (var ry = 0; ry < roiH; ry++)
+                    {
+                        var row = ry * roiW;
+                        for (var rx = 0; rx < roiW; rx++)
+                        {
+                            var sum = 0.0f;
+                            for (var k = -kernelRadius; k <= kernelRadius; k++)
+                            {
+                                var sy = Math.Clamp(ry + k, 0, roiH - 1);
+                                sum += temp[sy * roiW + rx] * kernel[k + kernelRadius];
+                            }
+                            alphaMask[row + rx] = sum;
+                        }
+                    }
+                }
+
+                for (var ry = 0; ry < roiH; ry++)
+                {
+                    var roiRow = ry * roiW;
+                    var dstRow = (roiY0 + ry) * _width + roiX0;
+                    for (var rx = 0; rx < roiW; rx++)
+                    {
+                        var mask = alphaMask[roiRow + rx];
+                        if (mask > 1e-4f) BlendPixel(dstRow + rx, shadowColor, mask);
                     }
                 }
             }
-
-            for (var i = 0; i < count; i++)
+            finally
             {
-                var mask = alphaMask[i];
-                if (mask > 1e-4f) BlendPixel(i, shadowColor, mask);
+                System.Buffers.ArrayPool<float>.Shared.Return(alphaMask);
+                if (temp is not null) System.Buffers.ArrayPool<float>.Shared.Return(temp);
             }
         }
 

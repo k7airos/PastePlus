@@ -24,6 +24,7 @@ public sealed partial class SettingsWindow
     private double _soundVolumeDraft = SoundFeedbackSettings.DefaultVolume;
     private bool _soundVolumeDirty;
     private bool _soundEventsExpanded;
+    private int _soundSectionGeneration;
     private readonly Dictionary<SoundFeedbackEvent, SoundChoice> _lastNonNoneSoundChoices = new();
 
     /// <summary>由 App 注入全局共享的 <see cref="SoundFeedbackService"/>，供设置页试听与枚举内置音效。</summary>
@@ -38,6 +39,7 @@ public sealed partial class SettingsWindow
     private void BuildSoundFeedbackGroup(StackPanel page)
     {
         DetachSoundFeedbackSection();
+        var sectionGeneration = ++_soundSectionGeneration;
 
         var initial = _settings.Current.SoundFeedback.Clamped();
         _soundVolumeDraft = initial.Volume;
@@ -216,8 +218,10 @@ public sealed partial class SettingsWindow
                 currentEvent,
                 initialChoice,
                 systemSounds,
+                sectionGeneration,
                 selectedChoice =>
                 {
+                    if (_closed || _soundSectionGeneration != sectionGeneration) return;
                     if (!selectedChoice.IsNone)
                     {
                         _lastNonNoneSoundChoices[currentEvent] = selectedChoice;
@@ -418,6 +422,7 @@ public sealed partial class SettingsWindow
         SoundFeedbackEvent ev,
         SoundChoice initialChoice,
         IReadOnlyList<SystemSoundItem> systemSounds,
+        int sectionGeneration,
         Action<SoundChoice> onSelected)
     {
         var button = ActionButton(FormatSoundChoiceLabel(initialChoice, systemSounds), accent: false, () => { });
@@ -426,7 +431,24 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(button, L($"{ev.DisplayTitle()}音色", $"{ev.DisplayTitle()} Sound"));
 
         var menu = new MenuFlyout();
+        var populated = false;
+        menu.Opening += (_, _) =>
+        {
+            if (populated) return;
+            populated = true;
+            PopulateSoundPickerMenu(menu, systemSounds, sectionGeneration, onSelected);
+        };
 
+        button.Flyout = menu;
+        return button;
+    }
+
+    private void PopulateSoundPickerMenu(
+        MenuFlyout menu,
+        IReadOnlyList<SystemSoundItem> systemSounds,
+        int sectionGeneration,
+        Action<SoundChoice> onSelected)
+    {
         var curated = systemSounds.Where(static item => item.IsCurated).ToList();
         var others = systemSounds.Where(static item => !item.IsCurated).ToList();
 
@@ -471,19 +493,19 @@ public sealed partial class SettingsWindow
         chooseCustomItem.Click += (_, _) =>
         {
             var picked = PickCustomWavSoundFile();
-            if (picked is not null)
+            if (picked is not null && !_closed && _soundSectionGeneration == sectionGeneration)
             {
                 onSelected(SoundChoice.UserSound(picked));
             }
         };
         menu.Items.Add(chooseCustomItem);
-
-        button.Flyout = menu;
-        return button;
     }
 
     private string? PickCustomWavSoundFile()
     {
+        if (_closed) return null;
+        // 弹窗前先缓存 HWND，防止模态消息循环期间窗口被关闭后再访问 AppWindow.Id 抛异常。
+        var ownerHwnd = Hwnd;
         try
         {
             var filters = new (string Label, string Pattern)[]
@@ -496,19 +518,22 @@ public sealed partial class SettingsWindow
                 : Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
 
             var picked = OpenFileDialog.Choose(
-                Hwnd,
+                ownerHwnd,
                 L("选择自定义提示音", "Choose Custom Sound"),
                 filters,
                 initialDir);
-            if (string.IsNullOrWhiteSpace(picked)) return null;
+            if (_closed || string.IsNullOrWhiteSpace(picked)) return null;
 
             if (!SoundPlayer.TryLoadWavBytes(picked, out var bytes)
                 || !WavVolumeScaler.TryScale(bytes, SoundFeedbackSettings.DefaultVolume, out _))
             {
-                MessageBoxes.Warn(
-                    Hwnd,
-                    L("无法使用该音频文件", "Cannot Use Audio File"),
-                    L("请选择 10 MB 以内的有效 .wav 音频文件。", "Please choose a valid .wav audio file smaller than 10 MB."));
+                if (!_closed)
+                {
+                    MessageBoxes.Warn(
+                        ownerHwnd,
+                        L("无法使用该音频文件", "Cannot Use Audio File"),
+                        L("请选择 10 MB 以内的有效 .wav 音频文件。", "Please choose a valid .wav audio file smaller than 10 MB."));
+                }
                 return null;
             }
 
@@ -517,10 +542,13 @@ public sealed partial class SettingsWindow
         catch (Exception error)
         {
             Log.Error("选择自定义音效文件失败", error);
-            MessageBoxes.Error(
-                Hwnd,
-                "PastePlus",
-                L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"));
+            if (!_closed)
+            {
+                MessageBoxes.Error(
+                    ownerHwnd,
+                    "PastePlus",
+                    L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"));
+            }
             return null;
         }
     }
@@ -580,6 +608,7 @@ public sealed partial class SettingsWindow
 
     private void DetachSoundFeedbackSection()
     {
+        _soundSectionGeneration++;
         _soundVolumeCommitDebouncer?.Dispose();
         _soundVolumeCommitDebouncer = null;
         CommitPendingSoundVolume();

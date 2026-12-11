@@ -256,6 +256,7 @@ public sealed class HistoryTabSettings : IEquatable<HistoryTabSettings>
         uint seenOrderMask = 0;
         uint hiddenMask = 0;
         var hiddenCursor = 0;
+        var visibleCursor = 0;
         for (var i = 0; i < _order.Length; i++)
         {
             var tab = _order[i];
@@ -268,11 +269,15 @@ public sealed class HistoryTabSettings : IEquatable<HistoryTabSettings>
                 hiddenMask |= bit;
                 hiddenCursor++;
             }
+            else if (visibleCursor >= _visibleTabs.Length || _visibleTabs[visibleCursor++] != tab)
+            {
+                return false;
+            }
         }
 
         return hiddenCursor == _hidden.Length
-            && _hiddenMask == hiddenMask
-            && _visibleTabs.Length == totalTabs - _hidden.Length;
+            && visibleCursor == _visibleTabs.Length
+            && _hiddenMask == hiddenMask;
     }
 
     private static bool TryTabBit(HistoryTab tab, out uint bit)

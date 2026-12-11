@@ -21,6 +21,7 @@ public sealed partial class SettingsWindow
     private Action<ClotheslineRailSoftnessMap>? _railSoftnessSave;
     private bool _railSoftnessDirty;
     private bool _updatingRailSoftnessSlider;
+    private int _railSoftnessSectionGeneration;
 
     /// <summary>
     /// 在外观页中构建「晾衣杆软硬度」设置分组（对齐 macOS <c>SettingsPanelView+Appearance.swift</c>）。
@@ -36,6 +37,7 @@ public sealed partial class SettingsWindow
         ArgumentNullException.ThrowIfNull(save);
 
         DetachClotheslineRailSoftnessSection();
+        var sectionGeneration = ++_railSoftnessSectionGeneration;
 
         _railSoftnessDraft = current ?? ClotheslineRailSoftnessMap.Empty;
         _railSoftnessCommitted = _railSoftnessDraft;
@@ -83,6 +85,7 @@ public sealed partial class SettingsWindow
             L($"恢复「{styleMeta.DisplayName}」默认（{defaultPercent}%）", $"Reset to \"{styleMeta.DisplayName}\" default ({defaultPercent}%)"),
             () => DispatcherQueue.TryEnqueue(() =>
             {
+                if (_closed || _railSoftnessSectionGeneration != sectionGeneration) return;
                 try { onReset(); }
                 catch (Exception error) { Log.Error("恢复晾衣杆软硬度默认值失败", error); }
             }));
@@ -199,6 +202,7 @@ public sealed partial class SettingsWindow
 
     private void DetachClotheslineRailSoftnessSection()
     {
+        _railSoftnessSectionGeneration++;
         FlushPendingRailSoftness();
         _railSoftnessDebouncer?.Dispose();
         _railSoftnessDebouncer = null;

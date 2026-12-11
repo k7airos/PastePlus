@@ -120,21 +120,51 @@ public sealed partial class SoundPlayer : IDisposable
         return File.Exists(fullPath) ? fullPath : null;
     }
 
-    /// <summary>校验并读取磁盘 WAV 文件字节（限制最大体积，防止误选超大文件撑爆内存）。</summary>
+    /// <summary>校验并读取磁盘 WAV 文件字节（共享只读 + 限长读取，避免 TOCTOU 与外部占用冲突）。</summary>
     public static bool TryLoadWavBytes(string? filePath, out byte[] bytes, long maxBytes = SoundFeedbackCatalog.MaxCustomSoundBytes)
     {
         bytes = Array.Empty<byte>();
-        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        if (string.IsNullOrWhiteSpace(filePath) || maxBytes <= 0) return false;
 
         try
         {
-            var info = new FileInfo(filePath);
-            if (!info.Exists || info.Length <= 0 || info.Length > maxBytes)
+            using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+
+            if (stream.CanSeek)
             {
-                return false;
+                var len = stream.Length;
+                if (len <= 0 || len > maxBytes)
+                {
+                    return false;
+                }
             }
-            bytes = File.ReadAllBytes(info.FullName);
-            return bytes.Length > 0;
+
+            var maxAllowed = (int)Math.Min(maxBytes, int.MaxValue - 1);
+            var initialCapacity = stream.CanSeek ? (int)Math.Min(stream.Length, maxAllowed) : 4096;
+            using var memory = new MemoryStream(Math.Max(initialCapacity, 64));
+            var buffer = new byte[Math.Min(81920, maxAllowed + 1)];
+            var totalRead = 0;
+
+            while (true)
+            {
+                var toRead = Math.Min(buffer.Length, (maxAllowed + 1) - totalRead);
+                var read = stream.Read(buffer, 0, toRead);
+                if (read <= 0) break;
+                totalRead += read;
+                if (totalRead > maxAllowed)
+                {
+                    return false;
+                }
+                memory.Write(buffer, 0, read);
+            }
+
+            if (totalRead <= 0) return false;
+            bytes = memory.ToArray();
+            return true;
         }
         catch (Exception error)
         {
@@ -144,18 +174,21 @@ public sealed partial class SoundPlayer : IDisposable
     }
 
     /// <summary>读取指定路径 WAV 并按 0.0–1.0 软件音量异步播放；任何错误静默降级返回 false。</summary>
-    public bool PlayFile(string? filePath, double volume, long maxBytes = SoundFeedbackCatalog.MaxCustomSoundBytes)
+    public bool PlayFile(string? filePath, double volume, long maxBytes = SoundFeedbackCatalog.MaxCustomSoundBytes, Func<bool>? shouldProceed = null)
     {
+        if (shouldProceed is not null && !shouldProceed()) return false;
         if (!TryLoadWavBytes(filePath, out var rawBytes, maxBytes))
         {
             return false;
         }
-        return PlayWavBytes(rawBytes, volume);
+        return PlayWavBytes(rawBytes, volume, shouldProceed);
     }
 
     /// <summary>校验并按 0.0–1.0 缩放原始 WAV 字节后异步播放；音量接近 0 或头部损坏时直接返回 false。</summary>
-    public bool PlayWavBytes(ReadOnlySpan<byte> rawWavBytes, double volume)
+    public bool PlayWavBytes(ReadOnlySpan<byte> rawWavBytes, double volume, Func<bool>? shouldProceed = null)
     {
+        if (shouldProceed is not null && !shouldProceed()) return false;
+
         var clampedVolume = SoundFeedbackSettings.ClampVolume(volume);
         if (clampedVolume <= SoundFeedbackSettings.MinPlayableVolume)
         {
@@ -168,7 +201,7 @@ public sealed partial class SoundPlayer : IDisposable
             return false;
         }
 
-        return PlayPreparedBuffer(scaledWav);
+        return PlayPreparedBuffer(scaledWav, shouldProceed);
     }
 
     /// <summary>立即停止当前正在播放的异步提示音并释放非托管内存。</summary>
@@ -176,7 +209,7 @@ public sealed partial class SoundPlayer : IDisposable
     {
         lock (_gate)
         {
-            StopAndFreeLocked();
+            StopAndFreeLocked(skipNativeStop: false);
         }
     }
 
@@ -197,20 +230,23 @@ public sealed partial class SoundPlayer : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            StopAndFreeLocked();
+            // 进程退出阶段由终结器触发时不可调用 winmm/Log，避免 loader lock 死锁。
+            var skipNativeStop = !disposing && Environment.HasShutdownStarted;
+            StopAndFreeLocked(skipNativeStop);
         }
     }
 
-    private unsafe bool PlayPreparedBuffer(byte[] scaledWav)
+    private unsafe bool PlayPreparedBuffer(byte[] scaledWav, Func<bool>? shouldProceed)
     {
         if (scaledWav.Length == 0) return false;
 
         lock (_gate)
         {
             if (_disposed) return false;
+            if (shouldProceed is not null && !shouldProceed()) return false;
 
             // 先同步终止上一次异步播放再释放旧缓冲，确保 winmm 后台线程不再访问已释放内存。
-            StopAndFreeLocked();
+            StopAndFreeLocked(skipNativeStop: false);
 
             void* nativeBuffer = null;
             try
@@ -240,21 +276,30 @@ public sealed partial class SoundPlayer : IDisposable
         }
     }
 
-    private unsafe void StopAndFreeLocked()
+    private unsafe void StopAndFreeLocked(bool skipNativeStop)
     {
         if (_activeBuffer is null) return;
 
         try
         {
-            PlaySoundMemory(0, 0, 0);
+            if (!skipNativeStop)
+            {
+                PlaySoundMemory(0, 0, 0);
+            }
         }
         catch (Exception error)
         {
-            Log.Warn($"停止系统音效失败：{error.Message}");
+            if (!skipNativeStop)
+            {
+                Log.Warn($"停止系统音效失败：{error.Message}");
+            }
         }
         finally
         {
-            NativeMemory.Free(_activeBuffer);
+            if (!skipNativeStop)
+            {
+                NativeMemory.Free(_activeBuffer);
+            }
             _activeBuffer = null;
         }
     }
