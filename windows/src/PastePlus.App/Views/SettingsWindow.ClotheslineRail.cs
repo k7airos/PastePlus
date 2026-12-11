@@ -86,7 +86,7 @@ public sealed partial class SettingsWindow
                 try { onReset(); }
                 catch (Exception error) { Log.Error("恢复晾衣杆软硬度默认值失败", error); }
             }));
-        AutomationProperties.SetName(resetButton, L("恢复默认", "Reset to Default"));
+        AutomationProperties.SetName(resetButton, L("恢复默认软硬度", "Reset Rail Softness"));
 
         void SyncControls()
         {
