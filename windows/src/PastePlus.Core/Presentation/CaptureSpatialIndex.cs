@@ -61,6 +61,13 @@ public sealed class CaptureSpatialIndex
     /// <summary>同一位置、同一角色但层级不同的节点（零内边距的包装容器）分开存，各自记录是否展开过。</summary>
     private readonly record struct ElementKey(int X, int Y, int Width, int Height, CaptureElementKind Kind, int Depth);
 
+    /// <summary>预计算排序键，避免排序比较阶段反复计算面积、角色优先级和周长（对齐 macOS a6566cf）。</summary>
+    private readonly record struct MatchedCandidate(
+        CaptureElementCandidate Candidate,
+        long Area,
+        int RoleRank,
+        long Perimeter);
+
     /// <summary>尝试占用窗口的整树快照，避免启动预热与首次悬停重复对同一窗口做 BFS。</summary>
     public bool TryBeginWindowSnapshot(nint windowHandle)
     {
@@ -165,7 +172,7 @@ public sealed class CaptureSpatialIndex
     {
         var normalizedScale = CaptureElementPolicy.NormalizeScale(scale);
         var minimumSide = CaptureElementPolicy.MinimumElementSidePixels(normalizedScale);
-        List<CaptureElementCandidate>? matched = null;
+        List<MatchedCandidate>? matched = null;
         CachedCaptureElement? deepest = null;
         var deepestArea = long.MaxValue;
         bool isComplete;
@@ -191,26 +198,46 @@ public sealed class CaptureSpatialIndex
                 }
                 if (el.Kind == CaptureElementKind.Ignored) continue;
                 if (CaptureElementPolicy.Usable(el.Bounds, x, y, windowBounds, normalizedScale) is not { } clipped) continue;
-                (matched ??= []).Add(new CaptureElementCandidate(clipped, el.Kind, el.Depth));
+                (matched ??= []).Add(new MatchedCandidate(
+                    new CaptureElementCandidate(clipped, el.Kind, el.Depth),
+                    (long)clipped.Width * clipped.Height,
+                    RoleRank(el.Kind),
+                    (long)clipped.Width + clipped.Height));
             }
         }
 
         var covered = isComplete || deepest is { } node && (node.IsTerminalLeaf || node.ChildrenEnumerated);
         if (matched is null) return new CaptureSpatialLookupResult(Array.Empty<CaptureElementCandidate>(), null, covered, isComplete);
 
-        // 由小到大（同面积时更深的在前），与实时命中链“从深到浅”的顺序一致；同一矩形只留最深的一份。
+        // 严格弱序（对齐 macOS ScreenshotSpatialIndex）：面积小优先 → 层级深优先 → 叶子/交互角色优先于容器 → 周长小优先。
         matched.Sort(static (a, b) =>
         {
-            var areaCompare = ((long)a.Bounds.Width * a.Bounds.Height).CompareTo((long)b.Bounds.Width * b.Bounds.Height);
-            return areaCompare != 0 ? areaCompare : b.Depth.CompareTo(a.Depth);
+            var areaCompare = a.Area.CompareTo(b.Area);
+            if (areaCompare != 0) return areaCompare;
+            var depthCompare = b.Candidate.Depth.CompareTo(a.Candidate.Depth);
+            if (depthCompare != 0) return depthCompare;
+            var roleCompare = b.RoleRank.CompareTo(a.RoleRank);
+            if (roleCompare != 0) return roleCompare;
+            return a.Perimeter.CompareTo(b.Perimeter);
         });
-        return new CaptureSpatialLookupResult(matched, CaptureElementPolicy.PickBest(matched), covered, isComplete);
+        var candidates = new CaptureElementCandidate[matched.Count];
+        for (var i = 0; i < matched.Count; i++) candidates[i] = matched[i].Candidate;
+        return new CaptureSpatialLookupResult(candidates, CaptureElementPolicy.PickBest(candidates), covered, isComplete);
     }
 
     public void Clear()
     {
         lock (_gate) _buckets.Clear();
     }
+
+    private static int RoleRank(CaptureElementKind kind) => kind switch
+    {
+        CaptureElementKind.Preferred => 3,
+        CaptureElementKind.Other => 2,
+        CaptureElementKind.Container => 1,
+        CaptureElementKind.LeafText => 0,
+        _ => -1,
+    };
 
     private static ElementKey KeyOf(CachedCaptureElement item) =>
         new(item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height, item.Kind, item.Depth);

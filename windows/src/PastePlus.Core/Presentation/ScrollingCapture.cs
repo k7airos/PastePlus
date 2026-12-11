@@ -28,18 +28,33 @@ public sealed record ScrollingPixels(int Width, int Height, byte[] Bgra)
     public static ScrollingPixels Registration(ReadOnlySpan<byte> bgra, int width, int height, int targetWidth = ScrollingCapturePolicy.FeatureDownsampleWidth)
     {
         var w = Math.Min(width, targetWidth);
-        var result = new byte[w * height * 4];
-        for (var y = 0; y < height; y++)
+        if (w <= 0 || height <= 0) return new(Math.Max(0, w), Math.Max(0, height), []);
+        var result = new byte[checked(w * height * 4)];
+        if (w == width)
         {
-            var row = y * width * 4;
+            bgra[..result.Length].CopyTo(result);
+            for (var alpha = 3; alpha < result.Length; alpha += 4) result[alpha] = 255;
+            return new(w, height, result);
+        }
+
+        // 预先计算每列源字节偏移查表，消除逐行内层的除法与乘法。
+        Span<int> sourceColBytes = w <= 256 ? stackalloc int[w] : new int[w];
+        for (var x = 0; x < w; x++)
+            sourceColBytes[x] = Math.Min(width - 1, (int)((long)x * width / w)) * 4;
+
+        var srcRowStride = width * 4;
+        var target = 0;
+        var row = 0;
+        for (var y = 0; y < height; y++, row += srcRowStride)
+        {
             for (var x = 0; x < w; x++)
             {
-                var source = row + Math.Min(width - 1, x * width / w) * 4;
-                var target = (y * w + x) * 4;
+                var source = row + sourceColBytes[x];
                 result[target] = bgra[source];
                 result[target + 1] = bgra[source + 1];
                 result[target + 2] = bgra[source + 2];
                 result[target + 3] = 255;
+                target += 4;
             }
         }
         return new(w, height, result);
@@ -82,19 +97,30 @@ public sealed class ScrollingRowFeatures
         var weights = new double[h];
         var bandWidth = Math.Max(1, w / bandCount);
         var pixels = buffer.Bgra;
-        for (var y = 0; y < h; y++)
+        Span<int> bandStartBytes = bandCount <= 32 ? stackalloc int[bandCount] : new int[bandCount];
+        Span<int> bandEndBytes = bandCount <= 32 ? stackalloc int[bandCount] : new int[bandCount];
+        Span<int> bandStepBytes = bandCount <= 32 ? stackalloc int[bandCount] : new int[bandCount];
+        for (var band = 0; band < bandCount; band++)
         {
-            var rowBase = y * w * 4;
+            var x0 = band * bandWidth;
+            var x1 = band == bandCount - 1 ? w : Math.Min(w, x0 + bandWidth);
+            bandStartBytes[band] = x0 * 4;
+            bandEndBytes[band] = x1 * 4;
+            bandStepBytes[band] = Math.Max(1, (x1 - x0) / 8) * 4;
+        }
+        var rowStride = w * 4;
+        var rowBase = 0;
+        var valueBase = 0;
+        for (var y = 0; y < h; y++, rowBase += rowStride, valueBase += bandCount)
+        {
             double rowSum = 0, rowSumSquares = 0, rowCount = 0;
             for (var band = 0; band < bandCount; band++)
             {
-                var x0 = band * bandWidth;
-                var x1 = band == bandCount - 1 ? w : Math.Min(w, x0 + bandWidth);
                 double sum = 0, n = 0;
-                var step = Math.Max(1, (x1 - x0) / 8);
-                for (var x = x0; x < x1; x += step)
+                var end = rowBase + bandEndBytes[band];
+                var stepBytes = bandStepBytes[band];
+                for (var i = rowBase + bandStartBytes[band]; i < end; i += stepBytes)
                 {
-                    var i = rowBase + x * 4;
                     var luminance = 0.299 * pixels[i + 2] + 0.587 * pixels[i + 1] + 0.114 * pixels[i];
                     sum += luminance;
                     n++;
@@ -102,7 +128,7 @@ public sealed class ScrollingRowFeatures
                     rowSumSquares += luminance * luminance;
                     rowCount++;
                 }
-                values[y * bandCount + band] = n > 0 ? sum / n : 0;
+                values[valueBase + band] = n > 0 ? sum / n : 0;
             }
             if (rowCount > 1)
             {
@@ -250,34 +276,44 @@ public static class ScrollingOverlap
         if (previous.Width != next.Width || previous.Height != next.Height) return 0;
         var maximumRows = Math.Min(previous.Height, Math.Max(0, (int)Math.Floor(previous.Height * maximumFraction)));
         if (maximumRows < minimumRows) return 0;
+        var width = previous.Width;
+        var rowStride = width * 4;
+        var prevBgra = previous.Bgra;
+        var nextBgra = next.Bgra;
+        var denom = (double)(width * 3);
         var count = 0;
         for (var offset = 0; offset < maximumRows; offset++)
         {
             var y = previous.Height - 1 - offset;
-            double error = 0;
-            for (var x = 0; x < previous.Width; x++)
+            long error = 0;
+            var index = y * rowStride;
+            var rowEnd = index + rowStride;
+            for (; index < rowEnd; index += 4)
             {
-                var index = (y * previous.Width + x) * 4;
-                for (var channel = 0; channel < 3; channel++) error += Math.Abs(previous.Bgra[index + channel] - next.Bgra[index + channel]);
+                error += Math.Abs(prevBgra[index] - nextBgra[index])
+                    + Math.Abs(prevBgra[index + 1] - nextBgra[index + 1])
+                    + Math.Abs(prevBgra[index + 2] - nextBgra[index + 2]);
             }
-            if (error / (previous.Width * 3) > rowErrorThreshold) break;
+            if (error / denom > rowErrorThreshold) break;
             count++;
         }
         if (count < minimumRows) return 0;
         // 暂时空白的页边也会“不动”：只有有图案（文字、图标、边框）的区域才当作固定底栏。
-        Span<int> minimum = [255, 255, 255];
-        Span<int> maximum = [0, 0, 0];
-        for (var y = previous.Height - count; y < previous.Height; y++)
-        for (var x = 0; x < previous.Width; x++)
+        int minB = 255, minG = 255, minR = 255;
+        int maxB = 0, maxG = 0, maxR = 0;
+        var startIndex = (previous.Height - count) * rowStride;
+        var endIndex = previous.Height * rowStride;
+        for (var index = startIndex; index < endIndex; index += 4)
         {
-            var index = (y * previous.Width + x) * 4;
-            for (var channel = 0; channel < 3; channel++)
-            {
-                minimum[channel] = Math.Min(minimum[channel], previous.Bgra[index + channel]);
-                maximum[channel] = Math.Max(maximum[channel], previous.Bgra[index + channel]);
-            }
+            int b = prevBgra[index], g = prevBgra[index + 1], r = prevBgra[index + 2];
+            if (b < minB) minB = b;
+            if (b > maxB) maxB = b;
+            if (g < minG) minG = g;
+            if (g > maxG) maxG = g;
+            if (r < minR) minR = r;
+            if (r > maxR) maxR = r;
         }
-        var range = Math.Max(maximum[0] - minimum[0], Math.Max(maximum[1] - minimum[1], maximum[2] - minimum[2]));
+        var range = Math.Max(maxB - minB, Math.Max(maxG - minG, maxR - minR));
         return range >= 12 ? count : 0;
     }
 }
@@ -424,30 +460,46 @@ public sealed class ScrollingCaptureSession
     /// <summary>直接从拼接段取小图做实时预览，不为预览反复分配整张长图。</summary>
     public (byte[] Pixels, int Width, int Height) Preview(int maximumWidth = 240, int maximumHeight = 320)
     {
-        var pieces = Pieces().ToList();
-        var total = pieces.Sum(piece => piece.Height);
-        if (pieces.Count == 0 || total == 0) return (new byte[4], 1, 1);
+        var pieceCount = _parts.Count + (_footer is null ? 0 : 1);
+        var total = 0;
+        for (var i = 0; i < _parts.Count; i++) total += _parts[i].Height;
+        if (_footer is not null) total += _footer.Height;
+        if (pieceCount == 0 || total == 0) return (new byte[4], 1, 1);
+
         var scale = Math.Min(1, Math.Min(maximumWidth / (double)Width, maximumHeight / (double)Math.Max(1, total)));
         var width = Math.Max(1, (int)(Width * scale));
         var height = Math.Max(1, (int)(total * scale));
         var pixels = new byte[width * height * 4];
+        Span<int> sourceColBytes = width <= 256 ? stackalloc int[width] : new int[width];
+        for (var column = 0; column < width; column++)
+            sourceColBytes[column] = Math.Min(Width - 1, (int)((long)column * Width / width)) * 4;
+
+        var srcRowStride = Width * 4;
         var index = 0;
         var top = 0;
+        var target = 0;
         for (var row = 0; row < height; row++)
         {
-            var sourceRow = row * total / height;
-            while (index < pieces.Count - 1 && sourceRow >= top + pieces[index].Height)
+            var sourceRow = (int)((long)row * total / height);
+            while (index < pieceCount - 1)
             {
-                top += pieces[index].Height;
+                var currentHeight = (index < _parts.Count ? _parts[index] : _footer!).Height;
+                if (sourceRow < top + currentHeight) break;
+                top += currentHeight;
                 index++;
             }
-            var piece = pieces[index];
+            var piece = index < _parts.Count ? _parts[index] : _footer!;
             var y = Math.Clamp(sourceRow - top, 0, piece.Height - 1);
+            var srcBgra = piece.Bgra;
+            var srcRowBase = y * srcRowStride;
             for (var column = 0; column < width; column++)
             {
-                var target = (row * width + column) * 4;
-                Buffer.BlockCopy(piece.Bgra, (y * Width + column * Width / width) * 4, pixels, target, 4);
+                var src = srcRowBase + sourceColBytes[column];
+                pixels[target] = srcBgra[src];
+                pixels[target + 1] = srcBgra[src + 1];
+                pixels[target + 2] = srcBgra[src + 2];
                 pixels[target + 3] = 255;
+                target += 4;
             }
         }
         return (pixels, width, height);
