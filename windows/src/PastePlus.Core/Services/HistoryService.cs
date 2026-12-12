@@ -216,6 +216,9 @@ public sealed class HistoryService : IAsyncDisposable
     public IReadOnlyList<ClipboardRecord> GroupMembers(Guid groupId, int limit = 200) =>
         _store.FetchGroupMembers(groupId, limit);
 
+    public IReadOnlyList<ClipboardRecord> ListGroupRecordsForExport(Guid groupId) =>
+        _store.ListGroupRecordsForExport(groupId);
+
     public Dictionary<Guid, List<Guid>> GroupMembershipIndex() => _store.FetchGroupMembershipIndex();
 
     public ClipboardGroup CreateGroup(string name, int colorIndex, IReadOnlyList<Guid> recordIds, bool startCollecting = false)

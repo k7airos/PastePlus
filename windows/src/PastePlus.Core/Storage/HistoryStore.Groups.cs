@@ -86,6 +86,20 @@ public sealed partial class HistoryStore
         }
     }
 
+    /// <summary>导出收藏夹时读取全部成员（不受面板展示上限截断），按加入时间倒序。</summary>
+    public IReadOnlyList<ClipboardRecord> ListGroupRecordsForExport(Guid groupId)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            return ReadRecords(
+                $"SELECT {RecordColumnsQualified} FROM clipboard_group_members m " +
+                "JOIN clipboard_records r ON r.id = m.record_id " +
+                "WHERE m.group_id = $gid ORDER BY m.added_at DESC, r.id DESC",
+                [("$gid", Key(groupId))]);
+        }
+    }
+
     /// <summary>每条记录属于哪些收藏夹，按创建先后排列。成员卡片顶部的色带据此上色。</summary>
     public Dictionary<Guid, List<Guid>> FetchGroupMembershipIndex()
     {

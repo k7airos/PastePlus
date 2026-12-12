@@ -1,6 +1,7 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Presentation;
@@ -48,7 +49,7 @@ public sealed partial class HistoryWindow
     private FolderGridWindow EnsureFolderGrid()
     {
         if (_folderGrid is not null) return _folderGrid;
-        _folderGrid = new FolderGridWindow(_history, _settings, Hwnd)
+        _folderGrid = new FolderGridWindow(_history, _settings, Hwnd, _collectionExport)
         {
             PasteRequested = async record =>
             {
@@ -312,6 +313,20 @@ public sealed partial class HistoryWindow
             _history.StartCollecting(group.Id);
             ShowBanner(L($"正在收集到「{group.Name}」，之后复制的内容会自动放进去", $"Collecting into \"{group.Name}\" — new copies will be added automatically"), Icons.Download, _palette.Accent);
         }
+    }
+
+    private void ExportGroup(ClipboardGroup group)
+    {
+        if (_collectionExport is null) return;
+        _collectionExport.ExportCollectionAsMarkdown(group, status =>
+        {
+            if (_destroying) return;
+            if (status is CollectionExportStatus.Started or CollectionExportStatus.AlreadyExporting || AppWindow.IsVisible)
+            {
+                var banner = CollectionExportService.FormatBanner(status, _palette);
+                ShowBanner(banner.Message, banner.Glyph, banner.Tint, banner.ActionLabel, banner.Action);
+            }
+        });
     }
 
     private async Task DeleteGroupAsync(ClipboardGroup group)

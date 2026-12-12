@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
+using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Presentation;
@@ -37,6 +38,7 @@ internal sealed class FolderGridWindow : Window
     private readonly HistoryService _history;
     private readonly SettingsService _settings;
     private readonly nint _parentHwnd;
+    private readonly CollectionExportService? _collectionExport;
     private readonly Grid _root = new();
     private readonly List<Border> _tiles = [];
     private readonly List<ClipboardRecord> _members = [];
@@ -67,11 +69,20 @@ internal sealed class FolderGridWindow : Window
 
     private ScrollViewer? _scroller;
 
-    public FolderGridWindow(HistoryService history, SettingsService settings, nint parentHwnd)
+    public FolderGridWindow(
+        HistoryService history,
+        SettingsService settings,
+        nint parentHwnd,
+        CollectionExportService? collectionExport = null)
     {
         _history = history;
         _settings = settings;
         _parentHwnd = parentHwnd;
+        _collectionExport = collectionExport;
+        if (_collectionExport is not null)
+        {
+            _collectionExport.ExportingStateChanged += OnExportingStateChanged;
+        }
         Title = L("PastePlus 收藏夹", "PastePlus Folder");
         Content = _root;
         _root.PreviewKeyDown += OnPreviewKeyDown;
@@ -205,6 +216,10 @@ internal sealed class FolderGridWindow : Window
     public void Destroy()
     {
         _destroying = true;
+        if (_collectionExport is not null)
+        {
+            _collectionExport.ExportingStateChanged -= OnExportingStateChanged;
+        }
         AppWindow.Closing -= _closing;
         Activated -= _activated;
         CloseActiveMenu();
@@ -375,6 +390,40 @@ internal sealed class FolderGridWindow : Window
             isCollecting ? L("停止收集", "Stop Collecting") : L("开始收集：之后复制的内容自动放进来", "Start Collecting: auto-add newly copied items"),
             isCollecting ? tint : _palette.TextMuted,
             () => ToggleCollecting(group));
+        var isExporting = _collectionExport?.IsExporting(group.Id) == true;
+        FrameworkElement exportBtn;
+        if (isExporting)
+        {
+            exportBtn = new Border
+            {
+                Width = 24,
+                Height = 24,
+                Child = new ProgressRing
+                {
+                    IsActive = true,
+                    Width = 12,
+                    Height = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            ToolTipService.SetToolTip(exportBtn, L("正在后台导出…", "Exporting in background…"));
+        }
+        else
+        {
+            var canExport = count > 0 && _collectionExport is not null;
+            var iconBtn = SmallHeaderIcon(
+                Icons.Export,
+                L("导出为 Markdown", "Export as Markdown"),
+                canExport ? _palette.TextMuted : _palette.TextDim,
+                () => ExportGroup(group));
+            if (!canExport)
+            {
+                iconBtn.IsHitTestVisible = false;
+                iconBtn.Opacity = 0.5;
+            }
+            exportBtn = iconBtn;
+        }
         var editBtn = SmallHeaderIcon(Icons.Edit, L("重命名和颜色", "Rename & Color"), _palette.TextMuted, () =>
         {
             ClosePopup(refocusParent: false);
@@ -384,6 +433,7 @@ internal sealed class FolderGridWindow : Window
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(collectBtn);
+        actions.Children.Add(exportBtn);
         actions.Children.Add(editBtn);
         actions.Children.Add(closeBtn);
 
@@ -886,6 +936,25 @@ internal sealed class FolderGridWindow : Window
             ShowBanner(L($"正在收集到「{group.Name}」，之后复制的内容会自动放进去", $"Collecting into \"{group.Name}\" — new copies will be added automatically"), Icons.Download, _palette.Accent);
         }
         DispatcherQueue.TryEnqueue(Render);
+    }
+
+    private void OnExportingStateChanged(object? sender, EventArgs e)
+    {
+        if (!_destroying && IsOpen)
+        {
+            DispatcherQueue.TryEnqueue(Render);
+        }
+    }
+
+    private void ExportGroup(ClipboardGroup group)
+    {
+        if (_collectionExport is null) return;
+        _collectionExport.ExportCollectionAsMarkdown(group, status =>
+        {
+            if (_destroying) return;
+            var banner = CollectionExportService.FormatBanner(status, _palette);
+            ShowBanner(banner.Message, banner.Glyph, banner.Tint, banner.ActionLabel, banner.Action);
+        });
     }
 
     private async Task ToggleFavoriteAsync(ClipboardRecord record)

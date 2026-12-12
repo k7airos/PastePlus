@@ -604,7 +604,8 @@ public sealed partial class SettingsWindow : Window
                 L("图片与下载位置", "Images & Downloads"),
                 L("用于截图保存、钉图保存、历史下载、拼图与二维码导出。", "Used for screenshots, pinned images, downloads, collages, and QR exports."),
                 exportControl),
-            exportHint));
+            exportHint,
+            BuildMarkdownExportRow(current)));
 
         // 软件更新（Basic）
         Grid? installRow = null;
