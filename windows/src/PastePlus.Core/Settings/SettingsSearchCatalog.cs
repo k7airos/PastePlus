@@ -54,7 +54,7 @@ public static class SettingsSearchCatalog
             SectionTitle: SectionTitle("general"),
             GroupTitle: L("基本", "Basic"),
             Title: L("语言", "Language"),
-            Summary: L("跟随系统、简体中文、繁體中文或 English 即时切换", "Follow System, Simplified Chinese, Traditional Chinese, or English"),
+            Summary: L("跟随系统、简体中文、繁體中文或 English 即时切换", "跟隨系統、简体中文、繁體中文或 English 即時切換", "Follow System, Simplified Chinese, Traditional Chinese, or English"),
             Keywords: "general 通用 language 语言 中文 简体 繁體 繁体 英文 双语 locale traditional zh-hant",
             TargetId: "general_basic"),
         new(

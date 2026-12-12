@@ -148,7 +148,7 @@
 28. **繁體中文（`zh-Hant`）本地化支持**：
     - `AppLocalization` 新增 `AppLanguage.ZhHant` / `ResolvedAppLanguage.ZhHant`、`Resolve` 对 `zh-Hant`/`zh-TW`/`zh-HK`/`zh-MO`/`zh-CHT` 与 `zh-Hans-TW` 等区域的分段判定、`Decode` 多格式解析以及 3 参 `L(zhHans, zhHant, en)`；`L(zh, en)` 在 `ZhHant` 下通过零反射、无 Globalization 依赖的 `TraditionalChineseConverter`（双阶段词组消歧 + 单字映射）自动转换，并同步链入 `PastePlus.Installer` 与更新安装器 `GetUserDefaultUILanguage()` 子语言识别（`0x01`/`0x03`/`0x05`/`0x1F`）。
     - 接入 `FeedbackMail.Body`、`CollageLayout.Titles`、`ClipboardGroupPalette.Names`、`TodoRecord.NormalizeCategory`（兼容 `"最近待辦"`）、`SettingsSearchCatalog`（`gen.language` 条目与 `Matches` 检索繁体关键词）、`SettingsWindow` 四段语言选择器（显式 `AppLanguage[]` 映射，含 `跟随系统` / `简体中文` / `繁體中文` / `English`）、`TranslationService` 与 `TextResultDialog` 默认译文目标。
-    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 全部通过（`PastePlus.Tests` **757/757**，新增/扩展 `LocalizationTests`、`SettingsSearchCatalogTests`、`FeedbackMailTests` 定向验证；`PastePlus.Windows.sln` 与 `PastePlus.MediaChecks` 0 错误）；Windows 运行时与安装包打包（含安装向导语言识别、设置页 4 段控件排版与热切换）在 macOS 上未验证，待 Windows x64 CI 打包与真机验收。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 全部通过（`PastePlus.Tests` **758/758**，新增/扩展 `LocalizationTests`、`SettingsSearchCatalogTests`、`FeedbackMailTests` 定向验证；`PastePlus.Windows.sln` 与 `PastePlus.MediaChecks` 0 错误）；Windows 运行时与安装包打包（含安装向导语言识别、设置页 4 段控件排版与热切换）在 macOS 上未验证，待 Windows x64 CI 打包与真机验收。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。

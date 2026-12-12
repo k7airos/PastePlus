@@ -122,4 +122,14 @@ public class SettingsSearchCatalogTests
         Assert.False(backdrop.ExpandAdvanced);
         Assert.Equal("panel_backdrop", backdrop.TargetId);
     }
+
+    [Fact]
+    public void LanguageEntryPreservesEndonymsInTraditionalChinese()
+    {
+        using var _ = AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.ZhHant);
+        var languageEntry = Assert.Single(SettingsSearchCatalog.Entries, e => e.Id == "gen.language");
+        Assert.Contains("简体中文", languageEntry.Summary, StringComparison.Ordinal);
+        Assert.Contains("繁體中文", languageEntry.Summary, StringComparison.Ordinal);
+        Assert.Contains("跟隨系統", languageEntry.Summary, StringComparison.Ordinal);
+    }
 }
