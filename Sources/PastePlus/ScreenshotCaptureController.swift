@@ -3506,6 +3506,8 @@ final class ScreenshotCaptureController: ObservableObject {
                         let hintLower = self.scrollStatusHint?.lowercased() ?? ""
                         if self.scrollStatusHint?.contains("缺口") == true
                             || self.scrollStatusHint?.contains("已恢复") == true
+                            || self.scrollStatusHint?.contains("已還原") == true
+                            || self.scrollStatusHint?.contains("已恢復") == true
                             || hintLower.contains("gap")
                             || hintLower.contains("restored") {
                             self.scrollStatusHint = L("请均匀向下滚动，保持选区重叠", "Scroll down steadily to keep overlap")

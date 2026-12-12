@@ -185,13 +185,13 @@ struct SettingsPanelView: View {
             searchQuery = ""
             switch command.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "general", "通用": selectedSection = .general
-            case "appearance", "theme", "外观", "主题": selectedSection = .appearance
-            case "screenshot", "截图": selectedSection = .screenshot
-            case "history", "storage", "历史", "历史与存储": selectedSection = .history
-            case "recording", "录屏": selectedSection = .recording
-            case "shortcuts", "hotkeys", "快捷键": selectedSection = .shortcuts
-            case "permissions", "权限": selectedSection = .permissions
-            case "diagnostics", "诊断": selectedSection = .diagnostics
+            case "appearance", "theme", "外观", "主题", "外觀", "主題": selectedSection = .appearance
+            case "screenshot", "截图", "截圖": selectedSection = .screenshot
+            case "history", "storage", "历史", "历史与存储", "歷史", "歷史與儲存": selectedSection = .history
+            case "recording", "录屏", "錄屏", "錄影": selectedSection = .recording
+            case "shortcuts", "hotkeys", "快捷键", "快速鍵": selectedSection = .shortcuts
+            case "permissions", "权限", "權限": selectedSection = .permissions
+            case "diagnostics", "诊断", "診斷": selectedSection = .diagnostics
             default: break
             }
         }

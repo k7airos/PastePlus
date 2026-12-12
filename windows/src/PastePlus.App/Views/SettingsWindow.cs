@@ -239,7 +239,7 @@ public sealed partial class SettingsWindow : Window
         var expandAdvanced = false;
         var targetKey = trimmed.ToLowerInvariant() switch
         {
-            "theme" or "主题" or "appearance" or "外观" => "theme",
+            "theme" or "主题" or "主題" or "appearance" or "外观" or "外觀" => "theme",
             "quick-actions" or "快速操作" => "hotkeys",
             "shortcuts" => "hotkeys",
             "history" => "storage",
@@ -255,6 +255,7 @@ public sealed partial class SettingsWindow : Window
             ? Array.FindIndex(Sections, section => section.Key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
             : Array.FindIndex(Sections, section =>
                 section.Key.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
+                || section.Title.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
                 || section.TitleZh.Equals(trimmed, StringComparison.OrdinalIgnoreCase)
                 || section.TitleEn.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
         if (index >= 0)

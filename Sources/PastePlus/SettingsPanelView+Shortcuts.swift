@@ -340,8 +340,12 @@ extension SettingsPanelView {
     }
 
     func shortcutFeedbackBanner(_ hotKeyMessage: String) -> some View {
-        let isSuccess = hotKeyMessage.hasPrefix("快捷键已应用") || hotKeyMessage.hasPrefix("Shortcuts applied")
-        let isHardFailure = hotKeyMessage.contains("失败")
+        let isSuccess = hotKeyMessage.hasPrefix(L("快捷键已应用", "Shortcuts applied"))
+            || hotKeyMessage.hasPrefix("快捷键已应用")
+            || hotKeyMessage.hasPrefix("Shortcuts applied")
+        let isHardFailure = hotKeyMessage.contains(L("失败", "failed"))
+            || hotKeyMessage.contains(L("其他应用", "another app"))
+            || hotKeyMessage.contains("失败")
             || hotKeyMessage.contains("其他应用")
             || hotKeyMessage.localizedCaseInsensitiveContains("failed")
             || hotKeyMessage.localizedCaseInsensitiveContains("another app")
