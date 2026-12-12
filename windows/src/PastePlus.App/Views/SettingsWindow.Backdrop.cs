@@ -139,7 +139,7 @@ public sealed partial class SettingsWindow
 
         var previewFrame = new Border
         {
-            Margin = new Thickness(14, 12, 14, 12),
+            Margin = new Thickness(16, 12, 16, 12),
             CornerRadius = new CornerRadius(Math.Min(8, _palette.ControlCorner)),
             BorderBrush = Palette.Brush(_palette.Border),
             BorderThickness = new Thickness(1),
@@ -165,10 +165,7 @@ public sealed partial class SettingsWindow
         var intensityResetButton = IconButton(_palette, Icons.Refresh, L("恢复默认显影度", "Reset intensity"), () => onResetIntensity());
         AutomationProperties.SetName(intensityResetButton, L("恢复默认显影度", "Reset intensity"));
         var intensityControls = HorizontalControls(intensitySlider, intensityValueLabel, intensityResetButton);
-        var intensityRow = Row(
-            L("显影度", "Intensity"),
-            L("控制背景图在卡片上的清晰程度。", "Controls how strongly the backdrop shows through."),
-            intensityControls);
+        var intensityRow = Row(L("显影度", "Intensity"), null, intensityControls);
 
         // 5. 垂直位置滑块（0–100%，2% 步进，150ms 防抖）
         var verticalSlider = new Slider
@@ -189,10 +186,7 @@ public sealed partial class SettingsWindow
         var verticalResetButton = IconButton(_palette, Icons.Refresh, L("恢复垂直居中", "Reset to center"), () => onResetVertical());
         AutomationProperties.SetName(verticalResetButton, L("恢复垂直居中", "Reset to center"));
         var verticalControls = HorizontalControls(verticalSlider, verticalValueLabel, verticalResetButton);
-        var verticalRow = Row(
-            L("垂直位置", "Vertical Position"),
-            L("图片较高时可上下调整截取区域。", "Pan vertically when cropping tall images."),
-            verticalControls);
+        var verticalRow = Row(L("垂直位置", "Vertical Position"), null, verticalControls);
 
         // 6. 模糊滑块（0–20 pt，1 pt 步进，150ms 防抖）
         var blurSlider = new Slider
@@ -213,10 +207,7 @@ public sealed partial class SettingsWindow
         var blurResetButton = IconButton(_palette, Icons.Refresh, L("关闭模糊", "Reset blur"), () => onResetBlur());
         AutomationProperties.SetName(blurResetButton, L("关闭模糊", "Reset blur"));
         var blurControls = HorizontalControls(blurSlider, blurValueLabel, blurResetButton);
-        var blurRow = Row(
-            L("模糊", "Blur"),
-            L("轻度模糊背景，让文字更清晰。", "Softens the backdrop for readability."),
-            blurControls);
+        var blurRow = Row(L("背景模糊", "Blur"), null, blurControls);
 
         // 7. 错误提示与减弱透明度提示
         var errorText = Label("", 11, _palette.Danger, FontWeights.Medium);
@@ -225,7 +216,7 @@ public sealed partial class SettingsWindow
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Margin = new Thickness(14, 10, 14, 10),
+            Margin = new Thickness(16, 10, 16, 10),
         };
         var errorIcon = Glyph(Icons.Warning, 11, _palette.Danger);
         errorIcon.VerticalAlignment = VerticalAlignment.Center;
@@ -236,7 +227,7 @@ public sealed partial class SettingsWindow
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Margin = new Thickness(14, 10, 14, 10),
+            Margin = new Thickness(16, 10, 16, 10),
         };
         var rtIcon = Glyph(Icons.Info, 11, _palette.Warning);
         rtIcon.VerticalAlignment = VerticalAlignment.Center;
@@ -249,15 +240,13 @@ public sealed partial class SettingsWindow
         reduceTransparencyBanner.Children.Add(rtIcon);
         reduceTransparencyBanner.Children.Add(rtText);
 
-        var enableRow = Row(
-            L("启用背景图", "Enable Backdrop"),
-            L("选图后会自动保存副本，原图移动或删除不影响使用。", "A local copy is kept, so moving or deleting the original file won't break it."),
-            enableToggle);
+        var enableRow = Row(L("启用背景图", "Enable Backdrop"), null, enableToggle);
 
-        var group = Group(
+        var group = GroupWithHelp(
             L("面板背景图", "Panel Backdrop"),
-            L("晾衣架仅在卡片和工具条内显示，间隙保持透明；标准卡片栏铺在底板；跟随光标不启用。",
-              "Clothesline shows slices inside cards and toolbar with transparent gaps; Cards fills the panel; excluded in Cursor mode."),
+            L("晾衣架仅在卡片和工具条内显示，间隙保持透明；标准卡片栏铺在底板；跟随光标不启用；选图后自动保存本地副本。",
+              "Clothesline shows slices inside cards and toolbar with transparent gaps; Cards fills the panel; excluded in Cursor mode. A local copy is stored automatically."),
+            null,
             enableRow,
             imageRow,
             previewFrame,
@@ -321,7 +310,6 @@ public sealed partial class SettingsWindow
             errorText.Text = error ?? "";
             SetGroupRowVisibility(group, errorBanner, !string.IsNullOrWhiteSpace(error));
             SetGroupRowVisibility(group, reduceTransparencyBanner, reduceTransparency && draft.IsActive);
-            UpdateAppearanceStage(_palette, draft);
         }
 
         void RequestPreviewRender()
@@ -354,7 +342,6 @@ public sealed partial class SettingsWindow
                 if (_closed || generation != _backdropPreviewGeneration || !ReferenceEquals(_backdropPreviewImage, previewImage))
                     return;
                 previewImage.Source = source;
-                UpdateAppearanceStageBackdropImage(source);
                 SyncControls();
             }
             catch (Exception error)
@@ -452,7 +439,6 @@ public sealed partial class SettingsWindow
             _backdropCommitted = cleared;
             _backdropDirty = false;
             previewImage.Source = null;
-            UpdateAppearanceStageBackdropImage(null);
             _backdropSave?.Invoke(cleared);
             SyncControls();
         };
@@ -702,7 +688,7 @@ public sealed partial class SettingsWindow
     private static string FormatBackdropImageDetail(PanelBackdropSettings settings, PanelBackdropImageStore store)
     {
         if (!settings.HasImage)
-            return L("支持 PNG / JPG / WebP / BMP", "PNG, JPG, WebP, or BMP");
+            return L("未设置", "None");
         if (store.SourcePixelSize is { Width: > 0, Height: > 0 } size)
             return $"{settings.ImageFileName} · {size.Width} × {size.Height} px";
         return settings.ImageFileName ?? L("已设置", "Selected");

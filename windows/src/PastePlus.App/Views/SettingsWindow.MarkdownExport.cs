@@ -50,8 +50,9 @@ public sealed partial class SettingsWindow
 
         return Row(
             L("Markdown 导出位置", "Markdown Export Location"),
-            L("用于导出收藏夹的 Markdown 与本地图片目录。", "Used when exporting collections as Markdown with local images."),
-            control);
+            null,
+            control,
+            help: L("用于导出收藏夹的 Markdown 与本地图片目录。", "Used when exporting collections as Markdown with local images."));
     }
 
     private string? ChooseMarkdownExportDirectory()

@@ -20,12 +20,13 @@ public sealed partial class SettingsWindow
         var presets = _settings.Current.ScreenshotQuickPresets;
         if (presets.Count == 0)
         {
-            var emptyPresetsGroup = Group(
+            var emptyPresetsGroup = GroupWithHelp(
                 L("快速截图预设", "Quick Capture Presets"),
                 footnote,
+                null,
                 Row(
-                    L("快速截图预设", "Quick Capture Presets"),
-                    L("为常用的复制、钉图、静默保存或识字绑定独立快捷键。", "Bind dedicated global shortcuts for direct copy, pin, silent save, or OCR."),
+                    L("暂无预设", "No presets yet"),
+                    null,
                     ActionButton(L("添加预设", "Add Preset"), accent: false, () =>
                     {
                         _settings.Update(s => s with { ScreenshotQuickPresets = [.. s.ScreenshotQuickPresets, new ScreenshotQuickPreset()] });
@@ -106,7 +107,8 @@ public sealed partial class SettingsWindow
                 L("选择预设保存位置", "Choose Preset Save Folder"),
                 () => _settings.Current.ScreenshotQuickPresets.FirstOrDefault(item => item.Id == preset.Id)?.SaveDirectoryPath ?? "",
                 path => Change(item => item with { SaveDirectoryPath = string.IsNullOrWhiteSpace(path) ? null : path }));
-            var saveDirRow = Row(L("保存位置", "Save Location"), L("留空则使用默认图片导出位置。", "Leave unset to use the default export location."), dirPicker);
+            var saveDirRow = Row(L("保存位置", "Save Location"), null, dirPicker,
+                help: L("留空则使用默认图片导出位置。", "Leave unset to use the default export location."));
 
             var actionIndex = preset.Action switch
             {
@@ -131,8 +133,9 @@ public sealed partial class SettingsWindow
 
             var styleRow = Row(
                 L("应用输出样式", "Apply Output Style"),
-                L("保留圆角、间距与阴影；关闭则导出原始选区。", "Keep corner radius, padding, and shadow; off exports the raw crop."),
-                Toggle(preset.ApplyStyle, on => Change(item => item with { ApplyStyle = on })));
+                null,
+                Toggle(preset.ApplyStyle, on => Change(item => item with { ApplyStyle = on })),
+                help: L("保留圆角、间距与阴影；关闭则导出原始选区。", "Keep corner radius, padding, and shadow; off exports the raw crop."));
 
             var remove = ActionButton(L("删除预设", "Remove"), accent: false, () =>
             {

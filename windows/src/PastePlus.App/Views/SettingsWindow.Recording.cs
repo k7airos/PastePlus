@@ -120,40 +120,55 @@ public sealed partial class SettingsWindow
 
         unlimitedRow = RowWithBadge(
             L("不限时长（仅 MP4）", "Unlimited Duration (MP4 Only)"),
-            L("开启后持续录制，直到手动停止或按空格结束；GIF 为避免临时文件过大保留时长上限。", "Records continuously until stopped manually or with Space; GIF keeps a duration limit to avoid huge temporary files."),
+            null,
             unlimitedToggle,
-            showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.RecordingUnlimitedMp4Id));
-        durationRow = Row(L("默认时长（秒）", "Default Duration (s)"), L("录到这个时长自动停止，也可以随时按停止或空格提前结束。", "Stops automatically at this limit, or press Stop / Space anytime to finish early."), duration);
+            showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.RecordingUnlimitedMp4Id),
+            help: L("开启后持续录制，直到手动停止或按空格结束；GIF 为避免临时文件过大保留时长上限。", "Records continuously until stopped manually or with Space; GIF keeps a duration limit to avoid huge temporary files."));
+        durationRow = Row(
+            L("默认时长（秒）", "Default Duration (s)"),
+            null,
+            duration,
+            help: L("录到这个时长自动停止，也可以随时按停止或空格提前结束。", "Stops automatically at this limit, or press Stop / Space anytime to finish early."));
         SyncDurationState(current.Gif, initialDuration);
         RefreshEstimate();
         var parameters = Group(L("录制参数", "Recording"), null,
             Row(L("默认格式", "Default Format"), null, format),
             unlimitedRow,
             durationRow,
-            Row(L("画质", "Quality"), L("高：最长边 3840，码率更高；低：最长边 1920，文件更小。", "High: up to 3840px, higher bitrate; Low: up to 1920px, smaller file."), quality));
+            Row(L("画质", "Quality"), null, quality,
+                help: L("高：最长边 3840，码率更高；低：最长边 1920，文件更小。", "High: up to 3840px, higher bitrate; Low: up to 1920px, smaller file.")));
         parameters.Children.Add(estimate);
         estimate.Margin = new Thickness(4, 0, 4, 0);
         RegisterSearchTarget("recording_params", parameters);
         page.Children.Add(parameters);
 
-        var audioGroup = Group(L("声音", "Audio"), L("声音只录进 MP4，GIF 没有声音。同时打开时会混成一条音轨。", "Audio is recorded to MP4 only (not GIF). Both sources mix into a single track."),
-            Row(L("录制系统声音", "System Audio"), L("把电脑正在播放的声音录进视频。", "Captures audio playing on your PC."), Toggle(current.SystemAudio, on => Save(r => r with { SystemAudio = on }))),
-            Row(L("录制麦克风", "Microphone"), L("需要在 Windows 设置 › 隐私和安全性 › 麦克风 中允许桌面应用访问。", "Allow desktop apps in Windows Settings › Privacy & security › Microphone."), Toggle(current.Microphone, on => Save(r => r with { Microphone = on }))));
+        var audioGroup = GroupWithHelp(
+            L("声音", "Audio"),
+            L("声音只录进 MP4，GIF 没有声音。同时打开时会混成一条音轨。", "Audio is recorded to MP4 only (not GIF). Both sources mix into a single track."),
+            null,
+            Row(L("录制系统声音", "System Audio"), null, Toggle(current.SystemAudio, on => Save(r => r with { SystemAudio = on }))),
+            Row(L("录制麦克风", "Microphone"), null, Toggle(current.Microphone, on => Save(r => r with { Microphone = on })),
+                help: L("需要在 Windows 设置 › 隐私和安全性 › 麦克风 中允许桌面应用访问。", "Allow desktop apps in Windows Settings › Privacy & security › Microphone.")));
         RegisterSearchTarget("recording_audio", audioGroup);
         page.Children.Add(audioGroup);
 
         var intensity = Segmented([L("远", "Subtle"), L("标准", "Normal"), L("近", "Close")], Math.Clamp(current.Intensity, 0, 2), index => Save(r => r with { Intensity = index }));
         var sensitivity = Segmented([L("低", "Low"), L("标准", "Normal"), L("高", "High")], Math.Clamp(current.Sensitivity, 0, 2), index => Save(r => r with { Sensitivity = index }));
-        var intensityRow = Row(L("镜头", "Zoom"), L("远：最多放大 1.5 倍；近：最多放大 2.2 倍。", "Subtle: up to 1.5×; Close: up to 2.2×."), intensity);
-        var sensitivityRow = Row(L("灵敏度", "Sensitivity"), L("高：停止操作后更快拉远镜头；低：镜头停留更久。", "High: zooms out faster when idle; Low: holds focus longer."), sensitivity);
+        var intensityRow = Row(L("镜头", "Zoom"), null, intensity,
+            help: L("远：最多放大 1.5 倍；近：最多放大 2.2 倍。", "Subtle: up to 1.5×; Close: up to 2.2×."));
+        var sensitivityRow = Row(L("灵敏度", "Sensitivity"), null, sensitivity,
+            help: L("高：停止操作后更快拉远镜头；低：镜头停留更久。", "High: zooms out faster when idle; Low: holds focus longer."));
         StackPanel autoZoomGroup = null!;
         void SyncZoom(bool on)
         {
             SetGroupRowVisibility(autoZoomGroup, intensityRow, on);
             SetGroupRowVisibility(autoZoomGroup, sensitivityRow, on);
         }
-        autoZoomGroup = Group(L("自动运镜", "Auto-Zoom"), null,
-            Row(L("自动运镜", "Auto-Zoom"), L("录完按点击位置自动推拉、平移镜头，仅对 MP4 生效。", "Automatically zooms and pans around clicks after recording (MP4 only)."), Toggle(current.AutoZoom, on => { Save(r => r with { AutoZoom = on }); SyncZoom(on); })),
+        autoZoomGroup = GroupWithHelp(
+            L("自动运镜", "Auto-Zoom"),
+            L("录制完成后按鼠标点击位置平滑推拉镜头，仅 MP4 生效。", "Smoothly zooms toward mouse clicks after recording (MP4 only)."),
+            null,
+            Row(L("启用自动运镜", "Enable Auto-Zoom"), null, Toggle(current.AutoZoom, on => { Save(r => r with { AutoZoom = on }); SyncZoom(on); })),
             intensityRow,
             sensitivityRow);
         SyncZoom(current.AutoZoom);
@@ -170,19 +185,23 @@ public sealed partial class SettingsWindow
 
         page.Children.Add(BuildAdvancedDrawer(
             "recording",
-            L("帧率与录制画面叠加细节", "Frame rate and on-screen recording overlays"),
+            null,
             customizedCount,
             () =>
             {
                 var latest = _settings.Current.Recording;
                 var advanced = new StackPanel { Spacing = 20 };
                 advanced.Children.Add(Group(L("编码细节", "Encoding"), null,
-                    Row(L("默认帧率", "Default Frame Rate"), L("GIF 最多 15 帧。", "GIF is capped at 15 fps."), fps)));
+                    Row(L("默认帧率", "Default Frame Rate"), null, fps,
+                        help: L("GIF 最多 15 帧。", "GIF is capped at 15 fps."))));
                 var overlaysGroup = Group(L("画面叠加", "Overlays"), null,
-                    Row(L("开始前倒计时", "Countdown Before Recording"), L("3、2、1 之后开始录制，倒计时不会录进视频。", "Counts 3-2-1 before capture starts; not included in the video."), Toggle(latest.Countdown, on => Save(r => r with { Countdown = on }))),
+                    Row(L("开始前倒计时", "Countdown Before Recording"), null, Toggle(latest.Countdown, on => Save(r => r with { Countdown = on })),
+                        help: L("3、2、1 之后开始录制，倒计时不会录进视频。", "Counts 3-2-1 before capture starts; not included in the video.")),
                     Row(L("显示光标", "Show Cursor"), null, Toggle(latest.Cursor, on => Save(r => r with { Cursor = on }))),
-                    Row(L("点击效果", "Click Effects"), L("点击处显示一圈波纹：左键实线、右键虚线。", "Shows a ripple on click: solid for left-click, dashed for right-click."), Toggle(latest.Clicks, on => Save(r => r with { Clicks = on }))),
-                    Row(L("按键显示", "Keystroke Overlay"), L("左下角显示快捷键和回车、方向键等编辑键，不显示输入的文字。", "Shows shortcuts and editing keys at bottom-left; hides typed text."), Toggle(latest.Keys, on => Save(r => r with { Keys = on }))));
+                    Row(L("点击效果", "Click Effects"), null, Toggle(latest.Clicks, on => Save(r => r with { Clicks = on })),
+                        help: L("点击处显示一圈波纹：左键实线、右键虚线。", "Shows a ripple on click: solid for left-click, dashed for right-click.")),
+                    Row(L("按键显示", "Keystroke Overlay"), null, Toggle(latest.Keys, on => Save(r => r with { Keys = on })),
+                        help: L("左下角显示快捷键和回车、方向键等编辑键，不显示输入的文字。", "Shows shortcuts and editing keys at bottom-left; hides typed text.")));
                 RegisterSearchTarget("recording_overlays", overlaysGroup);
                 advanced.Children.Add(overlaysGroup);
                 return advanced;

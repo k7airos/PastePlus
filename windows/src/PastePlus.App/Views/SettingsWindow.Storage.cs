@@ -57,7 +57,7 @@ public sealed partial class SettingsWindow
 
         // 1. 分段存储占用卡片（图片 vs 文本 + 记录数 + 收藏数 + >=80% 警告着色）
         var usageCard = BuildStorageUsageCard(() => expandStorageAdvanced?.Invoke());
-        var usageGroup = new StackPanel { Spacing = 7 };
+        var usageGroup = new StackPanel { Spacing = 8 };
         usageGroup.Children.Add(GroupTitle(L("当前用量", "Current Usage")));
         usageGroup.Children.Add(usageCard);
         RegisterSearchTarget("history_usage", usageGroup);
@@ -307,8 +307,9 @@ public sealed partial class SettingsWindow
 
         customRetentionRow = Row(
             L("自定义保留时间（天）", "Custom Retention (Days)"),
-            L("超过天数的记录会被清理；填 0 表示永久保留。", "Older items are pruned automatically; set 0 to keep forever."),
-            retention);
+            null,
+            retention,
+            help: L("超过天数的记录会被清理；填 0 表示永久保留。", "Older items are pruned automatically; set 0 to keep forever."));
 
         resetDefaultsButton = ActionButton(L("恢复默认配额", "Reset Defaults"), accent: false, () =>
         {
@@ -336,7 +337,8 @@ public sealed partial class SettingsWindow
         retentionGroup = Group(
             L("保留与容量", "Retention & Capacity"),
             L("收藏项长期保留，不计入上限。", "Favorites are kept indefinitely and excluded from limits."),
-            Row(L("历史保留时间", "Retention Period"), L("选「永久」时仍受总条数与磁盘配额保护。", "\"Forever\" remains bounded by item count and storage caps."), retentionSegmented.Root),
+            Row(L("历史保留时间", "Retention Period"), null, retentionSegmented.Root,
+                help: L("选「永久」时仍受总条数与磁盘配额保护。", "\"Forever\" remains bounded by item count and storage caps.")),
             customRetentionRow,
             Row(L("历史记录上限（条）", "Max History Items"), null, count));
         retentionGroup.Children[0] = retentionHeader;
@@ -399,7 +401,7 @@ public sealed partial class SettingsWindow
 
         confirmBanner = new Border
         {
-            Padding = new Thickness(14, 11, 14, 11),
+            Padding = new Thickness(16, 11, 16, 11),
             CornerRadius = new CornerRadius(_palette.CardCorner),
             Background = Palette.Brush(_palette.Warning, 0.11),
             BorderBrush = Palette.Brush(_palette.Warning, 0.38),
@@ -417,9 +419,10 @@ public sealed partial class SettingsWindow
         var dataButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         dataButtons.Children.Add(openData);
         dataButtons.Children.Add(changeData);
-        var dataLocationGroup = Group(
+        var dataLocationGroup = GroupWithHelp(
             L("数据位置", "Data Location"),
             L("历史记录、图片、待办、二维码、设置和日志都保存在这个文件夹。更改后 PastePlus 会重启并把现有数据移过去。", "History, images, todos, QR codes, settings, and logs are stored here. PastePlus will restart to move existing data."),
+            null,
             Row(L("当前位置", "Current Folder"), _paths.Root, dataButtons));
         RegisterSearchTarget("history_data_location", dataLocationGroup);
         page.Children.Add(dataLocationGroup);
@@ -434,7 +437,7 @@ public sealed partial class SettingsWindow
             null,
             Row(
                 L("清空历史记录", "Clear History"),
-                L("删除剪贴板历史和对应的图片，可选择是否保留收藏；待办和二维码不受影响。", "Removes clipboard history and image files (optionally keeping starred items). Todos and QR codes are untouched."),
+                L("默认保留收藏、待办与二维码", "Keeps favorites, todos, and QR codes"),
                 ActionButton(L("清空历史…", "Clear…"), accent: false, () => ShowClearHistoryConfirmation(clearStatus))));
         RegisterSearchTarget("history_clear", clearGroup);
         page.Children.Add(clearGroup);
@@ -451,30 +454,28 @@ public sealed partial class SettingsWindow
 
         page.Children.Add(BuildAdvancedDrawer(
             "storage",
-            L("单条与总量文本、图片像素及磁盘上限预算", "Text, image pixel, and disk usage protection budgets"),
+            null,
             storageCustomizedCount,
             () =>
             {
                 var advanced = new StackPanel { Spacing = 16 };
-                var calmNote = BuildInlineHintBanner(
-                    L("这些阈值用于保护内存与磁盘不被超大文本或超长截图占满，一般保持默认即可。", "These caps protect memory and disk from oversized text or very long screenshots. Defaults work well for most users."));
-                calmNote.Margin = new Thickness(0);
-                advanced.Children.Add(calmNote);
-
                 var diskBudgetRow = Row(L("图片磁盘总量（GB）", "Max Image Disk Usage (GB)"), null, imageTotal);
-                var budgetsGroup = Group(
+                var budgetsGroup = GroupWithHelp(
                     L("高级存储与内存保护预算", "Advanced Storage & Memory Budgets"),
+                    L("这些阈值用于保护内存与磁盘不被超大文本或超长截图占满，一般保持默认即可。", "These caps protect memory and disk from oversized text or very long screenshots. Defaults work well for most users."),
                     null,
                     Row(L("单条文本上限（MB）", "Max Single Text Size (MB)"), null, textItem),
                     Row(L("文本总量上限（MB）", "Max Total Text Size (MB)"), null, textTotal),
                     Row(L("单张图片上限（MB）", "Max Single Image Size (MB)"), null, imageItem),
-                    Row(L("单张图片像素上限（百万像素）", "Max Image Pixels (MP)"), L("超过的图片（例如超长截图）不保存到历史，避免占用大量内存。", "Larger images (e.g., very long screenshots) are skipped to avoid high memory usage."), imagePixels),
+                    Row(L("单张图片像素上限（百万像素）", "Max Image Pixels (MP)"), null, imagePixels,
+                        help: L("超过的图片（例如超长截图）不保存到历史，避免占用大量内存。", "Larger images (e.g., very long screenshots) are skipped to avoid high memory usage.")),
                     diskBudgetRow);
                 RegisterSearchTarget("history_disk_budget", budgetsGroup);
                 advanced.Children.Add(budgetsGroup);
                 return advanced;
             },
-            out expandStorageAdvanced));
+            out expandStorageAdvanced,
+            titleText: L("高级存储配额", "Advanced Storage Budgets")));
 
         if (_lastUsage is not null)
         {
@@ -580,10 +581,11 @@ public sealed partial class SettingsWindow
         };
         _usageTrack.SizeChanged += (_, _) => UpdateStorageBarGeometry();
 
+        var hairlineThickness = _palette.Style == ThemeStyle.Brutalism || _palette.UsesHardShadow ? 1.0 : 0.5;
         var horizontalDivider = new Border
         {
-            Height = 1,
-            Background = Palette.Brush(_palette.BorderSubtle),
+            Height = hairlineThickness,
+            Background = Palette.Brush(_palette.Border, 0.75),
         };
 
         var imageCol = BuildStorageMetricColumn(_palette.Accent, L("图片", "Images"), out _usageImageDot, out _usageImageValueLabel, out _usageImageBudgetLabel);
@@ -603,10 +605,10 @@ public sealed partial class SettingsWindow
 
         Border VerticalDivider() => new()
         {
-            Width = 1,
+            Width = hairlineThickness,
             Height = 24,
             VerticalAlignment = VerticalAlignment.Center,
-            Background = Palette.Brush(_palette.BorderSubtle),
+            Background = Palette.Brush(_palette.Border, 0.65),
         };
 
         metricsGrid.Children.Add(imageCol);
@@ -642,7 +644,7 @@ public sealed partial class SettingsWindow
             Padding = new Thickness(16),
             CornerRadius = new CornerRadius(_palette.CardCorner),
             Background = Palette.Brush(_palette.BgElevated),
-            BorderBrush = Palette.Brush(_palette.BorderSubtle),
+            BorderBrush = Palette.Brush(_palette.Border),
             BorderThickness = new Thickness(1),
             Child = content,
         };
@@ -703,7 +705,7 @@ public sealed partial class SettingsWindow
 
         if (_usageImageDot is not null) _usageImageDot.Fill = Palette.Brush(imageColor);
         if (_usageImageSegment is not null) _usageImageSegment.Background = Palette.Brush(imageColor);
-        _usageCardBorder.BorderBrush = Palette.Brush(isNearDiskBudget ? Palette.Alpha(_palette.Warning, 0.45) : _palette.BorderSubtle);
+        _usageCardBorder.BorderBrush = Palette.Brush(isNearDiskBudget ? Palette.Alpha(_palette.Warning, 0.45) : _palette.Border);
 
         if (_usageImageValueLabel is not null) _usageImageValueLabel.Text = ClipboardRecordFactory.FormatBytes(usage.ImageBytes);
         if (_usageImageBudgetLabel is not null) _usageImageBudgetLabel.Text = $"/ {ClipboardRecordFactory.FormatBytes(limits.MaximumImageDiskBytes)}";

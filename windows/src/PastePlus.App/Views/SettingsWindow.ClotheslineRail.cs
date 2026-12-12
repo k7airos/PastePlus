@@ -24,16 +24,13 @@ public sealed partial class SettingsWindow
     private int _railSoftnessSectionGeneration;
 
     /// <summary>
-    /// 在外观页中构建「晾衣杆软硬度」设置分组（对齐 macOS <c>SettingsPanelView+Appearance.swift</c>）。
-    /// 通过参数接收当前映射、当前主题形态与保存回调，不直接依赖未合入的 <c>AppSettings</c> 属性。
+    /// 构建「晾衣杆软硬度」设置行，合并进外观页的「质感与物理」分组卡片（对齐 macOS <c>SettingsPanelView+Appearance.swift</c>）。
     /// </summary>
-    private void BuildClotheslineRailSoftnessGroup(
-        StackPanel page,
+    private Grid BuildClotheslineRailSoftnessRow(
         ClotheslineRailSoftnessMap current,
         ThemeStyle activeStyle,
         Action<ClotheslineRailSoftnessMap> save)
     {
-        ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(save);
 
         DetachClotheslineRailSoftnessSection();
@@ -53,11 +50,6 @@ public sealed partial class SettingsWindow
         var initialSoftness = _railSoftnessDraft.Get(activeStyle);
         var defaultPercent = (int)Math.Round(ClotheslineRailSoftness.DefaultSoftness(activeStyle) * 100.0);
 
-        var rigidLabel = Label(L("笔直", "Rigid"), 11, _palette.TextMuted, FontWeights.Medium);
-        rigidLabel.VerticalAlignment = VerticalAlignment.Center;
-        var softLabel = Label(L("柔和", "Soft"), 11, _palette.TextMuted, FontWeights.Medium);
-        softLabel.VerticalAlignment = VerticalAlignment.Center;
-
         var slider = new Slider
         {
             Minimum = 0,
@@ -72,9 +64,9 @@ public sealed partial class SettingsWindow
         };
         AutomationProperties.SetName(slider, L("晾衣杆软硬度", "Rail Softness"));
 
-        var valueLabel = Label(FormatRailSoftness(initialSoftness), 11, _palette.TextMuted, FontWeights.Medium);
+        var valueLabel = Label(FormatRailSoftness(initialSoftness), 11.5, _palette.TextSecondary, FontWeights.Medium);
         valueLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        valueLabel.MinWidth = 36;
+        valueLabel.MinWidth = 40;
         valueLabel.VerticalAlignment = VerticalAlignment.Center;
         valueLabel.TextAlignment = TextAlignment.Right;
 
@@ -154,29 +146,23 @@ public sealed partial class SettingsWindow
         var control = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        control.Children.Add(rigidLabel);
         control.Children.Add(slider);
-        control.Children.Add(softLabel);
         control.Children.Add(valueLabel);
         control.Children.Add(resetButton);
 
         SyncControls();
         _detachPage += DetachClotheslineRailSoftnessSection;
 
-        var railGroup = Group(
-            L("晾衣杆", "Clothesline Rail"),
+        return Row(
+            L("晾衣杆软硬度", "Rail Softness"),
             null,
-            Row(
-                L("晾衣杆软硬度", "Rail Softness"),
-                L(
-                    "数值越高横杆越自然垂弯、卡片顺弧微倾，不改变横杆原有材质。",
-                    "Adds natural catenary sag and card tilt without changing the rail material."),
-                control));
-        RegisterSearchTarget("clothesline_softness", railGroup);
-        page.Children.Add(railGroup);
+            control,
+            help: L(
+                "数值越高横杆越自然垂弯、卡片顺弧微倾，不改变横杆原有材质。",
+                "Adds natural catenary sag and card tilt without changing the rail material."));
     }
 
     private void CommitPendingRailSoftness()

@@ -86,9 +86,10 @@ public sealed partial class SettingsWindow
             engineSwitch.Opacity = _ocrBusy ? 0.55 : 1;
 
             rows.Add(Row(L("识别引擎", "Engine"),
-                L("截图与贴图里的「识别文字」使用该引擎。离线 PP-OCRv6 在中英混排与小字场景更准；未下载时自动使用 Windows 自带识别。",
-                  "Used by Recognize Text in screenshots and pins. Offline PP-OCRv6 is more accurate on mixed CJK and small text; built-in Windows OCR is used until downloaded."),
-                engineSwitch));
+                null,
+                engineSwitch,
+                help: L("截图与贴图里的「识别文字」使用该引擎。离线 PP-OCRv6 在中英混排与小字场景更准；未下载时自动使用 Windows 自带识别。",
+                  "Used by Recognize Text in screenshots and pins. Offline PP-OCRv6 is more accurate on mixed CJK and small text; built-in Windows OCR is used until downloaded.")));
 
             if (engineOffline)
             {
@@ -109,18 +110,20 @@ public sealed partial class SettingsWindow
                 tierSwitch.Opacity = _ocrBusy ? 0.55 : 1;
 
                 rows.Add(Row(L("离线档位", "Offline Tier"),
-                    L("轻量约 7 MB 最快；标准约 31 MB 均衡（推荐）；高精度约 133 MB 更准也更慢。三档各自独立下载。",
-                      "Tiny (~7 MB) is fastest; Small (~31 MB, recommended) balances accuracy and speed; Medium (~133 MB) is most accurate and slower. Each tier downloads independently."),
-                    tierSwitch));
+                    null,
+                    tierSwitch,
+                    help: L("轻量约 7 MB 最快；标准约 31 MB 均衡（推荐）；高精度约 133 MB 更准也更慢。三档各自独立下载。",
+                      "Tiny (~7 MB) is fastest; Small (~31 MB, recommended) balances accuracy and speed; Medium (~133 MB) is most accurate and slower. Each tier downloads independently.")));
 
                 rows.Add(BuildOcrPackRow(current.OcrModelVariant, status));
 
                 var releaseChoice = OcrReleaseChoice(current.OcrIdleReleaseSeconds);
                 releaseChoice.IsEnabled = !_ocrBusy;
                 rows.Add(Row(L("引擎释放", "Engine Release"),
-                    L("离线识别引擎用完后在内存里保留多久；到时自动释放（标准档约 300–500 MB），下次识别重新加载。选「不释放」连续识别最快。",
-                      "How long the offline engine stays in memory after recognition before releasing (~300–500 MB for Small). Choosing Never keeps it resident for fastest repeat recognition."),
-                    releaseChoice));
+                    null,
+                    releaseChoice,
+                    help: L("离线识别引擎用完后在内存里保留多久；到时自动释放（标准档约 300–500 MB），下次识别重新加载。选「不释放」连续识别最快。",
+                      "How long the offline engine stays in memory after recognition before releasing (~300–500 MB for Small). Choosing Never keeps it resident for fastest repeat recognition.")));
 
                 if (!string.IsNullOrWhiteSpace(_ocrErrorText))
                 {
@@ -557,7 +560,7 @@ public sealed partial class SettingsWindow
         actions.Children.Add(removeButton);
         actions.Children.Add(saveButton);
 
-        var statusRow = new Grid { ColumnSpacing = 12, MinHeight = 46, Padding = new Thickness(14, 9, 14, 9) };
+        var statusRow = new Grid { ColumnSpacing = 12, MinHeight = 42, Padding = new Thickness(16, 9, 16, 9) };
         statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         statusLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -565,13 +568,17 @@ public sealed partial class SettingsWindow
         statusRow.Children.Add(statusLabel);
         statusRow.Children.Add(actions);
 
-        var translationGroup = Group(
+        var translationGroup = GroupWithHelp(
             L("OCR 翻译服务", "OCR Translation Service"),
             L("可选：配置 OpenAI 兼容的 HTTPS 接口（支持直接填写 Base URL 自动补全 /chat/completions，本机 localhost 允许 HTTP），仅在点击翻译时发送文字，支持跟随系统代理。",
                 "Optional: configure an OpenAI-compatible HTTPS API (base URLs auto-complete to /chat/completions; HTTP is allowed for localhost). Text is only sent when you click Translate, following system proxy settings."),
-            Row(L("API 地址", "Endpoint"), L("支持完整地址或 /v1 Base URL。", "Full endpoint or /v1 base URL."), endpoint),
-            Row(L("模型", "Model"), L("支持手动输入或点击「获取模型」选择。", "Enter manually or click Models to pick."), modelControls),
-            Row(L("API Key", "API Key"), L("仅存本机 Windows 凭据库，不写入配置文件。", "Stored only in Windows Credential Manager."), key),
+            null,
+            Row(L("API 地址", "Endpoint"), null, endpoint,
+                help: L("支持完整地址或 /v1 Base URL。", "Full endpoint or /v1 base URL.")),
+            Row(L("模型", "Model"), null, modelControls,
+                help: L("支持手动输入或点击「获取模型」选择。", "Enter manually or click Models to pick.")),
+            Row(L("API Key", "API Key"), null, key,
+                help: L("仅存本机 Windows 凭据库，不写入配置文件。", "Stored only in Windows Credential Manager.")),
             statusRow);
         RegisterSearchTarget("screenshot_translation", translationGroup);
         return translationGroup;

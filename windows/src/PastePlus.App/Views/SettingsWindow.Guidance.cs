@@ -151,37 +151,8 @@ public sealed partial class SettingsWindow
         return button;
     }
 
-    private Grid RowWithBadge(string title, string? description, FrameworkElement control, bool showNewBadge)
-    {
-        if (!showNewBadge) return Row(title, description, control);
-
-        var titleRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        titleRow.Children.Add(Label(title, 13, _palette.TextPrimary, FontWeights.Medium));
-        titleRow.Children.Add(NewBadgePill());
-
-        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(titleRow);
-        if (description is not null)
-        {
-            var detail = Label(description, 11, _palette.TextMuted, FontWeights.Medium);
-            detail.TextWrapping = TextWrapping.Wrap;
-            text.Children.Add(detail);
-        }
-
-        var row = new Grid { ColumnSpacing = 16, MinHeight = 46, Padding = new Thickness(14, 9, 14, 9) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        control.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(control, 1);
-        row.Children.Add(text);
-        row.Children.Add(control);
-        return row;
-    }
+    private Grid RowWithBadge(string title, string? description, FrameworkElement control, bool showNewBadge, string? help = null) =>
+        Row(title, description, control, help: help, showNewBadge: showNewBadge);
 
     private Border BuildQuickStartBanner(AppSettings current, Action onDismissed)
     {
@@ -245,7 +216,7 @@ public sealed partial class SettingsWindow
 
         return new Border
         {
-            Padding = new Thickness(14, 12, 14, 12),
+            Padding = new Thickness(16, 12, 16, 12),
             CornerRadius = new CornerRadius(_palette.CardCorner),
             Background = Palette.Brush(_palette.BgElevated),
             BorderBrush = Palette.Brush(_palette.Accent, 0.38),
@@ -354,7 +325,7 @@ public sealed partial class SettingsWindow
 
         return new Border
         {
-            Margin = new Thickness(14, 0, 14, 10),
+            Margin = new Thickness(16, 0, 16, 10),
             Padding = new Thickness(10, 8, 10, 8),
             CornerRadius = new CornerRadius(_palette.ControlCorner),
             Background = Palette.Brush(warning ? _palette.Warning : _palette.BgHighlight, warning ? 0.14 : 1.0),
@@ -366,10 +337,11 @@ public sealed partial class SettingsWindow
 
     private StackPanel BuildAdvancedDrawer(
         string sectionKey,
-        string summary,
+        string? summary,
         int customizedCount,
         Func<StackPanel> buildContent,
-        out Action expandAndFocus)
+        out Action expandAndFocus,
+        string? titleText = null)
     {
         var expanded = _expandedAdvancedSections.Contains(sectionKey);
         var hasUnseenAdvanced = _settings.Current.Guidance.HasUnseenFeature(sectionKey, isAdvanced: true);
@@ -377,13 +349,17 @@ public sealed partial class SettingsWindow
         var chevron = Glyph(expanded ? Icons.ChevronDown : Icons.ChevronRight, 11, _palette.TextMuted);
         chevron.VerticalAlignment = VerticalAlignment.Center;
 
-        var title = Label(L("高级设置", "Advanced"), 13, _palette.TextPrimary, FontWeights.SemiBold);
-        var summaryLabel = Label(summary, 11, _palette.TextMuted, FontWeights.Medium);
-        summaryLabel.TextWrapping = TextWrapping.Wrap;
+        var drawerTitle = titleText ?? L("高级设置", "Advanced");
+        var title = Label(drawerTitle, 12, _palette.TextPrimary, FontWeights.SemiBold);
 
         var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         titleStack.Children.Add(title);
-        titleStack.Children.Add(summaryLabel);
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            var summaryLabel = Label(summary, 11, _palette.TextMuted, FontWeights.Medium);
+            summaryLabel.TextWrapping = TextWrapping.Wrap;
+            titleStack.Children.Add(summaryLabel);
+        }
 
         var headerGrid = new Grid { ColumnSpacing = 10 };
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -411,22 +387,22 @@ public sealed partial class SettingsWindow
             Content = headerGrid,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(14, 11, 14, 11),
+            Padding = new Thickness(16, 10, 16, 10),
             CornerRadius = new CornerRadius(_palette.CardCorner),
             BorderThickness = new Thickness(1),
             FocusVisualPrimaryBrush = Palette.Brush(_palette.Accent),
         };
         void PaintHeader(bool isExpanded)
         {
-            headerButton.Resources["ButtonBackground"] = Palette.Brush(_palette.BgElevated);
+            headerButton.Resources["ButtonBackground"] = Palette.Brush(_palette.BgElevated, 0.70);
             headerButton.Resources["ButtonBackgroundPointerOver"] = Palette.Brush(_palette.BgHighlight);
             headerButton.Resources["ButtonBackgroundPressed"] = Palette.Brush(_palette.BgHover);
-            headerButton.Resources["ButtonBorderBrush"] = Palette.Brush(isExpanded ? Palette.Alpha(_palette.Accent, 0.35) : _palette.BorderSubtle);
+            headerButton.Resources["ButtonBorderBrush"] = Palette.Brush(isExpanded ? Palette.Alpha(_palette.Accent, 0.40) : _palette.Border);
             headerButton.Resources["ButtonBorderBrushPointerOver"] = Palette.Brush(_palette.Accent, 0.40);
             headerButton.Resources["ButtonBorderBrushPressed"] = Palette.Brush(_palette.Accent, 0.48);
         }
         PaintHeader(expanded);
-        AutomationProperties.SetName(headerButton, L("高级设置", "Advanced"));
+        AutomationProperties.SetName(headerButton, drawerTitle);
 
         var contentHost = new StackPanel
         {

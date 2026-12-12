@@ -151,7 +151,7 @@ public sealed partial class SettingsWindow
         var frame = new Border
         {
             Height = 30,
-            Margin = new Thickness(12, 0, 12, 6),
+            Margin = new Thickness(12, 12, 12, 8),
             Padding = new Thickness(9, 0, 7, 0),
             CornerRadius = new CornerRadius(corner),
             Background = Palette.Brush(_palette.BgHighlight),
@@ -328,12 +328,7 @@ public sealed partial class SettingsWindow
             {
                 if (i > 0)
                 {
-                    list.Children.Add(new Border
-                    {
-                        Height = 1,
-                        Margin = new Thickness(14, 0, 0, 0),
-                        Background = Palette.Brush(_palette.BorderSubtle),
-                    });
+                    list.Children.Add(SettingsDivider());
                 }
                 list.Children.Add(BuildSearchResultRow(matches[i]));
             }
@@ -394,7 +389,7 @@ public sealed partial class SettingsWindow
         var transparent = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
         var row = new Border
         {
-            Padding = new Thickness(14, 10, 14, 10),
+            Padding = new Thickness(16, 10, 16, 10),
             Background = transparent,
             Child = grid,
         };

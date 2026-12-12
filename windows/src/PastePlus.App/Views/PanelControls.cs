@@ -68,6 +68,7 @@ internal static class PanelControls
         public const string Save = "\uE74E";
         public const string Ocr = "\uE7C3";
         public const string Export = "\uE72D";
+        public const string Help = "\uE897";        // mac questionmark.circle（帮助与说明）
     }
 
     /// <summary>

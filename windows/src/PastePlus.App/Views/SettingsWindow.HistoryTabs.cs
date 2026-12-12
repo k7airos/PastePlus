@@ -44,12 +44,7 @@ public sealed partial class SettingsWindow
             {
                 if (contentHost.Children.Count > 0)
                 {
-                    contentHost.Children.Add(new Border
-                    {
-                        Height = 1,
-                        Margin = new Thickness(14, 0, 0, 0),
-                        Background = Palette.Brush(_palette.BorderSubtle),
-                    });
+                    contentHost.Children.Add(SettingsDivider());
                 }
                 contentHost.Children.Add(element);
             }
@@ -103,12 +98,7 @@ public sealed partial class SettingsWindow
                 {
                     if (i > 0)
                     {
-                        rowsPanel.Children.Add(new Border
-                        {
-                            Height = 1,
-                            Margin = new Thickness(14, 0, 0, 0),
-                            Background = Palette.Brush(_palette.BorderSubtle),
-                        });
+                        rowsPanel.Children.Add(SettingsDivider());
                     }
 
                     var orderIndex = i;
@@ -154,7 +144,7 @@ public sealed partial class SettingsWindow
 
                 var noticeBanner = new Border
                 {
-                    Margin = new Thickness(14, 10, 14, 10),
+                    Margin = new Thickness(16, 10, 16, 10),
                     Padding = new Thickness(10, 8, 10, 8),
                     CornerRadius = new CornerRadius(_palette.ControlCorner),
                     Background = Palette.Brush(_palette.Warning, 0.14),
@@ -171,38 +161,30 @@ public sealed partial class SettingsWindow
             if (_expandHistoryTabsEditor)
             {
                 // 6. Footer row
-                var footerNote = Label(
-                    L("卡片栏、晾衣架与跟随光标面板共用此配置；重新打开会保留上次标签。", "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."),
-                    11,
-                    _palette.TextMuted,
-                    FontWeights.Medium);
-                footerNote.TextWrapping = TextWrapping.Wrap;
-                footerNote.VerticalAlignment = VerticalAlignment.Center;
-
                 var resetButton = ActionButton(L("恢复默认", "Reset"), accent: false, () =>
                 {
                     _showAutoDisabledTodoNotice = false;
                     ApplyTabs(_ => HistoryTabSettings.Default);
                 });
                 resetButton.IsEnabled = !isDefault;
+                resetButton.HorizontalAlignment = HorizontalAlignment.Right;
                 resetButton.VerticalAlignment = VerticalAlignment.Center;
 
-                var footerRow = new Grid
+                var footerRow = new Border
                 {
-                    ColumnSpacing = 12,
-                    Padding = new Thickness(14, 10, 14, 10),
+                    Padding = new Thickness(16, 9, 16, 9),
+                    Child = resetButton,
                 };
-                footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                footerRow.Children.Add(footerNote);
-                Grid.SetColumn(resetButton, 1);
-                footerRow.Children.Add(resetButton);
                 AddSection(footerRow);
             }
         }
 
         Render();
-        var group = Group(L("历史面板标签栏", "History Panel Tabs"), null, contentHost);
+        var group = GroupWithHelp(
+            L("历史面板标签栏", "History Panel Tabs"),
+            L("卡片栏、晾衣架与跟随光标面板共用此配置；重开会保留上次标签。", "Shared by Card Bar, Clothesline, and Cursor panels; last tab is remembered on reopen."),
+            null,
+            contentHost);
         RegisterSearchTarget("history_tabs", group);
         return group;
     }
@@ -294,7 +276,7 @@ public sealed partial class SettingsWindow
 
         return new Border
         {
-            Padding = new Thickness(14, 12, 14, 12),
+            Padding = new Thickness(16, 12, 16, 12),
             Child = surface,
         };
     }
@@ -392,8 +374,8 @@ public sealed partial class SettingsWindow
         var rowGrid = new Grid
         {
             ColumnSpacing = 10,
-            MinHeight = 46,
-            Padding = new Thickness(14, 8, 14, 8),
+            MinHeight = 42,
+            Padding = new Thickness(16, 8, 16, 8),
             Opacity = isVisible ? 1 : 0.56,
         };
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

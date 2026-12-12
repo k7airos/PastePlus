@@ -14,12 +14,13 @@ public sealed partial class SettingsWindow
 
         if (_settings.Current.QuickActions.Count == 0)
         {
-            var emptyQuickGroup = Group(
+            var emptyQuickGroup = GroupWithHelp(
                 L("快速操作", "Quick Actions"),
                 footnote,
+                null,
                 Row(
                     L("快速操作规则", "Quick Action Rules"),
-                    L("为常用历史记录绑定直达粘贴、钉图或下载快捷键。", "Bind direct paste, pin, or download shortcuts to recent history slots."),
+                    null,
                     ActionButton(L("添加规则", "Add Rule"), false, () =>
                     {
                         _expandedAdvancedSections.Add("hotkeys");
