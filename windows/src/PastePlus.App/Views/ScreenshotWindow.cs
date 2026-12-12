@@ -81,6 +81,7 @@ internal sealed partial class ScreenshotWindow
     private readonly SettingsService _settings;
     private readonly Grid _root = new();
     private readonly Canvas _overlay = new();
+    private ScrollViewer? _imageScroller;
     private readonly Canvas _scene = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Canvas _annotations = new();
     private readonly Rectangle _selection;
@@ -293,6 +294,7 @@ internal sealed partial class ScreenshotWindow
             editor.RowDefinitions.Add(new RowDefinition());
             editor.Children.Add(_toolbar);
             var scroller = new ScrollViewer { Content = _root, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            _imageScroller = scroller;
             Grid.SetRow(scroller, 1); editor.Children.Add(scroller); Content = editor;
             editor.PreviewKeyDown += OnKeyDown;
             _toolbar.MaxWidth = area.Width / dpi;
@@ -510,6 +512,7 @@ internal sealed partial class ScreenshotWindow
         _loupe.Children.Clear();
         _loupeCells = null;
         _root.Children.Clear();
+        _imageScroller = null;
         // SoftwareBitmapSource 持有一份显存 / 内存里的整屏画面，关窗时立即释放。
         (_background as IDisposable)?.Dispose();
         _background = null;
@@ -1644,38 +1647,13 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
-    private List<CaptureAnnotation> OrderedForRender(IReadOnlyList<CaptureAnnotation> source, CaptureAnnotation? draft)
-    {
-        var result = new List<CaptureAnnotation>(source.Count + (draft is null ? 0 : 1));
-        var under = new List<CaptureAnnotation>();
-        var fore = new List<CaptureAnnotation>();
-        void FlushSegment()
-        {
-            result.AddRange(under);
-            result.AddRange(fore);
-            under.Clear();
-            fore.Clear();
-        }
-        void Route(CaptureAnnotation item)
-        {
-            if (item.Tool == CaptureTool.Eraser && item.EraserMode == EraserMode.RestoreMask)
-            {
-                FlushSegment();
-                result.Add(item);
-                return;
-            }
-            if (item.Tool == CaptureTool.Highlighter) under.Add(item);
-            else fore.Add(item);
-        }
-        foreach (var annotation in source)
-        {
-            if (_editing?.Id == annotation.Id || _erasedIds.Contains(annotation.Id)) continue;
-            Route(_movePreview is { } preview && preview.Id == annotation.Id ? preview : annotation);
-        }
-        if (draft is not null) Route(draft);
-        FlushSegment();
-        return result;
-    }
+    private List<CaptureAnnotation> OrderedForRender(IReadOnlyList<CaptureAnnotation> source, CaptureAnnotation? draft) =>
+        CaptureExportLayout.OrderAnnotationsForRender(
+            source,
+            annotation => _editing?.Id == annotation.Id || _erasedIds.Contains(annotation.Id)
+                ? null
+                : (_movePreview is { } preview && preview.Id == annotation.Id ? preview : annotation),
+            draft);
 
     /// <summary>所有图形共用这一层，复制、保存和钉图不会漏掉标注；荧光笔位于前景标注下层，涂抹还原按真实图层顺序遮罩。</summary>
     private void Redraw()
@@ -1753,7 +1731,7 @@ internal sealed partial class ScreenshotWindow
         var endY = annotation.End.Y * height;
         var brush = Palette.Brush(Palette.AnnotationColor(annotation.Color));
         var size = annotation.Size / Scale;
-        var layer = new Canvas { Width = width, Height = height };
+        var layer = new Canvas { Width = width, Height = height, UseLayoutRounding = false };
         if (annotation.Tool == CaptureTool.Text)
         {
             var text = CaptureTextLayout.Visual(annotation, Math.Max(1, endX - startX), size, brush);
@@ -1764,26 +1742,7 @@ internal sealed partial class ScreenshotWindow
         else if (annotation.Tool == CaptureTool.StepStamp)
         {
             var radius = annotation.StepStampRadius() / Scale;
-            var color = Palette.AnnotationColor(annotation.Color);
-            var darkLabel = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B) / 255 > 0.7;
-            var badge = new Border
-            {
-                Width = radius * 2,
-                Height = radius * 2,
-                CornerRadius = new CornerRadius(radius),
-                Background = Palette.Brush(color),
-                BorderBrush = Palette.Brush(darkLabel ? Windows.UI.Color.FromArgb(200, 0, 0, 0) : Windows.UI.Color.FromArgb(230, 255, 255, 255)),
-                BorderThickness = new Thickness(1.5),
-                Child = new TextBlock
-                {
-                    Text = (annotation.SequenceNumber ?? 1).ToString(),
-                    FontSize = Math.Max(10, radius * 1.15),
-                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-                    Foreground = Palette.Brush(Palette.AnnotationColor(darkLabel ? 0x000000u : 0xFFFFFFu)),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-            };
+            var badge = BuildStepStampElement(annotation, Scale);
             Canvas.SetLeft(badge, startX - radius);
             Canvas.SetTop(badge, startY - radius);
             layer.Children.Add(badge);
@@ -1882,7 +1841,14 @@ internal sealed partial class ScreenshotWindow
             }
             if (annotation.Tool == CaptureTool.Arrow && annotation.Curvature != 0)
             {
-                var curve = new Polyline { Stroke = brush, StrokeThickness = size };
+                var curve = new Polyline
+                {
+                    Stroke = brush,
+                    StrokeThickness = size,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                };
                 foreach (var point in annotation.CurvePoints()) curve.Points.Add(new(point.X * width, point.Y * height));
                 layer.Children.Add(curve);
             }
@@ -2132,15 +2098,15 @@ internal sealed partial class ScreenshotWindow
             var pin = _pin;
             var pinEdit = _pinEdit;
 
-            // WinUI RenderTargetBitmap 只能在 UI 线程且窗口未销毁前执行：仅在存在标注时先采集像素，
-            // 无标注时直接跳过此步，把裁剪、圆角阴影与最终格式编码全部移到后台线程单遍完成。
+            // 纯几何/像素标注直接走 CPU 精确光栅化，零 GPU 纹理上限与 RenderTargetBitmap 尺寸偏差；
+            // 仅当存在文字或序号徽标时，按紧凑包围盒分块调用 RenderTargetBitmap 叠加字体。
             byte[]? croppedPixels = null;
             byte[]? annotatedPixels = null;
             if (annotations.Length > 0)
             {
                 croppedPixels = await Task.Run(() => frame.CropPixels(region));
                 if (_closing) return;
-                annotatedPixels = await RenderAnnotatedPixelsAsync(croppedPixels);
+                annotatedPixels = await RenderAnnotatedPixelsAsync(croppedPixels, region, annotations);
                 if (_closing || annotatedPixels is null) return;
             }
 
@@ -2402,86 +2368,186 @@ internal sealed partial class ScreenshotWindow
         });
     }
 
-    private async Task<byte[]?> RenderAnnotatedPixelsAsync(byte[] croppedPixels)
+    private async Task<byte[]?> RenderAnnotatedPixelsAsync(byte[] croppedPixels, CaptureRegion region, CaptureAnnotation[] annotations)
     {
+        if (!annotations.Any(CaptureAnnotationRenderer.RequiresTextRasterization))
+            return await Task.Run(() => CaptureAnnotationRenderer.Render(croppedPixels, region.Width, region.Height, annotations));
+
         var scale = Scale;
-        var padding = CaptureExportLayout.ComputePadding(_document.Annotations, _region.Width, _region.Height);
-        var totalWidth = checked(_region.Width + padding.Left + padding.Right);
-        var totalHeight = checked(_region.Height + padding.Top + padding.Bottom);
-        var croppedSource = await ImageRendering.FromPixelsAsync(croppedPixels, _region.Width, _region.Height, premultipliedAlpha: false);
+        var working = new byte[croppedPixels.Length];
+        Buffer.BlockCopy(croppedPixels, 0, working, 0, croppedPixels.Length);
+        CaptureExportLayout.SetOpaqueAlphaInPlace(working);
+
+        var ordered = CaptureExportLayout.OrderAnnotationsForRender(annotations);
+        var widthDip = region.Width / scale;
+
+        foreach (var annotation in ordered)
+        {
+            if (_closing) return null;
+            CaptureAnnotationRenderer.RenderAnnotation(working, croppedPixels, region.Width, region.Height, annotation);
+
+            if (annotation.Tool == CaptureTool.Text)
+            {
+                var startX = annotation.Start.X * region.Width;
+                var startY = annotation.Start.Y * region.Height;
+                var textWidthDip = Math.Max(1.0, (annotation.End.X - annotation.Start.X) * widthDip);
+                var brush = Palette.Brush(Palette.AnnotationColor(annotation.Color));
+                var visual = CaptureTextLayout.Visual(annotation, textWidthDip, annotation.Size / scale, brush);
+                if (!await RenderTightOverlayElementAsync(working, region, scale, visual, startX, startY, textWidthDip))
+                    return null;
+            }
+            else if (annotation.Tool == CaptureTool.StepStamp)
+            {
+                var radiusPx = annotation.StepStampRadius();
+                var originX = annotation.Start.X * region.Width - radiusPx;
+                var originY = annotation.Start.Y * region.Height - radiusPx;
+                var visual = BuildStepStampElement(annotation, scale);
+                if (!await RenderTightOverlayElementAsync(working, region, scale, visual, originX, originY, visual.Width))
+                    return null;
+            }
+            else if (CaptureAnnotationRenderer.HasSequenceBadge(annotation))
+            {
+                var badge = CaptureSequenceBadge.For(annotation, region.Width, region.Height);
+                var originX = badge.CenterX - badge.Radius;
+                var originY = badge.CenterY - badge.Radius;
+                var visual = BuildSequenceBadgeElement(annotation, badge, scale);
+                if (!await RenderTightOverlayElementAsync(working, region, scale, visual, originX, originY, visual.Width))
+                    return null;
+            }
+        }
+
+        return working;
+    }
+
+    private async Task<bool> RenderTightOverlayElementAsync(
+        byte[] workingPixels,
+        CaptureRegion region,
+        double scale,
+        FrameworkElement element,
+        double originX,
+        double originY,
+        double constrainedWidthDip)
+    {
+        if (!double.IsFinite(originX) || !double.IsFinite(originY) || !double.IsFinite(scale) || scale <= 0)
+            return true;
+
+        element.UseLayoutRounding = false;
+        var measureWidth = double.IsFinite(constrainedWidthDip) && constrainedWidthDip > 0
+            ? constrainedWidthDip
+            : double.PositiveInfinity;
+        element.Measure(new Size(measureWidth, double.PositiveInfinity));
+
+        var nominalW = !double.IsNaN(element.Width) && element.Width > 0 ? element.Width : element.DesiredSize.Width;
+        var nominalH = !double.IsNaN(element.Height) && element.Height > 0 ? element.Height : element.DesiredSize.Height;
+        var desiredW = Math.Max(nominalW, element.DesiredSize.Width);
+        var desiredH = Math.Max(nominalH, element.DesiredSize.Height);
+        if (desiredW <= 0 || desiredH <= 0)
+            return true;
+
+        var extraX = Math.Max(0.0, desiredW - nominalW) * 0.5 * scale;
+        var extraY = Math.Max(0.0, desiredH - nominalH) * 0.5 * scale;
+        var marginX = Math.Max(8, (int)Math.Ceiling(8 * scale + extraX));
+        var marginY = Math.Max(8, (int)Math.Ceiling(8 * scale + extraY));
+
+        var boxX = (int)Math.Floor(originX) - marginX;
+        var boxY = (int)Math.Floor(originY) - marginY;
+        var boxW = Math.Max(1, (int)Math.Ceiling(originX + nominalW * scale) - boxX + marginX);
+        var boxH = Math.Max(1, (int)Math.Ceiling(originY + nominalH * scale) - boxY + marginY);
+
+        var interX0 = Math.Max(0, boxX);
+        var interY0 = Math.Max(0, boxY);
+        var interX1 = Math.Min(region.Width, boxX + boxW);
+        var interY1 = Math.Min(region.Height, boxY + boxH);
+        var interW = interX1 - interX0;
+        var interH = interY1 - interY0;
+        if (interW <= 0 || interH <= 0)
+            return true;
+
+        var bgPixels = CaptureExportLayout.CropBgraPixels(workingPixels, region.Width, region.Height, interX0, interY0, interW, interH);
+        var bgSource = await ImageRendering.FromPixelsAsync(bgPixels, interW, interH, premultipliedAlpha: false);
         if (_closing)
         {
-            (croppedSource as IDisposable)?.Dispose();
-            return null;
+            (bgSource as IDisposable)?.Dispose();
+            return false;
         }
 
-        var exportImage = new Image
+        var bgImage = new Image
         {
-            Source = croppedSource,
-            Width = _region.Width / scale,
-            Height = _region.Height / scale,
+            Source = bgSource,
+            Width = interW / scale,
+            Height = interH / scale,
             Stretch = Stretch.Fill,
             IsHitTestVisible = false,
+            UseLayoutRounding = false,
         };
-        Canvas.SetLeft(exportImage, padding.Left / scale);
-        Canvas.SetTop(exportImage, padding.Top / scale);
+        Canvas.SetLeft(bgImage, (interX0 - boxX) / scale);
+        Canvas.SetTop(bgImage, (interY0 - boxY) / scale);
 
-        var exportCanvas = new Canvas
+        var boxCanvas = new Canvas
         {
-            Width = totalWidth / scale,
-            Height = totalHeight / scale,
+            Width = boxW / scale,
+            Height = boxH / scale,
+            Background = Palette.Brush(Windows.UI.Color.FromArgb(255, 0, 0, 0)),
             IsHitTestVisible = false,
             UseLayoutRounding = false,
         };
-        if (padding.HasAny)
-        {
-            // 填充外扩余量底色，保证 RenderTargetBitmap 按完整 padding 边界分配纹理，随后立即裁剪回选区。
-            exportCanvas.Background = Palette.Brush(Windows.UI.Color.FromArgb(255, 0, 0, 0));
-        }
+        Canvas.SetLeft(element, (originX - boxX) / scale);
+        Canvas.SetTop(element, (originY - boxY) / scale);
+        boxCanvas.Children.Add(bgImage);
+        boxCanvas.Children.Add(element);
 
-        var exportHost = new Border
+        var boxHost = new Border
         {
-            Width = totalWidth / scale,
-            Height = totalHeight / scale,
-            Child = exportCanvas,
+            Width = boxW / scale,
+            Height = boxH / scale,
+            Child = boxCanvas,
             IsHitTestVisible = false,
             UseLayoutRounding = false,
         };
-        Canvas.SetLeft(exportHost, (_region.X - padding.Left) / scale);
-        Canvas.SetTop(exportHost, (_region.Y - padding.Top) / scale);
+        var hostLeft = _imageMode
+            ? Math.Clamp(_imageScroller?.HorizontalOffset ?? 0, 0, Math.Max(0, _root.Width - boxW / scale))
+            : Math.Clamp((region.X + interX0) / scale, 0, Math.Max(0, _overlay.ActualWidth - boxW / scale));
+        var hostTop = _imageMode
+            ? Math.Clamp(_imageScroller?.VerticalOffset ?? 0, 0, Math.Max(0, _root.Height - boxH / scale))
+            : Math.Clamp((region.Y + interY0) / scale, 0, Math.Max(0, _overlay.ActualHeight - boxH / scale));
+        Canvas.SetLeft(boxHost, hostLeft);
+        Canvas.SetTop(boxHost, hostTop);
 
         try
         {
-            _scene.Children.Remove(_annotations);
-            Canvas.SetLeft(_annotations, padding.Left / scale);
-            Canvas.SetTop(_annotations, padding.Top / scale);
-            exportCanvas.Children.Add(exportImage);
-            exportCanvas.Children.Add(_annotations);
-            _overlay.Children.Insert(0, exportHost);
-            exportHost.UpdateLayout();
+            _overlay.Children.Insert(0, boxHost);
+            boxHost.UpdateLayout();
             await WaitForNextFrameAsync();
-            if (_closing) return null;
+            if (_closing) return false;
 
-            var rendered = await ImageRendering.RenderPixelsAsync(exportCanvas, totalWidth, totalHeight);
-            if (_closing) return null;
+            var rendered = await ImageRendering.RenderOverlayPixelsAsync(boxCanvas, boxW, boxH);
+            if (_closing) return false;
 
-            return padding.HasAny
-                ? CaptureExportLayout.CropBgraPixels(rendered.Pixels, rendered.Width, rendered.Height, padding.Left, padding.Top, _region.Width, _region.Height)
-                : rendered.Pixels;
+            var srcStartX = interX0 - boxX;
+            var srcStartY = interY0 - boxY;
+            for (var py = 0; py < interH; py++)
+            {
+                var srcRowBase = ((srcStartY + py) * rendered.Width + srcStartX) * 4;
+                var dstRowBase = ((interY0 + py) * region.Width + interX0) * 4;
+                for (var px = 0; px < interW; px++)
+                {
+                    var s = srcRowBase + px * 4;
+                    var d = dstRowBase + px * 4;
+                    workingPixels[d] = rendered.Pixels[s];
+                    workingPixels[d + 1] = rendered.Pixels[s + 1];
+                    workingPixels[d + 2] = rendered.Pixels[s + 2];
+                    workingPixels[d + 3] = 255;
+                }
+            }
+            return true;
         }
         finally
         {
-            _overlay.Children.Remove(exportHost);
-            exportCanvas.Children.Clear();
-            exportHost.Child = null;
-            exportImage.Source = null;
-            (croppedSource as IDisposable)?.Dispose();
-            if (!_closing)
-            {
-                Canvas.SetLeft(_annotations, 0);
-                Canvas.SetTop(_annotations, 0);
-                if (!_scene.Children.Contains(_annotations)) _scene.Children.Add(_annotations);
-            }
+            _overlay.Children.Remove(boxHost);
+            boxCanvas.Children.Clear();
+            boxHost.Child = null;
+            bgImage.Source = null;
+            (bgSource as IDisposable)?.Dispose();
         }
     }
 

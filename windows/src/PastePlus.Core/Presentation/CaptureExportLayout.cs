@@ -53,7 +53,7 @@ public static class CaptureExportLayout
                     break;
 
                 case CaptureTool.Text:
-                    IncludeEndpoints(annotation, 2);
+                    IncludeEndpoints(annotation, 4);
                     break;
 
                 case CaptureTool.Rectangle:
@@ -99,19 +99,26 @@ public static class CaptureExportLayout
                         var curve = annotation.CurvePoints();
                         foreach (var point in curve)
                             Include(point.X * regionWidth, point.Y * regionHeight, arrowMargin);
-                        var tangent = curve[^2];
-                        var deltaX = (annotation.End.X - tangent.X) * regionWidth;
-                        var deltaY = (annotation.End.Y - tangent.Y) * regionHeight;
-                        var tangentLength = Math.Max(0.001, Math.Sqrt(deltaX * deltaX + deltaY * deltaY));
-                        var chordX = (annotation.End.X - annotation.Start.X) * regionWidth;
-                        var chordY = (annotation.End.Y - annotation.Start.Y) * regionHeight;
-                        var chord = Math.Sqrt(chordX * chordX + chordY * chordY);
-                        arrowForHead = annotation with
+                        if (curve.Length >= 2)
                         {
-                            Start = new CapturePoint(
-                                annotation.End.X - deltaX / tangentLength * chord / regionWidth,
-                                annotation.End.Y - deltaY / tangentLength * chord / regionHeight),
-                        };
+                            var tangent = curve[^2];
+                            var deltaX = (annotation.End.X - tangent.X) * regionWidth;
+                            var deltaY = (annotation.End.Y - tangent.Y) * regionHeight;
+                            var tangentLength = Math.Max(0.001, Math.Sqrt(deltaX * deltaX + deltaY * deltaY));
+                            var chordX = (annotation.End.X - annotation.Start.X) * regionWidth;
+                            var chordY = (annotation.End.Y - annotation.Start.Y) * regionHeight;
+                            var chord = Math.Sqrt(chordX * chordX + chordY * chordY);
+                            arrowForHead = annotation with
+                            {
+                                Start = new CapturePoint(
+                                    annotation.End.X - deltaX / tangentLength * chord / regionWidth,
+                                    annotation.End.Y - deltaY / tangentLength * chord / regionHeight),
+                            };
+                        }
+                        else
+                        {
+                            arrowForHead = annotation;
+                        }
                     }
                     else
                     {
@@ -184,6 +191,111 @@ public static class CaptureExportLayout
                 result[dstOffset + 3] = source[srcOffset + 3];
             }
         }
+        return result;
+    }
+
+    /// <summary>
+    /// 按真实绘制层级重排标注：荧光笔置于前景标注下层，涂抹还原（RestoreMask）按真实顺序分段遮罩并刷新。
+    /// </summary>
+    public static List<CaptureAnnotation> OrderAnnotationsForRender(
+        IEnumerable<CaptureAnnotation> source,
+        Func<CaptureAnnotation, CaptureAnnotation?>? transform = null,
+        CaptureAnnotation? draft = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var result = new List<CaptureAnnotation>();
+        var under = new List<CaptureAnnotation>();
+        var fore = new List<CaptureAnnotation>();
+
+        void FlushSegment()
+        {
+            if (under.Count > 0)
+            {
+                result.AddRange(under);
+                under.Clear();
+            }
+            if (fore.Count > 0)
+            {
+                result.AddRange(fore);
+                fore.Clear();
+            }
+        }
+
+        void Route(CaptureAnnotation item)
+        {
+            if (item.Tool == CaptureTool.Eraser && item.EraserMode == EraserMode.RestoreMask)
+            {
+                FlushSegment();
+                result.Add(item);
+                return;
+            }
+            if (item.Tool == CaptureTool.Highlighter) under.Add(item);
+            else fore.Add(item);
+        }
+
+        foreach (var annotation in source)
+        {
+            var resolved = transform is null ? annotation : transform(annotation);
+            if (resolved is not null) Route(resolved);
+        }
+        if (draft is not null) Route(draft);
+        FlushSegment();
+        return result;
+    }
+
+    /// <summary>双线性重采样预乘或直通 BGRA8 缓冲至精确目标尺寸；尺寸一致时零拷贝返回。</summary>
+    public static byte[] ResampleBgraPixels(byte[] source, int sourceWidth, int sourceHeight, int targetWidth, int targetHeight)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (sourceWidth < 1 || sourceHeight < 1)
+            throw new ArgumentOutOfRangeException(nameof(sourceWidth));
+        if (targetWidth < 1 || targetHeight < 1)
+            throw new ArgumentOutOfRangeException(nameof(targetWidth));
+        if (source.Length != checked(sourceWidth * sourceHeight * 4))
+            throw new ArgumentException("像素缓冲区尺寸不匹配", nameof(source));
+        if (sourceWidth == targetWidth && sourceHeight == targetHeight)
+            return source;
+
+        var result = new byte[checked(targetWidth * targetHeight * 4)];
+        var scaleX = (double)sourceWidth / targetWidth;
+        var scaleY = (double)sourceHeight / targetHeight;
+
+        for (var y = 0; y < targetHeight; y++)
+        {
+            var sy = Math.Clamp((y + 0.5) * scaleY - 0.5, 0, sourceHeight - 1);
+            var y0 = (int)Math.Floor(sy);
+            var y1 = Math.Min(sourceHeight - 1, y0 + 1);
+            var fy = sy - y0;
+            var row0 = y0 * sourceWidth;
+            var row1 = y1 * sourceWidth;
+            var dstRow = y * targetWidth;
+
+            for (var x = 0; x < targetWidth; x++)
+            {
+                var sx = Math.Clamp((x + 0.5) * scaleX - 0.5, 0, sourceWidth - 1);
+                var x0 = (int)Math.Floor(sx);
+                var x1 = Math.Min(sourceWidth - 1, x0 + 1);
+                var fx = sx - x0;
+
+                var w00 = (1.0 - fx) * (1.0 - fy);
+                var w10 = fx * (1.0 - fy);
+                var w01 = (1.0 - fx) * fy;
+                var w11 = fx * fy;
+
+                var i00 = (row0 + x0) * 4;
+                var i10 = (row0 + x1) * 4;
+                var i01 = (row1 + x0) * 4;
+                var i11 = (row1 + x1) * 4;
+                var dst = (dstRow + x) * 4;
+
+                for (var c = 0; c < 4; c++)
+                {
+                    var sample = source[i00 + c] * w00 + source[i10 + c] * w10 + source[i01 + c] * w01 + source[i11 + c] * w11;
+                    result[dst + c] = (byte)Math.Clamp((int)Math.Round(sample), 0, 255);
+                }
+            }
+        }
+
         return result;
     }
 

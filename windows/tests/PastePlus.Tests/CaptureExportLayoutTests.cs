@@ -117,4 +117,45 @@ public class CaptureExportLayoutTests
         Assert.Equal((width + 1) * (height + 1) * 4, padded.Length);
         Assert.Equal(source[((height - 1) * width + (width - 1)) * 4], padded[(height * (width + 1) + width) * 4]);
     }
+
+    [Fact]
+    public void OrderAnnotationsForRenderPlacesHighlightersUnderSegmentAndFlushesAtRestoreMask()
+    {
+        var line1 = new CaptureAnnotation(CaptureTool.Line, new(0.1, 0.1), new(0.5, 0.1), 0xFF0000, 3);
+        var hl1 = new CaptureAnnotation(CaptureTool.Highlighter, new(0.1, 0.2), new(0.5, 0.3), 0xFFD60A, 18);
+        var restore = new CaptureAnnotation(CaptureTool.Eraser, new(0.2, 0.2), new(0.3, 0.3), 0, 20)
+        {
+            EraserMode = EraserMode.RestoreMask,
+            Points = [new(0.2, 0.2)],
+        };
+        var rect2 = new CaptureAnnotation(CaptureTool.Rectangle, new(0.2, 0.4), new(0.6, 0.8), 0x00FF00, 3);
+        var hl2 = new CaptureAnnotation(CaptureTool.Highlighter, new(0.2, 0.5), new(0.6, 0.6), 0xFFD60A, 18);
+
+        var ordered = CaptureExportLayout.OrderAnnotationsForRender([line1, hl1, restore, rect2, hl2]);
+
+        Assert.Equal([hl1, line1, restore, hl2, rect2], ordered);
+    }
+
+    [Fact]
+    public void ResampleBgraPixelsScalesCleanlyAndPreservesExactMatch()
+    {
+        var source = new byte[4 * 4 * 4];
+        for (var i = 0; i < source.Length; i += 4)
+        {
+            source[i] = 10;
+            source[i + 1] = 120;
+            source[i + 2] = 220;
+            source[i + 3] = 255;
+        }
+
+        var identity = CaptureExportLayout.ResampleBgraPixels(source, 4, 4, 4, 4);
+        Assert.Same(source, identity);
+
+        var upscaled = CaptureExportLayout.ResampleBgraPixels(source, 4, 4, 8, 6);
+        Assert.Equal(8 * 6 * 4, upscaled.Length);
+        Assert.Equal((byte)10, upscaled[0]);
+        Assert.Equal((byte)120, upscaled[1]);
+        Assert.Equal((byte)220, upscaled[2]);
+        Assert.Equal((byte)255, upscaled[3]);
+    }
 }

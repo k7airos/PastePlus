@@ -114,22 +114,61 @@ internal sealed partial class ScreenshotWindow
         if (focus) _overlay.Focus(FocusState.Programmatic);
     }
 
+    private Border BuildSequenceBadgeElement(CaptureAnnotation annotation, CaptureSequenceBadge badge, double scale)
+    {
+        var radius = badge.Radius / scale;
+        var color = Palette.AnnotationColor(annotation.Color);
+        var darkLabel = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B) / 255 > 0.7;
+        return new Border
+        {
+            Width = radius * 2,
+            Height = radius * 2,
+            CornerRadius = new CornerRadius(radius),
+            Background = Palette.Brush(color),
+            UseLayoutRounding = false,
+            Child = new TextBlock
+            {
+                Text = annotation.SequenceNumber!.Value.ToString(),
+                FontSize = badge.FontSize / scale,
+                FontWeight = FontWeights.Bold,
+                Foreground = Palette.Brush(Palette.AnnotationColor(darkLabel ? 0x000000u : 0xFFFFFFu)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+    }
+
+    private Border BuildStepStampElement(CaptureAnnotation annotation, double scale)
+    {
+        var radius = annotation.StepStampRadius() / scale;
+        var color = Palette.AnnotationColor(annotation.Color);
+        var darkLabel = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B) / 255 > 0.7;
+        return new Border
+        {
+            Width = radius * 2,
+            Height = radius * 2,
+            CornerRadius = new CornerRadius(radius),
+            Background = Palette.Brush(color),
+            BorderBrush = Palette.Brush(darkLabel ? Windows.UI.Color.FromArgb(200, 0, 0, 0) : Windows.UI.Color.FromArgb(230, 255, 255, 255)),
+            BorderThickness = new Thickness(1.5),
+            UseLayoutRounding = false,
+            Child = new TextBlock
+            {
+                Text = (annotation.SequenceNumber ?? 1).ToString(),
+                FontSize = Math.Max(10, radius * 1.15),
+                FontWeight = FontWeights.Bold,
+                Foreground = Palette.Brush(Palette.AnnotationColor(darkLabel ? 0x000000u : 0xFFFFFFu)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+    }
+
     private void DrawBadge(CaptureAnnotation annotation, Canvas layer)
     {
         var badge = CaptureSequenceBadge.For(annotation, _region.Width, _region.Height);
         var radius = badge.Radius / Scale;
-        var color = Palette.AnnotationColor(annotation.Color);
-        var darkLabel = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B) / 255 > 0.7;
-        var circle = new Border
-        {
-            Width = radius * 2, Height = radius * 2, CornerRadius = new CornerRadius(radius), Background = Palette.Brush(color),
-            Child = new TextBlock
-            {
-                Text = annotation.SequenceNumber!.Value.ToString(), FontSize = badge.FontSize / Scale, FontWeight = FontWeights.Bold,
-                Foreground = Palette.Brush(Palette.AnnotationColor(darkLabel ? 0x000000u : 0xFFFFFFu)),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
+        var circle = BuildSequenceBadgeElement(annotation, badge, Scale);
         Canvas.SetLeft(circle, badge.CenterX / Scale - radius);
         Canvas.SetTop(circle, badge.CenterY / Scale - radius);
         layer.Children.Add(circle);

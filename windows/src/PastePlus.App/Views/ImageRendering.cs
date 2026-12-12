@@ -37,6 +37,40 @@ internal static class ImageRendering
         return (pixels, width, height);
     }
 
+    /// <summary>
+    /// 渲染局部文字/序号标注图层：优先精确裁剪 ±2px 舍入差异；若受限于图形设备纹理上限而按比例缩小时，
+    /// 自动双线性重采样恢复目标像素尺寸，避免标注导出失败。
+    /// </summary>
+    public static async Task<(byte[] Pixels, int Width, int Height)> RenderOverlayPixelsAsync(FrameworkElement element, int width, int height)
+    {
+        element.UpdateLayout();
+        var bitmap = new RenderTargetBitmap();
+        await bitmap.RenderAsync(element, width, height);
+        if (bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0)
+        {
+            Log.Warn($"局部标注渲染返回空位图：期望 {width}x{height}，实际 {bitmap.PixelWidth}x{bitmap.PixelHeight}");
+            throw new InvalidOperationException(L("截图超出当前图形设备可渲染的尺寸", "Image exceeds the maximum render size of this graphics device"));
+        }
+        var buffer = await bitmap.GetPixelsAsync();
+        using var reader = DataReader.FromBuffer(buffer);
+        var pixels = new byte[buffer.Length];
+        reader.ReadBytes(pixels);
+        if (bitmap.PixelWidth != width || bitmap.PixelHeight != height)
+        {
+            if (Math.Abs(bitmap.PixelWidth - width) <= 2 && Math.Abs(bitmap.PixelHeight - height) <= 2)
+            {
+                Log.Info($"局部标注位图尺寸微调：期望 {width}x{height}，实际 {bitmap.PixelWidth}x{bitmap.PixelHeight}");
+                pixels = CaptureExportLayout.CropBgraPixels(pixels, bitmap.PixelWidth, bitmap.PixelHeight, 0, 0, width, height);
+            }
+            else
+            {
+                Log.Info($"局部标注位图重采样：期望 {width}x{height}，实际 {bitmap.PixelWidth}x{bitmap.PixelHeight}");
+                pixels = CaptureExportLayout.ResampleBgraPixels(pixels, bitmap.PixelWidth, bitmap.PixelHeight, width, height);
+            }
+        }
+        return (pixels, width, height);
+    }
+
     public static async Task<byte[]> EncodePremultipliedPngAsync(byte[] pixels, int width, int height)
     {
         using var stream = new InMemoryRandomAccessStream();
