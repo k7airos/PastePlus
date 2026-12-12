@@ -60,12 +60,30 @@ public sealed partial class SettingsWindow
     private void ScheduleBringIntoView(FrameworkElement target)
     {
         _pendingBringIntoView = target;
-        DispatcherQueue.TryEnqueue(() =>
+        void Bring()
         {
             if (_closed || !ReferenceEquals(_pendingBringIntoView, target)) return;
             _pendingBringIntoView = null;
-            target.StartBringIntoView();
-        });
+            target.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.35 });
+            if (target is Control control && control.IsTabStop)
+            {
+                control.Focus(FocusState.Programmatic);
+            }
+        }
+        if (target.IsLoaded)
+        {
+            DispatcherQueue.TryEnqueue(Bring);
+        }
+        else
+        {
+            RoutedEventHandler? onLoaded = null;
+            onLoaded = (_, _) =>
+            {
+                target.Loaded -= onLoaded;
+                DispatcherQueue.TryEnqueue(Bring);
+            };
+            target.Loaded += onLoaded;
+        }
     }
 
     private Border NewBadgePill(string? text = null)

@@ -133,11 +133,14 @@ public sealed partial class SettingsWindow
             Row(L("画质", "Quality"), L("高：最长边 3840，码率更高；低：最长边 1920，文件更小。", "High: up to 3840px, higher bitrate; Low: up to 1920px, smaller file."), quality));
         parameters.Children.Add(estimate);
         estimate.Margin = new Thickness(4, 0, 4, 0);
+        RegisterSearchTarget("recording_params", parameters);
         page.Children.Add(parameters);
 
-        page.Children.Add(Group(L("声音", "Audio"), L("声音只录进 MP4，GIF 没有声音。同时打开时会混成一条音轨。", "Audio is recorded to MP4 only (not GIF). Both sources mix into a single track."),
+        var audioGroup = Group(L("声音", "Audio"), L("声音只录进 MP4，GIF 没有声音。同时打开时会混成一条音轨。", "Audio is recorded to MP4 only (not GIF). Both sources mix into a single track."),
             Row(L("录制系统声音", "System Audio"), L("把电脑正在播放的声音录进视频。", "Captures audio playing on your PC."), Toggle(current.SystemAudio, on => Save(r => r with { SystemAudio = on }))),
-            Row(L("录制麦克风", "Microphone"), L("需要在 Windows 设置 › 隐私和安全性 › 麦克风 中允许桌面应用访问。", "Allow desktop apps in Windows Settings › Privacy & security › Microphone."), Toggle(current.Microphone, on => Save(r => r with { Microphone = on })))));
+            Row(L("录制麦克风", "Microphone"), L("需要在 Windows 设置 › 隐私和安全性 › 麦克风 中允许桌面应用访问。", "Allow desktop apps in Windows Settings › Privacy & security › Microphone."), Toggle(current.Microphone, on => Save(r => r with { Microphone = on }))));
+        RegisterSearchTarget("recording_audio", audioGroup);
+        page.Children.Add(audioGroup);
 
         var intensity = Segmented([L("远", "Subtle"), L("标准", "Normal"), L("近", "Close")], Math.Clamp(current.Intensity, 0, 2), index => Save(r => r with { Intensity = index }));
         var sensitivity = Segmented([L("低", "Low"), L("标准", "Normal"), L("高", "High")], Math.Clamp(current.Sensitivity, 0, 2), index => Save(r => r with { Sensitivity = index }));
@@ -154,6 +157,7 @@ public sealed partial class SettingsWindow
             intensityRow,
             sensitivityRow);
         SyncZoom(current.AutoZoom);
+        RegisterSearchTarget("recording_zoom", autoZoomGroup);
         page.Children.Add(autoZoomGroup);
 
         var defaults = new RecordingPreferences();
@@ -174,11 +178,13 @@ public sealed partial class SettingsWindow
                 var advanced = new StackPanel { Spacing = 20 };
                 advanced.Children.Add(Group(L("编码细节", "Encoding"), null,
                     Row(L("默认帧率", "Default Frame Rate"), L("GIF 最多 15 帧。", "GIF is capped at 15 fps."), fps)));
-                advanced.Children.Add(Group(L("画面叠加", "Overlays"), null,
+                var overlaysGroup = Group(L("画面叠加", "Overlays"), null,
                     Row(L("开始前倒计时", "Countdown Before Recording"), L("3、2、1 之后开始录制，倒计时不会录进视频。", "Counts 3-2-1 before capture starts; not included in the video."), Toggle(latest.Countdown, on => Save(r => r with { Countdown = on }))),
                     Row(L("显示光标", "Show Cursor"), null, Toggle(latest.Cursor, on => Save(r => r with { Cursor = on }))),
                     Row(L("点击效果", "Click Effects"), L("点击处显示一圈波纹：左键实线、右键虚线。", "Shows a ripple on click: solid for left-click, dashed for right-click."), Toggle(latest.Clicks, on => Save(r => r with { Clicks = on }))),
-                    Row(L("按键显示", "Keystroke Overlay"), L("左下角显示快捷键和回车、方向键等编辑键，不显示输入的文字。", "Shows shortcuts and editing keys at bottom-left; hides typed text."), Toggle(latest.Keys, on => Save(r => r with { Keys = on })))));
+                    Row(L("按键显示", "Keystroke Overlay"), L("左下角显示快捷键和回车、方向键等编辑键，不显示输入的文字。", "Shows shortcuts and editing keys at bottom-left; hides typed text."), Toggle(latest.Keys, on => Save(r => r with { Keys = on }))));
+                RegisterSearchTarget("recording_overlays", overlaysGroup);
+                advanced.Children.Add(overlaysGroup);
                 return advanced;
             },
             out _));

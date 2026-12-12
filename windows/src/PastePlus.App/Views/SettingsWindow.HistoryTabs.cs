@@ -202,7 +202,9 @@ public sealed partial class SettingsWindow
         }
 
         Render();
-        return Group(L("历史面板标签栏", "History Panel Tabs"), null, contentHost);
+        var group = Group(L("历史面板标签栏", "History Panel Tabs"), null, contentHost);
+        RegisterSearchTarget("history_tabs", group);
+        return group;
     }
 
     private FrameworkElement BuildHistoryTabsPreview(IReadOnlyList<HistoryTab> visible)

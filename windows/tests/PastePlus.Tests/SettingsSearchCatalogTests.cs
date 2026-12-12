@@ -1,0 +1,113 @@
+using PastePlus.Core.Localization;
+using PastePlus.Core.Settings;
+
+namespace PastePlus.Tests;
+
+public class SettingsSearchCatalogTests
+{
+    private static readonly string[] ExpectedSectionIds =
+    [
+        "general",
+        "theme",
+        "hotkeys",
+        "storage",
+        "screenshot",
+        "recording",
+        "diagnostics",
+    ];
+
+    [Theory]
+    [InlineData(ResolvedAppLanguage.ZhHans)]
+    [InlineData(ResolvedAppLanguage.En)]
+    public void CatalogCoversAllSevenWindowsSectionsWithValidMetadata(ResolvedAppLanguage language)
+    {
+        using var _ = AppLocalization.WithResolvedLanguage(language);
+        var entries = SettingsSearchCatalog.Entries;
+
+        Assert.NotEmpty(entries);
+        var sectionIds = entries.Select(e => e.SectionId).Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        foreach (var expected in ExpectedSectionIds)
+        {
+            Assert.Contains(expected, sectionIds);
+        }
+
+        Assert.All(entries, entry =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(entry.Id));
+            Assert.False(string.IsNullOrWhiteSpace(entry.SectionId));
+            Assert.False(string.IsNullOrWhiteSpace(entry.SectionTitle));
+            Assert.False(string.IsNullOrWhiteSpace(entry.GroupTitle));
+            Assert.False(string.IsNullOrWhiteSpace(entry.Title));
+            Assert.False(string.IsNullOrWhiteSpace(entry.Summary));
+            Assert.False(string.IsNullOrWhiteSpace(entry.Keywords));
+        });
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   \t  ")]
+    public void SearchReturnsEmptyForBlankQueries(string? query)
+    {
+        Assert.Empty(SettingsSearchCatalog.Search(query));
+    }
+
+    [Theory]
+    [InlineData("PP-OCRv6", "screenshot")]
+    [InlineData("OCR translation", "screenshot")]
+    [InlineData("翻译 密钥", "screenshot")]
+    [InlineData("毛玻璃 透明度", "theme")]
+    [InlineData("opacity frosted", "theme")]
+    [InlineData("disk budget", "storage")]
+    [InlineData("自动运镜", "recording")]
+    [InlineData("click through", "hotkeys")]
+    [InlineData("diagnostics log", "diagnostics")]
+    [InlineData("历史标签 排序", "general")]
+    public void SearchMatchesMultiTokenCaseInsensitiveAcrossLanguages(string query, string expectedSectionId)
+    {
+        using (AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.ZhHans))
+        {
+            var zhResults = SettingsSearchCatalog.Search(query);
+            Assert.Contains(zhResults, entry => entry.SectionId == expectedSectionId);
+        }
+
+        using (AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.En))
+        {
+            var enResults = SettingsSearchCatalog.Search(query);
+            Assert.Contains(enResults, entry => entry.SectionId == expectedSectionId);
+        }
+    }
+
+    [Fact]
+    public void SearchRequiresAllTokensToMatch()
+    {
+        using var _ = AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.En);
+        Assert.NotEmpty(SettingsSearchCatalog.Search("opacity"));
+        Assert.Empty(SettingsSearchCatalog.Search("opacity nonexistent_xyz_token"));
+    }
+
+    [Fact]
+    public void SearchEntriesCarryExpectedExpansionFlagsAndTargetIds()
+    {
+        using var _ = AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.En);
+        var entries = SettingsSearchCatalog.Entries;
+
+        var soundEvents = Assert.Single(entries, e => e.Id == "gen.sound_events");
+        Assert.True(soundEvents.ExpandSoundEvents);
+        Assert.False(soundEvents.ExpandAdvanced);
+        Assert.Equal("sound_events", soundEvents.TargetId);
+
+        var historyTabs = Assert.Single(entries, e => e.Id == "gen.history_tabs");
+        Assert.True(historyTabs.ExpandAdvanced);
+        Assert.True(historyTabs.ExpandHistoryTabs);
+        Assert.Equal("history_tabs", historyTabs.TargetId);
+
+        var diskBudget = Assert.Single(entries, e => e.Id == "his.budgets");
+        Assert.True(diskBudget.ExpandAdvanced);
+        Assert.Equal("history_disk_budget", diskBudget.TargetId);
+
+        var backdrop = Assert.Single(entries, e => e.Id == "app.backdrop");
+        Assert.False(backdrop.ExpandAdvanced);
+        Assert.Equal("panel_backdrop", backdrop.TargetId);
+    }
+}

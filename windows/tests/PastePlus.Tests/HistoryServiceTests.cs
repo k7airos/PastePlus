@@ -313,6 +313,31 @@ public sealed class HistoryServiceTests : IAsyncDisposable
         Assert.Equal(1, _service.Query(new HistoryQuery()).TotalCount);
     }
 
+    [Fact]
+    public async Task PreviewCleanupMatchesActualUpdateCleanupWithoutRaisingChanged()
+    {
+        for (var index = 0; index < 4; index++)
+        {
+            _clipboard.Next = new ClipboardPayload.Text($"preview-{index}");
+            await _service.IngestCurrentAsync(null);
+            _clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        var changes = 0;
+        _service.Changed += (_, _) => changes++;
+        var tighterLimits = _settings.Current.HistoryLimits with { MaximumRecordCount = 2 };
+
+        var preview = _service.PreviewCleanup(tighterLimits);
+        Assert.Equal(2, preview.RecordCount);
+        Assert.True(preview.TextBytes > 0);
+        Assert.Equal(0, changes);
+        Assert.Equal(4, _service.Query(new HistoryQuery()).TotalCount);
+
+        var applied = _settings.Update(s => s with { HistoryLimits = tighterLimits });
+        Assert.Equal(preview, applied);
+        Assert.Equal(2, _service.Query(new HistoryQuery()).TotalCount);
+    }
+
     private sealed class FakeClipboard : IClipboard
     {
         public ClipboardPayload? Next { get; set; }

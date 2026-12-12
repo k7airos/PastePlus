@@ -14,7 +14,7 @@ public sealed partial class SettingsWindow
 
         if (_settings.Current.QuickActions.Count == 0)
         {
-            page.Children.Add(Group(
+            var emptyQuickGroup = Group(
                 L("快速操作", "Quick Actions"),
                 footnote,
                 Row(
@@ -25,10 +25,13 @@ public sealed partial class SettingsWindow
                         _expandedAdvancedSections.Add("hotkeys");
                         _settings.Update(settings => settings with { QuickActions = [.. settings.QuickActions, new QuickActionBinding()] });
                         ShowSection(_section);
-                    }))));
+                    })));
+            RegisterSearchTarget("quick_actions", emptyQuickGroup);
+            page.Children.Add(emptyQuickGroup);
             return;
         }
 
+        var firstQuickGroup = true;
         foreach (var binding in _settings.Current.QuickActions)
         {
             var title = GroupTitle(binding.Title);
@@ -58,6 +61,11 @@ public sealed partial class SettingsWindow
                 Row(L("快捷键", "Shortcut"), null, hotKey.Element),
                 Row(L("移除此规则", "Remove Rule"), null, remove));
             group.Children[0] = title;
+            if (firstQuickGroup)
+            {
+                RegisterSearchTarget("quick_actions", group);
+                firstQuickGroup = false;
+            }
             page.Children.Add(group);
         }
         page.Children.Add(ActionButton(L("添加规则", "Add Rule"), false, () =>

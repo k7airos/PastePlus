@@ -321,6 +321,7 @@ public sealed partial class SettingsWindow
             errorText.Text = error ?? "";
             SetGroupRowVisibility(group, errorBanner, !string.IsNullOrWhiteSpace(error));
             SetGroupRowVisibility(group, reduceTransparencyBanner, reduceTransparency && draft.IsActive);
+            UpdateAppearanceStage(_palette, draft);
         }
 
         void RequestPreviewRender()
@@ -353,6 +354,7 @@ public sealed partial class SettingsWindow
                 if (_closed || generation != _backdropPreviewGeneration || !ReferenceEquals(_backdropPreviewImage, previewImage))
                     return;
                 previewImage.Source = source;
+                UpdateAppearanceStageBackdropImage(source);
                 SyncControls();
             }
             catch (Exception error)
@@ -450,6 +452,7 @@ public sealed partial class SettingsWindow
             _backdropCommitted = cleared;
             _backdropDirty = false;
             previewImage.Source = null;
+            UpdateAppearanceStageBackdropImage(null);
             _backdropSave?.Invoke(cleared);
             SyncControls();
         };
@@ -504,6 +507,7 @@ public sealed partial class SettingsWindow
             RequestPreviewRender();
         }
 
+        RegisterSearchTarget("panel_backdrop", group);
         page.Children.Add(group);
     }
 

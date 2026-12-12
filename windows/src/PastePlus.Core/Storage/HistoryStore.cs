@@ -366,6 +366,18 @@ public sealed partial class HistoryStore : IDisposable
         return (where, parameters);
     }
 
+    /// <summary>只读预览按新预算清理的结果，不修改数据库也不删除图片文件。</summary>
+    public CleanupResult PreviewCleanup(ClipboardHistoryLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        if (limits.ValidationError() is { } error) throw new ArgumentException(error, nameof(limits));
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            return PlanCleanup(limits).Result;
+        }
+    }
+
     /// <summary>按预算清理（启动时和每天执行一次，用来处理按天数过期的记录）。</summary>
     public CleanupResult EnforceBudgets(ClipboardHistoryLimits limits)
     {
@@ -588,6 +600,17 @@ public sealed partial class HistoryStore : IDisposable
 
     private CleanupPlan EnforceBudgetsInTransaction(ClipboardHistoryLimits limits)
     {
+        var plan = PlanCleanup(limits);
+        if (plan.Ids.Count > 0)
+        {
+            DeleteIdsInChunks(plan.Ids);
+            RecordChange();
+        }
+        return plan;
+    }
+
+    private CleanupPlan PlanCleanup(ClipboardHistoryLimits limits)
+    {
         var now = Now();
         long nonFavCount = 0;
         long nonFavTextBytes = 0;
@@ -636,13 +659,7 @@ public sealed partial class HistoryStore : IDisposable
             }
         }
 
-        var plan = CleanupPlanner.Plan(candidates, limits, now);
-        if (plan.Ids.Count > 0)
-        {
-            DeleteIdsInChunks(plan.Ids);
-            RecordChange();
-        }
-        return plan;
+        return CleanupPlanner.Plan(candidates, limits, now);
     }
 
     private void DeleteIdsInChunks(IReadOnlyList<string> ids)
