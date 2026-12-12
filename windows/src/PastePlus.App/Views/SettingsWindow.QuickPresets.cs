@@ -20,7 +20,7 @@ public sealed partial class SettingsWindow
         var presets = _settings.Current.ScreenshotQuickPresets;
         if (presets.Count == 0)
         {
-            page.Children.Add(Group(
+            var emptyPresetsGroup = Group(
                 L("快速截图预设", "Quick Capture Presets"),
                 footnote,
                 Row(
@@ -30,7 +30,9 @@ public sealed partial class SettingsWindow
                     {
                         _settings.Update(s => s with { ScreenshotQuickPresets = [.. s.ScreenshotQuickPresets, new ScreenshotQuickPreset()] });
                         ShowSection(_section);
-                    }))));
+                    })));
+            RegisterSearchTarget("screenshot_quick_presets", emptyPresetsGroup);
+            page.Children.Add(emptyPresetsGroup);
             return;
         }
 
@@ -46,6 +48,7 @@ public sealed partial class SettingsWindow
             _presetHotKeyStatus = null;
         }
 
+        var firstPresetGroup = true;
         foreach (var preset in presets)
         {
             var title = GroupTitle(preset.DisplayTitle);
@@ -151,6 +154,11 @@ public sealed partial class SettingsWindow
                 Row(L("移除此预设", "Remove Preset"), null, remove));
             group.Children[0] = title;
             SetGroupRowVisibility(group, saveDirRow, preset.Action == ScreenshotPostSelectionAction.Save);
+            if (firstPresetGroup)
+            {
+                RegisterSearchTarget("screenshot_quick_presets", group);
+                firstPresetGroup = false;
+            }
             page.Children.Add(group);
         }
 

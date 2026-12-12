@@ -3,6 +3,7 @@ using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Platform;
 using PastePlus.Core.Records;
+using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
 
 namespace PastePlus.Core.Services;
@@ -303,6 +304,9 @@ public sealed class HistoryService : IAsyncDisposable
         if (removed > 0) NotifyChanged();
         return removed;
     }
+
+    /// <summary>只读预览新历史配额将清理的记录数与释放空间，不修改数据库。</summary>
+    public CleanupResult PreviewCleanup(ClipboardHistoryLimits limits) => _store.PreviewCleanup(limits);
 
     /// <summary>按天数等预算清理过期记录。启动时和之后每天调用一次。</summary>
     public CleanupResult RunMaintenance()

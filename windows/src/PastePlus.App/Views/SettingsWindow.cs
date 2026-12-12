@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -21,7 +22,9 @@ using PastePlus.Native.Windowing;
 using PastePlus.Updates;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.System;
 using Windows.UI;
+using Windows.UI.Core;
 using WinRT;
 using static PastePlus.App.Views.PanelControls;
 
@@ -69,6 +72,7 @@ public sealed partial class SettingsWindow : Window
     private Palette _palette = Palette.Paper;
     private ThemeColorSelection? _renderedColorSelection;
     private Grid? _sidebar;
+    private readonly List<Action> _navSelectionUpdaters = [];
     private Slider? _opacitySlider;
     private TextBlock? _opacityValueLabel;
     private Border? _opacityResetButton;
@@ -77,11 +81,8 @@ public sealed partial class SettingsWindow : Window
     private readonly Debouncer _opacityCommitDebouncer;
     private ScrollViewer _detail = null!;
     private int _section;
-    private TextBlock? _usage;
-    private Border? _usageBudgetHint;
     private Action? _detachPage;
     private Action? _pendingFocusAdvanced;
-    private DeleteConfirmationView? _clearDialog;
     private UiTimer? _versionTimer;
     private bool _closed;
 
@@ -97,10 +98,26 @@ public sealed partial class SettingsWindow : Window
         _paths = paths;
         _opacityCommitDebouncer = new Debouncer(DispatcherQueue, TimeSpan.FromMilliseconds(150), CommitPendingOpacity);
         Content = _root;
-        // 清空历史的确认框打开时，方向键、Tab、Enter、Esc 先交给它。
+        // 清空历史的确认框打开时，方向键、Tab、Enter、Esc 先交给它；全局快捷键 Ctrl+F 聚焦搜索，Esc 清除搜索。
         _root.PreviewKeyDown += (_, args) =>
         {
-            if (_clearDialog?.HandleKey(args.Key) == true) args.Handled = true;
+            if (_clearDialog?.HandleKey(args.Key) == true)
+            {
+                args.Handled = true;
+                return;
+            }
+            var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+            if (args.Key == VirtualKey.F && ctrl)
+            {
+                FocusSearchBox();
+                args.Handled = true;
+                return;
+            }
+            if (args.Key == VirtualKey.Escape && (IsSearching || !string.IsNullOrEmpty(_searchBox?.Text)))
+            {
+                ClearSearch(restoreSection: true);
+                args.Handled = true;
+            }
         };
 
         // 记录数随复制、删除、清理变化，“历史与存储”页的统计要跟着刷新。
@@ -114,8 +131,8 @@ public sealed partial class SettingsWindow : Window
             _history.Changed -= onHistoryChanged;
             _detachPage?.Invoke();
             _detachPage = null;
-            _usage = null;
-            _usageBudgetHint = null;
+            DetachSearchResources();
+            _navSelectionUpdaters.Clear();
             _sidebar = null;
             _opacitySlider = null;
             _opacityValueLabel = null;
@@ -193,6 +210,7 @@ public sealed partial class SettingsWindow : Window
                 finally { _updatingOpacitySlider = false; }
             }
         }
+        UpdateAppearanceStage(palette);
     }
 
     private void CommitPendingOpacity() => CommitPendingOpacity(allowWhenClosed: false);
@@ -244,7 +262,8 @@ public sealed partial class SettingsWindow : Window
                 || section.TitleEn.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
         if (index >= 0)
         {
-            ShowSection(index, focusAdvanced: expandAdvanced);
+            ClearSearch(restoreSection: false);
+            ShowSection(index, focusAdvanced: expandAdvanced, forceSidebarSync: true);
         }
     }
 
@@ -294,20 +313,41 @@ public sealed partial class SettingsWindow : Window
         _root.Children.Add(_sidebar);
         _root.Children.Add(divider);
         _root.Children.Add(_detail);
-        ShowSection(_section);
+        if (IsSearching)
+        {
+            UpdateSidebarSelectionForSearch();
+            RenderSearchResults();
+        }
+        else
+        {
+            ShowSection(_section);
+        }
+    }
+
+    private void UpdateSidebarSelectionForSearch()
+    {
+        foreach (var update in _navSelectionUpdaters)
+        {
+            update();
+        }
     }
 
     private Grid BuildSidebar()
     {
+        _navSelectionUpdaters.Clear();
         var sidebar = new Grid { Background = new SolidColorBrush(_palette.BgSidebar) };
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 18, 14, 12) };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 16, 14, 10) };
         brand.Children.Add(new Image { Width = 18, Height = 18, Source = new BitmapImage(new Uri(AppInfo.IconPath)) });
         brand.Children.Add(Label("PastePlus", 14, _palette.TextPrimary, FontWeights.SemiBold));
-        sidebar.Children.Add(brand);
+
+        var topHeader = new StackPanel { Spacing = 2 };
+        topHeader.Children.Add(brand);
+        topHeader.Children.Add(BuildSidebarSearchBox());
+        sidebar.Children.Add(topHeader);
 
         var nav = new StackPanel { Spacing = 3, Padding = new Thickness(10, 0, 10, 8) };
         SidebarGroup? lastGroup = null;
@@ -393,19 +433,18 @@ public sealed partial class SettingsWindow : Window
     private Border NavItem(int index)
     {
         var section = Sections[index];
-        var selected = index == _section;
         var hasUnseenBadge = HasUnseenSectionBadge(section.Key);
         var navOuterCorner = Math.Min(8, _palette.ControlCorner);
         var navIconCorner = Math.Max(0, Math.Min(6, navOuterCorner - 2));
+        var glyph = Glyph(section.Glyph, 13, _palette.TextMuted);
         var icon = new Border
         {
             Width = 24,
             Height = 24,
             CornerRadius = new CornerRadius(navIconCorner),
-            Background = Palette.Brush(selected ? section.Tint : Color.FromArgb(0, 0, 0, 0)),
-            Child = Glyph(section.Glyph, 13, selected ? Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF) : _palette.TextMuted),
+            Child = glyph,
         };
-        var text = Label(section.Title, 13, selected ? _palette.TextPrimary : _palette.TextMuted, selected ? FontWeights.SemiBold : FontWeights.Medium);
+        var text = Label(section.Title, 13, _palette.TextMuted, FontWeights.Medium);
         text.VerticalAlignment = VerticalAlignment.Center;
 
         var content = new Grid { ColumnSpacing = 10, VerticalAlignment = VerticalAlignment.Center };
@@ -428,21 +467,19 @@ public sealed partial class SettingsWindow : Window
             content.Children.Add(dot);
         }
 
-        var layout = new Grid();
-        if (selected)
+        var barRadius = Math.Min(_palette.AccentBarWidth / 2, _palette.ControlCorner);
+        var selectionBar = new Rectangle
         {
-            var barRadius = Math.Min(_palette.AccentBarWidth / 2, _palette.ControlCorner);
-            layout.Children.Add(new Rectangle
-            {
-                Width = _palette.AccentBarWidth,
-                Height = 18,
-                RadiusX = barRadius,
-                RadiusY = barRadius,
-                Fill = AccentGradient(_palette),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(-6, 0, 0, 0),
-            });
-        }
+            Width = _palette.AccentBarWidth,
+            Height = 18,
+            RadiusX = barRadius,
+            RadiusY = barRadius,
+            Fill = AccentGradient(_palette),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(-6, 0, 0, 0),
+        };
+        var layout = new Grid();
+        layout.Children.Add(selectionBar);
         layout.Children.Add(content);
 
         var item = new Border
@@ -453,19 +490,31 @@ public sealed partial class SettingsWindow : Window
             BorderThickness = new Thickness(1),
             Child = layout,
         };
-        void Paint(bool hover)
+        var hovered = false;
+        void Paint()
         {
-            item.Background = Palette.Brush(selected ? _palette.SelectedFill : hover ? _palette.BgHighlight : Color.FromArgb(0, 0, 0, 0));
-            item.BorderBrush = Palette.Brush(selected ? Palette.Alpha(_palette.Accent, 0.40) : hover ? Palette.Alpha(_palette.Accent, 0.28) : Color.FromArgb(0, 0, 0, 0));
+            var selected = !IsSearching && index == _section;
+            icon.Background = Palette.Brush(selected ? section.Tint : Color.FromArgb(0, 0, 0, 0));
+            glyph.Foreground = Palette.Brush(selected ? Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF) : _palette.TextMuted);
+            text.Foreground = Palette.Brush(selected ? _palette.TextPrimary : _palette.TextMuted);
+            text.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium;
+            selectionBar.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+            item.Background = Palette.Brush(selected ? _palette.SelectedFill : hovered ? _palette.BgHighlight : Color.FromArgb(0, 0, 0, 0));
+            item.BorderBrush = Palette.Brush(selected ? Palette.Alpha(_palette.Accent, 0.40) : hovered ? Palette.Alpha(_palette.Accent, 0.28) : Color.FromArgb(0, 0, 0, 0));
         }
-        Paint(false);
-        item.PointerEntered += (_, _) => Paint(true);
-        item.PointerExited += (_, _) => Paint(false);
-        item.Tapped += (_, _) => ShowSection(index);
+        _navSelectionUpdaters.Add(Paint);
+        Paint();
+        item.PointerEntered += (_, _) => { hovered = true; Paint(); };
+        item.PointerExited += (_, _) => { hovered = false; Paint(); };
+        item.Tapped += (_, _) =>
+        {
+            ClearSearch(restoreSection: false);
+            ShowSection(index, forceSidebarSync: true);
+        };
         return item;
     }
 
-    private void ShowSection(int index, bool focusAdvanced = false)
+    private void ShowSection(int index, bool focusAdvanced = false, string? targetId = null, bool forceSidebarSync = false)
     {
         var sectionChanged = index != _section && _root.Children.Count > 0;
         if (sectionChanged)
@@ -474,7 +523,7 @@ public sealed partial class SettingsWindow : Window
             DismissViewedBadges();
         }
         _section = index;
-        if (sectionChanged)
+        if ((sectionChanged || forceSidebarSync) && _root.Children.Count > 0)
         {
             // 侧栏的选中状态（及看过即消红点）跟着变：只重建侧栏。
             _root.Children.RemoveAt(0);
@@ -483,8 +532,7 @@ public sealed partial class SettingsWindow : Window
         }
         _detachPage?.Invoke();
         _detachPage = null;
-        _usage = null;
-        _usageBudgetHint = null;
+        ResetSearchTargets();
         _pendingFocusAdvanced = null;
         _opacitySlider = null;
         _opacityValueLabel = null;
@@ -508,7 +556,11 @@ public sealed partial class SettingsWindow : Window
             case "diagnostics": BuildDiagnostics(page); break;
         }
         _detail.Content = page;
-        if (focusAdvanced && _pendingFocusAdvanced is not null)
+        if (!string.IsNullOrEmpty(targetId) && _searchTargets.ContainsKey(targetId))
+        {
+            HighlightAndBringTargetIntoView(targetId);
+        }
+        else if (focusAdvanced && _pendingFocusAdvanced is not null)
         {
             _pendingFocusAdvanced();
         }
@@ -544,7 +596,7 @@ public sealed partial class SettingsWindow : Window
             page.Children.Add(topBanner);
         }
 
-        page.Children.Add(Group(L("基本", "Basic"), null,
+        var basicGroup = Group(L("基本", "Basic"), null,
             Row(L("语言", "Language"), L("默认跟随系统语言，可随时切换中英文。", "Follows system language by default; switch anytime."),
                 Segmented([L("跟随系统", "System"), "简体中文", "English"], (int)current.Language,
                     index => _settings.Update(s => s with { Language = (PastePlus.Core.Localization.AppLanguage)index }),
@@ -555,7 +607,9 @@ public sealed partial class SettingsWindow : Window
                 catch (Exception error) { Log.Error("设置开机自启失败", error); }
             })),
             Row(L("暂停监听剪贴板", "Pause Clipboard Monitoring"), L("开启后，新复制的内容不会保存到历史。", "When enabled, newly copied items will not be saved to history."),
-                Toggle(current.IsMonitoringPaused, on => _settings.Update(s => s with { IsMonitoringPaused = on })))));
+                Toggle(current.IsMonitoringPaused, on => _settings.Update(s => s with { IsMonitoringPaused = on }))));
+        RegisterSearchTarget("general_basic", basicGroup);
+        page.Children.Add(basicGroup);
 
         var placement = Row(L("历史面板位置", "History Panel Position"), L("只对卡片栏和晾衣架生效。", "Applies to Card Bar and Clothesline styles only."),
             Segmented([L("底部", "Bottom"), L("顶部", "Top")], (int)current.HistoryPanelPlacement,
@@ -579,6 +633,7 @@ public sealed partial class SettingsWindow : Window
             placement,
             clotheslineHint);
         SyncLayoutHints(current.HistoryPanelStyle);
+        RegisterSearchTarget("general_layout", layoutGroup);
         page.Children.Add(layoutGroup);
 
         BuildSoundFeedbackGroup(page);
@@ -599,20 +654,24 @@ public sealed partial class SettingsWindow : Window
         var exportHintButton = exportHint.Child is Grid hintGrid && hintGrid.Children.Count > 1
             ? hintGrid.Children[1] as Button
             : null;
-        page.Children.Add(Group(L("文件保存", "File Saving"), null,
+        var fileSavingGroup = Group(L("文件保存", "File Saving"), null,
             Row(
                 L("图片与下载位置", "Images & Downloads"),
                 L("用于截图保存、钉图保存、历史下载、拼图与二维码导出。", "Used for screenshots, pinned images, downloads, collages, and QR exports."),
                 exportControl),
             exportHint,
-            BuildMarkdownExportRow(current)));
+            BuildMarkdownExportRow(current));
+        RegisterSearchTarget("general_file_saving", fileSavingGroup);
+        page.Children.Add(fileSavingGroup);
 
         // 软件更新（Basic）
         Grid? installRow = null;
         if (_updates is null)
         {
-            page.Children.Add(Group(L("更新", "Updates"), null,
-                Row(L("软件更新", "Software Updates"), L("这个版本没有配置自动更新。", "Automatic updates are not configured in this build."), new TextBlock())));
+            var updatesGroup = Group(L("更新", "Updates"), null,
+                Row(L("软件更新", "Software Updates"), L("这个版本没有配置自动更新。", "Automatic updates are not configured in this build."), new TextBlock()));
+            RegisterSearchTarget("general_updates", updatesGroup);
+            page.Children.Add(updatesGroup);
         }
         else
         {
@@ -733,11 +792,13 @@ public sealed partial class SettingsWindow : Window
                 _settings.Update(s => s with { AutoCheckUpdates = on });
                 if (installRow is not null) { installRow.Opacity = on ? 1 : 0.56; installRow.IsHitTestVisible = on; }
             });
-            page.Children.Add(Group(L("更新", "Updates"), null,
+            var updatesGroup = Group(L("更新", "Updates"), null,
                 Row(L("软件更新", "Software Updates"), null, button),
                 new Border { Padding = new Thickness(14, 0, 14, 9), Child = status },
                 notesBox,
-                Row(L("自动检查更新", "Auto-Check Updates"), L("每小时检查一次，发现新版本时发送系统通知。", "Checks hourly and sends a notification when a new version is available."), autoCheck)));
+                Row(L("自动检查更新", "Auto-Check Updates"), L("每小时检查一次，发现新版本时发送系统通知。", "Checks hourly and sends a notification when a new version is available."), autoCheck));
+            RegisterSearchTarget("general_updates", updatesGroup);
+            page.Children.Add(updatesGroup);
         }
 
         var defaults = new AppSettings();
@@ -769,10 +830,12 @@ public sealed partial class SettingsWindow : Window
                     ? todoTextStack.Children[1] as TextBlock
                     : null;
 
-                advanced.Children.Add(Group(L("面板与交互细节", "Panel & Interaction"), null,
+                var interactionGroup = Group(L("面板与交互细节", "Panel & Interaction"), null,
                     Row(L("点击面板外区域时自动隐藏", "Auto-Hide on Click Outside"), null,
                         Toggle(latest.AutoHidePanels, on => _settings.Update(s => s with { AutoHidePanels = on }))),
-                    todoPlacement));
+                    todoPlacement);
+                RegisterSearchTarget("general_interaction", interactionGroup);
+                advanced.Children.Add(interactionGroup);
 
                 advanced.Children.Add(BuildHistoryTabsGroup(() =>
                 {
@@ -797,12 +860,13 @@ public sealed partial class SettingsWindow : Window
                     () => _settings.Current.Recording.Directory,
                     path => _settings.Update(s => s with { Recording = s.Recording with { Directory = path } }));
 
-                advanced.Children.Add(Group(L("更多保存与导出设置", "More Save & Export Settings"), null,
-                    RowWithBadge(
+                var imageFormatRow = RowWithBadge(
                         L("图片导出格式", "Image Export Format"),
                         L("仅用于保存或下载图片（截图、钉图、拼图、历史下载），不影响复制粘贴。", "Applies only when saving or downloading images (screenshots, pins, collages, history downloads); copy and paste are unchanged."),
                         imageFormatControl,
-                        showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.ImageExportFormatId)),
+                        showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.ImageExportFormatId));
+                var moreExportGroup = Group(L("更多保存与导出设置", "More Save & Export Settings"), null,
+                    imageFormatRow,
                     Row(
                         L("录屏保存位置", "Recording Save Location"),
                         L("不询问时录完直接保存到这里；询问时也会默认打开此目录。", "Recordings save here when prompt is off, and Save As opens here."),
@@ -810,7 +874,10 @@ public sealed partial class SettingsWindow : Window
                     Row(
                         L("录屏每次询问保存位置", "Always Ask for Recordings"),
                         null,
-                        Toggle(latest.Recording.AskOutputPath, on => _settings.Update(s => s with { Recording = s.Recording with { AskOutputPath = on } })))));
+                        Toggle(latest.Recording.AskOutputPath, on => _settings.Update(s => s with { Recording = s.Recording with { AskOutputPath = on } }))));
+                RegisterSearchTarget("image_export_format", imageFormatRow);
+                RegisterSearchTarget("general_more_export", moreExportGroup);
+                advanced.Children.Add(moreExportGroup);
 
                 if (_updates is not null)
                 {
@@ -824,7 +891,9 @@ public sealed partial class SettingsWindow : Window
                         L("接收测试版更新", "Receive Beta Updates"),
                         L("提前体验新功能，可能不够稳定；关闭后会在下一个正式版自动切回稳定通道。", "Try new features early; may be less stable. Turning this off returns to stable on the next official release."),
                         Toggle(latest.ReceiveBetaUpdates, on => _settings.Update(s => s with { ReceiveBetaUpdates = on })));
-                    advanced.Children.Add(Group(L("更新方式", "Update Behavior"), null, installRow, betaRow));
+                    var updateBehaviorGroup = Group(L("更新方式", "Update Behavior"), null, installRow, betaRow);
+                    RegisterSearchTarget("general_update_behavior", updateBehaviorGroup);
+                    advanced.Children.Add(updateBehaviorGroup);
                 }
 
                 return advanced;
@@ -892,6 +961,9 @@ public sealed partial class SettingsWindow : Window
         var styleMeta = Palette.StyleMetadata(currentStyle);
         var systemPrefersDark = Palette.SystemPrefersDark();
 
+        // 顶部紧凑实时预览舞台（随主题形态、配色、不透明度与背景图实时刷新）
+        BuildAppearanceStage(page);
+
         // 第一层：5 张主题形态卡片（默认现代 / 流光玻璃 / 赛博朋克 / 像素背包 / 粗野主义）
         var styleCards = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
         var styleCardViews = new List<Border>(Palette.Styles.Count);
@@ -915,6 +987,7 @@ public sealed partial class SettingsWindow : Window
         styleGroup.Children.Add(Footnote(L(
             "选择形态后面板和设置窗口立即切换，每个形态独立记住配色与不透明度。",
             "Panels and Settings update immediately. Each style remembers its own color scheme and opacity.")));
+        RegisterSearchTarget("theme_style", styleGroup);
         page.Children.Add(styleGroup);
 
         // 第二层：当前形态的配色胶囊（支持跟随系统 + 该形态内全部配色，采用纯 Border 杜绝默认 Button 闪烁）
@@ -954,6 +1027,7 @@ public sealed partial class SettingsWindow : Window
             var paletteGroup = new StackPanel { Spacing = 7 };
             paletteGroup.Children.Add(GroupTitle(L("配色方案", "Color Scheme")));
             paletteGroup.Children.Add(Card(new Border { Padding = new Thickness(12), Child = chips }));
+            RegisterSearchTarget("theme_palette", paletteGroup);
             page.Children.Add(paletteGroup);
         }
 
@@ -1022,13 +1096,15 @@ public sealed partial class SettingsWindow : Window
         control.Children.Add(valueLabel);
         control.Children.Add(resetButton);
 
-        page.Children.Add(Group(L("不透明度", "Opacity"), null,
+        var opacityGroup = Group(L("不透明度", "Opacity"), null,
             Row(
                 L("不透明度", "Opacity"),
                 L(
                     $"调节「{styleMeta.DisplayName}」表面不透明度（50%–100%），半透明时自动启用系统毛玻璃。",
                     $"Adjust \"{styleMeta.DisplayName}\" opacity (50%–100%). Enables frosted glass when translucent."),
-                control)));
+                control));
+        RegisterSearchTarget("theme_opacity", opacityGroup);
+        page.Children.Add(opacityGroup);
 
         BuildPanelBackdropGroup(
             page,
@@ -1301,283 +1377,6 @@ public sealed partial class SettingsWindow : Window
         };
     }
 
-    private void BuildStorage(StackPanel page)
-    {
-        var limits = _settings.Current.HistoryLimits;
-        _usage = Label("", 13, _palette.TextPrimary, FontWeights.Medium);
-        _usage.TextWrapping = TextWrapping.Wrap;
-        Action expandStorageAdvanced = null!;
-        _usageBudgetHint = BuildInlineHintBanner(
-            L("图片磁盘占用接近预算上限，可在高级设置调整存储预算 →", "Image disk usage is nearing your budget; adjust limits in Advanced →"),
-            warning: true,
-            onClick: () => expandStorageAdvanced());
-        _usageBudgetHint.Margin = new Thickness(0, 10, 0, 0);
-        _usageBudgetHint.Visibility = Visibility.Collapsed;
-
-        var usageStack = new StackPanel();
-        usageStack.Children.Add(_usage);
-        usageStack.Children.Add(_usageBudgetHint);
-        UpdateUsage();
-        var usageCard = Card(new Border { Padding = new Thickness(14, 12, 14, 12), Child = usageStack });
-        var usageGroup = new StackPanel { Spacing = 7 };
-        usageGroup.Children.Add(GroupTitle(L("当前用量", "Current Usage")));
-        usageGroup.Children.Add(usageCard);
-        page.Children.Add(usageGroup);
-
-        int[] retentionPresets = [7, 30, 90, 0];
-        var initialPresetIndex = Array.IndexOf(retentionPresets, limits.RetentionDays);
-        var isCustomRetention = initialPresetIndex < 0;
-        var retention = Number(isCustomRetention ? limits.RetentionDays : Math.Max(1, limits.RetentionDays), 0, 3_650);
-        var selectedRetentionSegment = isCustomRetention ? 4 : initialPresetIndex;
-
-        var count = Number(limits.MaximumRecordCount, 1, 100_000);
-        var textItem = Number(limits.MaximumTextItemBytes / MB, 1, 64);
-        var textTotal = Number(limits.MaximumTotalTextBytes / MB, 16, 16_384);
-        var imageItem = Number(limits.MaximumImageBytes / MB, 1, 512);
-        var imagePixels = Number(limits.MaximumImagePixels / 1_000_000, 1, 250);
-        var imageTotal = Number(limits.MaximumImageDiskBytes / (1024 * MB), 1, 1_024);
-
-        StackPanel retentionGroup = null!;
-        Grid customRetentionRow = null!;
-        var retentionSegmentHost = new Border();
-        void RebuildRetentionPicker()
-        {
-            retentionSegmentHost.Child = Segmented(
-                [L("7天", "7d"), L("30天", "30d"), L("90天", "90d"), L("永久", "Forever"), L("自定义", "Custom")],
-                selectedRetentionSegment,
-                index =>
-                {
-                    selectedRetentionSegment = index;
-                    if (index < retentionPresets.Length)
-                    {
-                        retention.Value = retentionPresets[index];
-                        SetGroupRowVisibility(retentionGroup, customRetentionRow, false);
-                    }
-                    else
-                    {
-                        if (!double.IsFinite(retention.Value) || Array.IndexOf(retentionPresets, (int)retention.Value) >= 0)
-                        {
-                            retention.Value = 14;
-                        }
-                        SetGroupRowVisibility(retentionGroup, customRetentionRow, true);
-                    }
-                },
-                minItemWidth: 44);
-        }
-        RebuildRetentionPicker();
-
-        customRetentionRow = Row(
-            L("自定义保留时间（天）", "Custom Retention (Days)"),
-            L("超过天数的记录会被清理；填 0 表示永久保留。", "Older items are pruned automatically; set 0 to keep forever."),
-            retention);
-        retentionGroup = Group(
-            L("保留与容量", "Retention & Capacity"),
-            L("超出预算时从最旧的记录开始清理。", "Oldest items are pruned first when limits are exceeded."),
-            Row(L("历史保留时间", "Retention Period"), L("超过所选时间自动清理旧记录。", "Automatically prunes items older than the selected period."), retentionSegmentHost),
-            customRetentionRow,
-            Row(L("历史记录上限（条）", "Max History Items"), null, count));
-        SetGroupRowVisibility(retentionGroup, customRetentionRow, isCustomRetention);
-        page.Children.Add(retentionGroup);
-
-        var basicStatus = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
-        basicStatus.TextWrapping = TextWrapping.Wrap;
-        basicStatus.VerticalAlignment = VerticalAlignment.Center;
-        TextBlock? advancedStatus = null;
-
-        void ShowLimitsStatus(string message, Color color)
-        {
-            basicStatus.Text = message;
-            basicStatus.Foreground = Palette.Brush(color);
-            if (advancedStatus is not null)
-            {
-                advancedStatus.Text = message;
-                advancedStatus.Foreground = Palette.Brush(color);
-            }
-        }
-
-        void ResetLimitsDraft()
-        {
-            var d = ClipboardHistoryLimits.Default;
-            retention.Value = d.RetentionDays;
-            selectedRetentionSegment = Array.IndexOf(retentionPresets, d.RetentionDays);
-            RebuildRetentionPicker();
-            SetGroupRowVisibility(retentionGroup, customRetentionRow, false);
-            count.Value = d.MaximumRecordCount;
-            textItem.Value = d.MaximumTextItemBytes / MB;
-            textTotal.Value = d.MaximumTotalTextBytes / MB;
-            imageItem.Value = d.MaximumImageBytes / MB;
-            imagePixels.Value = d.MaximumImagePixels / 1_000_000;
-            imageTotal.Value = d.MaximumImageDiskBytes / (1024 * MB);
-            ShowLimitsStatus("", _palette.TextMuted);
-        }
-
-        void ApplyLimitsDraft()
-        {
-            var effectiveRetention = selectedRetentionSegment < retentionPresets.Length
-                ? retentionPresets[selectedRetentionSegment]
-                : retention.Value;
-            if (!double.IsFinite(effectiveRetention) || !double.IsFinite(count.Value) ||
-                !double.IsFinite(textItem.Value) || !double.IsFinite(textTotal.Value) ||
-                !double.IsFinite(imageItem.Value) || !double.IsFinite(imagePixels.Value) ||
-                !double.IsFinite(imageTotal.Value))
-            {
-                ShowLimitsStatus(L("请输入有效的数字。", "Please enter valid numbers."), _palette.Danger);
-                return;
-            }
-            var next = new ClipboardHistoryLimits
-            {
-                RetentionDays = (int)effectiveRetention,
-                MaximumRecordCount = (int)count.Value,
-                MaximumTextItemBytes = (int)(textItem.Value * MB),
-                MaximumTotalTextBytes = (long)textTotal.Value * MB,
-                MaximumImageBytes = (long)imageItem.Value * MB,
-                MaximumImageDiskBytes = (long)imageTotal.Value * 1024 * MB,
-                MaximumImagePixels = (long)imagePixels.Value * 1_000_000,
-            };
-            if (next.ValidationError() is { } error)
-            {
-                ShowLimitsStatus(error, _palette.Danger);
-                return;
-            }
-            var result = _settings.Update(s => s with { HistoryLimits = next });
-            UpdateUsage();
-            ShowLimitsStatus(
-                result.RecordCount == 0
-                    ? L("已保存。", "Saved.")
-                    : L($"已保存，按“{result.Reason}”清理了 {result.RecordCount} 条记录。", $"Saved. Pruned {result.RecordCount} items ({result.Reason})."),
-                _palette.Success);
-        }
-
-        Grid BuildLimitsActionBar(TextBlock statusLabel)
-        {
-            var reset = ActionButton(L("恢复默认值", "Reset"), accent: false, ResetLimitsDraft);
-            var apply = ActionButton(L("应用预算", "Apply"), accent: true, ApplyLimitsDraft);
-            var actions = new Grid { ColumnSpacing = 8 };
-            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(reset, 1);
-            Grid.SetColumn(apply, 2);
-            actions.Children.Add(statusLabel);
-            actions.Children.Add(reset);
-            actions.Children.Add(apply);
-            return actions;
-        }
-        page.Children.Add(BuildLimitsActionBar(basicStatus));
-
-        // 数据位置：Windows 用户常希望数据不占 C 盘。移动在重启后、打开数据库之前进行。
-        var openData = OpenFolderButton(_paths.Root);
-        var changeData = ActionButton(L("更改…", "Change…"), accent: false, ChangeDataLocation);
-        var dataButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        dataButtons.Children.Add(openData);
-        dataButtons.Children.Add(changeData);
-        page.Children.Add(Group(L("数据位置", "Data Location"), L("历史记录、图片、待办、二维码、设置和日志都保存在这个文件夹。更改后 PastePlus 会重启并把现有数据移过去。", "History, images, todos, QR codes, settings, and logs are stored here. PastePlus will restart to move existing data."),
-            Row(L("当前位置", "Current Folder"), _paths.Root, dataButtons)));
-
-        // 清空历史（mac 0.18.11）：确认框与历史面板的删除确认相同，默认保留收藏、焦点在取消。
-        var clearStatus = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
-        clearStatus.TextWrapping = TextWrapping.Wrap;
-        clearStatus.Margin = new Thickness(4, 0, 4, 0);
-        clearStatus.Visibility = Visibility.Collapsed;
-        page.Children.Add(Group(L("清空", "Clear Data"), null,
-            Row(L("清空历史记录", "Clear History"), L("删除剪贴板历史和对应的图片，可选择是否保留收藏；待办和二维码不受影响。", "Removes clipboard history and image files (optionally keeping starred items). Todos and QR codes are untouched."),
-                ActionButton(L("清空历史…", "Clear…"), accent: false, () => ShowClearHistoryConfirmation(clearStatus)))));
-        page.Children.Add(clearStatus);
-
-        var defaultLimits = ClipboardHistoryLimits.Default;
-        var storageCustomizedCount =
-            (limits.MaximumTextItemBytes != defaultLimits.MaximumTextItemBytes ? 1 : 0)
-            + (limits.MaximumTotalTextBytes != defaultLimits.MaximumTotalTextBytes ? 1 : 0)
-            + (limits.MaximumImageBytes != defaultLimits.MaximumImageBytes ? 1 : 0)
-            + (limits.MaximumImagePixels != defaultLimits.MaximumImagePixels ? 1 : 0)
-            + (limits.MaximumImageDiskBytes != defaultLimits.MaximumImageDiskBytes ? 1 : 0);
-
-        page.Children.Add(BuildAdvancedDrawer(
-            "storage",
-            L("单条与总量文本、图片像素及磁盘上限预算", "Text, image pixel, and disk usage protection budgets"),
-            storageCustomizedCount,
-            () =>
-            {
-                var advanced = new StackPanel { Spacing = 16 };
-                var calmNote = BuildInlineHintBanner(
-                    L("这些阈值用于保护内存与磁盘不被超大文本或超长截图占满，一般保持默认即可。", "These caps protect memory and disk from oversized text or very long screenshots. Defaults work well for most users."));
-                calmNote.Margin = new Thickness(0);
-                advanced.Children.Add(calmNote);
-
-                advanced.Children.Add(Group(L("高级存储与内存保护预算", "Advanced Storage & Memory Budgets"), null,
-                    Row(L("单条文本上限（MB）", "Max Single Text Size (MB)"), null, textItem),
-                    Row(L("文本总量上限（MB）", "Max Total Text Size (MB)"), null, textTotal),
-                    Row(L("单张图片上限（MB）", "Max Single Image Size (MB)"), null, imageItem),
-                    Row(L("单张图片像素上限（百万像素）", "Max Image Pixels (MP)"), L("超过的图片（例如超长截图）不保存到历史，避免占用大量内存。", "Larger images (e.g., very long screenshots) are skipped to avoid high memory usage."), imagePixels),
-                    Row(L("图片磁盘总量（GB）", "Max Image Disk Usage (GB)"), null, imageTotal)));
-
-                advancedStatus = Label(basicStatus.Text, 12, _palette.TextMuted, FontWeights.SemiBold);
-                advancedStatus.TextWrapping = TextWrapping.Wrap;
-                advancedStatus.VerticalAlignment = VerticalAlignment.Center;
-                advanced.Children.Add(BuildLimitsActionBar(advancedStatus));
-                return advanced;
-            },
-            out expandStorageAdvanced));
-    }
-
-    private void ShowClearHistoryConfirmation(TextBlock status)
-    {
-        if (_clearDialog is not null) return;
-        var state = new HistoryDeleteConfirmation(HistoryFilter.All, favorites: false, L("全部", "All"));
-        _clearDialog = new DeleteConfirmationView(_palette, state, _history.CountRecords, async deletion =>
-        {
-            CloseClearHistoryConfirmation();
-            status.Visibility = Visibility.Visible;
-            try
-            {
-                var removed = await Task.Run(() => _history.DeleteRecords(deletion));
-                status.Text = removed > 0
-                    ? L($"已清空 {removed} 条记录。", $"Cleared {removed} items.")
-                    : L("没有可清空的记录。", "No items to clear.");
-                status.Foreground = Palette.Brush(_palette.Success);
-                UpdateUsage();
-            }
-            catch (Exception error)
-            {
-                Log.Error("清空历史失败", error);
-                status.Text = L("清空失败，请检查磁盘空间和文件权限。", "Failed to clear history. Check disk space and file permissions.");
-                status.Foreground = Palette.Brush(_palette.Danger);
-            }
-        }, CloseClearHistoryConfirmation, withScrim: true);
-        Grid.SetColumnSpan(_clearDialog.Element, 3);
-        _root.Children.Add(_clearDialog.Element);
-    }
-
-    private void CloseClearHistoryConfirmation()
-    {
-        if (_clearDialog is null) return;
-        _root.Children.Remove(_clearDialog.Element);
-        _clearDialog = null;
-    }
-
-    private async void UpdateUsage()
-    {
-        if (_closed || _usage is not { } target) return; // 当前不在“历史与存储”页
-        try
-        {
-            var usage = await Task.Run(() => _history.Usage());
-            if (_closed || !ReferenceEquals(_usage, target)) return;
-            target.Text = L(
-                $"当前共 {usage.RecordCount} 条记录，文本 {ClipboardRecordFactory.FormatBytes(usage.TextBytes)}，图片 {usage.ImageRecordCount} 张、{ClipboardRecordFactory.FormatBytes(usage.ImageBytes)}。",
-                $"{usage.RecordCount} items total · Text {ClipboardRecordFactory.FormatBytes(usage.TextBytes)} · {usage.ImageRecordCount} images ({ClipboardRecordFactory.FormatBytes(usage.ImageBytes)}).");
-            if (_usageBudgetHint is { } hint)
-            {
-                var maxDisk = _settings.Current.HistoryLimits.MaximumImageDiskBytes;
-                var over80 = maxDisk > 0 && usage.ImageBytes >= maxDisk * 0.8;
-                hint.Visibility = over80 ? Visibility.Visible : Visibility.Collapsed;
-            }
-        }
-        catch (Exception error)
-        {
-            Log.Error("读取历史用量失败", error);
-        }
-    }
-
     private void BuildHotKeys(StackPanel page)
     {
         var current = _settings.Current;
@@ -1656,14 +1455,16 @@ public sealed partial class SettingsWindow : Window
                 ShowSection(0, focusAdvanced: true);
             });
 
-        page.Children.Add(Group(L("全局快捷键", "Global Shortcuts"), L("在任何应用中都可以使用。点击输入框后按下新的组合键；Backspace 清除，Esc 取消。F1–F24 可以单独作为快捷键。", "Works in any app. Click a box and press a new key combination; Backspace to clear, Esc to cancel. F1–F24 can be used alone."),
+        var globalShortcutsGroup = Group(L("全局快捷键", "Global Shortcuts"), L("在任何应用中都可以使用。点击输入框后按下新的组合键；Backspace 清除，Esc 取消。F1–F24 可以单独作为快捷键。", "Works in any app. Click a box and press a new key combination; Backspace to clear, Esc to cancel. F1–F24 can be used alone."),
             Row(L("打开历史面板", "Open History"), null, Box(HotKeySlot.History)),
             Row(L("区域截图", "Screenshot"), null, Box(HotKeySlot.Screenshot)),
             Row(L("识别文字", "OCR"), L("截图后直接识别选区里的文字。", "Capture a region and recognize text immediately."), Box(HotKeySlot.Ocr)),
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
             todoRoutingHint,
             Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
-            Row(L("切换贴图穿透", "Toggle Pin Click-Through"), L("切换所有已打开贴图的鼠标点击穿透状态（默认 Ctrl+Alt+Shift+P）。", "Toggle mouse click-through for all open pins (default Ctrl+Alt+Shift+P)."), Box(HotKeySlot.PinClickThroughToggle))));
+            Row(L("切换贴图穿透", "Toggle Pin Click-Through"), L("切换所有已打开贴图的鼠标点击穿透状态（默认 Ctrl+Alt+Shift+P）。", "Toggle mouse click-through for all open pins (default Ctrl+Alt+Shift+P)."), Box(HotKeySlot.PinClickThroughToggle)));
+        RegisterSearchTarget("global_shortcuts", globalShortcutsGroup);
+        page.Children.Add(globalShortcutsGroup);
         if (current.ScreenshotQuickPresets.Count > 0)
         {
             var presetRows = current.ScreenshotQuickPresets
@@ -1716,9 +1517,11 @@ public sealed partial class SettingsWindow : Window
             {
                 var advanced = new StackPanel { Spacing = 20 };
 
-                advanced.Children.Add(Group(L("面板内快捷键", "In-Panel Shortcuts"), L("只在历史面板或截图标注时生效。", "Active inside the history panel or screenshot annotation."),
+                var inPanelGroup = Group(L("面板内快捷键", "In-Panel Shortcuts"), L("只在历史面板或截图标注时生效。", "Active inside the history panel or screenshot annotation."),
                     Row(L("钉到屏幕", "Pin to Screen"), L("把截图或历史记录钉在屏幕上。", "Pin a screenshot or history item above other windows."), Box(HotKeySlot.Pin)),
-                    Row(L("收藏／取消收藏", "Star / Unstar"), L("在历史面板中切换选中记录的收藏状态。", "Toggle star status for the selected item in history."), Box(HotKeySlot.Favorite))));
+                    Row(L("收藏／取消收藏", "Star / Unstar"), L("在历史面板中切换选中记录的收藏状态。", "Toggle star status for the selected item in history."), Box(HotKeySlot.Favorite)));
+                RegisterSearchTarget("in_panel_shortcuts", inPanelGroup);
+                advanced.Children.Add(inPanelGroup);
 
                 var annotationConflictBanner = BuildInlineHintBanner("", warning: true);
                 annotationConflictBanner.Margin = new Thickness(14, 10, 14, 10);
@@ -1783,13 +1586,15 @@ public sealed partial class SettingsWindow : Window
 
                 BuildQuickActions(advanced);
 
-                advanced.Children.Add(Group(L("历史面板内的固定按键", "Built-in History Controls"), null,
+                var builtinGroup = Group(L("历史面板内的固定按键", "Built-in History Controls"), null,
                     ShortcutRow(L("粘贴选中的记录", "Paste selected item"), L("Enter / 双击", "Enter / Double-click")),
                     ShortcutRow(L("选择上一条 / 下一条", "Select previous / next"), "← → / ↑ ↓"),
                     ShortcutRow(L("搜索", "Search"), "Ctrl+F"),
                     ShortcutRow(L("切换筛选", "Switch filter"), "Tab / Ctrl+1–7"),
                     ShortcutRow(L("删除选中的记录", "Delete selected item"), "Shift+Delete / Ctrl+Backspace"),
-                    ShortcutRow(L("清空搜索 / 关闭面板", "Clear search / Close panel"), "Esc")));
+                    ShortcutRow(L("清空搜索 / 关闭面板", "Clear search / Close panel"), "Esc"));
+                RegisterSearchTarget("builtin_shortcuts", builtinGroup);
+                advanced.Children.Add(builtinGroup);
 
                 if (hasAnyCustomHotKey)
                 {
@@ -1832,7 +1637,7 @@ public sealed partial class SettingsWindow : Window
     private void BuildScreenshot(StackPanel page)
     {
         var current = _settings.Current;
-        page.Children.Add(Group(
+        var afterGroup = Group(
             L("选区后动作", "After Selection"),
             L("框选完成松开鼠标时直接执行；按住 Alt 键松开可临时进入完整标注。", "Runs automatically on mouse-up after selecting a region; hold Alt on release to enter full annotation mode."),
             Row(
@@ -1841,17 +1646,21 @@ public sealed partial class SettingsWindow : Window
                 Segmented(
                     [L("标注", "Annotate"), L("复制", "Copy"), L("钉图", "Pin"), L("保存", "Save"), "OCR"],
                     (int)current.ScreenshotPostSelectionAction,
-                    index => _settings.Update(settings => settings with { ScreenshotPostSelectionAction = (ScreenshotPostSelectionAction)index })))));
+                    index => _settings.Update(settings => settings with { ScreenshotPostSelectionAction = (ScreenshotPostSelectionAction)index }))));
+        RegisterSearchTarget("screenshot_after", afterGroup);
+        page.Children.Add(afterGroup);
 
         var radius = Number((long)current.ScreenshotOutputRadius, 0, 200);
         var padding = Number(current.ScreenshotPadding, 0, 120);
         radius.ValueChanged += (_, _) => { if (double.IsFinite(radius.Value)) _settings.Update(settings => settings with { ScreenshotOutputRadius = radius.Value }); };
         padding.ValueChanged += (_, _) => { if (double.IsFinite(padding.Value)) _settings.Update(settings => settings with { ScreenshotPadding = (int)padding.Value }); };
-        page.Children.Add(Group(L("输出样式", "Output Style"), L("复制、保存共用；钉图仅保留圆角，不保留外边距，改用主题色阴影。", "Applies to copy and save; pins keep corner radius without outer padding and use a tinted shadow."),
+        var styleGroup = Group(L("输出样式", "Output Style"), L("复制、保存共用；钉图仅保留圆角，不保留外边距，改用主题色阴影。", "Applies to copy and save; pins keep corner radius without outer padding and use a tinted shadow."),
             Row(L("圆角", "Corner Radius"), null, radius), Row(L("外边距", "Padding"), null, padding),
             Row(L("阴影", "Shadow"), null, Toggle(current.ScreenshotShadow, value => _settings.Update(settings => settings with { ScreenshotShadow = value }))),
             Row(L("边距背景", "Padding Background"), null, Segmented([L("透明", "Transparent"), L("白色", "White"), L("深色", "Dark")], current.ScreenshotBackground == 0 ? 0 : current.ScreenshotBackground == 0xFFFFFFFF ? 1 : 2,
-                index => _settings.Update(settings => settings with { ScreenshotBackground = index switch { 1 => 0xFFFFFFFF, 2 => 0xFF14141A, _ => 0u } })))));
+                index => _settings.Update(settings => settings with { ScreenshotBackground = index switch { 1 => 0xFFFFFFFF, 2 => 0xFF14141A, _ => 0u } }))));
+        RegisterSearchTarget("screenshot_style", styleGroup);
+        page.Children.Add(styleGroup);
 
         page.Children.Add(Group(L("选区记忆", "Selection Memory"), null,
             Row(L("记住屏幕", "Remember Screen"), L("保留最近五次画面、选区和标注；关闭立即删除。", "Keeps the last 5 captures, selections, and annotations; turning off clears them immediately."), Toggle(current.ScreenshotMemory, value =>
@@ -1864,9 +1673,11 @@ public sealed partial class SettingsWindow : Window
                 }
             }))));
 
-        page.Children.Add(Group(L("贴图", "Pins"), null,
+        var pinsGroup = Group(L("贴图", "Pins"), null,
             Row(L("启动时恢复贴图", "Restore Pins on Launch"), L("重新打开 PastePlus 时自动恢复上次未关闭的贴图（点击穿透始终默认关闭）。", "Automatically restore previously open pins on relaunch (click-through always resets to off)."),
-                Toggle(current.RestorePinsOnLaunch, value => _settings.Update(settings => settings with { RestorePinsOnLaunch = value })))));
+                Toggle(current.RestorePinsOnLaunch, value => _settings.Update(settings => settings with { RestorePinsOnLaunch = value }))));
+        RegisterSearchTarget("screenshot_pins", pinsGroup);
+        page.Children.Add(pinsGroup);
 
         page.Children.Add(BuildOcrGroup());
 
@@ -1945,12 +1756,14 @@ public sealed partial class SettingsWindow : Window
                 delayControls.Children.Add(delayLabel);
                 delayControls.Children.Add(resetDelay);
 
-                advanced.Children.Add(Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
+                var snapGroup = Group(L("选区与吸附", "Selection & Snapping"), L("0 ms 为即时吸附；调大后，指针停留这段时间才识别更细的控件（窗口切换始终即时）。滚动鼠标滚轮可逐级放大或缩小吸附范围。", "0 ms snaps instantly; larger values wait this long before detecting finer controls (window changes stay instant). Scroll the mouse wheel to step up or down the snap hierarchy."),
                     Row(L("元素吸附延迟", "Element Snap Delay"), null, delayControls),
                     Row(
                         L("穿透截取被遮挡窗口", "Capture Occluded Windows"),
                         L("自动吸附到下方窗口或其元素时，悬停透视预览并截取该窗口无遮挡的实际画面（不改变系统窗口顺序，手动框选仍截视觉合成画面）。", "When snapping to a lower window or its elements, preview and capture the window's unoccluded content without reordering system windows (manual marquee drag still captures the visual composite)."),
-                        Toggle(latest.ScreenshotCaptureOccludedWindows, value => _settings.Update(settings => settings with { ScreenshotCaptureOccludedWindows = value })))));
+                        Toggle(latest.ScreenshotCaptureOccludedWindows, value => _settings.Update(settings => settings with { ScreenshotCaptureOccludedWindows = value }))));
+                RegisterSearchTarget("screenshot_snap", snapGroup);
+                advanced.Children.Add(snapGroup);
 
                 advanced.Children.Add(Group(L("显示与色彩", "Display & Color"), null,
                     Row(L("HDR 色调映射", "HDR Tone Mapping"), L("在开启 Windows HDR 的显示器上截图时，自动将高动态范围画面映射为标准 sRGB，避免过曝发白。", "Automatically tone-map HDR displays to standard sRGB during capture to prevent blown-out highlights."),
@@ -1983,6 +1796,7 @@ public sealed partial class SettingsWindow : Window
                     Row(L("编号自动重排", "Auto-Renumber"), L("删除中间的序号后补齐后续编号。", "Renumbers remaining badges when an earlier one is deleted."), Toggle(latest.ScreenshotRenumber, value => _settings.Update(settings => settings with { ScreenshotRenumber = value }))),
                     Row(L("标注序号", "Sequence Numbers"), L("文字和图形共用连续编号。", "Share sequential numbering across text and shapes."), Toggle(latest.ScreenshotNumberedAnnotations, value => _settings.Update(settings => settings with { ScreenshotNumberedAnnotations = value }))));
                 SetGroupRowVisibility(annotationsGroup, defaultToolRow, !latest.ScreenshotRememberLastAnnotationTool);
+                RegisterSearchTarget("screenshot_annotations", annotationsGroup);
                 advanced.Children.Add(annotationsGroup);
 
                 return advanced;
@@ -1993,10 +1807,12 @@ public sealed partial class SettingsWindow : Window
 
     private void BuildDiagnostics(StackPanel page)
     {
-        page.Children.Add(Group(L("日志与数据", "Logs & Data"), null,
+        var logsGroup = Group(L("日志与数据", "Logs & Data"), null,
             Row(L("发送反馈", "Send Feedback"), L("用默认邮件应用给开发者写信，并打开日志文件夹，把日志拖进邮件即可。", "Opens your default email app and the logs folder so you can drag logs into the email."), ActionButton(L("发送反馈", "Send"), accent: false, SendFeedback)),
             Row(L("诊断日志", "Diagnostic Logs"), L("遇到问题时把这里的日志发给开发者。", "Share these logs when reporting an issue."), OpenFolderButton(_paths.Logs)),
-            Row(L("数据目录", "Data Directory"), _paths.Root, OpenFolderButton(_paths.Root))));
+            Row(L("数据目录", "Data Directory"), _paths.Root, OpenFolderButton(_paths.Root)));
+        RegisterSearchTarget("diagnostics_logs", logsGroup);
+        page.Children.Add(logsGroup);
     }
 
     // ───────────── 设置卡片 ─────────────

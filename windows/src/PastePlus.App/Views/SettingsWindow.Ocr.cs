@@ -143,6 +143,7 @@ public sealed partial class SettingsWindow
 
         var group = Group(L("文字识别", "Text Recognition"), null, rows.ToArray());
         _ocrGroup = group;
+        RegisterSearchTarget("screenshot_ocr", group);
         return group;
     }
 
@@ -564,7 +565,7 @@ public sealed partial class SettingsWindow
         statusRow.Children.Add(statusLabel);
         statusRow.Children.Add(actions);
 
-        return Group(
+        var translationGroup = Group(
             L("OCR 翻译服务", "OCR Translation Service"),
             L("可选：配置 OpenAI 兼容的 HTTPS 接口（支持直接填写 Base URL 自动补全 /chat/completions，本机 localhost 允许 HTTP），仅在点击翻译时发送文字，支持跟随系统代理。",
                 "Optional: configure an OpenAI-compatible HTTPS API (base URLs auto-complete to /chat/completions; HTTP is allowed for localhost). Text is only sent when you click Translate, following system proxy settings."),
@@ -572,5 +573,7 @@ public sealed partial class SettingsWindow
             Row(L("模型", "Model"), L("支持手动输入或点击「获取模型」选择。", "Enter manually or click Models to pick."), modelControls),
             Row(L("API Key", "API Key"), L("仅存本机 Windows 凭据库，不写入配置文件。", "Stored only in Windows Credential Manager."), key),
             statusRow);
+        RegisterSearchTarget("screenshot_translation", translationGroup);
+        return translationGroup;
     }
 }

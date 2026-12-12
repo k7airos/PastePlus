@@ -166,7 +166,7 @@ public sealed partial class SettingsWindow
         SyncControls();
         _detachPage += DetachClotheslineRailSoftnessSection;
 
-        page.Children.Add(Group(
+        var railGroup = Group(
             L("晾衣杆", "Clothesline Rail"),
             null,
             Row(
@@ -174,7 +174,9 @@ public sealed partial class SettingsWindow
                 L(
                     "数值越高横杆越自然垂弯、卡片顺弧微倾，不改变横杆原有材质。",
                     "Adds natural catenary sag and card tilt without changing the rail material."),
-                control)));
+                control));
+        RegisterSearchTarget("clothesline_softness", railGroup);
+        page.Children.Add(railGroup);
     }
 
     private void CommitPendingRailSoftness()

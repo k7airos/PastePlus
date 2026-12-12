@@ -415,6 +415,8 @@ public sealed partial class SettingsWindow
         };
 
         SyncSoundUi(initial);
+        RegisterSearchTarget("sound_feedback", group);
+        RegisterSearchTarget("sound_events", disclosureButton);
         page.Children.Add(group);
     }
 
