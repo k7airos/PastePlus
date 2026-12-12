@@ -684,11 +684,11 @@ private struct HistoryRailView: View, Equatable {
                         systemName: emptySymbol,
                         title: emptyTitle,
                         detail: emptyDetail,
-                        minHeight: max(120, height - 24)
+                        minHeight: HistoryPanelLayout.emptyCardHeight(bodyHeight: height)
                     )
                     .frame(width: 360)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, HistoryPanelLayout.railVerticalPadding)
                 } else {
                     let lastID = items.last?.id
                     LazyHStack(spacing: PanelDesign.spacingM) {

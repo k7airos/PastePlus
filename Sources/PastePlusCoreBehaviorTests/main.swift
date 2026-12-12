@@ -124,6 +124,8 @@ struct PastePlusCoreBehaviorTests {
         clotheslineDoubleClickIgnoresMissingClickCount()
         clotheslineRodAnchorsAlignWithCells()
         historyPanelBodyHeightStaysWithinDrawer()
+        historyEmptyCardFitsWithinRailWithBorderClearance()
+        clotheslineEmptyCardFitsWithinRailAtMaxSoftness()
         historyQRCodeComposerIsSingleLineAndPreviewless()
         qrCodeGridUsesCompactScannableCards()
         drawerScreenSelectionPrefersWorkingWindowScreen()
@@ -3490,6 +3492,40 @@ struct PastePlusCoreBehaviorTests {
 
         expectEqual(bodyHeight, HistoryPanelLayout.cardHeight + HistoryPanelLayout.railVerticalPadding * 2)
         expectTrue(bodyHeight < PanelPresentation.historyDefault.maximumLength)
+    }
+
+    private static func historyEmptyCardFitsWithinRailWithBorderClearance() {
+        let bodyHeight = HistoryPanelLayout.bodyHeight(totalHeight: PanelPresentation.historyDefault.maximumLength)
+        let emptyHeight = HistoryPanelLayout.emptyCardHeight(bodyHeight: bodyHeight)
+
+        // 空状态卡片高度与标准历史卡片一致，加上下留白恰好填满内容区，不会把底边框推出裁剪边界。
+        expectEqual(emptyHeight, HistoryPanelLayout.cardHeight)
+        expectEqual(emptyHeight + HistoryPanelLayout.railVerticalPadding * 2, bodyHeight)
+
+        // 下留白须大于 `pasteCardSurface()` 的描边外溢 (0.5pt) 与阴影纵向范围 (y=3 + radius=5 = 8pt)。
+        let borderAndShadowDownwardExtent = 0.5 + 8.0
+        expectTrue(
+            HistoryPanelLayout.railVerticalPadding >= borderAndShadowDownwardExtent,
+            "空卡片底部留白 \(HistoryPanelLayout.railVerticalPadding) 应容纳边框与阴影 (\(borderAndShadowDownwardExtent))"
+        )
+
+        // 极端矮容器下也不会得出负高度，且总高度不超出容器。
+        expectEqual(HistoryPanelLayout.emptyCardHeight(bodyHeight: 16), 0)
+    }
+
+    private static func clotheslineEmptyCardFitsWithinRailAtMaxSoftness() {
+        let maxHangDropOffset = 9.0 // ThemeClotheslineFastenerStyle.dualCables (glass)
+        let maxSag = ClotheslineRailSoftness.viewportSag(softness: 1.0, isAnyCardLifted: false)
+        let emptyCardAngle = -1.2
+        let bottomY = ClotheslineLayout.maxCardBottomY(
+            hangDropOffset: maxHangDropOffset,
+            sag: maxSag,
+            angleDegrees: emptyCardAngle
+        )
+
+        // 0.5pt 底边框描边外溢 + 常规卡片阴影 (offset.height=5 + radius=8 = 13pt) 须全部留在 railHeight 内。
+        expectTrue(bottomY + 0.5 <= ClotheslineLayout.railHeight, "晾衣架空卡片底边框不应超出 railHeight")
+        expectTrue(bottomY + 13.0 <= ClotheslineLayout.railHeight, "晾衣架空卡片底部阴影不应超出 railHeight")
     }
 
     private static func historyQRCodeComposerIsSingleLineAndPreviewless() {

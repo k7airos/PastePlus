@@ -248,8 +248,8 @@ struct PanelEmptyState: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, minHeight: minHeight)
         .padding(14)
+        .frame(maxWidth: .infinity, minHeight: minHeight)
         .pasteCardSurface()
     }
 }

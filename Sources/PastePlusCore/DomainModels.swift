@@ -1227,6 +1227,11 @@ public enum HistoryPanelLayout {
     public static func bodyHeight(totalHeight: Double) -> Double {
         max(0, totalHeight - headerHeight - dividerHeight)
     }
+
+    /// 空状态卡片的总高度（扣除上下留白后与普通卡片高度一致，避免卡片与边框/阴影被裁剪）。
+    public static func emptyCardHeight(bodyHeight: Double) -> Double {
+        max(0, bodyHeight - railVerticalPadding * 2)
+    }
 }
 
 /// 主题表面不透明度策略（全形态通用，按形态独立保存）。
@@ -1636,6 +1641,19 @@ public enum ClotheslineLayout {
 
     /// 滚动区高度：横杆 + 间隙 + 卡片 + 阴影余量。
     public static var railHeight: Double { cardTop + cardHeight + shadowAllowance }
+
+    /// 卡片挂在横杆上时的最大底边纵坐标（相对滚动区顶部），包含额外悬垂偏移、最大绳索垂度与摆角。
+    public static func maxCardBottomY(
+        hangDropOffset: Double,
+        sag: Double,
+        angleDegrees: Double
+    ) -> Double {
+        let cardTopOffset = rodThickness / 2 + hangGap + hangDropOffset
+        let cardBottomRelativeToRod = cardTopOffset + cardHeight
+        let radians = abs(angleDegrees) * .pi / 180
+        let rotatedBottom = (cardWidth / 2) * sin(radians) + cardBottomRelativeToRod * cos(radians)
+        return rodInset + rodThickness / 2 + sag + rotatedBottom
+    }
 
     /// 晾衣架形态需要的完整垂直高度（工具条预算 + 滚动区）。
     public static var requiredHeight: Double { toolbarZoneHeight + railHeight }
