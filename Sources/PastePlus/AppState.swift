@@ -828,11 +828,14 @@ final class AppState: ObservableObject {
         settings.collageHotKey = set.collage
         settings.screenshotHotKey = set.screenshot
         settings.ocrScreenshotHotKey = set.ocrScreenshot
+        settings.translateScreenshotHotKey = set.translateScreenshot
+        settings.recordScreenshotHotKey = set.recordScreenshot
         settings.pinHotKey = set.pin
         settings.copyHotKey = set.copy
         settings.screenshotSaveHotKey = set.screenshotSave
         settings.screenshotLongCaptureHotKey = set.screenshotLongCapture
         settings.screenshotOCRHotKey = set.screenshotOCR
+        settings.screenshotTranslateHotKey = set.screenshotTranslate
         settings.screenshotRecordHotKey = set.screenshotRecord
         settings.screenshotColorPickerHotKey = set.screenshotColorPicker
         settings.previousScreenshotRegionHotKey = set.previousScreenshotRegion

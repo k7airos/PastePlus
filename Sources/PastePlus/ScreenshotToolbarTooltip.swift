@@ -19,6 +19,7 @@ enum ScreenshotToolbarTooltipID: Hashable {
     case record
     case longScreenshot
     case ocr
+    case translate
     case pin
     case copy
     case cancel
@@ -30,6 +31,7 @@ struct ScreenshotToolbarHotKeys: Equatable {
     let save: String?
     let longScreenshot: String?
     let ocr: String?
+    let translate: String?
     let record: String?
     let colorPicker: String?
 }
@@ -43,6 +45,7 @@ struct ScreenshotToolbarTooltipContent: Equatable {
         for id: ScreenshotToolbarTooltipID,
         isPickingColor: Bool,
         isOCRPresented: Bool,
+        isTranslationAvailable: Bool = true,
         hotKeys: ScreenshotToolbarHotKeys
     ) -> ScreenshotToolbarTooltipContent {
         switch id {
@@ -164,6 +167,14 @@ struct ScreenshotToolbarTooltipContent: Equatable {
                 detail: L("识别截图中的文字，支持复制与翻译", "Recognize text in the capture to copy or translate"),
                 shortcut: hotKeys.ocr
             )
+        case .translate:
+            return ScreenshotToolbarTooltipContent(
+                title: L("翻译文字", "Translate Text"),
+                detail: isTranslationAvailable
+                    ? L("识别并翻译选区内的文字", "Recognize and translate text in selection")
+                    : L("系统翻译需要 macOS 15 或更高版本", "Translation requires macOS 15 or later"),
+                shortcut: isTranslationAvailable ? hotKeys.translate : nil
+            )
         case .pin:
             return ScreenshotToolbarTooltipContent(
                 title: L("贴图到屏幕", "Pin to Screen"),
@@ -181,7 +192,7 @@ struct ScreenshotToolbarTooltipContent: Equatable {
             return ScreenshotToolbarTooltipContent(
                 title: L("取消截图", "Cancel"),
                 detail: L("放弃本次截图并关闭浮层", "Discard this capture and close the overlay"),
-                shortcut: "Esc"
+                shortcut: L("Esc / 右键", "Esc / Right-click")
             )
         }
     }

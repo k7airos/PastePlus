@@ -35,6 +35,26 @@ extension SettingsPanelView {
 
                 SettingsDivider()
 
+                SettingsRow(
+                    title: L("截图翻译（直接翻译）", "Screenshot Translate"),
+                    detail: L("打开截图选区框，框选后自动识别并翻译文字", "Opens selection and automatically recognizes & translates text")
+                ) {
+                    ShortcutRecorderView(hotKey: assignmentBinding(for: .translateScreenshot))
+                        .frame(width: 170, height: 28)
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: L("区域录屏（直接录屏）", "Screenshot Record"),
+                    detail: L("打开截图选区框，框选后自动开启区域录屏", "Opens selection and automatically starts region recording")
+                ) {
+                    ShortcutRecorderView(hotKey: assignmentBinding(for: .recordScreenshot))
+                        .frame(width: 170, height: 28)
+                }
+
+                SettingsDivider()
+
                 SettingsRow(title: L("待办面板", "Todos")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .todo))
                         .frame(width: 170, height: 28)
@@ -173,6 +193,16 @@ extension SettingsPanelView {
             SettingsRow(title: L("文字识别（OCR）", "OCR Text")) {
                 ShortcutRecorderView(
                     hotKey: assignmentBinding(for: .screenshotOCR),
+                    allowsSingleKey: true
+                )
+                .frame(width: 170, height: 28)
+            }
+
+            SettingsDivider()
+
+            SettingsRow(title: L("翻译选区文字", "Translate Text")) {
+                ShortcutRecorderView(
+                    hotKey: assignmentBinding(for: .screenshotTranslate),
                     allowsSingleKey: true
                 )
                 .frame(width: 170, height: 28)
@@ -400,6 +430,7 @@ extension SettingsPanelView {
         if s.screenshotSaveHotKey != defaults.screenshotSaveHotKey { count += 1 }
         if s.screenshotLongCaptureHotKey != defaults.screenshotLongCaptureHotKey { count += 1 }
         if s.screenshotOCRHotKey != defaults.screenshotOCRHotKey { count += 1 }
+        if s.screenshotTranslateHotKey != defaults.screenshotTranslateHotKey { count += 1 }
         if s.screenshotRecordHotKey != defaults.screenshotRecordHotKey { count += 1 }
         if s.screenshotColorPickerHotKey != defaults.screenshotColorPickerHotKey { count += 1 }
         if s.previousScreenshotRegionHotKey != defaults.previousScreenshotRegionHotKey { count += 1 }
@@ -518,11 +549,14 @@ extension SettingsPanelView {
             || collageHotKey != appState.settings.collageHotKey
             || screenshotHotKey != appState.settings.screenshotHotKey
             || ocrScreenshotHotKey != appState.settings.ocrScreenshotHotKey
+            || translateScreenshotHotKey != appState.settings.translateScreenshotHotKey
+            || recordScreenshotHotKey != appState.settings.recordScreenshotHotKey
             || pinHotKey != appState.settings.pinHotKey
             || copyHotKey != appState.settings.copyHotKey
             || screenshotSaveHotKey != appState.settings.screenshotSaveHotKey
             || screenshotLongCaptureHotKey != appState.settings.screenshotLongCaptureHotKey
             || screenshotOCRHotKey != appState.settings.screenshotOCRHotKey
+            || screenshotTranslateHotKey != appState.settings.screenshotTranslateHotKey
             || screenshotRecordHotKey != appState.settings.screenshotRecordHotKey
             || screenshotColorPickerHotKey != appState.settings.screenshotColorPickerHotKey
             || previousScreenshotRegionHotKey != appState.settings.previousScreenshotRegionHotKey
@@ -537,6 +571,8 @@ extension SettingsPanelView {
             collage: collageHotKey,
             screenshot: screenshotHotKey,
             ocrScreenshot: ocrScreenshotHotKey,
+            translateScreenshot: translateScreenshotHotKey,
+            recordScreenshot: recordScreenshotHotKey,
             pin: pinHotKey,
             copy: copyHotKey,
             previousScreenshotRegion: previousScreenshotRegionHotKey,
@@ -547,6 +583,7 @@ extension SettingsPanelView {
             screenshotSave: screenshotSaveHotKey,
             screenshotLongCapture: screenshotLongCaptureHotKey,
             screenshotOCR: screenshotOCRHotKey,
+            screenshotTranslate: screenshotTranslateHotKey,
             screenshotRecord: screenshotRecordHotKey,
             screenshotColorPicker: screenshotColorPickerHotKey,
             pinClickThroughToggle: pinClickThroughToggleHotKey
@@ -599,6 +636,8 @@ extension SettingsPanelView {
         collageHotKey = set.collage
         screenshotHotKey = set.screenshot
         ocrScreenshotHotKey = set.ocrScreenshot
+        translateScreenshotHotKey = set.translateScreenshot
+        recordScreenshotHotKey = set.recordScreenshot
         pinHotKey = set.pin
         copyHotKey = set.copy
         previousScreenshotRegionHotKey = set.previousScreenshotRegion
@@ -609,6 +648,7 @@ extension SettingsPanelView {
         screenshotSaveHotKey = set.screenshotSave
         screenshotLongCaptureHotKey = set.screenshotLongCapture
         screenshotOCRHotKey = set.screenshotOCR
+        screenshotTranslateHotKey = set.screenshotTranslate
         screenshotRecordHotKey = set.screenshotRecord
         screenshotColorPickerHotKey = set.screenshotColorPicker
         pinClickThroughToggleHotKey = set.pinClickThroughToggle

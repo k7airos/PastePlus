@@ -494,6 +494,10 @@ public struct AppSettings: Equatable, Sendable {
     public var screenshotHotKey: HotKey
     /// Global: start region screenshot and open OCR immediately after choosing a region.
     public var ocrScreenshotHotKey: HotKey
+    /// Global: start region screenshot and immediately recognize + translate text after choosing a region.
+    public var translateScreenshotHotKey: HotKey
+    /// Global: start region screenshot and open region recording immediately after choosing a region.
+    public var recordScreenshotHotKey: HotKey
     /// Contextual: pin selection (screenshot annotate / history panel). Not a global Carbon hotkey.
     public var pinHotKey: HotKey
     /// Contextual: copy screenshot during annotate. Not a global Carbon hotkey (would steal system copy).
@@ -504,6 +508,8 @@ public struct AppSettings: Equatable, Sendable {
     public var screenshotLongCaptureHotKey: HotKey
     /// Contextual: toggle OCR panel during annotate (default `O`). Not a global Carbon hotkey.
     public var screenshotOCRHotKey: HotKey
+    /// Contextual: recognize and translate selection text during annotate (default `T`). Not a global Carbon hotkey.
+    public var screenshotTranslateHotKey: HotKey
     /// Contextual: open region recording popover during annotate (default `R`). Not a global Carbon hotkey.
     public var screenshotRecordHotKey: HotKey
     /// Contextual: toggle color picker during annotate (default `C`). Not a global Carbon hotkey.
@@ -698,11 +704,14 @@ public struct AppSettings: Equatable, Sendable {
         collageHotKey: HotKey = .collageDefault,
         screenshotHotKey: HotKey = .screenshotDefault,
         ocrScreenshotHotKey: HotKey = .ocrScreenshotDefault,
+        translateScreenshotHotKey: HotKey = .translateScreenshotDefault,
+        recordScreenshotHotKey: HotKey = .recordScreenshotDefault,
         pinHotKey: HotKey = .pinDefault,
         copyHotKey: HotKey = .copyDefault,
         screenshotSaveHotKey: HotKey = .screenshotSaveDefault,
         screenshotLongCaptureHotKey: HotKey = .screenshotLongCaptureDefault,
         screenshotOCRHotKey: HotKey = .screenshotOCRDefault,
+        screenshotTranslateHotKey: HotKey = .screenshotTranslateDefault,
         screenshotRecordHotKey: HotKey = .screenshotRecordDefault,
         screenshotColorPickerHotKey: HotKey = .screenshotColorPickerDefault,
         previousScreenshotRegionHotKey: HotKey = .previousScreenshotRegionDefault,
@@ -754,11 +763,14 @@ public struct AppSettings: Equatable, Sendable {
         self.collageHotKey = collageHotKey
         self.screenshotHotKey = screenshotHotKey
         self.ocrScreenshotHotKey = ocrScreenshotHotKey
+        self.translateScreenshotHotKey = translateScreenshotHotKey
+        self.recordScreenshotHotKey = recordScreenshotHotKey
         self.pinHotKey = pinHotKey
         self.copyHotKey = copyHotKey
         self.screenshotSaveHotKey = screenshotSaveHotKey
         self.screenshotLongCaptureHotKey = screenshotLongCaptureHotKey
         self.screenshotOCRHotKey = screenshotOCRHotKey
+        self.screenshotTranslateHotKey = screenshotTranslateHotKey
         self.screenshotRecordHotKey = screenshotRecordHotKey
         self.screenshotColorPickerHotKey = screenshotColorPickerHotKey
         self.previousScreenshotRegionHotKey = previousScreenshotRegionHotKey
@@ -892,6 +904,8 @@ public struct AppSettingsChange: Equatable, Sendable {
             || previous.collageHotKey != next.collageHotKey
             || previous.screenshotHotKey != next.screenshotHotKey
             || previous.ocrScreenshotHotKey != next.ocrScreenshotHotKey
+            || previous.translateScreenshotHotKey != next.translateScreenshotHotKey
+            || previous.recordScreenshotHotKey != next.recordScreenshotHotKey
             || previous.screenshotQuickPresets != next.screenshotQuickPresets
             || previous.pinClickThroughToggleHotKey != next.pinClickThroughToggleHotKey
             || previous.pinHotKey != next.pinHotKey
@@ -899,6 +913,7 @@ public struct AppSettingsChange: Equatable, Sendable {
             || previous.screenshotSaveHotKey != next.screenshotSaveHotKey
             || previous.screenshotLongCaptureHotKey != next.screenshotLongCaptureHotKey
             || previous.screenshotOCRHotKey != next.screenshotOCRHotKey
+            || previous.screenshotTranslateHotKey != next.screenshotTranslateHotKey
             || previous.screenshotRecordHotKey != next.screenshotRecordHotKey
             || previous.screenshotColorPickerHotKey != next.screenshotColorPickerHotKey
             || previous.previousScreenshotRegionHotKey != next.previousScreenshotRegionHotKey
@@ -1722,6 +1737,10 @@ public struct HotKey: Codable, Equatable, Sendable {
     public static let screenshotDefault = HotKey(keyCode: 1, modifierFlags: 0x0000_0800 | 0x0008_0000)
     /// ⌥⌘O — start region screenshot and open OCR after choosing a region.
     public static let ocrScreenshotDefault = HotKey(keyCode: 31, modifierFlags: 0x0000_0800 | 0x0008_0000)
+    /// Global direct-translate screenshot (unset by default).
+    public static let translateScreenshotDefault = HotKey.unset
+    /// Global direct-record screenshot (unset by default).
+    public static let recordScreenshotDefault = HotKey.unset
     /// ⇧⌥⌘P — toggle click-through on all floating screen pins.
     public static let pinClickThroughToggleDefault = HotKey(keyCode: 35, modifierFlags: 0x0002_0000 | 0x0008_0000 | 0x0010_0000)
     /// ⌘P — pin (screenshot annotate / history). Uses NSEvent.command raw value.
@@ -1734,6 +1753,8 @@ public struct HotKey: Codable, Equatable, Sendable {
     public static let screenshotLongCaptureDefault = HotKey(keyCode: 1, modifierFlags: 0)
     /// O — toggle OCR panel during annotate.
     public static let screenshotOCRDefault = HotKey(keyCode: 31, modifierFlags: 0)
+    /// T — recognize and translate text during annotate.
+    public static let screenshotTranslateDefault = HotKey(keyCode: 17, modifierFlags: 0)
     /// R — open region recording popover during annotate.
     public static let screenshotRecordDefault = HotKey(keyCode: 15, modifierFlags: 0)
     /// C — toggle color picker during annotate.
@@ -1786,12 +1807,20 @@ public struct HotKey: Codable, Equatable, Sendable {
     }
 }
 
+public enum HotKeyScope: Equatable, Sendable {
+    case global
+    case inPanel
+    case screenshotPanel
+}
+
 public enum HotKeySlot: Equatable, Sendable {
     case history
     case todo
     case collage
     case screenshot
     case ocrScreenshot
+    case translateScreenshot
+    case recordScreenshot
     case pin
     case copy
     case previousScreenshotRegion
@@ -1802,12 +1831,28 @@ public enum HotKeySlot: Equatable, Sendable {
     case screenshotSave
     case screenshotLongCapture
     case screenshotOCR
+    case screenshotTranslate
     case screenshotRecord
     case screenshotColorPicker
     case pinClickThroughToggle
 
     /// Screenshot is never stolen by another slot.
     public var isProtected: Bool { self == .screenshot }
+
+    public var scope: HotKeyScope {
+        switch self {
+        case .history, .todo, .collage, .screenshot, .ocrScreenshot,
+             .translateScreenshot, .recordScreenshot,
+             .quickAction, .screenshotQuickPreset, .pinClickThroughToggle:
+            .global
+        case .pin, .favorite:
+            .inPanel
+        case .copy, .previousScreenshotRegion, .nextScreenshotRegion,
+             .screenshotSave, .screenshotLongCapture, .screenshotOCR,
+             .screenshotTranslate, .screenshotRecord, .screenshotColorPicker:
+            .screenshotPanel
+        }
+    }
 
     public var settingsTitle: String {
         switch self {
@@ -1816,6 +1861,8 @@ public enum HotKeySlot: Equatable, Sendable {
         case .collage: L("拼图", "Collage")
         case .screenshot: L("截图", "Screenshot")
         case .ocrScreenshot: L("截图 OCR", "Screenshot OCR")
+        case .translateScreenshot: L("截图翻译", "Screenshot Translate")
+        case .recordScreenshot: L("区域录屏（全局）", "Screenshot Record")
         case .pin: L("贴图", "Pin")
         case .copy: L("复制", "Copy")
         case .previousScreenshotRegion: L("上一截图区域", "Prev Region")
@@ -1826,6 +1873,7 @@ public enum HotKeySlot: Equatable, Sendable {
         case .screenshotSave: L("保存图片", "Save Screenshot")
         case .screenshotLongCapture: L("长截图", "Long Screenshot")
         case .screenshotOCR: L("文字识别（OCR）", "OCR Text")
+        case .screenshotTranslate: L("翻译选区文字", "Translate Text")
         case .screenshotRecord: L("区域录屏", "Record Region")
         case .screenshotColorPicker: L("取色器", "Color Picker")
         case .pinClickThroughToggle: L("切换贴图穿透", "Toggle Pin Click-Through")
@@ -1839,6 +1887,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
     public var collage: HotKey
     public var screenshot: HotKey
     public var ocrScreenshot: HotKey
+    public var translateScreenshot: HotKey
+    public var recordScreenshot: HotKey
     public var pin: HotKey
     public var copy: HotKey
     public var previousScreenshotRegion: HotKey
@@ -1851,6 +1901,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
     public var screenshotSave: HotKey
     public var screenshotLongCapture: HotKey
     public var screenshotOCR: HotKey
+    public var screenshotTranslate: HotKey
     public var screenshotRecord: HotKey
     public var screenshotColorPicker: HotKey
     public var pinClickThroughToggle: HotKey
@@ -1861,6 +1912,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         collage: HotKey,
         screenshot: HotKey,
         ocrScreenshot: HotKey,
+        translateScreenshot: HotKey = .translateScreenshotDefault,
+        recordScreenshot: HotKey = .recordScreenshotDefault,
         pin: HotKey,
         copy: HotKey,
         previousScreenshotRegion: HotKey,
@@ -1871,6 +1924,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         screenshotSave: HotKey = .screenshotSaveDefault,
         screenshotLongCapture: HotKey = .screenshotLongCaptureDefault,
         screenshotOCR: HotKey = .screenshotOCRDefault,
+        screenshotTranslate: HotKey = .screenshotTranslateDefault,
         screenshotRecord: HotKey = .screenshotRecordDefault,
         screenshotColorPicker: HotKey = .screenshotColorPickerDefault,
         pinClickThroughToggle: HotKey = .pinClickThroughToggleDefault
@@ -1880,6 +1934,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         self.collage = collage
         self.screenshot = screenshot
         self.ocrScreenshot = ocrScreenshot
+        self.translateScreenshot = translateScreenshot
+        self.recordScreenshot = recordScreenshot
         self.pin = pin
         self.copy = copy
         self.previousScreenshotRegion = previousScreenshotRegion
@@ -1890,6 +1946,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         self.screenshotSave = screenshotSave
         self.screenshotLongCapture = screenshotLongCapture
         self.screenshotOCR = screenshotOCR
+        self.screenshotTranslate = screenshotTranslate
         self.screenshotRecord = screenshotRecord
         self.screenshotColorPicker = screenshotColorPicker
         self.pinClickThroughToggle = pinClickThroughToggle
@@ -1902,6 +1959,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             collage: settings.collageHotKey,
             screenshot: settings.screenshotHotKey,
             ocrScreenshot: settings.ocrScreenshotHotKey,
+            translateScreenshot: settings.translateScreenshotHotKey,
+            recordScreenshot: settings.recordScreenshotHotKey,
             pin: settings.pinHotKey,
             copy: settings.copyHotKey,
             previousScreenshotRegion: settings.previousScreenshotRegionHotKey,
@@ -1912,6 +1971,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
             screenshotSave: settings.screenshotSaveHotKey,
             screenshotLongCapture: settings.screenshotLongCaptureHotKey,
             screenshotOCR: settings.screenshotOCRHotKey,
+            screenshotTranslate: settings.screenshotTranslateHotKey,
             screenshotRecord: settings.screenshotRecordHotKey,
             screenshotColorPicker: settings.screenshotColorPickerHotKey,
             pinClickThroughToggle: settings.pinClickThroughToggleHotKey
@@ -1920,14 +1980,16 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
 
     public var allSlots: [HotKeySlot] {
         [
-            .screenshot, .ocrScreenshot, .history, .todo, .collage,
+            .screenshot, .ocrScreenshot, .translateScreenshot, .recordScreenshot,
+            .history, .todo, .collage,
             .pin, .copy, .previousScreenshotRegion, .nextScreenshotRegion
         ] + quickActions.map { .quickAction($0.id) }
             + screenshotQuickPresets.map { .screenshotQuickPreset($0.id) } + [
             .favorite,
             .screenshotSave, .screenshotLongCapture, .screenshotOCR,
             .screenshotRecord, .screenshotColorPicker,
-            .pinClickThroughToggle
+            .pinClickThroughToggle,
+            .screenshotTranslate
         ]
     }
 
@@ -1938,6 +2000,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .collage: return collage
         case .screenshot: return screenshot
         case .ocrScreenshot: return ocrScreenshot
+        case .translateScreenshot: return translateScreenshot
+        case .recordScreenshot: return recordScreenshot
         case .pin: return pin
         case .copy: return copy
         case .previousScreenshotRegion: return previousScreenshotRegion
@@ -1950,6 +2014,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .screenshotSave: return screenshotSave
         case .screenshotLongCapture: return screenshotLongCapture
         case .screenshotOCR: return screenshotOCR
+        case .screenshotTranslate: return screenshotTranslate
         case .screenshotRecord: return screenshotRecord
         case .screenshotColorPicker: return screenshotColorPicker
         case .pinClickThroughToggle: return pinClickThroughToggle
@@ -1963,6 +2028,8 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .collage: collage = hotKey
         case .screenshot: screenshot = hotKey
         case .ocrScreenshot: ocrScreenshot = hotKey
+        case .translateScreenshot: translateScreenshot = hotKey
+        case .recordScreenshot: recordScreenshot = hotKey
         case .pin: pin = hotKey
         case .copy: copy = hotKey
         case .previousScreenshotRegion: previousScreenshotRegion = hotKey
@@ -1979,6 +2046,7 @@ public struct HotKeyAssignmentSet: Equatable, Sendable {
         case .screenshotSave: screenshotSave = hotKey
         case .screenshotLongCapture: screenshotLongCapture = hotKey
         case .screenshotOCR: screenshotOCR = hotKey
+        case .screenshotTranslate: screenshotTranslate = hotKey
         case .screenshotRecord: screenshotRecord = hotKey
         case .screenshotColorPicker: screenshotColorPicker = hotKey
         case .pinClickThroughToggle: pinClickThroughToggle = hotKey

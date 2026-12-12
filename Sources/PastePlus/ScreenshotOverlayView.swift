@@ -1576,12 +1576,14 @@ struct ScreenshotOverlayView: View {
                                     for: tooltipID,
                                     isPickingColor: controller.isPickingColor,
                                     isOCRPresented: controller.isOCRPresented,
+                                    isTranslationAvailable: controller.isTranslationAvailable,
                                     hotKeys: ScreenshotToolbarHotKeys(
                                         pin: controller.pinHotKeyDisplay,
                                         copy: controller.copyHotKeyDisplay,
                                         save: controller.saveHotKeyDisplay,
                                         longScreenshot: controller.longCaptureHotKeyDisplay,
                                         ocr: controller.ocrHotKeyDisplay,
+                                        translate: controller.translateHotKeyDisplay,
                                         record: controller.recordHotKeyDisplay,
                                         colorPicker: controller.colorPickerHotKeyDisplay
                                     )
@@ -1769,6 +1771,16 @@ struct ScreenshotOverlayView: View {
         return L("识别并选择截图文字", "Recognize and select text")
     }
 
+    private var translateHelpText: String {
+        if !controller.isTranslationAvailable {
+            return L("系统翻译需要 macOS 15 或更高版本", "Translation requires macOS 15 or later")
+        }
+        if let key = controller.translateHotKeyDisplay {
+            return L("翻译：识别并翻译选区文字（\(key)）", "Translate: recognize and translate text in selection (\(key))")
+        }
+        return L("翻译：识别并翻译选区文字", "Translate: recognize and translate text in selection")
+    }
+
     private var pinHelpText: String {
         if controller.isEditingPin {
             if let key = controller.pinHotKeyDisplay {
@@ -1922,6 +1934,18 @@ struct ScreenshotOverlayView: View {
 
                 Button {
                     tooltipState.dismissImmediately()
+                    controller.triggerDirectTranslate()
+                } label: {
+                    toolbarIcon(.translate, title: L("翻译", "Translate"))
+                }
+                .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isTranslateSessionActive))
+                .help(translateHelpText)
+                .disabled(!controller.isTranslationAvailable)
+                .opacity(controller.isTranslationAvailable ? 1 : 0.45)
+                .screenshotToolbarTooltip(.translate, state: tooltipState)
+
+                Button {
+                    tooltipState.dismissImmediately()
                     controller.pinToScreen()
                 } label: {
                     toolbarIcon(
@@ -1950,7 +1974,7 @@ struct ScreenshotOverlayView: View {
                     toolbarIcon(.cancel, title: L("取消", "Cancel"))
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                .help(L("取消（Esc）", "Cancel (Esc)"))
+                .help(L("取消（Esc / 右键）", "Cancel (Esc / Right-click)"))
                 .screenshotToolbarTooltip(.cancel, state: tooltipState)
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -2851,6 +2875,7 @@ private enum ScreenshotToolbarIcon {
     case record
     case longScreenshot
     case ocr
+    case translate
     case pin
     case copy
     case cancel
@@ -2886,6 +2911,7 @@ private enum ScreenshotToolbarIcon {
         case .record: "record.circle"
         case .longScreenshot: "arrow.up.and.down"
         case .ocr: "text.viewfinder"
+        case .translate: "translate"
         case .pin: "pin.fill"
         case .copy: "doc.on.clipboard"
         case .cancel: "xmark"

@@ -1,12 +1,33 @@
 import Foundation
 
+/// Post-selection automatic action requested when starting a screenshot capture.
+public enum ScreenshotCapturePostSelectionAction: String, Equatable, Sendable {
+    case none
+    case ocr
+    case translate
+    case record
+}
+
 /// Captures the latest user intent for an in-flight screenshot start request.
 public struct ScreenshotCaptureIntent: Equatable, Sendable {
-    public var autoOpenOCR: Bool
+    public var postSelectionAction: ScreenshotCapturePostSelectionAction
     public var preset: ScreenshotQuickPreset?
 
-    public init(autoOpenOCR: Bool = false, preset: ScreenshotQuickPreset? = nil) {
-        self.autoOpenOCR = autoOpenOCR
+    public var autoOpenOCR: Bool {
+        get { postSelectionAction == .ocr }
+        set { postSelectionAction = newValue ? .ocr : .none }
+    }
+
+    public init(
+        postSelectionAction: ScreenshotCapturePostSelectionAction = .none,
+        preset: ScreenshotQuickPreset? = nil
+    ) {
+        self.postSelectionAction = postSelectionAction
+        self.preset = preset
+    }
+
+    public init(autoOpenOCR: Bool, preset: ScreenshotQuickPreset? = nil) {
+        self.postSelectionAction = autoOpenOCR ? .ocr : .none
         self.preset = preset
     }
 }

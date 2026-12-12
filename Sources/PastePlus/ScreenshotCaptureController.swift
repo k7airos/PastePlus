@@ -377,6 +377,7 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published private(set) var translationRequest: ScreenshotTranslationRequest?
     @Published private(set) var translationResult: ScreenshotTranslationResult?
     @Published private(set) var translationState: ScreenshotTranslationState = .idle
+    @Published private(set) var shouldAutoTranslateAfterOCR = false
 
     // Live export style fields (published individually so slider edits cannot desync nested structs).
     @Published var liveCornerRadius: Double = 0
@@ -511,7 +512,7 @@ final class ScreenshotCaptureController: ObservableObject {
     private var captureTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
     private var ocrSelection: ScreenshotRect?
-    private var shouldOpenOCRAfterSelection = false
+    private var pendingPostSelectionAction: ScreenshotCapturePostSelectionAction = .none
     private var activeQuickPreset: ScreenshotQuickPreset?
     private var directFeedbackHUDPanel: NSPanel?
     private var directFeedbackHUDTask: Task<Void, Never>?
@@ -542,6 +543,16 @@ final class ScreenshotCaptureController: ObservableObject {
         if case .translating = translationState { return true }
         return false
     }
+    var isTranslateSessionActive: Bool {
+        guard isOCRPresented else { return false }
+        if shouldAutoTranslateAfterOCR { return true }
+        switch translationState {
+        case .translating, .ready:
+            return true
+        case .idle, .failed:
+            return false
+        }
+    }
     private func assignedHotKeyDisplay(_ keyPath: KeyPath<AppSettings, HotKey>, fallback: HotKey) -> String? {
         let key = appState?.settings[keyPath: keyPath] ?? fallback
         return key.isAssigned ? key.displayString : nil
@@ -554,6 +565,9 @@ final class ScreenshotCaptureController: ObservableObject {
         assignedHotKeyDisplay(\.screenshotLongCaptureHotKey, fallback: .screenshotLongCaptureDefault)
     }
     var ocrHotKeyDisplay: String? { assignedHotKeyDisplay(\.screenshotOCRHotKey, fallback: .screenshotOCRDefault) }
+    var translateHotKeyDisplay: String? {
+        assignedHotKeyDisplay(\.screenshotTranslateHotKey, fallback: .screenshotTranslateDefault)
+    }
     var recordHotKeyDisplay: String? { assignedHotKeyDisplay(\.screenshotRecordHotKey, fallback: .screenshotRecordDefault) }
     var colorPickerHotKeyDisplay: String? {
         assignedHotKeyDisplay(\.screenshotColorPickerHotKey, fallback: .screenshotColorPickerDefault)
@@ -709,7 +723,10 @@ final class ScreenshotCaptureController: ObservableObject {
         self.onPermissionNeeded = onPermissionNeeded
     }
 
-    func start(autoOpenOCR: Bool = false, preset: ScreenshotQuickPreset? = nil) {
+    func start(
+        postSelectionAction: ScreenshotCapturePostSelectionAction = .none,
+        preset: ScreenshotQuickPreset? = nil
+    ) {
         guard !blocksScreenshotStart else { return }
         switch phase {
         case .exporting, .scrollingCapture:
@@ -732,12 +749,12 @@ final class ScreenshotCaptureController: ObservableObject {
 
         // Capture immediately while PastePlus panels (history / todo / settings / collage)
         // stay on-screen so users can document their own UI. The overlay freezes this frame.
-        let intent = ScreenshotCaptureIntent(autoOpenOCR: autoOpenOCR, preset: preset)
+        let intent = ScreenshotCaptureIntent(postSelectionAction: postSelectionAction, preset: preset)
         switch captureFlight.requestStart(intent: intent) {
         case .coalesced:
             DiagnosticLogger.info(
                 .screenshot,
-                "start coalesced inFlight=true ocr=\(autoOpenOCR) preset=\(preset?.displayTitle ?? "-")"
+                "start coalesced inFlight=true action=\(postSelectionAction.rawValue) preset=\(preset?.displayTitle ?? "-")"
             )
             return
         case .begin(let startID):
@@ -853,7 +870,7 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         captureTask = nil
-        let autoOpenOCR = intent.autoOpenOCR
+        let postSelectionAction = intent.postSelectionAction
         let preset = intent.preset
 
         var snapshots: [ScreenshotDisplaySnapshot] = []
@@ -887,7 +904,7 @@ final class ScreenshotCaptureController: ObservableObject {
         if phase == .selecting || phase == .annotating {
             cancel(cancelInFlightCapture: false)
         }
-        shouldOpenOCRAfterSelection = autoOpenOCR
+        pendingPostSelectionAction = postSelectionAction
         activeQuickPreset = preset
 
         displaySnapshots = snapshots
@@ -1033,7 +1050,7 @@ final class ScreenshotCaptureController: ObservableObject {
         let totalMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
         DiagnosticLogger.info(
             .screenshot,
-            "capture began ocr=\(autoOpenOCR) displays=\(snapshots.count) primarySize=\(primarySnapshot.cgImage.width)x\(primarySnapshot.cgImage.height) captureMs=\(captureMs) totalMs=\(totalMs)"
+            "capture began action=\(postSelectionAction.rawValue) displays=\(snapshots.count) primarySize=\(primarySnapshot.cgImage.width)x\(primarySnapshot.cgImage.height) captureMs=\(captureMs) totalMs=\(totalMs)"
         )
     }
 
@@ -1127,7 +1144,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 saveDirectoryPath: preset.saveDirectoryPath
             )
         }
-        if shouldOpenOCRAfterSelection {
+        if pendingPostSelectionAction != .none {
             return nil
         }
         let configuredAction = appState?.settings.screenshotStyle.postSelectionAction ?? .annotate
@@ -1170,8 +1187,12 @@ final class ScreenshotCaptureController: ObservableObject {
                 if let entryID = self.activeRegionEntryID {
                     self.attachCurrentScreenSnapshot(toEntryID: entryID)
                 }
+                let wasOCRPresented = self.isOCRPresented
+                let hadAutoTranslate = self.shouldAutoTranslateAfterOCR
                 self.invalidateOCRCache()
-                if self.isOCRPresented {
+                if wasOCRPresented {
+                    self.isOCRPresented = true
+                    self.shouldAutoTranslateAfterOCR = hadAutoTranslate
                     self.startOCRRecognition()
                 }
             }
@@ -1946,6 +1967,7 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         dismissRecordPopover()
         statusMessage = nil
+        shouldAutoTranslateAfterOCR = false
 
         if ocrSelection != selection {
             invalidateOCRCache()
@@ -1961,7 +1983,40 @@ final class ScreenshotCaptureController: ObservableObject {
         setCursor(.arrow)
     }
 
+    func triggerDirectTranslate() {
+        guard phase == .annotating, let selection else { return }
+        guard commitTextDraft() else { return }
+        if isPickingColor {
+            stopColorPicker(copy: false)
+        }
+        dismissRecordPopover()
+        statusMessage = nil
+
+        if ocrSelection != selection {
+            invalidateOCRCache()
+        }
+        isOCRPresented = true
+        setCursor(.arrow)
+
+        switch ocrState {
+        case .ready:
+            shouldAutoTranslateAfterOCR = false
+            if case .ready(.fullTranscript) = translationState, translationResult != nil {
+                break
+            }
+            requestFullTranslation()
+        case .recognizing:
+            shouldAutoTranslateAfterOCR = true
+        case .idle, .failed:
+            shouldAutoTranslateAfterOCR = true
+            startOCRRecognition()
+        case .empty:
+            shouldAutoTranslateAfterOCR = false
+        }
+    }
+
     func closeOCR() {
+        shouldAutoTranslateAfterOCR = false
         isOCRPresented = false
         if case .translating = translationState {
             translationRequest = nil
@@ -1975,6 +2030,7 @@ final class ScreenshotCaptureController: ObservableObject {
 
     func retryOCR() {
         guard phase == .annotating, selection != nil else { return }
+        shouldAutoTranslateAfterOCR = false
         isOCRPresented = true
         startOCRRecognition()
     }
@@ -2073,6 +2129,7 @@ final class ScreenshotCaptureController: ObservableObject {
         translationState = .idle
         guard let snapshot = currentRenderSnapshot(),
               let cropped = Self.cropImage(snapshot: snapshot) else {
+            shouldAutoTranslateAfterOCR = false
             ocrState = .failed(L("无法读取当前截图选区。", "Unable to read the current screenshot selection."))
             return
         }
@@ -2097,6 +2154,12 @@ final class ScreenshotCaptureController: ObservableObject {
                 self.ocrTask = nil
                 self.ocrResult = result
                 self.ocrState = result.transcript.isEmpty ? .empty : .ready
+                let shouldAutoTranslate = self.shouldAutoTranslateAfterOCR
+                self.shouldAutoTranslateAfterOCR = false
+                let hasText = !result.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if shouldAutoTranslate, hasText, self.isOCRPresented {
+                    self.requestFullTranslation()
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -2106,6 +2169,7 @@ final class ScreenshotCaptureController: ObservableObject {
                       self.ocrSelection == requestedSelection else { return }
                 self.ocrTask = nil
                 self.ocrResult = nil
+                self.shouldAutoTranslateAfterOCR = false
                 self.ocrState = .failed(L("文字识别失败：\(error.localizedDescription)", "Text recognition failed: \(error.localizedDescription)"))
             }
         }
@@ -2127,6 +2191,7 @@ final class ScreenshotCaptureController: ObservableObject {
         ocrSelection = nil
         ocrResult = nil
         ocrState = .idle
+        shouldAutoTranslateAfterOCR = false
         isOCRPresented = false
         translationRequest = nil
         translationResult = nil
@@ -3063,6 +3128,13 @@ final class ScreenshotCaptureController: ObservableObject {
                 closeOCR()
                 return true
             }
+            if !event.isEditingText,
+               let settings = appState?.settings,
+               settings.screenshotTranslateHotKey.matches(event) {
+                guard !event.isARepeat else { return true }
+                triggerDirectTranslate()
+                return true
+            }
             return false
         }
 
@@ -3137,6 +3209,11 @@ final class ScreenshotCaptureController: ObservableObject {
             if settings.screenshotOCRHotKey.matches(event) {
                 guard !event.isARepeat else { return true }
                 toggleOCR()
+                return true
+            }
+            if settings.screenshotTranslateHotKey.matches(event) {
+                guard !event.isARepeat else { return true }
+                triggerDirectTranslate()
                 return true
             }
             if settings.screenshotRecordHotKey.matches(event) {
@@ -4848,13 +4925,28 @@ final class ScreenshotCaptureController: ObservableObject {
             rememberSelection(selection)
         }
         applyCursor(for: .none, dragging: false)
-        openOCRIfRequested()
+        performPendingPostSelectionAction()
     }
 
-    private func openOCRIfRequested() {
-        guard shouldOpenOCRAfterSelection else { return }
-        shouldOpenOCRAfterSelection = false
-        toggleOCR()
+    private func performPendingPostSelectionAction() {
+        let action = pendingPostSelectionAction
+        pendingPostSelectionAction = .none
+        switch action {
+        case .none:
+            break
+        case .ocr:
+            toggleOCR()
+        case .translate:
+            triggerDirectTranslate()
+        case .record:
+            if isLongImageSession || isEditingPin {
+                statusMessage = isEditingPin
+                    ? L("编辑贴图时暂不支持区域录屏。", "Region recording is unavailable while editing a pin.")
+                    : L("当前已是长图，暂不支持区域录屏。", "Region recording is unavailable for long screenshots.")
+                return
+            }
+            openRecordPopover()
+        }
     }
 
     private func rememberSelection(_ rect: ScreenshotRect) {
@@ -5170,7 +5262,7 @@ final class ScreenshotCaptureController: ObservableObject {
         activeRegionEntryID = entryID
         applyCursor(for: .none, dragging: false)
         statusMessage = nil
-        openOCRIfRequested()
+        performPendingPostSelectionAction()
     }
 
     private func updatePickedPreview(at location: NSPoint) {
@@ -6518,7 +6610,9 @@ final class ScreenshotCaptureController: ObservableObject {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             self?.handleKey(event) == true ? nil : event
         }
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .mouseMoved, .scrollWheel]) { [weak self] event in
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .mouseMoved, .scrollWheel]
+        ) { [weak self] event in
             guard let self else { return event }
             return self.handleMouse(event)
         }
@@ -6563,6 +6657,11 @@ final class ScreenshotCaptureController: ObservableObject {
         case .leftMouseUp:
             if isPickingColor { return nil }
             pointerUp(at: screenPoint)
+        case .rightMouseDown:
+            if handleRightMouseDown(at: screenPoint) {
+                return nil
+            }
+            return event
         case .scrollWheel:
             if phase == .selecting,
                dragSession == nil,
@@ -6577,6 +6676,35 @@ final class ScreenshotCaptureController: ObservableObject {
             break
         }
         return event
+    }
+
+    private func handleRightMouseDown(at screenPoint: NSPoint) -> Bool {
+        if isPickingColor {
+            stopColorPicker(copy: false)
+            return true
+        }
+        guard textDraft == nil, !isOCRPresented, !showRecordPopover else {
+            return false
+        }
+        if isPointerOverAnnotationChrome(x: Double(screenPoint.x), y: Double(screenPoint.y)) {
+            return false
+        }
+        switch phase {
+        case .selecting:
+            cancel()
+            return true
+        case .annotating:
+            guard !isEditingPin,
+                  annotations.isEmpty,
+                  draftAnnotation == nil,
+                  dragSession == nil else {
+                return false
+            }
+            cancel()
+            return true
+        case .idle, .exporting, .scrollingCapture:
+            return false
+        }
     }
 
     private func removeMonitors() {
@@ -6628,7 +6756,7 @@ final class ScreenshotCaptureController: ObservableObject {
         editingBaseCGImage = nil
         editingBasePreviewImage = nil
         annotationToolbarFrame = .zero
-        shouldOpenOCRAfterSelection = false
+        pendingPostSelectionAction = .none
         activeQuickPreset = nil
         highlighterRawPoints = []
         snapshotRestoreID = UUID()

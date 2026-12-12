@@ -25,11 +25,14 @@ struct SettingsPanelView: View {
     @State var collageHotKey: HotKey = .collageDefault
     @State var screenshotHotKey: HotKey = .screenshotDefault
     @State var ocrScreenshotHotKey: HotKey = .ocrScreenshotDefault
+    @State var translateScreenshotHotKey: HotKey = .translateScreenshotDefault
+    @State var recordScreenshotHotKey: HotKey = .recordScreenshotDefault
     @State var pinHotKey: HotKey = .pinDefault
     @State var copyHotKey: HotKey = .copyDefault
     @State var screenshotSaveHotKey: HotKey = .screenshotSaveDefault
     @State var screenshotLongCaptureHotKey: HotKey = .screenshotLongCaptureDefault
     @State var screenshotOCRHotKey: HotKey = .screenshotOCRDefault
+    @State var screenshotTranslateHotKey: HotKey = .screenshotTranslateDefault
     @State var screenshotRecordHotKey: HotKey = .screenshotRecordDefault
     @State var screenshotColorPickerHotKey: HotKey = .screenshotColorPickerDefault
     @State var previousScreenshotRegionHotKey: HotKey = .previousScreenshotRegionDefault

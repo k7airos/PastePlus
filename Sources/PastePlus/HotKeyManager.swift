@@ -12,6 +12,8 @@ final class HotKeyManager {
         case screenshot = 4
         case ocrScreenshot = 5
         case pinClickThroughToggle = 6
+        case translateScreenshot = 7
+        case recordScreenshot = 8
 
         var diagnosticName: String {
             switch self {
@@ -21,6 +23,8 @@ final class HotKeyManager {
             case .screenshot: "screenshot"
             case .ocrScreenshot: "ocrScreenshot"
             case .pinClickThroughToggle: "pinClickThroughToggle"
+            case .translateScreenshot: "translateScreenshot"
+            case .recordScreenshot: "recordScreenshot"
             }
         }
     }
@@ -32,6 +36,8 @@ final class HotKeyManager {
     private let onCollage: () -> Void
     private let onScreenshot: () -> Void
     private let onOCRScreenshot: () -> Void
+    private let onTranslateScreenshot: () -> Void
+    private let onRecordScreenshot: () -> Void
     private let onQuickAction: (QuickActionBinding) -> Void
     private let onScreenshotPreset: (ScreenshotQuickPreset) -> Void
     private let onPinClickThroughToggle: () -> Void
@@ -74,6 +80,8 @@ final class HotKeyManager {
         onCollage: @escaping () -> Void,
         onScreenshot: @escaping () -> Void,
         onOCRScreenshot: @escaping () -> Void,
+        onTranslateScreenshot: @escaping () -> Void = {},
+        onRecordScreenshot: @escaping () -> Void = {},
         onQuickAction: @escaping (QuickActionBinding) -> Void,
         onScreenshotPreset: @escaping (ScreenshotQuickPreset) -> Void = { _ in },
         onPinClickThroughToggle: @escaping () -> Void = {}
@@ -84,6 +92,8 @@ final class HotKeyManager {
         self.onCollage = onCollage
         self.onScreenshot = onScreenshot
         self.onOCRScreenshot = onOCRScreenshot
+        self.onTranslateScreenshot = onTranslateScreenshot
+        self.onRecordScreenshot = onRecordScreenshot
         self.onQuickAction = onQuickAction
         self.onScreenshotPreset = onScreenshotPreset
         self.onPinClickThroughToggle = onPinClickThroughToggle
@@ -104,6 +114,7 @@ final class HotKeyManager {
     func update(_ assignments: HotKeyAssignmentSet) -> Bool {
         let globalKeys = [assignments.history, assignments.todo, assignments.collage,
                           assignments.screenshot, assignments.ocrScreenshot,
+                          assignments.translateScreenshot, assignments.recordScreenshot,
                           assignments.pinClickThroughToggle]
             + assignments.quickActions.map(\.hotKey)
             + assignments.screenshotQuickPresets.map(\.assignedHotKey)
@@ -318,6 +329,10 @@ final class HotKeyManager {
             onScreenshot()
         case .ocrScreenshot:
             onOCRScreenshot()
+        case .translateScreenshot:
+            onTranslateScreenshot()
+        case .recordScreenshot:
+            onRecordScreenshot()
         case .pinClickThroughToggle:
             onPinClickThroughToggle()
         case nil:
@@ -346,6 +361,8 @@ final class HotKeyManager {
             (assignments.collage, HotKeyID.collage.rawValue, L("拼图", "Collage")),
             (assignments.screenshot, HotKeyID.screenshot.rawValue, L("截图", "Screenshot")),
             (assignments.ocrScreenshot, HotKeyID.ocrScreenshot.rawValue, L("截图 OCR", "Screenshot OCR")),
+            (assignments.translateScreenshot, HotKeyID.translateScreenshot.rawValue, L("截图翻译", "Screenshot Translate")),
+            (assignments.recordScreenshot, HotKeyID.recordScreenshot.rawValue, L("区域录屏", "Screenshot Record")),
             (assignments.pinClickThroughToggle, HotKeyID.pinClickThroughToggle.rawValue, L("切换贴图穿透", "Toggle Pin Click-Through"))
         ]
         let quickActions = assignments.quickActions.map { binding in

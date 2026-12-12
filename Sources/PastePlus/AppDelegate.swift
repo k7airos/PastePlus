@@ -124,7 +124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onTodo: { [weak self] in self?.handleTodoHotKey() },
                 onCollage: { [weak self] in self?.showCollagePanel() },
                 onScreenshot: { [weak self] in self?.startScreenshot() },
-                onOCRScreenshot: { [weak self] in self?.startScreenshot(autoOpenOCR: true) },
+                onOCRScreenshot: { [weak self] in self?.startScreenshot(postSelectionAction: .ocr) },
+                onTranslateScreenshot: { [weak self] in self?.startScreenshot(postSelectionAction: .translate) },
+                onRecordScreenshot: { [weak self] in self?.startScreenshot(postSelectionAction: .record) },
                 onQuickAction: { [weak self] binding in self?.performQuickAction(binding) },
                 onScreenshotPreset: { [weak self] preset in self?.startScreenshot(preset: preset) },
                 onPinClickThroughToggle: { ScreenshotPinBoard.shared.toggleAllClickThrough() }
@@ -893,19 +895,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ensureCollagePanel().show()
     }
 
-    private func startScreenshot(autoOpenOCR: Bool = false, preset: ScreenshotQuickPreset? = nil) {
+    private func startScreenshot(
+        postSelectionAction: ScreenshotCapturePostSelectionAction = .none,
+        preset: ScreenshotQuickPreset? = nil
+    ) {
         if screenshotController.blocksScreenshotStart {
             DiagnosticLogger.warn(
                 .screenshot,
-                "start blocked=recording ocr=\(autoOpenOCR) preset=\(preset?.displayTitle ?? "-") phase=\(screenshotController.phase)"
+                "start blocked=recording action=\(postSelectionAction.rawValue) preset=\(preset?.displayTitle ?? "-") phase=\(screenshotController.phase)"
             )
             appState.permissionMessage = L("录制或导出中，请先结束当前任务。", "Recording or exporting in progress. Finish the current task first.")
             return
         }
-        DiagnosticLogger.info(.screenshot, "start requested ocr=\(autoOpenOCR) preset=\(preset?.displayTitle ?? "-")")
+        DiagnosticLogger.info(.screenshot, "start requested action=\(postSelectionAction.rawValue) preset=\(preset?.displayTitle ?? "-")")
         // Do not hide history / todo / settings / collage — capture includes open PastePlus UI
         // so users can screenshot their own panels.
-        screenshotController.start(autoOpenOCR: autoOpenOCR, preset: preset)
+        screenshotController.start(postSelectionAction: postSelectionAction, preset: preset)
     }
 
     private func frontmostExternalApplication() -> NSRunningApplication? {

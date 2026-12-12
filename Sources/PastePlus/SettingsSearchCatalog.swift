@@ -189,9 +189,9 @@ enum SettingsSearchCatalog {
                 id: "key.global",
                 section: .shortcuts,
                 groupTitle: L("全局快捷键", "Global Shortcuts"),
-                title: L("历史、截图、OCR、待办与拼图全局快捷键", "Global Shortcuts (History, Screenshot, OCR, Todos, Collage)"),
+                title: L("历史、截图、OCR、翻译、录屏、待办与拼图全局快捷键", "Global Shortcuts (History, Screenshot, OCR, Translate, Record, Todos, Collage)"),
                 summary: L("录制系统级全局唤醒快捷键，按下立即生效", "Configure system-wide hotkeys; changes take effect immediately"),
-                keywords: "hotkey shortcut global 快捷键 热键 历史 截图 待办 拼图 ocr"
+                keywords: "hotkey shortcut global 快捷键 热键 历史 截图 翻译 录屏 待办 拼图 ocr translate record"
             ),
             SettingsSearchEntry(
                 id: "key.todo_mode",
@@ -215,8 +215,8 @@ enum SettingsSearchCatalog {
                 section: .shortcuts,
                 groupTitle: L("高级设置", "Advanced"),
                 title: L("面板内与截图工具栏单键快捷键", "In-Panel & Screenshot Toolbar Shortcuts"),
-                summary: L("自定义贴图、收藏、长截图、OCR、录屏与取色器按键", "Customize Pin, Favorite, Save, Long Capture, OCR, Record, and Color Picker keys"),
-                keywords: "toolbar single key pin favorite 单键 收藏 贴图 取色 长截图",
+                summary: L("自定义贴图、收藏、长截图、OCR、翻译、录屏与取色器按键", "Customize Pin, Favorite, Save, Long Capture, OCR, Translate, Record, and Color Picker keys"),
+                keywords: "toolbar single key pin favorite translate 单键 收藏 贴图 取色 长截图 翻译",
                 expandAdvanced: true
             ),
             SettingsSearchEntry(

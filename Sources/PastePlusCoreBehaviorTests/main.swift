@@ -146,6 +146,7 @@ struct PastePlusCoreBehaviorTests {
         collageHotKeyDefaultsAndDecodesWhenMissing()
         screenshotHotKeyAndStyleDefaultsAndDecodesWhenMissing()
         screenshotPanelActionHotKeysDefaultsMigrationAndPolicies()
+        try screenshotDirectModeAndTranslateHotKeysDefaultsPersistenceAndConflicts()
         screenshotRegionMemoryAndPickedColorFormatting()
         pickedColorSamplingConvertsToSRGBAndIgnoresDimOverlay()
         screenshotSelectionAndSnapPolicies()
@@ -4032,6 +4033,112 @@ struct PastePlusCoreBehaviorTests {
             let change = AppSettingsChange(previous: defaults, next: modified)
             expectTrue(change.hotKeysChanged)
         }
+    }
+
+    private static func screenshotDirectModeAndTranslateHotKeysDefaultsPersistenceAndConflicts() throws {
+        let defaults = AppSettings()
+        expectEqual(defaults.translateScreenshotHotKey, .unset)
+        expectEqual(defaults.recordScreenshotHotKey, .unset)
+        expectEqual(defaults.screenshotTranslateHotKey, HotKey(keyCode: 17, modifierFlags: 0)) // T
+
+        expectEqual(HotKeySlot.translateScreenshot.scope, .global)
+        expectEqual(HotKeySlot.recordScreenshot.scope, .global)
+        expectEqual(HotKeySlot.screenshotTranslate.scope, .screenshotPanel)
+
+        AppLocalization.withResolvedLanguage(.en) {
+            expectEqual(HotKeySlot.translateScreenshot.settingsTitle, "Screenshot Translate")
+            expectEqual(HotKeySlot.recordScreenshot.settingsTitle, "Screenshot Record")
+            expectEqual(HotKeySlot.screenshotTranslate.settingsTitle, "Translate Text")
+        }
+        AppLocalization.withResolvedLanguage(.zhHans) {
+            expectEqual(HotKeySlot.translateScreenshot.settingsTitle, "截图翻译")
+            expectEqual(HotKeySlot.screenshotTranslate.settingsTitle, "翻译选区文字")
+        }
+
+        // Older config missing all 3 fields decodes to defaults cleanly.
+        let legacyDecoded = try JSONDecoder().decode(PersistentSettings.self, from: Data(#"{"retentionDays":30}"#.utf8))
+        expectEqual(legacyDecoded.translateScreenshotHotKey, .unset)
+        expectEqual(legacyDecoded.recordScreenshotHotKey, .unset)
+        expectEqual(legacyDecoded.screenshotTranslateHotKey, .screenshotTranslateDefault)
+        expectEqual(legacyDecoded.domainSettings.translateScreenshotHotKey, .unset)
+        expectEqual(legacyDecoded.domainSettings.recordScreenshotHotKey, .unset)
+        expectEqual(legacyDecoded.domainSettings.screenshotTranslateHotKey, .screenshotTranslateDefault)
+
+        // Exact cross-platform JSON keys & round-trip (custom + unset).
+        var custom = AppSettings()
+        custom.translateScreenshotHotKey = HotKey(keyCode: 17, modifierFlags: 0x0008_0000 | 0x0010_0000 | 0x0002_0000) // ⇧⌥⌘T
+        custom.recordScreenshotHotKey = HotKey(keyCode: 15, modifierFlags: 0x0008_0000 | 0x0010_0000) // ⌥⌘R
+        custom.screenshotTranslateHotKey = .unset
+
+        let encoded = try JSONEncoder().encode(PersistentSettings(settings: custom))
+        let jsonObject = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        expectTrue(jsonObject?["translateScreenshotHotKey"] != nil)
+        expectTrue(jsonObject?["recordScreenshotHotKey"] != nil)
+        expectTrue(jsonObject?["screenshotTranslateHotKey"] != nil)
+
+        let restored = try JSONDecoder().decode(PersistentSettings.self, from: encoded).domainSettings
+        expectEqual(restored.translateScreenshotHotKey, custom.translateScreenshotHotKey)
+        expectEqual(restored.recordScreenshotHotKey, custom.recordScreenshotHotKey)
+        expectEqual(restored.screenshotTranslateHotKey, .unset)
+
+        // AppSettingsChange flags hotKeysChanged for all 3 hotkeys.
+        for keyPath in [
+            \AppSettings.translateScreenshotHotKey,
+            \AppSettings.recordScreenshotHotKey,
+            \AppSettings.screenshotTranslateHotKey
+        ] {
+            var mutated = defaults
+            mutated[keyPath: keyPath] = HotKey(keyCode: 4, modifierFlags: 0x0010_0000)
+            expectTrue(AppSettingsChange(previous: defaults, next: mutated).hotKeysChanged)
+        }
+
+        // Conflict resolution: assigning onto an occupied slot clears the old owner; protected .screenshot cannot be stolen.
+        let defaultSet = HotKeyAssignmentSet.from(settings: defaults)
+        expectTrue(HotKeyAssignmentPolicy.sanitizeLoaded(defaultSet).cleared.isEmpty)
+
+        let stealScreenshot = HotKeyAssignmentPolicy.assign(
+            defaultSet.screenshot,
+            to: .translateScreenshot,
+            in: defaultSet
+        )
+        expectTrue(stealScreenshot.rejected)
+        expectEqual(stealScreenshot.blockedBy, .screenshot)
+
+        let stealForRecord = HotKeyAssignmentPolicy.assign(
+            defaultSet.screenshot,
+            to: .recordScreenshot,
+            in: defaultSet
+        )
+        expectTrue(stealForRecord.rejected)
+        expectEqual(stealForRecord.blockedBy, .screenshot)
+
+        let overrideTodo = HotKeyAssignmentPolicy.assign(
+            defaultSet.todo,
+            to: .translateScreenshot,
+            in: defaultSet
+        )
+        expectFalse(overrideTodo.rejected)
+        expectEqual(overrideTodo.cleared, [.todo])
+        expectEqual(overrideTodo.set.translateScreenshot, defaultSet.todo)
+        expectEqual(overrideTodo.set.todo, .unset)
+
+        let overrideOCRPanel = HotKeyAssignmentPolicy.assign(
+            defaultSet.screenshotOCR,
+            to: .screenshotTranslate,
+            in: defaultSet
+        )
+        expectFalse(overrideOCRPanel.rejected)
+        expectEqual(overrideOCRPanel.cleared, [.screenshotOCR])
+        expectEqual(overrideOCRPanel.set.screenshotTranslate, defaultSet.screenshotOCR)
+        expectEqual(overrideOCRPanel.set.screenshotOCR, .unset)
+
+        // Upgrade safety: pre-existing T binding on screenshotRecord is kept while screenshotTranslate is cleared.
+        var upgrading = defaultSet
+        upgrading.screenshotRecord = .screenshotTranslateDefault
+        let sanitizedUpgrade = HotKeyAssignmentPolicy.sanitizeLoaded(upgrading)
+        expectEqual(sanitizedUpgrade.set.screenshotRecord, .screenshotTranslateDefault)
+        expectEqual(sanitizedUpgrade.set.screenshotTranslate, .unset)
+        expectEqual(sanitizedUpgrade.cleared, [.screenshotTranslate])
     }
 
     private static func screenshotRegionMemoryAndPickedColorFormatting() {
@@ -9752,6 +9859,32 @@ extension PastePlusCoreBehaviorTests {
         )
         flight.finishIfMatching(token: fourthToken)
         expectFalse(flight.isInFlight)
+
+        // Post-selection actions (.translate / .record / .ocr) coalesce latest-wins and preserve autoOpenOCR bridge.
+        let translateToken = UUID()
+        expectEqual(
+            flight.requestStart(
+                intent: ScreenshotCaptureIntent(postSelectionAction: .translate),
+                token: translateToken
+            ),
+            .begin(token: translateToken)
+        )
+        let coalescedRecordToken = UUID()
+        expectEqual(
+            flight.requestStart(
+                intent: ScreenshotCaptureIntent(postSelectionAction: .record),
+                token: coalescedRecordToken
+            ),
+            .coalesced(activeToken: translateToken)
+        )
+        let completedRecord = flight.complete(token: translateToken)
+        expectEqual(completedRecord, ScreenshotCaptureIntent(postSelectionAction: .record))
+        expectFalse(completedRecord?.autoOpenOCR ?? true)
+
+        var ocrIntent = ScreenshotCaptureIntent(postSelectionAction: .ocr)
+        expectTrue(ocrIntent.autoOpenOCR)
+        ocrIntent.autoOpenOCR = false
+        expectEqual(ocrIntent.postSelectionAction, .none)
     }
 
     private static func multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins() {

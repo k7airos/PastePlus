@@ -140,11 +140,14 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
     public var collageHotKey: HotKey
     public var screenshotHotKey: HotKey
     public var ocrScreenshotHotKey: HotKey
+    public var translateScreenshotHotKey: HotKey
+    public var recordScreenshotHotKey: HotKey
     public var pinHotKey: HotKey
     public var copyHotKey: HotKey
     public var screenshotSaveHotKey: HotKey
     public var screenshotLongCaptureHotKey: HotKey
     public var screenshotOCRHotKey: HotKey
+    public var screenshotTranslateHotKey: HotKey
     public var screenshotRecordHotKey: HotKey
     public var screenshotColorPickerHotKey: HotKey
     public var previousScreenshotRegionHotKey: HotKey
@@ -223,11 +226,14 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         case collageHotKey
         case screenshotHotKey
         case ocrScreenshotHotKey
+        case translateScreenshotHotKey
+        case recordScreenshotHotKey
         case pinHotKey
         case copyHotKey
         case screenshotSaveHotKey
         case screenshotLongCaptureHotKey
         case screenshotOCRHotKey
+        case screenshotTranslateHotKey
         case screenshotRecordHotKey
         case screenshotColorPickerHotKey
         case previousScreenshotRegionHotKey
@@ -287,11 +293,14 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         collageHotKey = settings.collageHotKey
         screenshotHotKey = settings.screenshotHotKey
         ocrScreenshotHotKey = settings.ocrScreenshotHotKey
+        translateScreenshotHotKey = settings.translateScreenshotHotKey
+        recordScreenshotHotKey = settings.recordScreenshotHotKey
         pinHotKey = settings.pinHotKey
         copyHotKey = settings.copyHotKey
         screenshotSaveHotKey = settings.screenshotSaveHotKey
         screenshotLongCaptureHotKey = settings.screenshotLongCaptureHotKey
         screenshotOCRHotKey = settings.screenshotOCRHotKey
+        screenshotTranslateHotKey = settings.screenshotTranslateHotKey
         screenshotRecordHotKey = settings.screenshotRecordHotKey
         screenshotColorPickerHotKey = settings.screenshotColorPickerHotKey
         previousScreenshotRegionHotKey = settings.previousScreenshotRegionHotKey
@@ -386,6 +395,10 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
         screenshotHotKey = try container.decodeIfPresent(HotKey.self, forKey: .screenshotHotKey) ?? .screenshotDefault
         ocrScreenshotHotKey = try container.decodeIfPresent(HotKey.self, forKey: .ocrScreenshotHotKey)
             ?? .ocrScreenshotDefault
+        translateScreenshotHotKey = try container.decodeIfPresent(HotKey.self, forKey: .translateScreenshotHotKey)
+            ?? .translateScreenshotDefault
+        recordScreenshotHotKey = try container.decodeIfPresent(HotKey.self, forKey: .recordScreenshotHotKey)
+            ?? .recordScreenshotDefault
         pinHotKey = try container.decodeIfPresent(HotKey.self, forKey: .pinHotKey) ?? .pinDefault
         copyHotKey = try container.decodeIfPresent(HotKey.self, forKey: .copyHotKey) ?? .copyDefault
         screenshotSaveHotKey = try container.decodeIfPresent(HotKey.self, forKey: .screenshotSaveHotKey)
@@ -394,6 +407,8 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             ?? .screenshotLongCaptureDefault
         screenshotOCRHotKey = try container.decodeIfPresent(HotKey.self, forKey: .screenshotOCRHotKey)
             ?? .screenshotOCRDefault
+        screenshotTranslateHotKey = try container.decodeIfPresent(HotKey.self, forKey: .screenshotTranslateHotKey)
+            ?? .screenshotTranslateDefault
         screenshotRecordHotKey = try container.decodeIfPresent(HotKey.self, forKey: .screenshotRecordHotKey)
             ?? .screenshotRecordDefault
         screenshotColorPickerHotKey = try container.decodeIfPresent(HotKey.self, forKey: .screenshotColorPickerHotKey)
@@ -550,11 +565,14 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             collageHotKey: collageHotKey,
             screenshotHotKey: screenshotHotKey,
             ocrScreenshotHotKey: ocrScreenshotHotKey,
+            translateScreenshotHotKey: translateScreenshotHotKey,
+            recordScreenshotHotKey: recordScreenshotHotKey,
             pinHotKey: pinHotKey,
             copyHotKey: copyHotKey,
             screenshotSaveHotKey: screenshotSaveHotKey,
             screenshotLongCaptureHotKey: screenshotLongCaptureHotKey,
             screenshotOCRHotKey: screenshotOCRHotKey,
+            screenshotTranslateHotKey: screenshotTranslateHotKey,
             screenshotRecordHotKey: screenshotRecordHotKey,
             screenshotColorPickerHotKey: screenshotColorPickerHotKey,
             previousScreenshotRegionHotKey: previousScreenshotRegionHotKey,

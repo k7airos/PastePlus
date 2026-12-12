@@ -72,7 +72,9 @@ enum DiagnosticLogger {
             ("todo", settings.todoHotKey),
             ("collage", settings.collageHotKey),
             ("screenshot", settings.screenshotHotKey),
-            ("ocrScreenshot", settings.ocrScreenshotHotKey)
+            ("ocrScreenshot", settings.ocrScreenshotHotKey),
+            ("translateScreenshot", settings.translateScreenshotHotKey),
+            ("recordScreenshot", settings.recordScreenshotHotKey)
         ] + settings.quickActions.map { binding in
             (binding.title, binding.hotKey)
         } + settings.screenshotQuickPresets.compactMap { preset in
