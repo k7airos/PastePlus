@@ -77,26 +77,67 @@ Most desktop workflows piece together 3–4 separate paid apps (a clipboard mana
 | **Clipboard History** | Text, links, colors, images, files (path-only, never loads files into RAM), fuzzy content & source-app search | ✅ | ✅ |
 | **3 Panel Modes** | Transparent **Clothesline** (drag-and-drop), bottom/top **Cards**, and **Follow Cursor** (multi-tab quick switcher) | ✅ | ✅ |
 | **Favorite Folders** | Color-coded folders, **Collecting Mode** (auto-file new copies), multi-select batch actions | ✅ | ✅ |
-| **Screenshot & Annotate** | Multi-monitor cross-screen snap, occluded lower-window capture & HDR tone mapping, direct post-selection presets, step stamps, ellipse, highlighter, eraser, curved arrows, mosaic, corner/padding/shadow, **Long Scrolling Capture** | ✅ | ✅ |
-| **OCR & Translation** | Native on-device OCR + optional user-configured OpenAI-compatible HTTPS translation | ✅ | ✅ |
+| **Screenshot & Annotate** | Multi-monitor cross-screen snap, **occluded lower-window snap with live x-ray preview**, HDR tone mapping, direct post-selection presets, step stamps, ellipse, highlighter, eraser, curved arrows, mosaic, corner/padding/shadow, **Long Scrolling Capture** | ✅ | ✅ |
+| **OCR & Translation** | Native on-device OCR (plus optional offline PP-OCRv6 on Windows x64) + system/OpenAI-compatible HTTPS translation (dedicated toolbar button `T` / `Ctrl+T`) | ✅ | ✅ |
 | **Region Recording** | MP4 & GIF, system audio + microphone mixed track, cursor/click/key overlays, **Auto-Zoom** with adjustable zoom & trigger sensitivity | ✅ | ✅ |
 | **Pin-to-Screen & Collage** | Float pins with scroll-zoom, opacity, click-through (`⇧⌥⌘P` / `Ctrl+Alt+Shift+P`), editable annotations & launch restore; 10-layout collage builder (1x–3x export) | ✅ | ✅ |
 | **Local Todo & QR** | Local task categories, priorities, due dates, QR generator & decoder | ✅ | ✅ |
-| **Quick Actions** | Global shortcuts to paste, pin, or download items #1–#5 from any category | ✅ | ✅ |
-| **Themes & Appearance** | Bilingual UI (Follow System / English / 简体中文), multi-theme styles, palettes & surface opacity | 5 styles × palettes (Follow System), universal 50%–100% frosted opacity, 5 clothesline rails/hangers + softness & Custom Panel Backdrop | 5 styles × palettes (Follow System), universal 50%–100% acrylic opacity, 5 clothesline rails/hangers + softness & Custom Panel Backdrop |
+| **Quick Actions** | Fully customizable `Action (Paste / Pin / Save) × Source × Slot 1–5 × Global Shortcut` workflows from any category | ✅ | ✅ |
+| **Themes & Appearance** | Trilingual UI (Follow System / 简体中文 / 繁體中文 / English), multi-theme styles, palettes & surface opacity | 5 styles × palettes (Follow System), universal 50%–100% frosted opacity, 5 clothesline rails/hangers + softness & Custom Panel Backdrop | 5 styles × palettes (Follow System), universal 50%–100% acrylic opacity, 5 clothesline rails/hangers + softness & Custom Panel Backdrop |
 
 ### Default Shortcuts
 
-| Action | macOS | Windows |
-| --- | --- | --- |
-| History Panel | `⌥⌘V` | `Ctrl+Alt+V` |
-| Region Screenshot | `⌥⌘S` | `Ctrl+Alt+S` |
-| Todo & QR | `⌥⌘T` | `Ctrl+Alt+T` |
-| Collage | `⌥⌘P` | `Ctrl+Alt+P` |
-| OCR | — | `Ctrl+Alt+O` |
-| Pin / Star (in panel) | `⌘P` / `⌘D` | `Ctrl+P` / `Ctrl+D` |
+| Scope | Action | macOS | Windows |
+| --- | --- | --- | --- |
+| Global | History Panel | `⌥⌘V` | `Ctrl+Alt+V` |
+| Global | Region Screenshot | `⌥⌘S` | `Ctrl+Alt+S` |
+| Global | Direct OCR (select region → OCR) | `⌥⌘O` | `Ctrl+Alt+O` |
+| Global | Direct Translate (select region → OCR & translate) | Customizable in Settings *(unset by default)* | Customizable in Settings *(unset by default)* |
+| Global | Direct Screen Recording (select region → recorder) | Customizable in Settings *(unset by default)* | Customizable in Settings *(unset by default)* |
+| Global | Todo & QR | `⌥⌘T` | `Ctrl+Alt+T` |
+| Global | Collage | `⌥⌘P` | `Ctrl+Alt+P` |
+| Global | Toggle Pin Click-Through | `⇧⌥⌘P` | `Ctrl+Alt+Shift+P` |
+| In-Panel | Pin / Favorite | `⌘P` / `⌘D` | `Ctrl+P` / `Ctrl+D` |
+| Screenshot Panel | Direct Translate Selection | `T` | `Ctrl+T` |
+| Screenshot Panel | Cancel & Exit | `Esc` / Right-click\* | `Esc` / Right-click\* |
 
-All global and contextual shortcuts are customizable in Settings.
+<sub>* Right-click cancel works during region selection, color picking, and on an empty annotation canvas without drawn annotations so existing edits are never discarded accidentally. All global, in-panel, and screenshot panel shortcuts are customizable in Settings.</sub>
+
+## Standout & Hidden Capabilities
+
+- **Penetrating Lower-Window Snap & Live X-Ray Preview**: Enable **Capture Occluded Windows** in *Settings → Screenshot → Advanced Settings*. When auto-snapping to a lower window or UI element, PastePlus previews and captures that window's unoccluded content without changing system window order (manual marquee drags still capture the visual screen composite).
+- **Three Direct-Capture & Workflow Engines**:
+  - **Customizable Quick Actions**: Combine `Action (Paste / Pin / Save) × Source (All / Text & Links / Images / Starred) × Slot 1–5 × Global Shortcut` to paste snippets, pin cards, or save copied images without even opening the panel.
+  - **Quick Capture Presets**: Bind global shortcuts to skip the annotation bar and directly Copy, Pin, Save (to a chosen folder), or run OCR right after selection (hold `⌥` on macOS / `Alt` on Windows before releasing to drop into annotation instead).
+  - **Global Direct Capture Modes**: Direct OCR (`⌥⌘O` / `Ctrl+Alt+O`), Direct Translate, and Direct Screen Recording (customizable in Settings) open the selection box and auto-launch the target tool as soon as you finish selecting.
+- **Power-User Craft & Productivity Details**:
+  - **Raw Clipboard Preservation for Design Apps**: Preserves multi-format native pasteboard payloads for apps like Figma, Sketch, Adobe Illustrator (AICB / PDF), Affinity, and Office instead of flattening them to plain bitmaps.
+  - **Region Memory & Safe Right-Click Cancel**: Press `,` / `.` while selecting to cycle through the last 5 capture regions (plus cached annotations when *Remember Recent Captures* is on); right-click cancels selection, color picking, or an empty annotation canvas without risking drawn annotations.
+  - **Pin Click-Through & Launch Restore**: Press `⇧⌥⌘P` (`Ctrl+Alt+Shift+P` on Windows) to toggle click-through across all floating pins, and automatically restore unclosed pins when PastePlus restarts.
+  - **One-Click Collection Markdown Export**: Export any favorite collection folder into a clean Markdown document paired with a local image assets folder.
+  - **Two-Layer Themes, Frosted Glass & Custom Backdrop**: Mix 5 theme styles × palettes (with Follow System light/dark), universal `50%–100%` frosted glass / acrylic surface opacity, adjustable clothesline rail softness, and custom panel backdrop images (sliced cleanly inside cards and toolbar in Clothesline mode).
+
+## FAQ & Troubleshooting
+
+**1. Why does the auto-snap box jump around frequently inside browsers, Electron apps, or WebView2?**
+**Element Snap Delay** defaults to **`0 ms`** (instant snapping), so moving across dense Accessibility / UI Automation trees inside browsers and Electron/WebView2 apps snaps immediately to inner DOM/UI elements. You can control it in three ways:
+- Go to **Settings → Screenshot → Advanced Settings → Element Snap Delay** and raise it (range `0–1000 ms`, e.g. `160–300 ms`). Window/sub-window switches remain instant, while finer inner elements wait until your cursor pauses.
+- **Scroll the mouse wheel** while hovering to step up/down and lock the snap hierarchy level (inner element → sub-window → full window → full screen).
+- **Press and drag** directly anywhere to draw a custom marquee selection instead of clicking a snapped element.
+
+**2. Why does macOS ask for Accessibility or Screen Recording permissions again after updates or source rebuilds?**
+macOS TCC ties permissions to the binary's code signature:
+- Official Developer ID notarized builds normally preserve grants across updates. If macOS System Settings still shows PastePlus checked while the app reports Not Granted after an overwrite update, open **System Settings → Privacy & Security** (Accessibility / Screen Recording), select **PastePlus**, click **`-`** to remove the stale entry, and re-add it (you can inspect live status in **Settings → Permissions**).
+- When building from source, `--adhoc` creates a new signature on every rebuild. Sign with a local Keychain certificate (`Scripts/build-app.sh --self-signed "Your Local Cert"`) to preserve permissions across rebuilds.
+
+**3. What are the privacy boundaries for OCR and Translation?**
+- **OCR is 100% offline**: macOS uses Apple's on-device **VisionKit** (Live Text). Windows uses built-in **Windows OCR** by default, or optional offline **PP-OCRv6** models (`Tiny` / `Small` / `Medium`, SHA-256 verified on download for Windows x64) — zero cloud OCR calls.
+- **Translation is strictly opt-in on explicit action**: macOS uses Apple's **System Translation** framework (macOS 15+). Windows supports user-configured **OpenAI-compatible HTTPS** endpoints (base URLs auto-complete `/chat/completions`, API keys stored in Windows Credential Manager) and explicitly permits local loopback HTTP (`http://localhost` / `127.0.0.1`) for **Ollama / LM Studio**. Text is **only sent when you explicitly click Translate** or trigger Direct Translate — never in the background.
+
+**4. Where is my local data stored, and how do I back up or migrate it?**
+- **macOS**: `~/Library/Application Support/PastePlus/` (automatically migrates data from legacy `~/Library/Application Support/ClipboardTodoMac/`).
+- **Windows**: `%LOCALAPPDATA%\PastePlusData\` by default, or the custom path selected in the installer or **Settings → History & Storage**.
+- **Backup & Migration**: Quit PastePlus and copy the entire data directory (SQLite database, images, QR codes, and capture snapshots; both platforms share the same 7-table SQLite schema).
 
 ## Build from Source
 
