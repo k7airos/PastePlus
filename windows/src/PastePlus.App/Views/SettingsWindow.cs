@@ -689,12 +689,22 @@ public sealed partial class SettingsWindow : Window
             page.Children.Add(topBanner);
         }
 
+        PastePlus.Core.Localization.AppLanguage[] languageOptions =
+        [
+            PastePlus.Core.Localization.AppLanguage.System,
+            PastePlus.Core.Localization.AppLanguage.ZhHans,
+            PastePlus.Core.Localization.AppLanguage.ZhHant,
+            PastePlus.Core.Localization.AppLanguage.En,
+        ];
+        var selectedLanguageIndex = Math.Max(0, Array.IndexOf(languageOptions, current.Language));
+
         var basicGroup = Group(L("基本", "Basic"), null,
             Row(L("语言", "Language"), null,
-                Segmented([L("跟随系统", "System"), "简体中文", "English"], (int)current.Language,
-                    index => _settings.Update(s => s with { Language = (PastePlus.Core.Localization.AppLanguage)index }),
+                Segmented([L("跟随系统", "System"), "简体中文", "繁體中文", "English"], selectedLanguageIndex,
+                    index => _settings.Update(s => s with { Language = languageOptions[index] }),
+                    minItemWidth: 48,
                     commitAfterSlide: true),
-                help: L("默认跟随系统语言，可随时切换中英文。", "Follows system language by default; switch anytime.")),
+                help: L("默认跟随系统语言，可随时切换简繁中文或英文。", "Follows system language by default; switch anytime.")),
             Row(L("开机自动启动", "Launch at Startup"), null, Toggle(AutoStart.IsEnabled, on =>
             {
                 try { AutoStart.SetEnabled(on); }

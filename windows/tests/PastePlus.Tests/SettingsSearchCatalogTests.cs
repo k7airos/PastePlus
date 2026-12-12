@@ -18,6 +18,7 @@ public class SettingsSearchCatalogTests
 
     [Theory]
     [InlineData(ResolvedAppLanguage.ZhHans)]
+    [InlineData(ResolvedAppLanguage.ZhHant)]
     [InlineData(ResolvedAppLanguage.En)]
     public void CatalogCoversAllSevenWindowsSectionsWithValidMetadata(ResolvedAppLanguage language)
     {
@@ -63,6 +64,10 @@ public class SettingsSearchCatalogTests
     [InlineData("click through", "hotkeys")]
     [InlineData("diagnostics log", "diagnostics")]
     [InlineData("历史标签 排序", "general")]
+    [InlineData("歷史標籤 排序", "general")]
+    [InlineData("繁體", "general")]
+    [InlineData("自動運鏡", "recording")]
+    [InlineData("翻譯 金鑰", "screenshot")]
     [InlineData("markdown export", "general")]
     public void SearchMatchesMultiTokenCaseInsensitiveAcrossLanguages(string query, string expectedSectionId)
     {
@@ -70,6 +75,12 @@ public class SettingsSearchCatalogTests
         {
             var zhResults = SettingsSearchCatalog.Search(query);
             Assert.Contains(zhResults, entry => entry.SectionId == expectedSectionId);
+        }
+
+        using (AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.ZhHant))
+        {
+            var zhHantResults = SettingsSearchCatalog.Search(query);
+            Assert.Contains(zhHantResults, entry => entry.SectionId == expectedSectionId);
         }
 
         using (AppLocalization.WithResolvedLanguage(ResolvedAppLanguage.En))
