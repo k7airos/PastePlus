@@ -434,7 +434,7 @@ final class HistoryPanelViewModel: ObservableObject {
 
     func resetInspectorForms() {
         todoTitle = selectedRecord?.preview ?? ""
-        if categoryPath == TodoFactory.defaultCategoryPath || categoryPath == "Recent Todos" {
+        if categoryPath == TodoFactory.defaultCategoryPath || categoryPath == "最近待辦" || categoryPath == "Recent Todos" {
             categoryPath = TodoFactory.displayCategoryPath(TodoFactory.defaultCategoryPath)
         }
         qrContent = selectedQRCodeDefaultContent ?? ""

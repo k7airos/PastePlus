@@ -17,4 +17,18 @@ public class FeedbackMailTests
         Assert.Equal("PastePlus 反馈 v0.9.2 (8)", subject);
         Assert.Contains("Windows 10.0.26100", FeedbackMail.Body("v0.9.2 (8)", "10.0.26100"));
     }
+
+    [Fact]
+    public void TraditionalChineseBodyUsesTraditionalCharacters()
+    {
+        using var _ = WithResolvedLanguage(PastePlus.Core.Localization.ResolvedAppLanguage.ZhHant);
+        var subject = FeedbackMail.Subject("v0.9.2 (8)");
+        var body = FeedbackMail.Body("v0.9.2 (8)", "10.0.26100");
+        Assert.Equal("PastePlus 意見回饋 v0.9.2 (8)", subject);
+        Assert.Contains("類型：Bug / 需求", body);
+        Assert.Contains("重現步驟：", body);
+        Assert.Contains("期望結果：", body);
+        Assert.Contains("檔案總管", body);
+        Assert.Contains("Windows 10.0.26100", body);
+    }
 }

@@ -34,7 +34,9 @@ enum ScreenshotOCRService {
     }
 
     static var defaultPreferredLocales: [String] {
-        var values = ["en-US", "zh-Hans"]
+        var values = AppLocalization.current == .zhHant
+            ? ["en-US", "zh-Hant", "zh-Hans"]
+            : ["en-US", "zh-Hans", "zh-Hant"]
         values.append(contentsOf: Locale.preferredLanguages)
         var seen = Set<String>()
         return values.filter { seen.insert($0).inserted }
@@ -168,7 +170,7 @@ struct ScreenshotLiveTextOverlay: NSViewRepresentable {
             copyItem.isEnabled = !selectedText.isEmpty
 
             let title = translationAvailable
-                ? L("在 PastePlus 中翻译为简体中文", "Translate to English in PastePlus")
+                ? L("在 PastePlus 中翻译为简体中文", "在 PastePlus 中翻譯為繁體中文", "Translate to English in PastePlus")
                 : L("英译中需要 macOS 15 或更高版本", "Translation requires macOS 15 or later")
             let item = NSMenuItem(
                 title: title,

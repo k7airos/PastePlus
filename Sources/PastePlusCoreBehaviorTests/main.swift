@@ -7196,11 +7196,32 @@ extension PastePlusCoreBehaviorTests {
 
     static func appLanguageResolutionAndPersistence() throws {
         expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-Hans-CN", "en-US"]), .zhHans)
-        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-Hant-TW"]), .zhHans)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-Hant"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-Hant-TW"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-Hant-HK"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-TW"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-HK"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-MO"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh_TW"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh_Hant_HK"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-CHT"]), .zhHant)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-Hans-TW"]), .zhHans)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-CHS"]), .zhHans)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh-CN"]), .zhHans)
+        expectEqual(AppLanguage.system.resolved(preferredLanguages: ["zh"]), .zhHans)
         expectEqual(AppLanguage.system.resolved(preferredLanguages: ["en-US", "zh-Hans"]), .en)
         expectEqual(AppLanguage.system.resolved(preferredLanguages: ["ja-JP", "fr-FR"]), .en)
         expectEqual(AppLanguage.zhHans.resolved(preferredLanguages: ["en-US"]), .zhHans)
+        expectEqual(AppLanguage.zhHant.resolved(preferredLanguages: ["en-US"]), .zhHant)
+        expectEqual(AppLanguage.zhHant.resolved(preferredLanguages: ["zh-Hans"]), .zhHant)
         expectEqual(AppLanguage.en.resolved(preferredLanguages: ["zh-Hans"]), .en)
+
+        expectEqual(AppLanguage.zhHans.displayName, "简体中文")
+        expectEqual(AppLanguage.zhHant.displayName, "繁體中文")
+        expectEqual(AppLanguage.en.displayName, "English")
+        expectEqual(AppLanguage.zhHans.compactDisplayName, "简体中文")
+        expectEqual(AppLanguage.zhHant.compactDisplayName, "繁體中文")
+        expectEqual(AppLanguage.en.compactDisplayName, "English")
 
         for lang in AppLanguage.allCases {
             var settings = AppSettings()
@@ -7209,6 +7230,8 @@ extension PastePlusCoreBehaviorTests {
             let decoded = try JSONDecoder().decode(PersistentSettings.self, from: data).domainSettings
             expectEqual(decoded.language, lang)
         }
+        let zhHantDecoded = try JSONDecoder().decode(PersistentSettings.self, from: Data(#"{"language":"zh-Hant"}"#.utf8)).domainSettings
+        expectEqual(zhHantDecoded.language, .zhHant)
 
         let legacy = try JSONDecoder().decode(PersistentSettings.self, from: Data("{}".utf8)).domainSettings
         expectEqual(legacy.language, .system, "older settings default language to system")
@@ -7217,6 +7240,9 @@ extension PastePlusCoreBehaviorTests {
         var switched = base
         switched.language = .en
         expectTrue(AppSettingsChange(previous: base, next: switched).languageChanged)
+        var switchedHant = base
+        switchedHant.language = .zhHant
+        expectTrue(AppSettingsChange(previous: base, next: switchedHant).languageChanged)
         expectFalse(AppSettingsChange(previous: base, next: base).languageChanged)
     }
 
@@ -7263,7 +7289,42 @@ extension PastePlusCoreBehaviorTests {
             expectEqual(CollageStylePreset.all.first?.title, "无缝")
             expectTrue(FeedbackMailPolicy.subject(snapshot: snapshot).contains("PastePlus 反馈"))
             expectEqual(AppLinks.changelogURL.absoluteString, "https://pasteplus.akang.store/changelog")
+            expectEqual(L("简体", "繁體", "EN"), "简体")
         }
+
+        AppLocalization.withResolvedLanguage(.zhHant) {
+            expectEqual(HotKeySlot.history.settingsTitle, "歷史")
+            expectEqual(HotKeySlot.favorite.settingsTitle, "收藏／取消收藏")
+            expectEqual(TodoFactory.displayCategoryPath("最近待办"), "最近待辦")
+            expectEqual(TodoFactory.normalizedCategoryPath("最近待辦"), "最近待办")
+            expectEqual(MenuBarPresentation.default.accessibilityDescription, "PastePlus 複製歷史與待辦")
+            expectEqual(MenuBarDropdownTab.allCases.map(\.title), ["全部", "收藏", "文字", "連結", "圖片", "待辦", "二維碼"])
+            expectEqual(ScreenRecordQuality.high.displayName, "高")
+            expectEqual(ScreenshotAnnotationColor.presets.first?.title, "紅色")
+            expectEqual(CollageStylePreset.all.first?.title, "無縫")
+            expectEqual(CollageLayoutKind.twoColumns.title, "左右兩分")
+            expectEqual(CollageLayoutKind.bigLeftTwoRight.title, "左一右二")
+            expectTrue(FeedbackMailPolicy.subject(snapshot: snapshot).contains("意見回饋"))
+            let mailBody = FeedbackMailPolicy.body(snapshot: snapshot, attachesLog: false)
+            expectTrue(mailBody.contains("重現步驟"))
+            expectTrue(mailBody.contains("Finder"))
+            expectTrue(mailBody.contains("輔助使用"))
+            expectTrue(mailBody.contains("螢幕錄製"))
+            expectEqual(AppLinks.changelogURL.absoluteString, "https://pasteplus.akang.store/changelog")
+            expectEqual(AppLinks.userGuideURL.absoluteString, "https://pasteplus.akang.store")
+            expectEqual(L("简体", "繁體", "EN"), "繁體")
+        }
+
+        // TraditionalChineseConverter terminology & disambiguation checks
+        expectEqual(TraditionalChineseConverter.convert("剪贴板默认设置快捷键"), "剪貼簿預設設定快速鍵")
+        expectEqual(TraditionalChineseConverter.convert("打开文件夹里的文件"), "開啟資料夾裡的檔案")
+        expectEqual(TraditionalChineseConverter.convert("屏幕鼠标光标粘贴撤销"), "螢幕滑鼠游標貼上復原")
+        expectEqual(TraditionalChineseConverter.convert("界面画面面板页面桌面"), "介面畫面面板頁面桌面")
+        expectEqual(TraditionalChineseConverter.convert("发送发现触发"), "傳送發現觸發")
+        expectEqual(TraditionalChineseConverter.convert("只读只有"), "只讀只有")
+        expectEqual(TraditionalChineseConverter.convert("干净干扰"), "乾淨干擾")
+        expectEqual(TraditionalChineseConverter.convert("手表列表表格"), "手錶列表表格")
+        expectEqual(TraditionalChineseConverter.convert("访达辅助功能反馈"), "Finder輔助使用意見回饋")
     }
 
     #if PASTEPLUS_DEBUG_TOOLS
@@ -7315,6 +7376,15 @@ extension PastePlusCoreBehaviorTests {
 
         expectEqual(DemoSeedProfile.resolvedLanguage(for: "showcase"), .zhHans)
         expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh-Hans"), .zhHans)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh-hant"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh_hant"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh-tw"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh_tw"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh-hk"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "zh_hk"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "traditional"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "showcase-zh-hant"), .zhHant)
+        expectEqual(DemoSeedProfile.resolvedLanguage(for: "showcase-tw"), .zhHant)
         expectEqual(DemoSeedProfile.resolvedLanguage(for: "showcase-en"), .en)
         expectEqual(DemoSeedProfile.resolvedLanguage(for: "en"), .en)
         expectEqual(DemoSeedProfile.resolvedLanguage(for: " English "), .en)

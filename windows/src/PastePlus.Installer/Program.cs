@@ -28,7 +28,13 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        AppLocalization.SetPreference((GetUserDefaultUILanguage() & 0x03FF) == 0x0004 ? AppLanguage.ZhHans : AppLanguage.En);
+        var langId = GetUserDefaultUILanguage();
+        var initialLang = (langId & 0x03FF) != 0x0004
+            ? AppLanguage.En
+            : (langId >> 10) is 0x01 or 0x03 or 0x05 or 0x1F
+                ? AppLanguage.ZhHant
+                : AppLanguage.ZhHans;
+        AppLocalization.SetPreference(initialLang);
         _ = CoInitializeEx(0, 0x2); // 单线程套间，文件夹选择框需要
         var silent = args.Contains("--silent", StringComparer.OrdinalIgnoreCase);
         try

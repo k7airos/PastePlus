@@ -169,6 +169,8 @@ public enum DemoSeedProfile {
         switch normalized {
         case "en", "english", "en-us", "en_us", "showcase-en", "showcase_en":
             return .en
+        case "zh-hant", "zh_hant", "zh-tw", "zh_tw", "zh-hk", "zh_hk", "zh-mo", "zh_mo", "traditional", "showcase-zh-hant", "showcase_zh_hant", "showcase-tw", "showcase_tw":
+            return .zhHant
         default:
             return .zhHans
         }

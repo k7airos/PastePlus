@@ -1,4 +1,5 @@
 using System.Globalization;
+using PastePlus.Core.Localization;
 
 namespace PastePlus.Core.Models;
 
@@ -49,9 +50,12 @@ public static class ClipboardGroupPalette
         0x8C94A3, // 灰
     ];
 
-    public static string[] Names => IsEnglish
-        ? ["Blue", "Orange", "Green", "Purple", "Pink", "Teal", "Yellow", "Gray"]
-        : ["蓝", "橙", "绿", "紫", "粉", "青", "黄", "灰"];
+    public static string[] Names => Current switch
+    {
+        ResolvedAppLanguage.En => ["Blue", "Orange", "Green", "Purple", "Pink", "Teal", "Yellow", "Gray"],
+        ResolvedAppLanguage.ZhHant => ["藍", "橙", "綠", "紫", "粉", "青", "黃", "灰"],
+        _ => ["蓝", "橙", "绿", "紫", "粉", "青", "黄", "灰"],
+    };
 
     public static int Normalize(int index) => ((index % Count) + Count) % Count;
 

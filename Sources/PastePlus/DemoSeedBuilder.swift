@@ -30,7 +30,14 @@ enum DemoSeedBuilder {
         let targetLanguage = DemoSeedProfile.resolvedLanguage(for: profile)
         let isEnglish = targetLanguage == .en
         func pick(_ zh: String, _ en: String) -> String {
-            isEnglish ? en : zh
+            switch targetLanguage {
+            case .zhHans:
+                return zh
+            case .zhHant:
+                return TraditionalChineseConverter.convert(zh)
+            case .en:
+                return en
+            }
         }
 
         // 重置后重新加载时，内存里可能还留着旧库的“收集中”文件夹；`load()` 只异步刷新文件夹，
@@ -49,7 +56,7 @@ enum DemoSeedBuilder {
             subtitle: pick("核心模块进度与验收清单", "Core milestones and verification status"),
             accent: NSColor(red: 0.39, green: 0.40, blue: 0.95, alpha: 1),
             style: .barChart,
-            isEnglish: isEnglish
+            language: targetLanguage
         )
         let img2Path = try writeDemoImage(
             named: "demo-card-palette.png",
@@ -57,7 +64,7 @@ enum DemoSeedBuilder {
             subtitle: pick("浅色与深色双套主题参考", "Light and dark surface palette reference"),
             accent: NSColor(red: 0.93, green: 0.35, blue: 0.56, alpha: 1),
             style: .swatches,
-            isEnglish: isEnglish
+            language: targetLanguage
         )
         let img3Path = try writeDemoImage(
             named: "demo-card-layout.png",
@@ -65,7 +72,7 @@ enum DemoSeedBuilder {
             subtitle: pick("3:4 卡片排版与留白比例", "3:4 grid rhythm and visual spacing"),
             accent: NSColor(red: 0.06, green: 0.72, blue: 0.51, alpha: 1),
             style: .cards,
-            isEnglish: isEnglish
+            language: targetLanguage
         )
         let img4Path = try writeDemoImage(
             named: "demo-card-checklist.png",
@@ -73,7 +80,7 @@ enum DemoSeedBuilder {
             subtitle: pick("签名、公证、更新说明与安装包核对", "Signing, notarization, release notes & checks"),
             accent: NSColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1),
             style: .checklist,
-            isEnglish: isEnglish
+            language: targetLanguage
         )
 
         // Generate clean real local files so Finder file cards display real metadata & Quick Look.
@@ -90,9 +97,9 @@ enum DemoSeedBuilder {
                     "3. Complete notarization and update documentation"
                 ]
                 : [
-                    "1. 确认剪贴板历史、收藏夹与收集模式回归通过",
-                    "2. 核对截图圆角、阴影与长截图拼接效果",
-                    "3. 完成公证并更新官网使用教程"
+                    pick("1. 确认剪贴板历史、收藏夹与收集模式回归通过", ""),
+                    pick("2. 核对截图圆角、阴影与长截图拼接效果", ""),
+                    pick("3. 完成公证并更新官网使用教程", "")
                 ]
         )
         let sheetURL = AppPaths.demoFilesDirectory.appendingPathComponent(
@@ -350,7 +357,11 @@ enum DemoSeedBuilder {
 
         // Ensure default light theme and matching locale for consistent showcase.
         appState.updateSettings { settings in
-            settings.language = isEnglish ? .en : .zhHans
+            switch targetLanguage {
+            case .zhHans: settings.language = .zhHans
+            case .zhHant: settings.language = .zhHant
+            case .en: settings.language = .en
+            }
             settings.theme = .paper
             settings.historyPanelStyle = .cards
             settings.historyPanelPlacement = .bottom
@@ -375,7 +386,7 @@ enum DemoSeedBuilder {
         subtitle: String,
         accent: NSColor,
         style: DemoCardStyle,
-        isEnglish: Bool
+        language: ResolvedAppLanguage
     ) throws -> String {
         let width = 880
         let height = 560
@@ -472,19 +483,29 @@ enum DemoSeedBuilder {
                 p.fill()
             }
         case .checklist:
-            let rows = isEnglish
-                ? [
+            let rows: [String] = switch language {
+            case .en:
+                [
                     "Clipboard history and favorite folders ready",
                     "Rounded corners, shadows & color palette ready",
                     "Auto-zoom recording with mixed audio ready",
                     "Local SQLite storage & Sparkle updates ready"
                 ]
-                : [
+            case .zhHans:
+                [
                     "剪贴板历史与收藏夹分组就绪",
                     "截图标注圆角、阴影与色盘就绪",
                     "自动运镜录屏与双路混音就绪",
                     "本地数据与自动更新链路就绪"
                 ]
+            case .zhHant:
+                [
+                    "剪贴板历史与收藏夹分组就绪",
+                    "截图标注圆角、阴影与色盘就绪",
+                    "自动运镜录屏与双路混音就绪",
+                    "本地数据与自动更新链路就绪"
+                ].map { TraditionalChineseConverter.convert($0) }
+            }
             for (idx, row) in rows.enumerated() {
                 let y = CGFloat(275 - idx * 54)
                 let rowRect = NSRect(x: 70, y: y, width: 740, height: 40)

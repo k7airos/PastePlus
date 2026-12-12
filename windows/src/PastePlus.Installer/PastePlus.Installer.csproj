@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- 与 App / Core 共用的规则和系统对话框，以源文件链接，不引入 WinUI、SQLite 等依赖。 -->
     <Compile Include="..\PastePlus.Core\Localization\AppLocalization.cs" Link="Shared\AppLocalization.cs" />
+    <Compile Include="..\PastePlus.Core\Localization\TraditionalChineseConverter.cs" Link="Shared\TraditionalChineseConverter.cs" />
     <Compile Include="..\PastePlus.Core\Storage\FolderLocations.cs" Link="Shared\FolderLocations.cs" />
     <Compile Include="..\PastePlus.Native\Windowing\FolderDialog.cs" Link="Shared\FolderDialog.cs" />
     <Compile Include="..\PastePlus.Native\Windowing\MessageBoxes.cs" Link="Shared\MessageBoxes.cs" />

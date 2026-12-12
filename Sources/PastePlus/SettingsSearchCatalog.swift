@@ -14,7 +14,8 @@ struct SettingsSearchEntry: Identifiable {
     var targetID: String? = nil
 
     func matches(tokens: [String]) -> Bool {
-        let haystack = "\(section.title) \(groupTitle) \(title) \(summary) \(keywords)".lowercased()
+        let traditionalKeywords = TraditionalChineseConverter.convert(keywords)
+        let haystack = "\(section.title) \(groupTitle) \(title) \(summary) \(keywords) \(traditionalKeywords)".lowercased()
         return tokens.allSatisfy { haystack.contains($0) }
     }
 }
@@ -28,8 +29,12 @@ enum SettingsSearchCatalog {
                 section: .general,
                 groupTitle: L("基本", "General"),
                 title: L("语言", "Language"),
-                summary: L("跟随系统、简体中文或 English 即时切换", "Follow System, Simplified Chinese, or English"),
-                keywords: "language 中文 英文 双语 locale"
+                summary: L(
+                    "跟随系统、简体中文、繁體中文或 English 即时切换",
+                    "跟隨系統、简体中文、繁體中文或 English 即時切換",
+                    "Follow System, Simplified Chinese, Traditional Chinese, or English"
+                ),
+                keywords: "language 中文 英文 双语 简体 繁体 繁體 traditional zh-hant locale"
             ),
             SettingsSearchEntry(
                 id: "gen.launch",

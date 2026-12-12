@@ -30,6 +30,7 @@ public sealed record TodoRecord
         var trimmed = category?.Trim() ?? "";
         if (trimmed.Length == 0
             || trimmed == DefaultCategory
+            || trimmed == "最近待辦"
             || trimmed.Equals("Recent Todos", StringComparison.OrdinalIgnoreCase))
             return DefaultCategory;
         return trimmed;

@@ -1,3 +1,5 @@
+using PastePlus.Core.Localization;
+
 namespace PastePlus.Core.Settings;
 
 public sealed record SettingsSearchEntry(
@@ -16,7 +18,7 @@ public sealed record SettingsSearchEntry(
     public bool Matches(IReadOnlyList<string> tokens)
     {
         if (tokens.Count == 0) return false;
-        var haystack = $"{SectionTitle} {GroupTitle} {Title} {Summary} {Keywords}".ToLowerInvariant();
+        var haystack = $"{SectionTitle} {GroupTitle} {Title} {Summary} {Keywords} {TraditionalChineseConverter.Convert(Keywords)}".ToLowerInvariant();
         foreach (var token in tokens)
         {
             if (!haystack.Contains(token, StringComparison.Ordinal)) return false;
@@ -52,8 +54,8 @@ public static class SettingsSearchCatalog
             SectionTitle: SectionTitle("general"),
             GroupTitle: L("基本", "Basic"),
             Title: L("语言", "Language"),
-            Summary: L("跟随系统、简体中文或 English 即时切换", "Follow System, Simplified Chinese, or English"),
-            Keywords: "general 通用 language 语言 中文 英文 双语 locale",
+            Summary: L("跟随系统、简体中文、繁體中文或 English 即时切换", "跟隨系統、简体中文、繁體中文或 English 即時切換", "Follow System, Simplified Chinese, Traditional Chinese, or English"),
+            Keywords: "general 通用 language 语言 中文 简体 繁體 繁体 英文 双语 locale traditional zh-hant",
             TargetId: "general_basic"),
         new(
             Id: "gen.launch",

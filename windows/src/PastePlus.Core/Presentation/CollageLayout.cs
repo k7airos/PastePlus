@@ -5,9 +5,19 @@ public readonly record struct CollageSlot(double X, double Y, double Width, doub
 /// <summary>模板目录与 mac 一致，归一化布局供预览和 1–3 倍导出共用。</summary>
 public static class CollageLayout
 {
-    public static string[] Titles => IsEnglish
-        ? ["Single", "2 Columns", "2 Rows", "3 Columns", "3 Rows", "1 Left 2 Right", "1 Top 2 Bottom", "2×2 Grid", "6-Grid", "3×3 Grid"]
-        : ["单张", "左右两分", "上下两分", "三列", "三行", "左一右二", "上一下二", "四宫格", "六宫格", "九宫格"];
+    public static string[] Titles =>
+    [
+        L("单张", "Single"),
+        L("左右两分", "2 Columns"),
+        L("上下两分", "2 Rows"),
+        L("三列", "3 Columns"),
+        L("三行", "3 Rows"),
+        L("左一右二", "1 Left 2 Right"),
+        L("上一下二", "1 Top 2 Bottom"),
+        L("四宫格", "2×2 Grid"),
+        L("六宫格", "6-Grid"),
+        L("九宫格", "3×3 Grid"),
+    ];
     public static readonly (int Width, int Height)[] Aspects = [(1, 1), (3, 4), (4, 3), (9, 16), (16, 9)];
     public static CollageSlot[] Slots(int layout, bool landscape) => layout switch
     {

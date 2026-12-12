@@ -127,15 +127,16 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="Output directory for 18 PNGs + manifest.json")
     parser.add_argument(
         "--lang",
-        choices=["zh-Hans", "en"],
+        choices=["zh-Hans", "zh-Hant", "en"],
         default="zh-Hans",
         help="Demo seed & UI language for captured screenshots (default: zh-Hans)",
     )
     args = parser.parse_args()
 
     is_english = args.lang == "en"
-    seed_profile = "showcase-en" if is_english else "showcase"
-    featured_folder_name = "Release Assets" if is_english else "公众号配图"
+    is_traditional = args.lang == "zh-Hant"
+    seed_profile = "showcase-en" if is_english else ("showcase-zh-hant" if is_traditional else "showcase")
+    featured_folder_name = "Release Assets" if is_english else ("公眾號配圖" if is_traditional else "公众号配图")
     pin_url = "https://pasteplus.akang.store/en" if is_english else "https://pasteplus.akang.store"
     pin_text = (
         "Launch week schedule: finalize QA and notarization on Wednesday, refresh English docs & screenshots on Thursday, push release on Friday."

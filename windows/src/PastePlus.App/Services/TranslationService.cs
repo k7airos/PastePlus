@@ -114,7 +114,7 @@ internal static class TranslationService
         if (secret.Length == 0 && !TryRetrieveKey(uri, out secret) && !uri.IsLoopback)
             throw new InvalidOperationException(L("请先填写 API Key。", "Enter an API key first."));
 
-        var resolvedTarget = string.IsNullOrWhiteSpace(targetLanguage) ? L("简体中文", "English") : targetLanguage.Trim();
+        var resolvedTarget = string.IsNullOrWhiteSpace(targetLanguage) ? L("简体中文", "繁體中文", "English") : targetLanguage.Trim();
         var payload = new JsonObject
         {
             ["model"] = modelName,

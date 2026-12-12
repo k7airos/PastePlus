@@ -61,9 +61,9 @@ internal static class TextResultDialog
                 Width = 108,
                 VerticalAlignment = VerticalAlignment.Center,
                 PlaceholderText = L("目标语言", "Target"),
-                Text = L("简体中文", "English"),
+                Text = L("简体中文", "繁體中文", "English"),
             };
-            ToolTipService.SetToolTip(target, L("翻译目标语言（例如 简体中文 / English / 日本語）", "Target language for translation"));
+            ToolTipService.SetToolTip(target, L("翻译目标语言（例如 简体中文 / 繁體中文 / English / 日本語）", "翻譯目標語言（例如 简体中文 / 繁體中文 / English / 日本語）", "Target language for translation"));
 
             var translate = new Button { Content = PanelControls.SingleLineContent(L("翻译", "Translate")), VerticalAlignment = VerticalAlignment.Center, IsEnabled = false };
             ToolTipService.SetToolTip(translate, L("发送文字到配置的 OpenAI 兼容翻译服务", "Send text to the configured OpenAI-compatible translation API"));
