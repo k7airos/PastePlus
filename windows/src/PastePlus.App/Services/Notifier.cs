@@ -12,12 +12,14 @@ internal sealed class Notifier : IDisposable
 {
     private readonly Action<string, string> _fallback;
     private readonly Action<Uri>? _openUrl;
+    private readonly Action<string>? _revealPath;
     private bool _registered;
 
-    public Notifier(Action<string, string> fallback, Action<Uri>? openUrl = null)
+    public Notifier(Action<string, string> fallback, Action<Uri>? openUrl = null, Action<string>? revealPath = null)
     {
         _fallback = fallback;
         _openUrl = openUrl;
+        _revealPath = revealPath;
         try
         {
             // 必须在 Register 之前订阅：程序运行时点击通知会触发这个事件，否则系统会另起一个进程。
@@ -30,6 +32,11 @@ internal sealed class Notifier : IDisposable
                         && ExternalLinks.IsTrustedChangelogUri(uri))
                     {
                         _openUrl?.Invoke(uri);
+                    }
+                    else if (args.Arguments.TryGetValue("reveal", out var revealPath)
+                        && !string.IsNullOrWhiteSpace(revealPath))
+                    {
+                        _revealPath?.Invoke(revealPath);
                     }
                 }
                 catch (Exception error)
@@ -63,7 +70,13 @@ internal sealed class Notifier : IDisposable
         _fallback(title, text);
     }
 
-    public void ShowWithLink(string title, string text, string actionLabel, Uri url)
+    public void ShowWithLink(string title, string text, string actionLabel, Uri url) =>
+        ShowWithArgument(title, text, actionLabel, "url", url.AbsoluteUri, "显示带操作按钮的系统通知失败，改用托盘气泡");
+
+    public void ShowWithReveal(string title, string text, string actionLabel, string revealPath) =>
+        ShowWithArgument(title, text, actionLabel, "reveal", revealPath, "显示带定位按钮的系统通知失败，改用托盘气泡");
+
+    private void ShowWithArgument(string title, string text, string actionLabel, string argKey, string argValue, string errorContext)
     {
         if (_registered)
         {
@@ -72,15 +85,15 @@ internal sealed class Notifier : IDisposable
                 var notification = new AppNotificationBuilder()
                     .AddText(title)
                     .AddText(text)
-                    .AddArgument("url", url.AbsoluteUri)
-                    .AddButton(new AppNotificationButton(actionLabel).AddArgument("url", url.AbsoluteUri))
+                    .AddArgument(argKey, argValue)
+                    .AddButton(new AppNotificationButton(actionLabel).AddArgument(argKey, argValue))
                     .BuildNotification();
                 AppNotificationManager.Default.Show(notification);
                 return;
             }
             catch (Exception error)
             {
-                Log.Error("显示带操作按钮的系统通知失败，改用托盘气泡", error);
+                Log.Error(errorContext, error);
             }
         }
         _fallback(title, text);

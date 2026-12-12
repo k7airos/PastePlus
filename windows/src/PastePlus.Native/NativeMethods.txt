@@ -8,7 +8,15 @@ GetClipboardData
 SetClipboardData
 IsClipboardFormatAvailable
 RegisterClipboardFormat
+EnumClipboardFormats
+GetClipboardFormatName
 GetClipboardSequenceNumber
+GetEnhMetaFileBits
+SetEnhMetaFileBits
+DeleteEnhMetaFile
+GetEnhMetaFileHeader
+PlayEnhMetaFile
+ENHMETAHEADER
 GlobalAlloc
 GlobalFree
 GlobalLock

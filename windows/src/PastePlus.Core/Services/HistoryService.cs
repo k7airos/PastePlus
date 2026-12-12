@@ -3,6 +3,7 @@ using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Platform;
 using PastePlus.Core.Records;
+using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
 
 namespace PastePlus.Core.Services;
@@ -104,7 +105,24 @@ public sealed class HistoryService : IAsyncDisposable
         {
             var path = ImageFilePath(record);
             if (path is null || !File.Exists(path)) throw new FileNotFoundException(L("图片文件已不存在", "Image file no longer exists"), record.ImagePath);
-            await _clipboard.WriteImageAsync(await File.ReadAllBytesAsync(path));
+            var previewPng = await File.ReadAllBytesAsync(path);
+            if (record.ImagePath is not null && ImageFileStore.IsSourceImage(record.ImagePath))
+            {
+                var snapshot = _images.ReadSnapshot(record.ImagePath);
+                if (snapshot is { Length: > 0 })
+                {
+                    try
+                    {
+                        await _clipboard.WriteImageSnapshotAsync(snapshot, previewPng);
+                        return;
+                    }
+                    catch (Exception error)
+                    {
+                        Log.Warn($"写入剪贴板原始快照失败，已回退为普通图片：{error.Message}");
+                    }
+                }
+            }
+            await _clipboard.WriteImageAsync(previewPng);
         }
         else
         {
@@ -216,6 +234,9 @@ public sealed class HistoryService : IAsyncDisposable
     public IReadOnlyList<ClipboardRecord> GroupMembers(Guid groupId, int limit = 200) =>
         _store.FetchGroupMembers(groupId, limit);
 
+    public IReadOnlyList<ClipboardRecord> ListGroupRecordsForExport(Guid groupId) =>
+        _store.ListGroupRecordsForExport(groupId);
+
     public Dictionary<Guid, List<Guid>> GroupMembershipIndex() => _store.FetchGroupMembershipIndex();
 
     public ClipboardGroup CreateGroup(string name, int colorIndex, IReadOnlyList<Guid> recordIds, bool startCollecting = false)
@@ -284,6 +305,9 @@ public sealed class HistoryService : IAsyncDisposable
         return removed;
     }
 
+    /// <summary>只读预览新历史配额将清理的记录数与释放空间，不修改数据库。</summary>
+    public CleanupResult PreviewCleanup(ClipboardHistoryLimits limits) => _store.PreviewCleanup(limits);
+
     /// <summary>按天数等预算清理过期记录。启动时和之后每天调用一次。</summary>
     public CleanupResult RunMaintenance()
     {
@@ -334,8 +358,10 @@ public sealed class HistoryService : IAsyncDisposable
             if (payload is null) return null;
 
             var record = ClipboardRecordFactory.Create(payload, settings.HistoryLimits, _clock.GetUtcNow(), source);
-            var imageBytes = (payload as ClipboardPayload.Image)?.Png;
-            var persisted = _store.Upsert(record, settings.HistoryLimits, addingToGroup: CollectingGroupId, imageBytes: imageBytes);
+            var imagePayload = payload as ClipboardPayload.Image;
+            var imageBytes = imagePayload?.Png;
+            var rawSnapshot = imagePayload?.RawSnapshot is { Length: > 0 } s ? s : null;
+            var persisted = _store.Upsert(record, settings.HistoryLimits, addingToGroup: CollectingGroupId, imageBytes: imageBytes, rawSnapshot: rawSnapshot);
             NotifyChanged();
             if (isExternalCapture && persisted is not null)
             {

@@ -36,13 +36,61 @@ public sealed class ImageFileStore(string directory)
         }
     }
 
+    public static bool IsSourceImage(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var name = Path.GetFileName(fileName);
+        var stem = Path.GetFileNameWithoutExtension(name);
+        return !string.IsNullOrEmpty(stem)
+            && Path.GetFileNameWithoutExtension(stem).Length > 0
+            && string.Equals(Path.GetExtension(stem), ".source", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string SnapshotFileName(string imageFileName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(imageFileName);
+        return Path.ChangeExtension(imageFileName, ".pasteboard");
+    }
+
+    public bool WriteSnapshot(string imageFileName, byte[] snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return Write(SnapshotFileName(imageFileName), snapshot);
+    }
+
+    public byte[]? ReadSnapshot(string imageFileName)
+    {
+        if (string.IsNullOrWhiteSpace(imageFileName)) return null;
+        var path = Resolve(SnapshotFileName(imageFileName));
+        return path is not null && File.Exists(path) ? File.ReadAllBytes(path) : null;
+    }
+
     public long SizeOf(string fileName)
+    {
+        var total = FileSize(fileName);
+        if (IsSourceImage(fileName))
+        {
+            total += FileSize(SnapshotFileName(fileName));
+        }
+        return total;
+    }
+
+    public void Delete(string fileName)
+    {
+        DeleteSingle(fileName);
+        if (IsSourceImage(fileName))
+        {
+            DeleteSingle(SnapshotFileName(fileName));
+        }
+    }
+
+    private long FileSize(string fileName)
     {
         var path = Resolve(fileName);
         return path is not null && File.Exists(path) ? new FileInfo(path).Length : 0;
     }
 
-    public void Delete(string fileName)
+    private void DeleteSingle(string fileName)
     {
         var path = Resolve(fileName);
         if (path is not null && File.Exists(path)) File.Delete(path);

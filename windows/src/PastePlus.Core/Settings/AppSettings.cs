@@ -418,6 +418,8 @@ public sealed record AppSettings
     public RecordingPreferences Recording { get; init; } = new();
     /// <summary>图片与下载的自定义保存位置（空字符串表示系统「下载」文件夹；与 mac exportDirectoryPath 键一致）。</summary>
     public string ExportDirectoryPath { get; init; } = "";
+    /// <summary>收藏夹导出为 Markdown 的默认保存位置（空字符串表示系统「下载」文件夹；与 mac markdownExportDirectoryPath 键一致）。</summary>
+    public string MarkdownExportDirectoryPath { get; init; } = "";
     /// <summary>图片导出/保存的默认文件格式（顶层 JSON 键 imageExportFormat）。</summary>
     public ImageExportFormat ImageExportFormat { get; init; } = ImageExportFormat.Png;
     /// <summary>每小时自动检查更新（mac 自动检查更新，默认开）。</summary>

@@ -63,7 +63,7 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(enableToggle, L("启用操作音效", "Enable Sound Feedback"));
         var enableRow = RowWithBadge(
             L("启用操作音效", "Enable Sound Feedback"),
-            null,
+            L("录屏时自动静音", "Muted while recording"),
             enableToggle,
             showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.SoundFeedbackId));
 
@@ -112,10 +112,7 @@ public sealed partial class SettingsWindow
         volumeControls.Children.Add(volumeValueLabel);
         volumeControls.Children.Add(volumeResetButton);
 
-        var volumeRow = Row(
-            L("音量", "Volume"),
-            L("录屏期间自动静音。", "Automatically muted while recording."),
-            volumeControls);
+        var volumeRow = Row(L("音量", "Volume"), null, volumeControls);
 
         // 3. 折叠展开头「自定义各事件音色」
         var chevron = Glyph(_soundEventsExpanded ? Icons.ChevronDown : Icons.ChevronRight, 10, _palette.TextSecondary);
@@ -151,7 +148,7 @@ public sealed partial class SettingsWindow
             Content = disclosureContent,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(14, 10, 14, 10),
+            Padding = new Thickness(16, 10, 16, 10),
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(0),
             Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)),
@@ -314,7 +311,7 @@ public sealed partial class SettingsWindow
         eventsPanel.Children.Add(BuildSoundDivider());
 
         var customHint = Label(
-            L("支持 Windows 内置提示音或自定义 .wav 音频文件。", "Supports built-in Windows cues or custom .wav audio files."),
+            L("支持 Windows 提示音或自定义 .wav 音频", "Built-in Windows cues or custom .wav audio"),
             11,
             _palette.TextMuted,
             FontWeights.Medium);
@@ -335,7 +332,7 @@ public sealed partial class SettingsWindow
         var bottomRow = new Grid
         {
             ColumnSpacing = 12,
-            Padding = new Thickness(14, 10, 14, 10),
+            Padding = new Thickness(16, 9, 16, 9),
         };
         bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -344,7 +341,7 @@ public sealed partial class SettingsWindow
         bottomRow.Children.Add(resetDefaultsButton);
         eventsPanel.Children.Add(bottomRow);
 
-        // 5. 组装启用详情区 + 卡片 + 脚注
+        // 5. 组装启用详情区 + 卡片
         var enabledContent = new StackPanel
         {
             Visibility = initial.IsEnabled ? Visibility.Visible : Visibility.Collapsed,
@@ -359,22 +356,15 @@ public sealed partial class SettingsWindow
         cardList.Children.Add(enableRow);
         cardList.Children.Add(enabledContent);
 
-        var footer = Footnote(L(
-            "仅在关键操作完成时播放轻柔提示音，录屏期间自动静音。",
-            "Plays subtle cues when key actions finish; automatically muted during screen recording."));
-        footer.Visibility = initial.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
-
-        var group = new StackPanel { Spacing = 7 };
+        var group = new StackPanel { Spacing = 8 };
         group.Children.Add(GroupTitle(L("操作音效", "Sound Feedback")));
         group.Children.Add(Card(cardList));
-        group.Children.Add(footer);
 
         // 事件绑定
         enableToggle.Toggled += (_, _) =>
         {
             var isOn = enableToggle.IsOn;
             enabledContent.Visibility = isOn ? Visibility.Visible : Visibility.Collapsed;
-            footer.Visibility = isOn ? Visibility.Collapsed : Visibility.Visible;
             if (!isOn)
             {
                 _soundFeedback?.Stop();
@@ -415,6 +405,8 @@ public sealed partial class SettingsWindow
         };
 
         SyncSoundUi(initial);
+        RegisterSearchTarget("sound_feedback", group);
+        RegisterSearchTarget("sound_events", disclosureButton);
         page.Children.Add(group);
     }
 
@@ -587,12 +579,7 @@ public sealed partial class SettingsWindow
     private static string FormatSoundVolumePercent(double volume) =>
         $"{(int)Math.Round(SoundFeedbackSettings.ClampVolume(volume) * 100.0)}%";
 
-    private Border BuildSoundDivider() => new()
-    {
-        Height = 1,
-        Margin = new Thickness(14, 0, 0, 0),
-        Background = Palette.Brush(_palette.BorderSubtle),
-    };
+    private Border BuildSoundDivider() => SettingsDivider();
 
     private void CommitPendingSoundVolume()
     {

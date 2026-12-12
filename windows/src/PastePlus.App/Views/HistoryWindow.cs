@@ -59,6 +59,7 @@ public sealed partial class HistoryWindow : Window
     private readonly Func<byte[], Task> _copyImage;
     private readonly Func<string, Task> _writeText;
     private readonly Func<HistoryTab?>? _lastHistoryTab;
+    private readonly CollectionExportService? _collectionExport;
     private readonly EventHandler _foregroundChanged;
     private bool _trackingTarget;
     private readonly Grid _root = new();
@@ -117,7 +118,8 @@ public sealed partial class HistoryWindow : Window
         Func<byte[], Task> copyImage,
         Func<string, Task> writeText,
         HistoryPanelStyle style,
-        Func<HistoryTab?>? lastHistoryTab = null)
+        Func<HistoryTab?>? lastHistoryTab = null,
+        CollectionExportService? collectionExport = null)
     {
         _history = history;
         _settings = settings;
@@ -127,6 +129,7 @@ public sealed partial class HistoryWindow : Window
         _copyImage = copyImage;
         _writeText = writeText;
         _lastHistoryTab = lastHistoryTab;
+        _collectionExport = collectionExport;
         Style = style;
         _clothesline = style == HistoryPanelStyle.Clothesline;
         _selectedTab = _settings.Current.HistoryTabs.ResolveTab(_lastHistoryTab?.Invoke());
@@ -1534,10 +1537,15 @@ public sealed partial class HistoryWindow : Window
         {
             var group = gc.Summary.Group;
             foreach (var item in BuildFolderContextMenuItems(
-                group, _history.CollectingGroupId == group.Id, _palette,
+                group,
+                _history.CollectingGroupId == group.Id,
+                gc.Summary.MemberCount == 0,
+                _collectionExport?.IsExporting(group.Id) == true,
+                _palette,
                 () => OpenFolder(gc.Summary, gc.Element),
                 () => BeginEditGroup(group),
                 () => ToggleCollecting(group),
+                () => ExportGroup(group),
                 () => _ = DeleteGroupAsync(group)))
             {
                 menu.Items.Add(item);

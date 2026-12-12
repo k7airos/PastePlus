@@ -255,4 +255,45 @@ public sealed class HistoryStoreTests : IDisposable
         Assert.NotNull(restored.RestoredFromBackup);
         Assert.Equal(["keep me"], restored.Query(new HistoryQuery()).Records.Select(r => r.Text));
     }
+
+    [Fact]
+    public void PreviewCleanupReportsPrunedCountsAndBytesWithoutMutatingStoreOrFiles()
+    {
+        var oldImage = Image(11);
+        var oldImageFullPath = _images.Resolve(oldImage.ImagePath!);
+        _store.Upsert(oldImage, ClipboardHistoryLimits.Default);
+        _clock.Advance(TimeSpan.FromDays(10));
+
+        var oldText = Text("old-text-item");
+        _store.Upsert(oldText, ClipboardHistoryLimits.Default);
+        _clock.Advance(TimeSpan.FromDays(10));
+
+        var favorite = Text("keep-favorite");
+        _store.Upsert(favorite, ClipboardHistoryLimits.Default);
+        _store.SetFavorite(favorite.Id, _clock.GetUtcNow());
+        _clock.Advance(TimeSpan.FromDays(10));
+
+        var newest = Text("newest-item");
+        _store.Upsert(newest, ClipboardHistoryLimits.Default);
+
+        var usageBefore = _store.Usage();
+        var preview = _store.PreviewCleanup(ClipboardHistoryLimits.Default with { MaximumRecordCount = 1 });
+
+        Assert.Equal(2, preview.RecordCount);
+        Assert.True(preview.TextBytes > 0);
+        Assert.True(preview.ImageBytes > 0);
+        Assert.Equal("记录条数", preview.Reason);
+
+        // 只读预览不得修改数据库记录数或删除磁盘图片。
+        Assert.True(File.Exists(oldImageFullPath));
+        Assert.Equal(usageBefore, _store.Usage());
+        Assert.Equal(4, _store.Query(new HistoryQuery()).TotalCount);
+    }
+
+    [Fact]
+    public void PreviewCleanupThrowsForInvalidLimits()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            _store.PreviewCleanup(ClipboardHistoryLimits.Default with { MaximumRecordCount = 0 }));
+    }
 }

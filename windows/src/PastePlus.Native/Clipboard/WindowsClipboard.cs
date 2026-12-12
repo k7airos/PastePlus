@@ -1,11 +1,13 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Platform;
 using PastePlus.Core.Records;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Windowing;
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Gdi;
 using Windows.Win32.System.Memory;
 using Windows.Win32.System.Ole;
 
@@ -51,18 +53,49 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
     public async Task<ClipboardPayload?> ReadAsync(ClipboardHistoryLimits limits)
     {
         var snapshot = await ReadSnapshotAsync(limits);
-        return snapshot switch
+        switch (snapshot)
         {
-            { Text: { } text } => new ClipboardPayload.Text(text),
-            { Png: { } png } => new ClipboardPayload.Image(png),
-            { Dib: { } dib } => await ImageCodec.DibToPngAsync(dib, limits.MaximumImagePixels) is { } converted ? new ClipboardPayload.Image(converted) : null,
-            { Files: { } paths } => new ClipboardPayload.Files(paths),
-            { ImageFile: { } file } => await ImageCodec.FileToPngAsync(file, limits.MaximumImageBytes, limits.MaximumImagePixels) is { } converted ? new ClipboardPayload.Image(converted) : null,
-            _ => null,
-        };
+            case { Text: { } text }:
+                return new ClipboardPayload.Text(text);
+            case { Png: { } png }:
+                return new ClipboardPayload.Image(png, TryEncodeRawSnapshot(snapshot.RawEntries, limits.MaximumImageBytes - png.Length));
+            case { Dib: { } dib }:
+            {
+                var converted = await ImageCodec.DibToPngAsync(dib, limits.MaximumImagePixels);
+                if (converted is null) return null;
+                var raw = converted.Length <= limits.MaximumImageBytes
+                    ? TryEncodeRawSnapshot(snapshot.RawEntries, limits.MaximumImageBytes - converted.Length)
+                    : null;
+                return new ClipboardPayload.Image(converted, raw);
+            }
+            case { EmfPreview: { } emf }:
+            {
+                var converted = await ImageCodec.EncodePixelsAsync(emf.BgraPixels, emf.Width, emf.Height, premultipliedAlpha: false, ImageExportFormat.Png);
+                if (converted.Length == 0 || converted.Length > limits.MaximumImageBytes) return null;
+                var raw = TryEncodeRawSnapshot(snapshot.RawEntries, limits.MaximumImageBytes - converted.Length);
+                return new ClipboardPayload.Image(converted, raw);
+            }
+            case { Files: { } paths }:
+                return new ClipboardPayload.Files(paths);
+            case { ImageFile: { } file }:
+                return await ImageCodec.FileToPngAsync(file, limits.MaximumImageBytes, limits.MaximumImagePixels) is { } filePng
+                    ? new ClipboardPayload.Image(filePng)
+                    : null;
+            default:
+                return null;
+        }
     }
 
-    private sealed record Snapshot(string? Text = null, byte[]? Png = null, byte[]? Dib = null, string[]? Files = null, string? ImageFile = null);
+    private sealed record EmfPreviewPixels(byte[] BgraPixels, int Width, int Height);
+
+    private sealed record Snapshot(
+        string? Text = null,
+        byte[]? Png = null,
+        byte[]? Dib = null,
+        EmfPreviewPixels? EmfPreview = null,
+        string[]? Files = null,
+        string? ImageFile = null,
+        IReadOnlyList<ClipboardRawFormatEntry>? RawEntries = null);
 
     private static readonly string[] CacheFolders =
     [
@@ -78,7 +111,10 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
         if (!await TryOpenAsync(HWND.Null)) return null;
         try
         {
+            var captureSeq = PInvoke.GetClipboardSequenceNumber();
+            if (captureSeq == Volatile.Read(ref _ownSequence)) return null;
             if (IsSensitive()) return null;
+
             string[]? files = null;
             if (ReadBytes(15, 1024 * 1024) is { Length: >= 20 } drop)
             {
@@ -86,34 +122,78 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
             }
 
             var hasText = PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT);
-            var hasImage = PInvoke.IsClipboardFormatAvailable(_png)
-                || PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_DIBV5)
-                || PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_DIB);
-            var isRichText = PInvoke.IsClipboardFormatAvailable(_richText) || PInvoke.IsClipboardFormatAvailable(_csv);
-
-            var choice = ClipboardContentPolicy.Choose(files, hasText, hasImage, isRichText, CacheFolders);
-            if (choice == ClipboardContentChoice.Files) return new Snapshot(Files: files);
-            if (choice == ClipboardContentChoice.ImageFile) return new Snapshot(ImageFile: files![0]);
-            if (choice == ClipboardContentChoice.Text)
+            string? plainText = null;
+            var textTooLarge = false;
+            var hasNonEmptyPlainText = false;
+            if (hasText)
             {
                 // UTF-16 每个码元至少对应 1 个 UTF-8 字节，超过单条上限两倍的文本入库时必然被拒绝；
                 // 先看内存块大小再拷贝，避免复制超大文本时整块读进内存。留一点余量给首尾空白和结尾的 \0。
                 var textLimit = (long)limits.MaximumTextItemBytes * 2 + 64 * 1024;
-                if (DataSize((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT) > textLimit) throw new ClipboardRejectedException("文本超过单条上限");
-                var bytes = ReadBytes((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, textLimit);
-                return bytes is null ? null : new Snapshot(Text: DecodeUnicode(bytes));
+                if (DataSize((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT) > textLimit)
+                {
+                    textTooLarge = true;
+                    hasNonEmptyPlainText = true;
+                }
+                else if (ReadBytes((uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, textLimit) is { } textBytes)
+                {
+                    plainText = DecodeUnicode(textBytes);
+                    hasNonEmptyPlainText = !string.IsNullOrWhiteSpace(plainText);
+                }
+            }
+
+            var formats = EnumerateFormats();
+            var hasBitmapImage = PInvoke.IsClipboardFormatAvailable(_png)
+                || PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_DIBV5)
+                || PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_DIB);
+            var hasEnhMetaFile = PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_ENHMETAFILE);
+            var isRichText = PInvoke.IsClipboardFormatAvailable(_richText) || PInvoke.IsClipboardFormatAvailable(_csv);
+            var needsRawSnapshot = ClipboardRawFormatPolicy.NeedsRawSnapshot(formats, hasNonEmptyPlainText);
+            var hasArtworkPreview = hasBitmapImage || (hasEnhMetaFile && needsRawSnapshot);
+            var effectiveIsRichText = isRichText && !needsRawSnapshot;
+
+            var choice = ClipboardContentPolicy.Choose(files, hasText, hasArtworkPreview, effectiveIsRichText, CacheFolders);
+            if (choice == ClipboardContentChoice.Files) return new Snapshot(Files: files);
+            if (choice == ClipboardContentChoice.ImageFile) return new Snapshot(ImageFile: files![0]);
+            if (choice == ClipboardContentChoice.Text)
+            {
+                if (textTooLarge) throw new ClipboardRejectedException("文本超过单条上限");
+                return plainText is null ? null : new Snapshot(Text: plainText);
             }
             if (choice != ClipboardContentChoice.Image) return null;
 
             if (PInvoke.IsClipboardFormatAvailable(_png))
             {
                 if (DataSize(_png) > maximumImageBytes) throw new ClipboardRejectedException("图片超过大小上限");
-                if (ReadBytes(_png, maximumImageBytes) is { } png) return new Snapshot(Png: png);
+                if (ReadBytes(_png, maximumImageBytes) is { } png)
+                {
+                    var rawEntries = needsRawSnapshot
+                        ? TryCaptureRawEntries(formats, previewPng: png, previewFormatId: _png, captureSeq, maximumImageBytes, maximumImageBytes - png.Length)
+                        : null;
+                    return new Snapshot(Png: png, RawEntries: rawEntries);
+                }
             }
+
             // DIB 没有压缩，转成 PNG 后通常会小很多，所以允许原始数据比图片上限大一些。
             var dibLimit = maximumImageBytes * 8;
             var dib = ReadBytes((uint)CLIPBOARD_FORMAT.CF_DIBV5, dibLimit) ?? ReadBytes((uint)CLIPBOARD_FORMAT.CF_DIB, dibLimit);
-            return dib is null ? null : new Snapshot(Dib: dib);
+            if (dib is not null)
+            {
+                var rawEntries = needsRawSnapshot
+                    ? TryCaptureRawEntries(formats, previewPng: null, previewFormatId: 0, captureSeq, maximumImageBytes, maximumImageBytes)
+                    : null;
+                return new Snapshot(Dib: dib, RawEntries: rawEntries);
+            }
+
+            if (hasEnhMetaFile && needsRawSnapshot)
+            {
+                var emfPreview = TryRenderEnhMetaFile(limits.MaximumImagePixels);
+                if (emfPreview is null) return null;
+                var rawEntries = TryCaptureRawEntries(formats, previewPng: null, previewFormatId: 0, captureSeq, maximumImageBytes, maximumImageBytes);
+                return new Snapshot(EmfPreview: emfPreview, RawEntries: rawEntries);
+            }
+
+            return null;
         }
         finally
         {
@@ -182,6 +262,138 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
     {
         var dib = await ImageCodec.PngToDibAsync(png);
         Write([(_png, png), ((uint)CLIPBOARD_FORMAT.CF_DIB, dib)]);
+    }
+
+    public unsafe Task WriteImageSnapshotAsync(byte[] snapshot, byte[] previewPng)
+    {
+        try
+        {
+            ArgumentNullException.ThrowIfNull(snapshot);
+            ArgumentNullException.ThrowIfNull(previewPng);
+
+            var decoded = ClipboardRawSnapshot.Decode(snapshot);
+            var persistent = new List<ClipboardRawFormatEntry>(decoded.Entries.Count);
+            foreach (var entry in decoded.Entries)
+            {
+                if (!ClipboardRawFormatPolicy.IsEphemeral(entry.StandardFormatId, entry.CustomFormatName))
+                {
+                    persistent.Add(entry);
+                }
+            }
+            if (persistent.Count == 0)
+                throw new InvalidDataException("Snapshot contains no persistent formats.");
+
+            // 先解码、注册并分配全部句柄；全部成功后再 EmptyClipboard，避免损坏的快照清空当前剪贴板。
+            var prepared = new List<(uint Format, HANDLE Handle, bool IsEmf)>(persistent.Count);
+            var transferredCount = 0;
+            try
+            {
+                foreach (var entry in persistent)
+                {
+                    uint formatId;
+                    if (!string.IsNullOrEmpty(entry.CustomFormatName))
+                    {
+                        formatId = PInvoke.RegisterClipboardFormat(entry.CustomFormatName);
+                        if (formatId == 0)
+                            throw new IOException($"无法注册剪贴板格式 {entry.CustomFormatName}：{Marshal.GetLastPInvokeError()}");
+                    }
+                    else
+                    {
+                        formatId = entry.StandardFormatId;
+                        if (formatId == 0)
+                            throw new InvalidDataException("Invalid standard clipboard format ID.");
+                    }
+
+                    byte[] data;
+                    if ((entry.Flags & ClipboardRawFormatFlags.UsesPreviewPng) != 0)
+                    {
+                        if (previewPng.Length == 0)
+                            throw new InvalidDataException("Preview PNG is required to restore snapshot.");
+                        data = previewPng;
+                    }
+                    else
+                    {
+                        data = entry.Data;
+                    }
+
+                    var isEmf = (entry.Flags & ClipboardRawFormatFlags.IsEnhMetaFile) != 0
+                        || (string.IsNullOrEmpty(entry.CustomFormatName) && formatId == (uint)CLIPBOARD_FORMAT.CF_ENHMETAFILE);
+
+                    if (isEmf)
+                    {
+                        if (data.Length == 0)
+                            throw new InvalidDataException("Empty EMF data in snapshot.");
+                        HENHMETAFILE hemf;
+                        fixed (byte* ptr = data)
+                        {
+                            hemf = PInvoke.SetEnhMetaFileBits((uint)data.Length, ptr);
+                        }
+                        if (hemf.IsNull)
+                            throw new InvalidDataException("Invalid EMF data in clipboard snapshot.");
+                        prepared.Add((formatId, (HANDLE)hemf.Value, true));
+                    }
+                    else
+                    {
+                        var memory = PInvoke.GlobalAlloc(GLOBAL_ALLOC_FLAGS.GMEM_MOVEABLE, (nuint)data.Length);
+                        if (memory.IsNull) throw new OutOfMemoryException();
+                        if (data.Length > 0)
+                        {
+                            var target = PInvoke.GlobalLock(memory);
+                            if (target is null)
+                            {
+                                PInvoke.GlobalFree(memory);
+                                throw new OutOfMemoryException();
+                            }
+                            Marshal.Copy(data, 0, (nint)target, data.Length);
+                            PInvoke.GlobalUnlock(memory);
+                        }
+                        prepared.Add((formatId, (HANDLE)memory.Value, false));
+                    }
+                }
+
+                if (!TryOpen(_window.Hwnd))
+                    throw new IOException(L("剪贴板被其他程序占用，请稍后重试。", "Clipboard is in use by another app. Please try again."));
+
+                try
+                {
+                    PInvoke.EmptyClipboard();
+                    for (var i = 0; i < prepared.Count; i++)
+                    {
+                        var (format, handle, _) = prepared[i];
+                        if (PInvoke.SetClipboardData(format, handle).IsNull)
+                            throw new IOException(L("无法写入剪贴板，请稍后重试。", "Unable to write to the clipboard. Please try again."));
+                        transferredCount = i + 1;
+                    }
+                }
+                finally
+                {
+                    Volatile.Write(ref _ownSequence, PInvoke.GetClipboardSequenceNumber());
+                    PInvoke.CloseClipboard();
+                }
+            }
+            finally
+            {
+                // 写入成功的句柄归系统所有；尚未交接的句柄（包括异常路径）必须自己释放。
+                for (var i = transferredCount; i < prepared.Count; i++)
+                {
+                    var (_, handle, isEmf) = prepared[i];
+                    if (isEmf)
+                    {
+                        PInvoke.DeleteEnhMetaFile(new HENHMETAFILE(handle.Value));
+                    }
+                    else
+                    {
+                        PInvoke.GlobalFree((HGLOBAL)handle.Value);
+                    }
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException(ex);
+        }
     }
 
     public void WriteFiles(string[] paths)
@@ -274,6 +486,238 @@ public sealed class WindowsClipboard : IClipboard, IDisposable
         finally
         {
             PInvoke.GlobalUnlock(memory);
+        }
+    }
+
+    /// <summary>枚举当前剪贴板格式（最多 64 个）。</summary>
+    private static List<ClipboardFormatDescriptor> EnumerateFormats()
+    {
+        var formats = new List<ClipboardFormatDescriptor>();
+        uint format = 0;
+        while (formats.Count < ClipboardRawSnapshot.MaxFormatCount)
+        {
+            format = PInvoke.EnumClipboardFormats(format);
+            if (format == 0) break;
+            var name = format >= 0xC000 ? GetFormatName(format) : null;
+            formats.Add(new ClipboardFormatDescriptor(format, name));
+        }
+        return formats;
+    }
+
+    private static unsafe string? GetFormatName(uint format)
+    {
+        Span<char> buffer = stackalloc char[256];
+        fixed (char* ptr = buffer)
+        {
+            var len = PInvoke.GetClipboardFormatName(format, ptr, buffer.Length);
+            return len > 0 ? new string(buffer[..len]) : null;
+        }
+    }
+
+    private static IReadOnlyList<ClipboardRawFormatEntry>? TryCaptureRawEntries(
+        IReadOnlyList<ClipboardFormatDescriptor> formats,
+        byte[]? previewPng,
+        uint previewFormatId,
+        uint expectedSequence,
+        long maximumImageBytes,
+        long remainingBudget)
+    {
+        if (remainingBudget < 0) return null;
+
+        var entries = new List<ClipboardRawFormatEntry>(formats.Count);
+        long runningBytes = 0;
+        var hasNativeEditable = false;
+
+        foreach (var desc in formats)
+        {
+            if (ClipboardRawFormatPolicy.IsEphemeral(desc.FormatId, desc.Name))
+                continue;
+
+            var isRegistered = desc.FormatId >= 0xC000;
+            var standardId = isRegistered ? 0u : desc.FormatId;
+            var customName = isRegistered ? desc.Name : null;
+
+            if (desc.FormatId == (uint)CLIPBOARD_FORMAT.CF_ENHMETAFILE)
+            {
+                var emfBytes = ReadEnhMetaFileBytes(remainingBudget - runningBytes);
+                if (emfBytes is null)
+                {
+                    Log.Warn("无法读取剪贴板 EMF 矢量数据或超出预算，已回退为普通图片。");
+                    return null;
+                }
+                runningBytes += emfBytes.Length;
+                entries.Add(new ClipboardRawFormatEntry(
+                    ClipboardRawFormatPolicy.CfEnhMetaFile,
+                    null,
+                    ClipboardRawFormatFlags.IsEnhMetaFile,
+                    emfBytes));
+                hasNativeEditable = true;
+                continue;
+            }
+
+            if (previewPng is not null && desc.FormatId == previewFormatId)
+            {
+                var limit = Math.Max(remainingBudget - runningBytes, previewPng.Length);
+                var bytes = ReadBytes(desc.FormatId, Math.Min(limit, maximumImageBytes));
+                if (bytes is not null && bytes.AsSpan().SequenceEqual(previewPng))
+                {
+                    entries.Add(new ClipboardRawFormatEntry(standardId, customName, ClipboardRawFormatFlags.UsesPreviewPng, []));
+                    continue;
+                }
+                if (bytes is null)
+                {
+                    continue;
+                }
+                if (runningBytes + bytes.Length > remainingBudget)
+                {
+                    return null;
+                }
+                runningBytes += bytes.Length;
+                entries.Add(new ClipboardRawFormatEntry(standardId, customName, ClipboardRawFormatFlags.None, bytes));
+                continue;
+            }
+
+            var available = remainingBudget - runningBytes;
+            var formatBytes = available > 0 ? ReadBytes(desc.FormatId, available) : null;
+            if (formatBytes is null)
+            {
+                if (ClipboardRawFormatPolicy.IsCommodity(desc.FormatId, desc.Name) && DataSize(desc.FormatId) <= 0)
+                {
+                    continue;
+                }
+                Log.Warn($"剪贴板格式 {desc.Name ?? desc.FormatId.ToString()} 不可读或超出预算，已回退为普通图片。");
+                return null;
+            }
+
+            runningBytes += formatBytes.Length;
+            entries.Add(new ClipboardRawFormatEntry(standardId, customName, ClipboardRawFormatFlags.None, formatBytes));
+            if (ClipboardRawFormatPolicy.IsNativeEditable(desc.FormatId, desc.Name))
+            {
+                hasNativeEditable = true;
+            }
+        }
+
+        if (PInvoke.GetClipboardSequenceNumber() != expectedSequence)
+        {
+            Log.Warn("读取剪贴板原始格式期间剪贴板序号发生变化，已回退。");
+            return null;
+        }
+
+        return entries.Count > 0 && hasNativeEditable ? entries : null;
+    }
+
+    private static byte[]? TryEncodeRawSnapshot(IReadOnlyList<ClipboardRawFormatEntry>? entries, long remainingBytes)
+    {
+        if (entries is not { Count: > 0 } || remainingBytes <= 0) return null;
+        try
+        {
+            return ClipboardRawSnapshot.Encode(entries, remainingBytes);
+        }
+        catch (ClipboardRejectedException ex)
+        {
+            Log.Warn($"剪贴板原始格式快照超过单张图片上限，已回退为普通图片：{ex.Message}");
+            return null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
+        {
+            Log.Warn($"剪贴板原始格式快照编码失败，已回退为普通图片：{ex.Message}");
+            return null;
+        }
+    }
+
+    private static unsafe byte[]? ReadEnhMetaFileBytes(long limit)
+    {
+        if (limit <= 0) return null;
+        var handle = PInvoke.GetClipboardData((uint)CLIPBOARD_FORMAT.CF_ENHMETAFILE);
+        if (handle.IsNull) return null;
+        var hemf = new HENHMETAFILE(handle.Value);
+        var size = PInvoke.GetEnhMetaFileBits(hemf, 0, null);
+        if (size == 0 || size > limit || size > int.MaxValue) return null;
+        var bytes = new byte[size];
+        fixed (byte* ptr = bytes)
+        {
+            var copied = PInvoke.GetEnhMetaFileBits(hemf, size, ptr);
+            if (copied != size) return null;
+        }
+        return bytes;
+    }
+
+    private static unsafe EmfPreviewPixels? TryRenderEnhMetaFile(long maximumPixels)
+    {
+        var handle = PInvoke.GetClipboardData((uint)CLIPBOARD_FORMAT.CF_ENHMETAFILE);
+        if (handle.IsNull) return null;
+        var hemf = new HENHMETAFILE(handle.Value);
+
+        ENHMETAHEADER header = default;
+        if (PInvoke.GetEnhMetaFileHeader(hemf, (uint)sizeof(ENHMETAHEADER), &header) == 0)
+            return null;
+
+        double widthDip;
+        double heightDip;
+        if (header.rclFrame.right > header.rclFrame.left && header.rclFrame.bottom > header.rclFrame.top)
+        {
+            widthDip = (header.rclFrame.right - header.rclFrame.left) * 96.0 / 2540.0;
+            heightDip = (header.rclFrame.bottom - header.rclFrame.top) * 96.0 / 2540.0;
+        }
+        else if (header.rclBounds.right > header.rclBounds.left && header.rclBounds.bottom > header.rclBounds.top)
+        {
+            widthDip = header.rclBounds.right - header.rclBounds.left;
+            heightDip = header.rclBounds.bottom - header.rclBounds.top;
+        }
+        else
+        {
+            return null;
+        }
+
+        if (widthDip <= 0 || heightDip <= 0 || !double.IsFinite(widthDip) || !double.IsFinite(heightDip))
+            return null;
+
+        var scale = Math.Min(2.0, 1600.0 / Math.Max(widthDip, heightDip));
+        var pixelWidth = Math.Max(1, (int)Math.Round(widthDip * scale));
+        var pixelHeight = Math.Max(1, (int)Math.Round(heightDip * scale));
+        if ((long)pixelWidth * pixelHeight > maximumPixels)
+            throw new ClipboardRejectedException("图片超过像素上限");
+
+        var dc = PInvoke.CreateCompatibleDC(HDC.Null);
+        if (dc.IsNull) return null;
+
+        HBITMAP hbmp = default;
+        HGDIOBJ previous = default;
+        try
+        {
+            var info = new BITMAPINFO();
+            info.bmiHeader.biSize = (uint)sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = pixelWidth;
+            info.bmiHeader.biHeight = -pixelHeight;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = 0;
+
+            void* bits;
+            hbmp = PInvoke.CreateDIBSection(dc, &info, DIB_USAGE.DIB_RGB_COLORS, &bits, HANDLE.Null, 0);
+            if (hbmp.IsNull || bits is null) return null;
+
+            previous = PInvoke.SelectObject(dc, (HGDIOBJ)hbmp.Value);
+            var byteCount = checked(pixelWidth * pixelHeight * 4);
+            new Span<byte>(bits, byteCount).Fill(0xFF);
+
+            var rect = new RECT { left = 0, top = 0, right = pixelWidth, bottom = pixelHeight };
+            if (!PInvoke.PlayEnhMetaFile(dc, hemf, &rect)) return null;
+            PInvoke.GdiFlush();
+
+            var pixels = new byte[byteCount];
+            Marshal.Copy((nint)bits, pixels, 0, byteCount);
+            for (var i = 3; i < pixels.Length; i += 4)
+            {
+                pixels[i] = 0xFF;
+            }
+            return new EmfPreviewPixels(pixels, pixelWidth, pixelHeight);
+        }
+        finally
+        {
+            if (!previous.IsNull) PInvoke.SelectObject(dc, previous);
+            if (!hbmp.IsNull) PInvoke.DeleteObject(hbmp);
+            PInvoke.DeleteDC(dc);
         }
     }
 

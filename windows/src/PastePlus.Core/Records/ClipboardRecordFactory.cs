@@ -22,7 +22,7 @@ public static class ClipboardRecordFactory
         var record = payload switch
         {
             ClipboardPayload.Text text => FromText(text.Value, limits, now),
-            ClipboardPayload.Image image => FromImage(image.Png, limits, now),
+            ClipboardPayload.Image image => FromImage(image.Png, image.RawSnapshot, limits, now),
             ClipboardPayload.Files files => FromFiles(files.Paths, now),
             _ => throw new ArgumentOutOfRangeException(nameof(payload)),
         };
@@ -59,14 +59,18 @@ public static class ClipboardRecordFactory
         };
     }
 
-    private static ClipboardRecord FromImage(byte[] png, ClipboardHistoryLimits limits, DateTimeOffset now)
+    private static ClipboardRecord FromImage(byte[] png, byte[]? rawSnapshot, ClipboardHistoryLimits limits, DateTimeOffset now)
     {
         if (png.Length == 0) throw new ClipboardRejectedException(L("图片为空", "Image is empty"));
-        if (png.Length > limits.MaximumImageBytes) throw new ClipboardRejectedException(L("图片超过单张上限", "Image exceeds single-image size limit"));
+        var snapshot = rawSnapshot is { Length: > 0 } ? rawSnapshot : null;
+        if ((long)png.Length + (snapshot?.Length ?? 0) > limits.MaximumImageBytes)
+            throw new ClipboardRejectedException(L("图片超过单张上限", "Image exceeds single-image size limit"));
         if (!PngInfo.TryReadSize(png, out var width, out var height)) throw new ClipboardRejectedException(L("图片格式无效", "Invalid image format"));
         if ((long)width * height > limits.MaximumImagePixels) throw new ClipboardRejectedException(L("图片超过像素上限", "Image exceeds pixel limit"));
 
-        var hash = ContentHasher.Hash(ClipboardKind.Image, png) + ".png";
+        var hash = snapshot is not null
+            ? ContentHasher.Hash(ClipboardKind.Image, [snapshot, png]) + ".source.png"
+            : ContentHasher.Hash(ClipboardKind.Image, png) + ".png";
         return new ClipboardRecord
         {
             Kind = ClipboardKind.Image,

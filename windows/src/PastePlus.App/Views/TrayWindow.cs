@@ -53,6 +53,7 @@ internal sealed class TrayWindow : Window
     private readonly Action? _disableAllClickThrough;
     private readonly Func<bool>? _hasRecentlyClosedPin;
     private readonly Func<Task>? _reopenClosedPin;
+    private readonly CollectionExportService? _collectionExport;
     private readonly Grid _root = new();
     private readonly Debouncer _searchDelay;
     private readonly UiTimer _bannerTimer;
@@ -109,7 +110,7 @@ internal sealed class TrayWindow : Window
     private DateTimeOffset _openedAt;
     private readonly EventHandler _changed;
 
-    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null, Func<bool>? hasRecentlyClosedPin = null, Func<Task>? reopenClosedPin = null)
+    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null, Func<bool>? hasRecentlyClosedPin = null, Func<Task>? reopenClosedPin = null, CollectionExportService? collectionExport = null)
     {
         _history = history;
         _settings = settings;
@@ -120,6 +121,7 @@ internal sealed class TrayWindow : Window
         _disableAllClickThrough = disableAllClickThrough;
         _hasRecentlyClosedPin = hasRecentlyClosedPin;
         _reopenClosedPin = reopenClosedPin;
+        _collectionExport = collectionExport;
         _tab = _settings.Current.HistoryTabs.ResolveTab(_lastHistoryTab?.Invoke());
         Content = _root;
         Title = L("PastePlus 托盘", "PastePlus Tray");
@@ -1469,10 +1471,15 @@ internal sealed class TrayWindow : Window
         button.ContextRequested += (sender, args) => ShowContextMenu(button, args, items =>
         {
             foreach (var item in BuildFolderContextMenuItems(
-                summary.Group, isCollecting, _palette,
+                summary.Group,
+                isCollecting,
+                summary.MemberCount == 0,
+                _collectionExport?.IsExporting(summary.Id) == true,
+                _palette,
                 () => OpenFolder(summary, button),
                 () => BeginEditGroup(summary.Group),
                 () => { if (_history.CollectingGroupId == summary.Id) _history.StopCollecting(); else _history.StartCollecting(summary.Id); },
+                () => ExportGroup(summary.Group),
                 () => _ = DeleteGroupAsync(summary.Id)))
             {
                 items.Add(item);
@@ -1482,10 +1489,28 @@ internal sealed class TrayWindow : Window
         return button;
     }
 
+    private void ExportGroup(ClipboardGroup group)
+    {
+        if (_collectionExport is null) return;
+        _collectionExport.ExportCollectionAsMarkdown(group, status =>
+        {
+            if (_destroying) return;
+            var banner = CollectionExportService.FormatBanner(status, _palette);
+            if (AppWindow.IsVisible)
+            {
+                ShowBanner(banner.Message, banner.Glyph, banner.Tint, banner.ActionLabel, banner.Action);
+            }
+            else if (status is CollectionExportStatus.Empty)
+            {
+                Notice?.Invoke(this, banner.Message);
+            }
+        });
+    }
+
     private FolderGridWindow EnsureFolderGrid()
     {
         if (_folderGrid is not null) return _folderGrid;
-        _folderGrid = new FolderGridWindow(_history, _settings, Hwnd)
+        _folderGrid = new FolderGridWindow(_history, _settings, Hwnd, _collectionExport)
         {
             PasteRequested = PasteAsync,
             CopyRequested = async record => { await _history.CopyAsync(record); Hide(); },
