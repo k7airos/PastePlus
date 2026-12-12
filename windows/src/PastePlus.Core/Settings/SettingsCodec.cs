@@ -62,6 +62,7 @@ public static class SettingsCodec
                 AskOutputPath = ReadBool(recording, "askOutputPathEveryTime") ?? true,
             },
             ExportDirectoryPath = ReadString(root, "exportDirectoryPath")?.Trim() ?? "",
+            MarkdownExportDirectoryPath = ReadString(root, "markdownExportDirectoryPath")?.Trim() ?? "",
             ImageExportFormat = DecodeImageExportFormat(ReadString(root, "imageExportFormat")),
             OcrEnginePreference = DecodeOcrEngine(ReadString(root, "ocrEngine")),
             OcrModelVariant = DecodeOcrModelVariant(ReadString(root, "ocrModelVariant")),
@@ -165,6 +166,7 @@ public static class SettingsCodec
         recording["askOutputPathEveryTime"] = preferences.AskOutputPath;
         if (root["screenRecordSettings"] is not JsonObject) root["screenRecordSettings"] = recording;
         root["exportDirectoryPath"] = settings.ExportDirectoryPath.Trim();
+        root["markdownExportDirectoryPath"] = settings.MarkdownExportDirectoryPath.Trim();
         root["imageExportFormat"] = EncodeImageExportFormat(settings.ImageExportFormat);
         root["ocrEngine"] = EncodeOcrEngine(settings.OcrEnginePreference);
         root["ocrModelVariant"] = EncodeOcrModelVariant(settings.OcrModelVariant);

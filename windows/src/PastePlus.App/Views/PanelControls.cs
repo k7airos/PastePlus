@@ -67,6 +67,7 @@ internal static class PanelControls
         public const string Unfavorite = "\uE8D9";
         public const string Save = "\uE74E";
         public const string Ocr = "\uE7C3";
+        public const string Export = "\uE72D";
     }
 
     /// <summary>
@@ -655,12 +656,12 @@ internal static class PanelControls
 
     /// <summary>收藏夹卡片的右键菜单项，历史面板与托盘小面板共用。</summary>
     public static List<MenuFlyoutItemBase> BuildFolderContextMenuItems(
-        ClipboardGroup group, bool isCollecting, Palette palette,
-        Action onOpen, Action onEdit, Action onToggleCollecting, Action onDelete)
+        ClipboardGroup group, bool isCollecting, bool isEmpty, bool isExporting, Palette palette,
+        Action onOpen, Action onEdit, Action onToggleCollecting, Action onExport, Action onDelete)
     {
-        MenuFlyoutItem Item(string text, string glyph, Action action)
+        MenuFlyoutItem Item(string text, string glyph, Action action, bool enabled = true)
         {
-            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
             item.Click += (_, _) => action();
             return item;
         }
@@ -671,6 +672,11 @@ internal static class PanelControls
             Item(L("打开", "Open"), Icons.Grid, onOpen),
             Item(L("重命名和颜色…", "Rename & Color…"), Icons.Edit, onEdit),
             Item(isCollecting ? L("停止收集", "Stop Collecting") : L("开始收集", "Start Collecting"), isCollecting ? Icons.Stop : Icons.Download, onToggleCollecting),
+            Item(
+                isExporting ? L("正在导出…", "Exporting…") : L("导出为 Markdown", "Export as Markdown"),
+                Icons.Export,
+                onExport,
+                enabled: !isEmpty && !isExporting),
             new MenuFlyoutSeparator(),
             delete,
         ];

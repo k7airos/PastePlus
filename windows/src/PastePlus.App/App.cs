@@ -73,6 +73,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private HotKeyManager _hotKeys = null!;
     private TrayIcon _tray = null!;
     private Notifier _notifier = null!;
+    private CollectionExportService _collectionExport = null!;
     private HistoryWindow _historyWindow = null!;
     private TrayWindow _trayWindow = null!;
     private PasteTarget _pasteTarget = null!;
@@ -188,6 +189,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _foregroundPoll.Start();
         }
 
+        _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus"));
+        _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open, path => FileExplorer.Reveal(path)));
+        _collectionExport = new CollectionExportService(_history, _settings, _notifier, _dispatcher);
+
         CreateHistoryWindow();
 
         _hotKeys = Track(new HotKeyManager(messageWindow));
@@ -213,8 +218,6 @@ public sealed partial class App : Application, IXamlMetadataProvider
         };
 
         _pinBoard = Track(new PinBoardManager(paths.Pins, _dispatcher));
-        _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus"));
-        _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open));
         _trayWindow = new TrayWindow(
             _history,
             _settings,
@@ -225,7 +228,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             () => _pinBoard.HasAnyClickThrough,
             () => _pinBoard.DisableAllClickThrough(),
             () => _pinBoard.HasRecentlyClosedPin,
-            ReopenClosedPinAsync);
+            ReopenClosedPinAsync,
+            _collectionExport);
         _pinBoard.StateChanged += (_, _) => _trayWindow.RefreshPinControls();
         _trayWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _trayWindow.SettingsRequested += (_, _) => OpenSettings();
@@ -279,7 +283,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _clipboard.WriteImageAsync,
             text => { _clipboard.WriteText(text); return Task.CompletedTask; },
             _settings.Current.HistoryPanelStyle,
-            () => _lastHistoryTab);
+            () => _lastHistoryTab,
+            _collectionExport);
         _historyWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _historyWindow.UtilitiesRequested += (_, qr) => OpenUtilities(qr);
         _historyWindow.Notice += (_, message) => _notifier.Show("PastePlus", message);
@@ -1313,6 +1318,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (_shuttingDown) return;
         _shuttingDown = true;
         Log.Info("PastePlus 退出");
+        _collectionExport?.CancelAll();
         _lastHistoryTabSave?.Dispose();
         _lastHistoryTabSave = null;
         PersistLastHistoryTab();
