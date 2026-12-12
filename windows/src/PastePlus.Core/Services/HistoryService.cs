@@ -104,7 +104,24 @@ public sealed class HistoryService : IAsyncDisposable
         {
             var path = ImageFilePath(record);
             if (path is null || !File.Exists(path)) throw new FileNotFoundException(L("图片文件已不存在", "Image file no longer exists"), record.ImagePath);
-            await _clipboard.WriteImageAsync(await File.ReadAllBytesAsync(path));
+            var previewPng = await File.ReadAllBytesAsync(path);
+            if (record.ImagePath is not null && ImageFileStore.IsSourceImage(record.ImagePath))
+            {
+                var snapshot = _images.ReadSnapshot(record.ImagePath);
+                if (snapshot is { Length: > 0 })
+                {
+                    try
+                    {
+                        await _clipboard.WriteImageSnapshotAsync(snapshot, previewPng);
+                        return;
+                    }
+                    catch (Exception error)
+                    {
+                        Log.Warn($"写入剪贴板原始快照失败，已回退为普通图片：{error.Message}");
+                    }
+                }
+            }
+            await _clipboard.WriteImageAsync(previewPng);
         }
         else
         {
@@ -334,8 +351,10 @@ public sealed class HistoryService : IAsyncDisposable
             if (payload is null) return null;
 
             var record = ClipboardRecordFactory.Create(payload, settings.HistoryLimits, _clock.GetUtcNow(), source);
-            var imageBytes = (payload as ClipboardPayload.Image)?.Png;
-            var persisted = _store.Upsert(record, settings.HistoryLimits, addingToGroup: CollectingGroupId, imageBytes: imageBytes);
+            var imagePayload = payload as ClipboardPayload.Image;
+            var imageBytes = imagePayload?.Png;
+            var rawSnapshot = imagePayload?.RawSnapshot is { Length: > 0 } s ? s : null;
+            var persisted = _store.Upsert(record, settings.HistoryLimits, addingToGroup: CollectingGroupId, imageBytes: imageBytes, rawSnapshot: rawSnapshot);
             NotifyChanged();
             if (isExternalCapture && persisted is not null)
             {

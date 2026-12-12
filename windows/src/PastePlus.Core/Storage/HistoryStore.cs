@@ -204,7 +204,7 @@ public sealed partial class HistoryStore : IDisposable
     /// 收集模式下同时加入目标收藏夹，随后在同一事务里执行预算清理。
     /// 返回写入后的规范记录（命中去重时为原 ID 与保留的收藏状态；若在同一事务内被预算清理则返回 null）。
     /// </summary>
-    public ClipboardRecord? Upsert(ClipboardRecord record, ClipboardHistoryLimits limits, Guid? addingToGroup = null, byte[]? imageBytes = null)
+    public ClipboardRecord? Upsert(ClipboardRecord record, ClipboardHistoryLimits limits, Guid? addingToGroup = null, byte[]? imageBytes = null, byte[]? rawSnapshot = null)
     {
         lock (_gate)
         {
@@ -219,7 +219,8 @@ public sealed partial class HistoryStore : IDisposable
             };
             var textBytes = Encoding.UTF8.GetByteCount(incoming.Text ?? "");
             if (textBytes > limits.MaximumTextItemBytes) throw new ArgumentException("文本超过单条上限");
-            if (imageBytes is not null && imageBytes.LongLength > limits.MaximumImageBytes)
+            var snapshot = rawSnapshot is { Length: > 0 } ? rawSnapshot : null;
+            if ((imageBytes?.LongLength ?? 0) + (snapshot?.LongLength ?? 0) > limits.MaximumImageBytes)
                 throw new ArgumentException("图片超过单张上限");
 
             var newlyWritten = false;
@@ -228,7 +229,11 @@ public sealed partial class HistoryStore : IDisposable
             {
                 if (imageBytes is not null && incoming.ImagePath is not null)
                 {
-                    newlyWritten = _images.Write(incoming.ImagePath, imageBytes);
+                    newlyWritten |= _images.Write(incoming.ImagePath, imageBytes);
+                    if (snapshot is not null && ImageFileStore.IsSourceImage(incoming.ImagePath))
+                    {
+                        newlyWritten |= _images.WriteSnapshot(incoming.ImagePath, snapshot);
+                    }
                 }
                 var storedImageBytes = incoming.ImagePath is null ? 0 : _images.SizeOf(incoming.ImagePath);
                 if (storedImageBytes > limits.MaximumImageBytes) throw new ArgumentException("图片超过单张上限");

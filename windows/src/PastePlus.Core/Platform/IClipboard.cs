@@ -22,5 +22,9 @@ public interface IClipboard
 
     /// <summary>写入 PNG 图片；写入的内容不会被当成新的历史记录。</summary>
     Task WriteImageAsync(byte[] png);
+
+    /// <summary>按原始剪贴板格式快照恢复可编辑内容；失败时默认回退为普通 PNG。</summary>
+    Task WriteImageSnapshotAsync(byte[] snapshot, byte[] previewPng) => WriteImageAsync(previewPng);
+
     void WriteFiles(string[] paths) => throw new NotSupportedException("当前剪贴板不支持文件");
 }

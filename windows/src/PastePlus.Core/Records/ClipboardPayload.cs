@@ -7,7 +7,7 @@ public abstract record ClipboardPayload
 
     public sealed record Text(string Value) : ClipboardPayload;
 
-    public sealed record Image(byte[] Png) : ClipboardPayload;
+    public sealed record Image(byte[] Png, byte[]? RawSnapshot = null) : ClipboardPayload;
     public sealed record Files(string[] Paths) : ClipboardPayload;
 }
 
