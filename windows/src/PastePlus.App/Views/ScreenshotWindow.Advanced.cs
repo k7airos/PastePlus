@@ -36,7 +36,15 @@ internal sealed partial class ScreenshotWindow
     private readonly Canvas _loupe = new() { Width = 100, Height = 100, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private Rectangle[]? _loupeCells;
     private string DisplayKey => $"{_frame.X},{_frame.Y},{_frame.Width},{_frame.Height}";
-    public bool OcrOnSelection { get; init; }
+    public ScreenshotCapturePostSelectionAction PostSelectionIntent { get; init; } = ScreenshotCapturePostSelectionAction.None;
+    public bool OcrOnSelection
+    {
+        get => PostSelectionIntent == ScreenshotCapturePostSelectionAction.Ocr;
+        init
+        {
+            if (value) PostSelectionIntent = ScreenshotCapturePostSelectionAction.Ocr;
+        }
+    }
     public ScreenshotQuickPreset? ActivePreset { get; init; }
     public event EventHandler<Window>? MediaWindowOpened;
 
@@ -411,7 +419,27 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
-    private async Task RecognizeAsync()
+    private void DispatchPostSelectionIntent()
+    {
+        switch (PostSelectionIntent)
+        {
+            case ScreenshotCapturePostSelectionAction.Ocr:
+                _ = RecognizeAsync();
+                break;
+            case ScreenshotCapturePostSelectionAction.Translate:
+                _ = TranslateAsync();
+                break;
+            case ScreenshotCapturePostSelectionAction.Record:
+                if (!_imageMode) ShowRecordSettings();
+                break;
+        }
+    }
+
+    private Task RecognizeAsync() => OpenTextResultAsync(autoTranslate: false);
+
+    private Task TranslateAsync() => OpenTextResultAsync(autoTranslate: true);
+
+    private async Task OpenTextResultAsync(bool autoTranslate)
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
         CloseRecordSettings();
@@ -441,11 +469,12 @@ internal sealed partial class ScreenshotWindow
                     return text;
                 },
                 _settings,
-                _copyText);
+                _copyText,
+                autoTranslate: autoTranslate);
         }
         catch (Exception error)
         {
-            Log.Error("打开识别文字窗口失败", error);
+            Log.Error(autoTranslate ? "打开翻译文字窗口失败" : "打开识别文字窗口失败", error);
             if (!_closing) _hint.Text = error.Message;
         }
         finally { _modalDialogOpen = false; }

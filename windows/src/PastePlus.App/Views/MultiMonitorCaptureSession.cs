@@ -126,7 +126,7 @@ internal sealed class MultiMonitorCaptureSession
         ScreenshotPostSelectionAction effectiveAction,
         bool applyStyle,
         string? saveDirectoryPath,
-        bool ocrOnSelection,
+        ScreenshotCapturePostSelectionAction postSelectionIntent,
         double outputRadius,
         int outputPadding,
         bool outputShadow)
@@ -162,7 +162,7 @@ internal sealed class MultiMonitorCaptureSession
             effectiveAction,
             applyStyle,
             saveDirectoryPath,
-            ocrOnSelection,
+            postSelectionIntent,
             outputRadius,
             outputPadding,
             outputShadow,
@@ -180,7 +180,7 @@ internal sealed class MultiMonitorCaptureSession
         ScreenshotPostSelectionAction effectiveAction,
         bool applyStyle,
         string? saveDirectoryPath,
-        bool ocrOnSelection,
+        ScreenshotCapturePostSelectionAction postSelectionIntent,
         double outputRadius,
         int outputPadding,
         bool outputShadow,
@@ -244,7 +244,7 @@ internal sealed class MultiMonitorCaptureSession
                         customTitle: L("PastePlus 跨屏截图标注", "PastePlus Multi-Monitor Screenshot"),
                         onScreenshotSaved: _onScreenshotSaved)
                     {
-                        OcrOnSelection = ocrOnSelection,
+                        PostSelectionIntent = postSelectionIntent,
                     };
                     _trackMediaWindow(editor.Host);
                     await editor.PrepareAsync();

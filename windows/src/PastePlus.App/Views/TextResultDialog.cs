@@ -22,7 +22,8 @@ internal static class TextResultDialog
         Action activateOwner,
         Func<CancellationToken, Task<string>> recognizeAsync,
         SettingsService settings,
-        Func<string, Task> copyText)
+        Func<string, Task> copyText,
+        bool autoTranslate = false)
     {
         if (!OpenDialogs.Add(root)) return;
         try
@@ -230,7 +231,7 @@ internal static class TextResultDialog
                 status.Text = message;
             };
 
-            translate.Click += async (_, _) =>
+            async Task RunTranslationAsync()
             {
                 if (!TranslationService.HasSavedKey(endpoint.Text)
                     && string.IsNullOrWhiteSpace(key.Password)
@@ -277,7 +278,9 @@ internal static class TextResultDialog
                 {
                     if (!closed) translate.IsEnabled = true;
                 }
-            };
+            }
+
+            translate.Click += async (_, _) => await RunTranslationAsync();
 
             panel.Children.Add(editor);
             panel.Children.Add(actionBar);
@@ -287,7 +290,7 @@ internal static class TextResultDialog
             var dialog = new ContentDialog
             {
                 XamlRoot = root,
-                Title = L("识别文字", "Recognized Text"),
+                Title = autoTranslate ? L("识别并翻译", "OCR & Translate") : L("识别文字", "Recognized Text"),
                 Content = new ScrollViewer { Content = panel, MaxHeight = 560 },
                 PrimaryButtonText = L("复制文字", "Copy"),
                 CloseButtonText = L("关闭", "Close"),
@@ -302,10 +305,12 @@ internal static class TextResultDialog
 
             async Task RunRecognitionAsync()
             {
+                var recognitionSucceeded = false;
                 try
                 {
                     var recognized = await recognizeAsync(cancelToken);
                     if (closed) return;
+                    recognitionSucceeded = true;
                     originalText = recognized;
                     editor.Text = recognized;
                     if (!statusOverridden)
@@ -338,6 +343,11 @@ internal static class TextResultDialog
                         translate.IsEnabled = true;
                         saveText.IsEnabled = true;
                     }
+                }
+
+                if (autoTranslate && recognitionSucceeded && !closed && !string.IsNullOrWhiteSpace(editor.Text))
+                {
+                    await RunTranslationAsync();
                 }
             }
 

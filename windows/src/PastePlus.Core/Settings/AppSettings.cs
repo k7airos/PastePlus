@@ -480,6 +480,10 @@ public sealed record AppSettings
     public string TranslationEndpoint { get; init; } = "https://api.openai.com/v1/chat/completions";
     public string TranslationModel { get; init; } = "gpt-4.1-mini";
     public HotKey OcrHotKey { get; init; } = new(0x4F, HotKey.ModControl | HotKey.ModAlt);
+    /// <summary>全局直接翻译截图（选区后自动识别并翻译），默认未分配。</summary>
+    public HotKey TranslateHotKey { get; init; } = HotKey.Unset;
+    /// <summary>全局直接区域录屏（选区后直接弹出录屏设置），默认未分配。</summary>
+    public HotKey RecordHotKey { get; init; } = HotKey.Unset;
     /// <summary>
     /// 文字识别用哪个引擎。默认系统自带；选离线 PP-OCRv6 但运行时/模型没下载时，
     /// 识别会静默落回系统 OCR，而不是把「未安装」当成识别结果抛出来。
@@ -508,6 +512,8 @@ public sealed record AppSettings
     public HotKey ScreenshotLongCaptureHotKey { get; init; } = HotKey.ScreenshotLongCaptureDefault;
     /// <summary>截图面板内：识别文字 OCR（默认 Ctrl+O，避开椭圆标注单键 O）。</summary>
     public HotKey ScreenshotOcrHotKey { get; init; } = HotKey.ScreenshotOcrDefault;
+    /// <summary>截图面板内：识别并翻译选区文字（默认 Ctrl+T，避开文字标注单键 T）。</summary>
+    public HotKey ScreenshotTranslateHotKey { get; init; } = HotKey.ScreenshotTranslateDefault;
     /// <summary>截图面板内：区域录屏（默认 Ctrl+R，避开矩形标注单键 R）。</summary>
     public HotKey ScreenshotRecordHotKey { get; init; } = HotKey.ScreenshotRecordDefault;
     /// <summary>截图面板内：像素取色器（默认 C）。</summary>

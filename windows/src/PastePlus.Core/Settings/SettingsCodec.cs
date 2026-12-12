@@ -115,6 +115,8 @@ public static class SettingsCodec
             TranslationEndpoint = ReadString(root, "translationEndpoint") ?? defaults.TranslationEndpoint,
             TranslationModel = ReadString(root, "translationModel") ?? defaults.TranslationModel,
             OcrHotKey = DecodeHotKey(root["ocrHotKey"] as JsonObject) ?? defaults.OcrHotKey,
+            TranslateHotKey = DecodeHotKey(root["translateScreenshotHotKey"] as JsonObject ?? root["translateHotKey"] as JsonObject) ?? defaults.TranslateHotKey,
+            RecordHotKey = DecodeHotKey(root["recordScreenshotHotKey"] as JsonObject ?? root["recordHotKey"] as JsonObject) ?? defaults.RecordHotKey,
             CollageHotKey = DecodeHotKey(root["collageHotKey"] as JsonObject) ?? defaults.CollageHotKey,
             TodoHotKey = DecodeHotKey(root["todoHotKey"] as JsonObject) ?? defaults.TodoHotKey,
             PinHotKey = DecodeHotKey(root["pinHotKey"] as JsonObject) ?? defaults.PinHotKey,
@@ -124,6 +126,7 @@ public static class SettingsCodec
             ScreenshotLongCaptureHotKey = DecodeHotKey(root["screenshotLongCaptureHotKey"] as JsonObject) ?? defaults.ScreenshotLongCaptureHotKey,
             // 与 macOS PersistentModels.swift 键名 screenshotOCRHotKey 严格对齐；同时兼容小写 screenshotOcrHotKey 读取。
             ScreenshotOcrHotKey = DecodeHotKey(root["screenshotOCRHotKey"] as JsonObject ?? root["screenshotOcrHotKey"] as JsonObject) ?? defaults.ScreenshotOcrHotKey,
+            ScreenshotTranslateHotKey = DecodeHotKey(root["screenshotTranslateHotKey"] as JsonObject) ?? defaults.ScreenshotTranslateHotKey,
             ScreenshotRecordHotKey = DecodeHotKey(root["screenshotRecordHotKey"] as JsonObject) ?? defaults.ScreenshotRecordHotKey,
             ScreenshotColorPickerHotKey = DecodeHotKey(root["screenshotColorPickerHotKey"] as JsonObject) ?? defaults.ScreenshotColorPickerHotKey,
             PreviousRegionHotKey = DecodeHotKey(root["previousScreenshotRegionHotKey"] as JsonObject) ?? defaults.PreviousRegionHotKey,
@@ -215,6 +218,8 @@ public static class SettingsCodec
         root["translationEndpoint"] = settings.TranslationEndpoint;
         root["translationModel"] = settings.TranslationModel;
         root["ocrHotKey"] = EncodeHotKey(settings.OcrHotKey);
+        root["translateScreenshotHotKey"] = EncodeHotKey(settings.TranslateHotKey);
+        root["recordScreenshotHotKey"] = EncodeHotKey(settings.RecordHotKey);
         root["collageHotKey"] = EncodeHotKey(settings.CollageHotKey);
         root["todoHotKey"] = EncodeHotKey(settings.TodoHotKey);
         root["pinHotKey"] = EncodeHotKey(settings.PinHotKey);
@@ -223,6 +228,7 @@ public static class SettingsCodec
         root["screenshotSaveHotKey"] = EncodeHotKey(settings.ScreenshotSaveHotKey);
         root["screenshotLongCaptureHotKey"] = EncodeHotKey(settings.ScreenshotLongCaptureHotKey);
         root["screenshotOCRHotKey"] = EncodeHotKey(settings.ScreenshotOcrHotKey);
+        root["screenshotTranslateHotKey"] = EncodeHotKey(settings.ScreenshotTranslateHotKey);
         root["screenshotRecordHotKey"] = EncodeHotKey(settings.ScreenshotRecordHotKey);
         root["screenshotColorPickerHotKey"] = EncodeHotKey(settings.ScreenshotColorPickerHotKey);
         root["previousScreenshotRegionHotKey"] = EncodeHotKey(settings.PreviousRegionHotKey);

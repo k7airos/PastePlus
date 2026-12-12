@@ -119,4 +119,38 @@ public class ScreenshotCaptureFlightStateTests
         Assert.NotEqual(first.Token, second.Token);
         Assert.Equal(new ScreenshotCaptureIntent(AutoOpenOcr: true), flight.Complete(second.Token));
     }
+
+    [Fact]
+    public void PostSelectionActionSupportsOcrTranslateRecordAndCompatibility()
+    {
+        var defaultIntent = new ScreenshotCaptureIntent();
+        Assert.Equal(ScreenshotCapturePostSelectionAction.None, defaultIntent.PostSelectionAction);
+        Assert.False(defaultIntent.AutoOpenOcr);
+        Assert.Null(defaultIntent.Preset);
+
+        var ocrFromBool = new ScreenshotCaptureIntent(AutoOpenOcr: true);
+        var ocrFromEnum = new ScreenshotCaptureIntent(ScreenshotCapturePostSelectionAction.Ocr);
+        Assert.Equal(ocrFromEnum, ocrFromBool);
+        Assert.True(ocrFromEnum.AutoOpenOcr);
+
+        var flight = new ScreenshotCaptureFlightState();
+        var firstToken = Guid.NewGuid();
+        var beginDecision = flight.RequestStart(
+            new ScreenshotCaptureIntent(ScreenshotCapturePostSelectionAction.Translate),
+            firstToken);
+        Assert.Equal(ScreenshotCaptureStartDecision.Begin(firstToken), beginDecision);
+
+        var coalescedRecord = flight.RequestStart(
+            new ScreenshotCaptureIntent(ScreenshotCapturePostSelectionAction.Record));
+        Assert.Equal(ScreenshotCaptureStartDecision.Coalesced(firstToken), coalescedRecord);
+        Assert.Equal(ScreenshotCapturePostSelectionAction.Record, flight.LatestIntent?.PostSelectionAction);
+
+        var coalescedTranslate = flight.RequestStart(
+            new ScreenshotCaptureIntent(ScreenshotCapturePostSelectionAction.Translate));
+        Assert.Equal(ScreenshotCaptureStartDecision.Coalesced(firstToken), coalescedTranslate);
+
+        var completed = flight.Complete(firstToken);
+        Assert.Equal(new ScreenshotCaptureIntent(ScreenshotCapturePostSelectionAction.Translate), completed);
+        Assert.False(completed!.AutoOpenOcr);
+    }
 }

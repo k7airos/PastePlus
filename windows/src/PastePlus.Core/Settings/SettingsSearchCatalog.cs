@@ -235,9 +235,9 @@ public static class SettingsSearchCatalog
             SectionId: "hotkeys",
             SectionTitle: SectionTitle("hotkeys"),
             GroupTitle: L("全局快捷键", "Global Shortcuts"),
-            Title: L("历史、截图、OCR、待办、拼图与贴图穿透快捷键", "Global Shortcuts (History, Screenshot, OCR, Todos, Collage, Click-Through)"),
+            Title: L("历史、截图、OCR、翻译、录屏、待办、拼图与贴图穿透快捷键", "Global Shortcuts (History, Screenshot, OCR, Translate, Record, Todos, Collage, Click-Through)"),
             Summary: L("录制系统级全局唤醒快捷键，支持 F1–F24 单键，按下立即生效", "Configure system-wide hotkeys including F1–F24; takes effect immediately"),
-            Keywords: "shortcuts hotkeys 快捷键 热键 全局 历史 截图 待办 拼图 ocr 穿透 click through pin",
+            Keywords: "shortcuts hotkeys 快捷键 热键 全局 历史 截图 待办 拼图 ocr 翻译 translate 录屏 record 直接 穿透 click through pin",
             TargetId: "global_shortcuts"),
         new(
             Id: "key.in_panel",
@@ -245,8 +245,8 @@ public static class SettingsSearchCatalog
             SectionTitle: SectionTitle("hotkeys"),
             GroupTitle: L("高级设置", "Advanced"),
             Title: L("面板内与截图面板快捷键", "In-Panel & Screenshot Panel Shortcuts"),
-            Summary: L("自定义钉到屏幕、收藏、保存、长截图、OCR、录屏、取色与记忆选区按键", "Customize Pin, Star, Save, Long Screenshot, OCR, Record, Color Picker, and Region keys"),
-            Keywords: "shortcuts hotkeys 快捷键 toolbar single key pin favorite ocr save color picker 单键 收藏 贴图 取色 长截图",
+            Summary: L("自定义钉到屏幕、收藏、保存、长截图、OCR、翻译、录屏、取色与记忆选区按键", "Customize Pin, Star, Save, Long Screenshot, OCR, Translate, Record, Color Picker, and Region keys"),
+            Keywords: "shortcuts hotkeys 快捷键 toolbar single key pin favorite ocr translate save color picker ctrl+t 单键 收藏 贴图 翻译 取色 长截图",
             ExpandAdvanced: true,
             TargetId: "in_panel_shortcuts"),
         new(

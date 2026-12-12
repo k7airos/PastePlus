@@ -2,13 +2,31 @@ using PastePlus.Core.Settings;
 
 namespace PastePlus.Core.Presentation;
 
+/// <summary>触发截图时附带的选区后直出意图（对齐 macOS 截图直接模式）。</summary>
+public enum ScreenshotCapturePostSelectionAction
+{
+    None,
+    Ocr,
+    Translate,
+    Record,
+}
+
 /// <summary>
-/// 记录一次截图触发的用户最新意图（是否选区后自动 OCR、是否绑定快速截图预设），
+/// 记录一次截图触发的用户最新意图（选区后直出模式、是否绑定快速截图预设），
 /// 对齐 macOS <c>ScreenshotCaptureIntent</c>。
 /// </summary>
 public sealed record ScreenshotCaptureIntent(
-    bool AutoOpenOcr = false,
-    ScreenshotQuickPreset? Preset = null);
+    ScreenshotCapturePostSelectionAction PostSelectionAction = ScreenshotCapturePostSelectionAction.None,
+    ScreenshotQuickPreset? Preset = null)
+{
+    /// <summary>兼容仅传 <paramref name="AutoOpenOcr"/> 的旧调用方与单元测试。</summary>
+    public ScreenshotCaptureIntent(bool AutoOpenOcr, ScreenshotQuickPreset? Preset = null)
+        : this(AutoOpenOcr ? ScreenshotCapturePostSelectionAction.Ocr : ScreenshotCapturePostSelectionAction.None, Preset)
+    {
+    }
+
+    public bool AutoOpenOcr => PostSelectionAction == ScreenshotCapturePostSelectionAction.Ocr;
+}
 
 /// <summary>请求启动截图时由单飞状态机返回的决策类型。</summary>
 public enum ScreenshotCaptureStartKind

@@ -412,6 +412,16 @@ internal sealed partial class ScreenshotWindow
             UpdateHover(localPoint, animate: false, force: true);
         }
         if (!_imageMode) RevealWhenRendered(hwnd, focus);
+        else if (PostSelectionIntent is ScreenshotCapturePostSelectionAction.Ocr or ScreenshotCapturePostSelectionAction.Translate)
+        {
+            void DispatchOnLoaded(object sender, RoutedEventArgs e)
+            {
+                _root.Loaded -= DispatchOnLoaded;
+                if (!_closing && _locked) DispatchPostSelectionIntent();
+            }
+            if (_root.IsLoaded) DispatchPostSelectionIntent();
+            else _root.Loaded += DispatchOnLoaded;
+        }
     }
 
     private bool _backgroundOpened;
@@ -546,13 +556,45 @@ internal sealed partial class ScreenshotWindow
         _overlay.Focus(FocusState.Programmatic);
     }
 
+    private void ExitColorPicker()
+    {
+        _picking = false;
+        _loupe.Visibility = Visibility.Collapsed;
+        RefreshToolButtons();
+        ShowSelection();
+    }
+
     /// <summary>框选后保持选区；只有明确切回选区工具才重新框选。</summary>
     private void BeginSelection(object sender, PointerRoutedEventArgs args)
     {
-        if (_picking) { _ = PickAsync(args.GetCurrentPoint(_overlay).Position); return; }
-        if (_saving || _awaitingWindowCapture || _modalDialogOpen || !args.GetCurrentPoint(_overlay).Properties.IsLeftButtonPressed) return;
+        if (_closing || _saving || _awaitingWindowCapture || _modalDialogOpen) return;
+        var currentPoint = args.GetCurrentPoint(_overlay);
+        if (currentPoint.Properties.IsRightButtonPressed)
+        {
+            if (_picking)
+            {
+                ExitColorPicker();
+                args.Handled = true;
+                return;
+            }
+            if (!_locked && !_imageMode)
+            {
+                args.Handled = true;
+                _finish();
+                return;
+            }
+            if (_locked && !_imageMode && _pinEdit is null && _text.Visibility != Visibility.Visible && _document.Annotations.Count == 0)
+            {
+                args.Handled = true;
+                _finish();
+                return;
+            }
+            return;
+        }
+        if (_picking) { _ = PickAsync(currentPoint.Position); return; }
+        if (!currentPoint.Properties.IsLeftButtonPressed) return;
         if (!CommitText()) return;
-        var point = args.GetCurrentPoint(_overlay).Position;
+        var point = currentPoint.Position;
         Activate();
         _overlay.Focus(FocusState.Pointer);
         if (!_imageMode && _locked && Contains(point) && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Space).HasFlag(CoreVirtualKeyStates.Down))
@@ -818,7 +860,9 @@ internal sealed partial class ScreenshotWindow
         var altHeld = args.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu)
             || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
         var effectiveAction = ActivePreset?.Action
-            ?? (OcrOnSelection ? ScreenshotPostSelectionAction.Annotate : _settings.Current.ScreenshotPostSelectionAction);
+            ?? (PostSelectionIntent != ScreenshotCapturePostSelectionAction.None
+                ? ScreenshotPostSelectionAction.Annotate
+                : _settings.Current.ScreenshotPostSelectionAction);
 
         nint snappedWindow = 0;
         if (isClick)
@@ -847,7 +891,7 @@ internal sealed partial class ScreenshotWindow
                 effectiveAction,
                 ActivePreset?.ApplyStyle ?? true,
                 ActivePreset?.SaveDirectoryPath,
-                OcrOnSelection,
+                PostSelectionIntent,
                 _outputRadius,
                 _outputPadding,
                 _outputShadow))
@@ -907,7 +951,7 @@ internal sealed partial class ScreenshotWindow
             _ = CompleteLockedOccludedWindowAsync(occludedWindow, pendingWindowTask);
             return;
         }
-        if (OcrOnSelection) _ = RecognizeAsync();
+        DispatchPostSelectionIntent();
     }
 
     private void UpdateSelection(Point point)
@@ -1441,8 +1485,8 @@ internal sealed partial class ScreenshotWindow
             ApplyOccludedWindowToFrame(windowHandle, captured.Bounds, captured.Pixels, refreshBackground: true);
         else
             HideXrayPreview();
-        if (!_closing && _locked && OcrOnSelection)
-            await RecognizeAsync();
+        if (!_closing && _locked)
+            DispatchPostSelectionIntent();
     }
 
     private async Task ExecuteDirectActionAfterWindowCaptureAsync(
@@ -1881,12 +1925,7 @@ internal sealed partial class ScreenshotWindow
                 if (args.Key == VirtualKey.Escape)
                 {
                     if (!args.KeyStatus.WasKeyDown)
-                    {
-                        _picking = false;
-                        _loupe.Visibility = Visibility.Collapsed;
-                        RefreshToolButtons();
-                        ShowSelection();
-                    }
+                        ExitColorPicker();
                 }
                 else if (hotKeys.ScreenshotColorPickerHotKey.Matches(code, modifiers))
                 {
@@ -1972,6 +2011,12 @@ internal sealed partial class ScreenshotWindow
                 {
                     args.Handled = true;
                     if (!args.KeyStatus.WasKeyDown) await RecognizeAsync();
+                    return;
+                }
+                if (hotKeys.ScreenshotTranslateHotKey.Matches(code, modifiers))
+                {
+                    args.Handled = true;
+                    if (!args.KeyStatus.WasKeyDown) await TranslateAsync();
                     return;
                 }
                 if (hotKeys.ScreenshotRecordHotKey.Matches(code, modifiers))

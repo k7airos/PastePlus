@@ -7,6 +7,8 @@ public enum HotKeySlotKind
     Collage,
     Screenshot,
     Ocr,
+    Translate,
+    Record,
     PinClickThroughToggle,
     Pin,
     Copy,
@@ -18,6 +20,7 @@ public enum HotKeySlotKind
     ScreenshotSave,
     ScreenshotLongCapture,
     ScreenshotOcr,
+    ScreenshotTranslate,
     ScreenshotRecord,
     ScreenshotColorPicker,
 }
@@ -30,6 +33,8 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
     public static readonly HotKeySlot Collage = new(HotKeySlotKind.Collage);
     public static readonly HotKeySlot Screenshot = new(HotKeySlotKind.Screenshot);
     public static readonly HotKeySlot Ocr = new(HotKeySlotKind.Ocr);
+    public static readonly HotKeySlot Translate = new(HotKeySlotKind.Translate);
+    public static readonly HotKeySlot Record = new(HotKeySlotKind.Record);
     public static readonly HotKeySlot PinClickThroughToggle = new(HotKeySlotKind.PinClickThroughToggle);
     public static readonly HotKeySlot Pin = new(HotKeySlotKind.Pin);
     public static readonly HotKeySlot Copy = new(HotKeySlotKind.Copy);
@@ -39,17 +44,19 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
     public static readonly HotKeySlot ScreenshotSave = new(HotKeySlotKind.ScreenshotSave);
     public static readonly HotKeySlot ScreenshotLongCapture = new(HotKeySlotKind.ScreenshotLongCapture);
     public static readonly HotKeySlot ScreenshotOcr = new(HotKeySlotKind.ScreenshotOcr);
+    public static readonly HotKeySlot ScreenshotTranslate = new(HotKeySlotKind.ScreenshotTranslate);
     public static readonly HotKeySlot ScreenshotRecord = new(HotKeySlotKind.ScreenshotRecord);
     public static readonly HotKeySlot ScreenshotColorPicker = new(HotKeySlotKind.ScreenshotColorPicker);
 
     /// <summary>截图快捷键不会被别的位置抢走（mac isProtected）。</summary>
     public bool IsProtected => Kind == HotKeySlotKind.Screenshot;
 
-    /// <summary>是否属于仅在截图面板内生效的 5 个动作槽位（允许单键，且只在截图面板作用域内互检冲突，不与全局热键误报冲突）。</summary>
+    /// <summary>是否属于仅在截图面板内生效的 6 个动作槽位（允许单键，且只在截图面板作用域内互检冲突，不与全局热键误报冲突）。</summary>
     public bool IsScreenshotPanelAction => Kind is
         HotKeySlotKind.ScreenshotSave or
         HotKeySlotKind.ScreenshotLongCapture or
         HotKeySlotKind.ScreenshotOcr or
+        HotKeySlotKind.ScreenshotTranslate or
         HotKeySlotKind.ScreenshotRecord or
         HotKeySlotKind.ScreenshotColorPicker;
 
@@ -72,6 +79,8 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
         HotKeySlotKind.Collage => L("拼图", "Collage"),
         HotKeySlotKind.Screenshot => L("截图", "Screenshot"),
         HotKeySlotKind.Ocr => L("识别文字", "OCR"),
+        HotKeySlotKind.Translate => L("截图翻译（直接翻译）", "Screenshot Translate (Direct)"),
+        HotKeySlotKind.Record => L("区域录屏（直接录屏）", "Record Region (Direct)"),
         HotKeySlotKind.PinClickThroughToggle => L("切换贴图穿透", "Toggle Pin Click-Through"),
         HotKeySlotKind.Pin => L("钉到屏幕", "Pin"),
         HotKeySlotKind.Copy => L("复制", "Copy"),
@@ -82,6 +91,7 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
         HotKeySlotKind.ScreenshotSave => L("保存图片", "Save Screenshot"),
         HotKeySlotKind.ScreenshotLongCapture => L("长截图", "Long Screenshot"),
         HotKeySlotKind.ScreenshotOcr => L("文字识别（OCR）", "OCR Text"),
+        HotKeySlotKind.ScreenshotTranslate => L("翻译选区文字", "Translate Text"),
         HotKeySlotKind.ScreenshotRecord => L("区域录屏", "Record Region"),
         HotKeySlotKind.ScreenshotColorPicker => L("取色器", "Color Picker"),
         _ => L("收藏／取消收藏", "Star"),
@@ -99,13 +109,13 @@ public sealed record HotKeyAssignResult(AppSettings Settings, IReadOnlyList<HotK
 public static class HotKeyAssignment
 {
     public static IEnumerable<HotKeySlot> Slots(AppSettings settings) =>
-        [HotKeySlot.Screenshot, HotKeySlot.Ocr, HotKeySlot.History, HotKeySlot.Todo, HotKeySlot.Collage,
+        [HotKeySlot.Screenshot, HotKeySlot.Ocr, HotKeySlot.Translate, HotKeySlot.Record, HotKeySlot.History, HotKeySlot.Todo, HotKeySlot.Collage,
          HotKeySlot.Pin, HotKeySlot.Copy, HotKeySlot.PreviousRegion, HotKeySlot.NextRegion,
          .. settings.QuickActions.Select(binding => new HotKeySlot(HotKeySlotKind.QuickAction, binding.Id)),
          .. settings.ScreenshotQuickPresets.Select(preset => new HotKeySlot(HotKeySlotKind.ScreenshotQuickPreset, preset.Id)),
          HotKeySlot.Favorite, HotKeySlot.PinClickThroughToggle,
          HotKeySlot.ScreenshotSave, HotKeySlot.ScreenshotLongCapture, HotKeySlot.ScreenshotOcr,
-         HotKeySlot.ScreenshotRecord, HotKeySlot.ScreenshotColorPicker];
+         HotKeySlot.ScreenshotTranslate, HotKeySlot.ScreenshotRecord, HotKeySlot.ScreenshotColorPicker];
 
     public static bool ConflictsWith(HotKeySlot first, HotKeySlot second)
     {
@@ -145,6 +155,8 @@ public static class HotKeyAssignment
         HotKeySlotKind.Collage => settings.CollageHotKey,
         HotKeySlotKind.Screenshot => settings.ScreenshotHotKey,
         HotKeySlotKind.Ocr => settings.OcrHotKey,
+        HotKeySlotKind.Translate => settings.TranslateHotKey,
+        HotKeySlotKind.Record => settings.RecordHotKey,
         HotKeySlotKind.PinClickThroughToggle => settings.PinClickThroughToggleHotKey,
         HotKeySlotKind.Pin => settings.PinHotKey,
         HotKeySlotKind.Copy => settings.CopyHotKey,
@@ -153,6 +165,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.ScreenshotSave => settings.ScreenshotSaveHotKey,
         HotKeySlotKind.ScreenshotLongCapture => settings.ScreenshotLongCaptureHotKey,
         HotKeySlotKind.ScreenshotOcr => settings.ScreenshotOcrHotKey,
+        HotKeySlotKind.ScreenshotTranslate => settings.ScreenshotTranslateHotKey,
         HotKeySlotKind.ScreenshotRecord => settings.ScreenshotRecordHotKey,
         HotKeySlotKind.ScreenshotColorPicker => settings.ScreenshotColorPickerHotKey,
         HotKeySlotKind.QuickAction => settings.QuickActions.FirstOrDefault(binding => binding.Id == slot.QuickAction)?.HotKey ?? HotKey.Unset,
@@ -167,6 +180,8 @@ public static class HotKeyAssignment
         HotKeySlotKind.Collage => settings with { CollageHotKey = hotKey },
         HotKeySlotKind.Screenshot => settings with { ScreenshotHotKey = hotKey },
         HotKeySlotKind.Ocr => settings with { OcrHotKey = hotKey },
+        HotKeySlotKind.Translate => settings with { TranslateHotKey = hotKey },
+        HotKeySlotKind.Record => settings with { RecordHotKey = hotKey },
         HotKeySlotKind.PinClickThroughToggle => settings with { PinClickThroughToggleHotKey = hotKey },
         HotKeySlotKind.Pin => settings with { PinHotKey = hotKey },
         HotKeySlotKind.Copy => settings with { CopyHotKey = hotKey },
@@ -175,6 +190,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.ScreenshotSave => settings with { ScreenshotSaveHotKey = hotKey },
         HotKeySlotKind.ScreenshotLongCapture => settings with { ScreenshotLongCaptureHotKey = hotKey },
         HotKeySlotKind.ScreenshotOcr => settings with { ScreenshotOcrHotKey = hotKey },
+        HotKeySlotKind.ScreenshotTranslate => settings with { ScreenshotTranslateHotKey = hotKey },
         HotKeySlotKind.ScreenshotRecord => settings with { ScreenshotRecordHotKey = hotKey },
         HotKeySlotKind.ScreenshotColorPicker => settings with { ScreenshotColorPickerHotKey = hotKey },
         HotKeySlotKind.QuickAction => settings with

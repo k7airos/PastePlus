@@ -26,10 +26,11 @@ public readonly record struct HotKey(uint KeyCode, uint Modifiers)
     public static readonly HotKey PinDefault = new(0x50, ModControl);
     public static readonly HotKey CopyDefault = new(0x43, ModControl);
     public static readonly HotKey FavoriteDefault = new(0x44, ModControl);
-    // 截图面板内快捷键：Windows 默认避开硬编码标注单键（L/B/R/O/A/H/M/T/N/E），其中 OCR 用 Ctrl+O、录屏用 Ctrl+R。
+    // 截图面板内快捷键：Windows 默认避开硬编码标注单键（L/B/R/O/A/H/M/T/N/E），其中 OCR 用 Ctrl+O、翻译用 Ctrl+T、录屏用 Ctrl+R。
     public static readonly HotKey ScreenshotSaveDefault = new(0x53, ModControl);       // Ctrl+S
     public static readonly HotKey ScreenshotLongCaptureDefault = new(0x53, 0);         // S
     public static readonly HotKey ScreenshotOcrDefault = new(0x4F, ModControl);        // Ctrl+O
+    public static readonly HotKey ScreenshotTranslateDefault = new(0x54, ModControl);  // Ctrl+T
     public static readonly HotKey ScreenshotRecordDefault = new(0x52, ModControl);     // Ctrl+R
     public static readonly HotKey ScreenshotColorPickerDefault = new(0x43, 0);         // C
     public static readonly HotKey PreviousRegionDefault = new(0xBC, 0); // ,

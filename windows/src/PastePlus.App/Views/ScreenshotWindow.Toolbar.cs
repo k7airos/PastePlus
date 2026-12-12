@@ -35,6 +35,7 @@ internal sealed partial class ScreenshotWindow
         public const string Record = "";
         public const string LongScreenshot = "";
         public const string Ocr = "";
+        public const string Translate = "\uE8C1";
         public const string Copy = "";
         public const string Cancel = "";
         public const string Stroke = "";
@@ -49,6 +50,7 @@ internal sealed partial class ScreenshotWindow
     private CaptureButton _redoButton = null!;
     private CaptureButton _pickButton = null!;
     private CaptureButton _ocrButton = null!;
+    private CaptureButton _translateButton = null!;
     private CaptureButton _recordButton = null!;
     private StackPanel _options = null!;
     private Grid _toolbarHost = null!;
@@ -116,6 +118,8 @@ internal sealed partial class ScreenshotWindow
         tools.Children.Add(longButton.Element);
         _ocrButton = _chrome.ToolButton(CaptureIcons.Ocr, OcrTooltip(hotKeys.ScreenshotOcrHotKey), SafeAsync("识别文字失败", RecognizeAsync));
         tools.Children.Add(_ocrButton.Element);
+        _translateButton = _chrome.ToolButton(CaptureIcons.Translate, TranslateTooltip(hotKeys.ScreenshotTranslateHotKey), SafeAsync("翻译文字失败", TranslateAsync));
+        tools.Children.Add(_translateButton.Element);
         var pinKey = hotKeys.PinHotKey;
         var copyKey = hotKeys.CopyHotKey;
         var pinButton = _chrome.ToolButton(Icons.Pin, _pinEdit is not null
@@ -130,7 +134,7 @@ internal sealed partial class ScreenshotWindow
             $"Copy: copy capture to clipboard ({(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / Double-click)"), SafeAsync("复制截图失败", () => CompleteAsync("copy")));
         if (_pinEdit is null) copy.Selected = true; // mac 用强调色标出主操作
         tools.Children.Add(copy.Element);
-        tools.Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图并放弃标注（Esc）", "Cancel: exit capture and discard annotations (Esc)"), _finish).Element);
+        tools.Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图并放弃标注（Esc / 右键）", "Cancel: exit capture and discard annotations (Esc / Right-click)"), _finish).Element);
 
         _options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Height = 24, HorizontalAlignment = HorizontalAlignment.Center };
         var rows = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
@@ -478,6 +482,10 @@ internal sealed partial class ScreenshotWindow
     private static string OcrTooltip(HotKey key) => key.IsAssigned
         ? L($"识别文字：OCR 提取截图中的文字（{key}）", $"OCR: extract text from the capture ({key})")
         : L("识别文字：OCR 提取截图中的文字", "OCR: extract text from the capture");
+
+    private static string TranslateTooltip(HotKey key) => key.IsAssigned
+        ? L($"翻译：识别并翻译选区文字（{key}）", $"Translate: recognize and translate selection text ({key})")
+        : L("翻译：识别并翻译选区文字", "Translate: recognize and translate selection text");
 
     private void RefreshToolButtons()
     {

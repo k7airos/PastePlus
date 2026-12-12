@@ -1567,6 +1567,8 @@ public sealed partial class SettingsWindow : Window
             Row(L("打开历史面板", "Open History"), null, Box(HotKeySlot.History)),
             Row(L("区域截图", "Screenshot"), null, Box(HotKeySlot.Screenshot)),
             Row(L("识别文字", "OCR"), null, Box(HotKeySlot.Ocr)),
+            Row(L("截图翻译（直接翻译）", "Screenshot Translate (Direct)"), null, Box(HotKeySlot.Translate)),
+            Row(L("区域录屏（直接录屏）", "Record Region (Direct)"), null, Box(HotKeySlot.Record)),
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
             todoRoutingHint,
             Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
@@ -1594,6 +1596,7 @@ public sealed partial class SettingsWindow : Window
             + (current.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey ? 1 : 0)
             + (current.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey ? 1 : 0)
             + (current.ScreenshotOcrHotKey != defaults.ScreenshotOcrHotKey ? 1 : 0)
+            + (current.ScreenshotTranslateHotKey != defaults.ScreenshotTranslateHotKey ? 1 : 0)
             + (current.ScreenshotRecordHotKey != defaults.ScreenshotRecordHotKey ? 1 : 0)
             + (current.ScreenshotColorPickerHotKey != defaults.ScreenshotColorPickerHotKey ? 1 : 0)
             + (current.PreviousRegionHotKey != defaults.PreviousRegionHotKey ? 1 : 0)
@@ -1604,6 +1607,8 @@ public sealed partial class SettingsWindow : Window
             current.HistoryHotKey != defaults.HistoryHotKey
             || current.ScreenshotHotKey != defaults.ScreenshotHotKey
             || current.OcrHotKey != defaults.OcrHotKey
+            || current.TranslateHotKey != defaults.TranslateHotKey
+            || current.RecordHotKey != defaults.RecordHotKey
             || current.TodoHotKey != defaults.TodoHotKey
             || current.CollageHotKey != defaults.CollageHotKey
             || current.PinClickThroughToggleHotKey != defaults.PinClickThroughToggleHotKey
@@ -1613,6 +1618,7 @@ public sealed partial class SettingsWindow : Window
             || current.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey
             || current.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey
             || current.ScreenshotOcrHotKey != defaults.ScreenshotOcrHotKey
+            || current.ScreenshotTranslateHotKey != defaults.ScreenshotTranslateHotKey
             || current.ScreenshotRecordHotKey != defaults.ScreenshotRecordHotKey
             || current.ScreenshotColorPickerHotKey != defaults.ScreenshotColorPickerHotKey
             || current.PreviousRegionHotKey != defaults.PreviousRegionHotKey
@@ -1651,6 +1657,7 @@ public sealed partial class SettingsWindow : Window
                         HotKeySlot.ScreenshotSave,
                         HotKeySlot.ScreenshotLongCapture,
                         HotKeySlot.ScreenshotOcr,
+                        HotKeySlot.ScreenshotTranslate,
                         HotKeySlot.ScreenshotRecord,
                         HotKeySlot.ScreenshotColorPicker,
                         HotKeySlot.PreviousRegion,
@@ -1682,12 +1689,13 @@ public sealed partial class SettingsWindow : Window
                     null,
                     showNewBadge: IsFeatureUnseen(FeatureBadgeCatalog.ScreenshotPanelShortcutsId),
                     help: L(
-                        "仅在截图面板出现后生效（复制、保存、长截图、OCR、录屏与取色需先框选区域）；输入文字标注时单键快捷键会自动暂停，避免误触。支持单键或组合键，Backspace / Delete 清除，Esc 取消。",
-                        "Only active after the screenshot panel appears (Copy, Save, Long Screenshot, OCR, Record, and Color Picker require an active selection). Single-key shortcuts pause while typing text annotations. Supports single keys or shortcuts; Backspace / Delete to clear, Esc to cancel."),
+                        "仅在截图面板出现后生效（复制、保存、长截图、OCR、翻译、录屏与取色需先框选区域）；输入文字标注时单键快捷键会自动暂停，避免误触。支持单键或组合键，Backspace / Delete 清除，Esc 取消。",
+                        "Only active after the screenshot panel appears (Copy, Save, Long Screenshot, OCR, Translate, Record, and Color Picker require an active selection). Single-key shortcuts pause while typing text annotations. Supports single keys or shortcuts; Backspace / Delete to clear, Esc to cancel."),
                     Row(L("复制", "Copy"), null, Box(HotKeySlot.Copy)),
                     Row(L("保存图片", "Save Screenshot"), null, Box(HotKeySlot.ScreenshotSave, allowsSingleKey: true)),
                     Row(L("长截图", "Long Screenshot"), null, Box(HotKeySlot.ScreenshotLongCapture, allowsSingleKey: true)),
                     Row(L("文字识别（OCR）", "OCR Text"), null, Box(HotKeySlot.ScreenshotOcr, allowsSingleKey: true)),
+                    Row(L("翻译选区文字", "Translate Text"), null, Box(HotKeySlot.ScreenshotTranslate, allowsSingleKey: true)),
                     Row(L("区域录屏", "Record Region"), null, Box(HotKeySlot.ScreenshotRecord, allowsSingleKey: true)),
                     Row(L("取色器", "Color Picker"), null, Box(HotKeySlot.ScreenshotColorPicker, allowsSingleKey: true)),
                     Row(L("上一截图区域", "Prev Region"), null, Box(HotKeySlot.PreviousRegion, allowsSingleKey: true)),
@@ -1718,6 +1726,8 @@ public sealed partial class SettingsWindow : Window
                             HistoryHotKey = defaults.HistoryHotKey,
                             ScreenshotHotKey = defaults.ScreenshotHotKey,
                             OcrHotKey = defaults.OcrHotKey,
+                            TranslateHotKey = defaults.TranslateHotKey,
+                            RecordHotKey = defaults.RecordHotKey,
                             TodoHotKey = defaults.TodoHotKey,
                             CollageHotKey = defaults.CollageHotKey,
                             PinClickThroughToggleHotKey = defaults.PinClickThroughToggleHotKey,
@@ -1727,6 +1737,7 @@ public sealed partial class SettingsWindow : Window
                             ScreenshotSaveHotKey = defaults.ScreenshotSaveHotKey,
                             ScreenshotLongCaptureHotKey = defaults.ScreenshotLongCaptureHotKey,
                             ScreenshotOcrHotKey = defaults.ScreenshotOcrHotKey,
+                            ScreenshotTranslateHotKey = defaults.ScreenshotTranslateHotKey,
                             ScreenshotRecordHotKey = defaults.ScreenshotRecordHotKey,
                             ScreenshotColorPickerHotKey = defaults.ScreenshotColorPickerHotKey,
                             PreviousRegionHotKey = defaults.PreviousRegionHotKey,

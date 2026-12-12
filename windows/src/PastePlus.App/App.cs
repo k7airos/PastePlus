@@ -38,6 +38,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private const int CollageHotKeyId = 4;
     private const int TodoHotKeyId = 5;
     private const int PinClickThroughHotKeyId = 6;
+    private const int RecordHotKeyId = 7;
+    private const int TranslateHotKeyId = 8;
     private const int QuickActionHotKeyBaseId = 100;
     private const int QuickPresetHotKeyBaseId = 10000;
     private static readonly TimeSpan LastHistoryTabSaveDelay = TimeSpan.FromMilliseconds(750);
@@ -202,7 +204,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
             {
                 if (id == HistoryHotKeyId) ToggleHistory();
                 else if (id == ScreenshotHotKeyId) await BeginScreenshotAsync();
-                else if (id == OcrHotKeyId) await BeginScreenshotAsync(ocr: true);
+                else if (id == OcrHotKeyId) await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Ocr);
+                else if (id == TranslateHotKeyId) await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Translate);
+                else if (id == RecordHotKeyId) await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Record);
                 else if (id == CollageHotKeyId) OpenCollage();
                 else if (id == TodoHotKeyId) HandleTodoHotKey();
                 else if (id == PinClickThroughHotKeyId) TogglePinClickThroughFromHotKey();
@@ -461,6 +465,16 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             if (!_hotKeys.Register(OcrHotKeyId, settings.OcrHotKey))
                 _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L($"{settings.OcrHotKey} 已被占用，请在设置中更换 OCR 快捷键。", $"{settings.OcrHotKey} is already in use. Change the OCR shortcut in Settings."));
+        }
+        if (previous is null || settings.TranslateHotKey != previous.TranslateHotKey)
+        {
+            if (!_hotKeys.Register(TranslateHotKeyId, settings.TranslateHotKey))
+                _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L($"{settings.TranslateHotKey} 已被占用，请在设置中更换截图翻译快捷键。", $"{settings.TranslateHotKey} is already in use. Change the screenshot translate shortcut in Settings."));
+        }
+        if (previous is null || settings.RecordHotKey != previous.RecordHotKey)
+        {
+            if (!_hotKeys.Register(RecordHotKeyId, settings.RecordHotKey))
+                _notifier.Show(L("快捷键冲突", "Shortcut Conflict"), L($"{settings.RecordHotKey} 已被占用，请在设置中更换区域录屏快捷键。", $"{settings.RecordHotKey} is already in use. Change the direct record shortcut in Settings."));
         }
         if (previous is null || settings.CollageHotKey != previous.CollageHotKey)
         {
@@ -870,13 +884,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
     }
 
     /// <summary>先冻结所有屏幕，再显示遮罩，避免截到截图窗口自身。</summary>
-    private async Task BeginScreenshotAsync(bool ocr = false, ScreenshotQuickPreset? preset = null)
+    private async Task BeginScreenshotAsync(ScreenshotCapturePostSelectionAction postSelectionAction = ScreenshotCapturePostSelectionAction.None, ScreenshotQuickPreset? preset = null)
     {
         if (_shuttingDown || _captureWindows.Count > 0) return;
-        var decision = _captureFlight.RequestStart(new ScreenshotCaptureIntent(ocr, preset));
+        var decision = _captureFlight.RequestStart(new ScreenshotCaptureIntent(postSelectionAction, preset));
         if (decision.IsCoalesced)
         {
-            Log.Info($"截图触发已合并到在途抓屏（ocr={ocr}，preset={preset?.DisplayTitle ?? "-"}）");
+            Log.Info($"截图触发已合并到在途抓屏（action={postSelectionAction}，preset={preset?.DisplayTitle ?? "-"}）");
             return;
         }
 
@@ -931,7 +945,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 {
                     var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, CopyScreenshotImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
                         message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index,
-                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured)) { OcrOnSelection = intent.AutoOpenOcr, ActivePreset = intent.Preset };
+                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured)) { PostSelectionIntent = intent.PostSelectionAction, ActivePreset = intent.Preset };
                     window.MediaWindowOpened += (_, media) => TrackMediaWindow(media);
                     session.RegisterWindow(window);
                     _captureWindows.Add(window);
