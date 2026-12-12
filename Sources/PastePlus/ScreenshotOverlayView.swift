@@ -2482,7 +2482,7 @@ struct ScreenshotOverlayView: View {
             if let result = controller.translationResult {
                 Divider()
                     .overlay(ScreenshotToolbarChrome.panelStroke)
-                Text(L("\(scope.displayName) · 简体中文", "\(scope.displayName) · English"))
+                Text(L("\(scope.displayName) · 简体中文", "\(scope.displayName) · 繁體中文", "\(scope.displayName) · English"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                 if scope == .selection {
@@ -2545,7 +2545,7 @@ struct ScreenshotOverlayView: View {
             .opacity(controller.isTranslationAvailable && !translating ? 1 : 0.45)
             .help(
                 controller.isTranslationAvailable
-                    ? L("将 OCR 全文翻译为简体中文", "Translate OCR text to English")
+                    ? L("将 OCR 全文翻译为简体中文", "將 OCR 全文翻譯為繁體中文", "Translate OCR text to English")
                     : L("系统翻译需要 macOS 15 或更高版本", "Translation requires macOS 15 or later")
             )
 

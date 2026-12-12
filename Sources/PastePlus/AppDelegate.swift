@@ -274,6 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.removeObject(forKey: "AppleLanguages")
         case .zhHans:
             UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
+        case .zhHant:
+            UserDefaults.standard.set(["zh-Hant"], forKey: "AppleLanguages")
         case .en:
             UserDefaults.standard.set(["en"], forKey: "AppleLanguages")
         }

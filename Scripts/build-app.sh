@@ -225,10 +225,10 @@ rm -rf \
     "$SPARKLE_DEST/PrivateHeaders" "$SPARKLE_DEST/Versions/B/PrivateHeaders" \
     "$SPARKLE_DEST/Modules" "$SPARKLE_DEST/Versions/B/Modules" \
     "$SPARKLE_DEST/XPCServices" "$SPARKLE_DEST/Versions/B/XPCServices"
-# 仅保留应用声明支持的语言资源（Base / en / zh_CN / zh-Hans），并移除 macOS < 11 的旧版 Sparkle nib（App 最低要求 macOS 14）。
+# 仅保留应用声明支持的语言资源（Base / en / zh_CN / zh-Hans / zh_TW / zh_HK / zh-Hant），并移除 macOS < 11 的旧版 Sparkle nib（App 最低要求 macOS 14）。
 while IFS= read -r lproj_dir; do
     case "$(basename "$lproj_dir")" in
-        Base.lproj|en.lproj|zh_CN.lproj|zh-Hans.lproj) ;;
+        Base.lproj|en.lproj|zh_CN.lproj|zh-Hans.lproj|zh_TW.lproj|zh_HK.lproj|zh-Hant.lproj) ;;
         *) rm -rf "$lproj_dir" ;;
     esac
 done < <(find "$SPARKLE_DEST" -type d -name '*.lproj')
@@ -276,13 +276,14 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <string>$APP_NAME</string>
     <key>CFBundleDisplayName</key>
     <string>$APP_NAME</string>
-    <!-- 声明中英双语支持，让系统弹窗、Sparkle 与标准面板随语言切换。 -->
+    <!-- 声明简繁中文与英文支持，让系统弹窗、Sparkle 与标准面板随语言切换。 -->
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleLocalizations</key>
     <array>
         <string>en</string>
         <string>zh-Hans</string>
+        <string>zh-Hant</string>
     </array>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>

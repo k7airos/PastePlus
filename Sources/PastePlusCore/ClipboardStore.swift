@@ -104,7 +104,7 @@ public enum TodoFactory {
             return defaultCategoryPath
         }
         let joined = components.joined(separator: " / ")
-        if joined.caseInsensitiveCompare("Recent Todos") == .orderedSame {
+        if joined.caseInsensitiveCompare("Recent Todos") == .orderedSame || joined == "最近待辦" {
             return defaultCategoryPath
         }
         return joined

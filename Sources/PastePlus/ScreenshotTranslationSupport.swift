@@ -11,6 +11,7 @@ struct ScreenshotTranslationLanguage: Hashable, Sendable {
 
     static let english = ScreenshotTranslationLanguage(identifier: "en")
     static let simplifiedChinese = ScreenshotTranslationLanguage(identifier: "zh-Hans")
+    static let traditionalChinese = ScreenshotTranslationLanguage(identifier: "zh-Hant")
 }
 
 struct ScreenshotTranslationPair: Equatable, Sendable {
@@ -27,8 +28,25 @@ struct ScreenshotTranslationPair: Equatable, Sendable {
         target: .english
     )
 
+    static let englishToTraditionalChinese = ScreenshotTranslationPair(
+        source: .english,
+        target: .traditionalChinese
+    )
+
+    static let traditionalChineseToEnglish = ScreenshotTranslationPair(
+        source: .traditionalChinese,
+        target: .english
+    )
+
     static var defaultForCurrentLanguage: ScreenshotTranslationPair {
-        AppLocalization.isEnglish ? .simplifiedChineseToEnglish : .englishToSimplifiedChinese
+        switch AppLocalization.current {
+        case .zhHans:
+            return .englishToSimplifiedChinese
+        case .zhHant:
+            return .englishToTraditionalChinese
+        case .en:
+            return .simplifiedChineseToEnglish
+        }
     }
 }
 

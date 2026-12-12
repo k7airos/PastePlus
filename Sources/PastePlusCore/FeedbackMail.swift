@@ -13,28 +13,26 @@ public enum FeedbackMailPolicy {
         let macOS = DiagnosticLogPolicy.sanitizeMessage(snapshot.macOSVersion)
         let accessibility = snapshot.accessibilityTrusted ? "✓" : "✗"
         let screenCapture = snapshot.screenCaptureGranted ? "✓" : "✗"
-        if AppLocalization.isEnglish {
-            let logLine = attachesLog
-                ? "Diagnostic log is attached (contains no clipboard contents, todos, or screenshots)."
-                : "Please drag the selected diagnostic log file from Finder into this email (contains no clipboard contents, todos, or screenshots)."
-            return """
-            Type: Bug / Feature Request
-            Description:
+        let enLogLine = attachesLog
+            ? "Diagnostic log is attached (contains no clipboard contents, todos, or screenshots)."
+            : "Please drag the selected diagnostic log file from Finder into this email (contains no clipboard contents, todos, or screenshots)."
+        let enBody = """
+        Type: Bug / Feature Request
+        Description:
 
-            Steps to Reproduce:
-            1.
+        Steps to Reproduce:
+        1.
 
-            Expected Result:
+        Expected Result:
 
-            --
-            PastePlus v\(snapshot.version) (\(snapshot.build)) · macOS \(macOS) · Accessibility \(accessibility) · Screen Recording \(screenCapture)
-            \(logLine)
-            """
-        }
-        let logLine = attachesLog
+        --
+        PastePlus v\(snapshot.version) (\(snapshot.build)) · macOS \(macOS) · Accessibility \(accessibility) · Screen Recording \(screenCapture)
+        \(enLogLine)
+        """
+        let zhLogLine = attachesLog
             ? "诊断日志已作为附件（不含剪贴板内容、待办或截图画面）。"
             : "请把访达中选中的诊断日志文件拖进这封邮件（不含剪贴板内容、待办或截图画面）。"
-        return """
+        let zhBody = """
         类型：Bug / 需求
         描述：
 
@@ -45,8 +43,9 @@ public enum FeedbackMailPolicy {
 
         ——
         PastePlus v\(snapshot.version) (\(snapshot.build)) · macOS \(macOS) · 辅助功能 \(accessibility) · 屏幕录制 \(screenCapture)
-        \(logLine)
+        \(zhLogLine)
         """
+        return L(zhBody, enBody)
     }
 
     /// `+` 在部分邮件客户端里会被当成空格，单独编码。

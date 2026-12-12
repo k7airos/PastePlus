@@ -2112,7 +2112,9 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private var preferredOCRLocales: [String] {
-        var values = ["en-US", "zh-Hans"]
+        var values = AppLocalization.current == .zhHant
+            ? ["en-US", "zh-Hant", "zh-Hans"]
+            : ["en-US", "zh-Hans", "zh-Hant"]
         values.append(contentsOf: Locale.preferredLanguages)
         var seen = Set<String>()
         return values.filter { seen.insert($0).inserted }
@@ -7284,15 +7286,15 @@ extension ScreenshotCaptureController {
             }
             if ocrResult != nil {
                 let reqID = UUID()
-                let isEnglish = AppLocalization.isEnglish
+                let language = AppLocalization.current
+                let isEnglish = language == .en
                 let enText = "PastePlus for macOS\nInstant clipboard history, pixel-accurate annotation, and smart screen recording built natively with SwiftUI.\nZero cloud sync required — all history stays locally on your Mac."
-                let zhText = "PastePlus macOS 版\n使用 SwiftUI 原生打造的即时剪贴板历史、像素级截图标注与智能区域录屏工具。\n无需云端同步——所有历史记录均安全保存在你的 Mac 本地。"
-                let pair: ScreenshotTranslationPair = isEnglish
-                    ? .simplifiedChineseToEnglish
-                    : .englishToSimplifiedChinese
+                let zhHansText = "PastePlus macOS 版\n使用 SwiftUI 原生打造的即时剪贴板历史、像素级截图标注与智能区域录屏工具。\n无需云端同步——所有历史记录均安全保存在你的 Mac 本地。"
+                let zhText = language == .zhHant ? TraditionalChineseConverter.convert(zhHansText) : zhHansText
+                let pair = ScreenshotTranslationPair.defaultForCurrentLanguage
                 translationResult = ScreenshotTranslationResult(
                     requestID: reqID,
-                    sourceText: isEnglish ? zhText : enText,
+                    sourceText: isEnglish ? zhHansText : enText,
                     translatedText: isEnglish ? enText : zhText,
                     scope: .fullTranscript,
                     pair: pair,
@@ -7420,7 +7422,7 @@ extension ScreenshotCaptureController {
             ("#10B981" as NSString).draw(at: NSPoint(x: pill2.minX + 34, y: pill2.minY + 11), withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.white])
         } else {
             // Clean product dashboard / release note card for annotate, recordPopover, and longCapture.
-            let heading = isEnglish ? "Release Dashboard · PastePlus" : "产品发布看板 · PastePlus"
+            let heading = L("产品发布看板 · PastePlus", "Release Dashboard · PastePlus")
             (heading as NSString).draw(
                 at: NSPoint(x: cardRect.minX + 36, y: cardRect.maxY - 64),
                 withAttributes: [
@@ -7428,9 +7430,11 @@ extension ScreenshotCaptureController {
                     .foregroundColor: NSColor(white: 0.12, alpha: 1)
                 ]
             )
-            let kpis = isEnglish
-                ? [("Record Types", "Text / Img / File"), ("Built-in Themes", "6 Themes"), ("Storage", "100% Local")]
-                : [("剪贴板类型", "文本 / 图 / 文件"), ("本地主题", "6 套可选"), ("数据存储", "100% 本地")]
+            let kpis = [
+                (L("剪贴板类型", "Record Types"), L("文本 / 图 / 文件", "Text / Img / File")),
+                (L("本地主题", "Built-in Themes"), L("6 套可选", "6 Themes")),
+                (L("数据存储", "Storage"), L("100% 本地", "100% Local"))
+            ]
             let boxW = (cardRect.width - 72 - 32) / 3
             for (i, kpi) in kpis.enumerated() {
                 let bx = cardRect.minX + 36 + CGFloat(i) * (boxW + 16)
@@ -7449,19 +7453,12 @@ extension ScreenshotCaptureController {
                 NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
             }
             // Checklist on bottom-right.
-            let items = isEnglish
-                ? [
-                    "Check rounded corners, padding & shadow",
-                    "Verify curved arrows & step numbering",
-                    "Inspect dashed & wavy strokes on Retina",
-                    "Confirm all exports & history stay local"
-                ]
-                : [
-                    "核对截图圆角与外边距阴影效果",
-                    "验证弧度箭头与共享序号顺延",
-                    "检查虚线与波浪线在 Retina 屏清晰度",
-                    "确认所有导出与历史均保留在本地"
-                ]
+            let items = [
+                L("核对截图圆角与外边距阴影效果", "Check rounded corners, padding & shadow"),
+                L("验证弧度箭头与共享序号顺延", "Verify curved arrows & step numbering"),
+                L("检查虚线与波浪线在 Retina 屏清晰度", "Inspect dashed & wavy strokes on Retina"),
+                L("确认所有导出与历史均保留在本地", "Confirm all exports & history stay local")
+            ]
             for (i, item) in items.enumerated() {
                 let iy = cardRect.minY + 188 - CGFloat(i) * 40
                 ("• \(item)" as NSString).draw(
@@ -7481,9 +7478,13 @@ extension ScreenshotCaptureController {
         defer { img.unlockFocus() }
         NSColor.white.setFill()
         NSRect(origin: .zero, size: size).fill()
-        let sections = AppLocalization.isEnglish
-            ? ["01 Setup & Permissions", "02 Clipboard History", "03 Folders & Collecting", "04 Annotate & Styles", "05 Long Capture Stitch"]
-            : ["01 安装与授权", "02 剪贴板历史", "03 收藏夹与收集", "04 截图与标注", "05 长截图拼接"]
+        let sections = [
+            L("01 安装与授权", "01 Setup & Permissions"),
+            L("02 剪贴板历史", "02 Clipboard History"),
+            L("03 收藏夹与收集", "03 Folders & Collecting"),
+            L("04 截图与标注", "04 Annotate & Styles"),
+            L("05 长截图拼接", "05 Long Capture Stitch")
+        ]
         for (i, title) in sections.enumerated() {
             let y = size.height - CGFloat(i + 1) * 182
             let card = NSRect(x: 16, y: y + 12, width: size.width - 32, height: 158)
