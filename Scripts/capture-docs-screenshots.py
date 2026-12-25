@@ -525,7 +525,7 @@ def main() -> int:
             "width": 1120,
             "height": 720,
             "aspect": "1x1",
-            "template": "1x1-grid-2x2",
+            "template": "1x1-4",
             "autoFill": True,
         })
         wait_ui(1.0)
@@ -701,7 +701,7 @@ def main() -> int:
             "width": 1040,
             "height": 680,
             "aspect": "1x1",
-            "template": "1x1-grid-2x2",
+            "template": "1x1-4",
             "autoFill": True,
         })
         wait_ui(0.9)
