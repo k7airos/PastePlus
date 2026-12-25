@@ -199,6 +199,7 @@ struct PastePlusCoreBehaviorTests {
         screenshotSnapHierarchyBuildDedupAndStep()
         screenshotSnapScrollAccumulatorDetentsAndTrackpad()
         scrollingCaptureStitchAlignsKnownScrollDelta()
+        ScrollingCaptureScenarioTests.runAll()
         collageTemplateCatalogCoversCommonLayouts()
         collageCatalogKeepsLayoutAcrossAspectRatios()
         collageAutoFillSwapAndFitZoom()
