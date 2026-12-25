@@ -965,26 +965,24 @@ internal sealed class ScrollingComparison : IDisposable
     private Candidate Judge(Candidate candidate, List<Candidate> candidates)
     {
         if (candidate.Matching < EvidenceRows(candidate.Shift)) return candidate;
-        // 位移不大时重叠很多，一两处小地方（悬浮按钮的边、小动图旁边的字）对不上不影响结论。
-        // 只在这几行上不同的重复表格不会因此错拼：错开几行的位移会同样说得通，最后按“分不清”处理。
-        ushort tolerated = 0;
-        var spots = 0;
-        for (var block = 0; block < BlockCount; block++)
-        {
-            if (!candidate.Disagrees(block) || candidate.Places[block] > 2 || candidate.Scattered[block] * 5 > candidate.Matching) continue;
-            tolerated |= (ushort)(1 << block);
-            spots++;
-        }
-        if (Math.Abs(candidate.Shift) > _height / 4 || spots * 48 > _stride) tolerated = 0;
         // 去掉侧栏后切掉的首尾会变，交界处可能又多出一块，所以最多重算两次。
         for (var pass = 0; ; pass++)
         {
             ushort wrong = 0;
+            var count = 0;
+            var isSpots = true;
             for (var block = 0; block < BlockCount; block++)
             {
-                if (candidate.Has(block) && candidate.Disagrees(block) && (tolerated >> block & 1) == 0) wrong |= (ushort)(1 << block);
+                if (!candidate.Has(block) || !candidate.Disagrees(block)) continue;
+                wrong |= (ushort)(1 << block);
+                count++;
+                if (candidate.Places[block] > 2 || candidate.Scattered[block] * 5 > candidate.Matching) isSpots = false;
             }
             if (wrong == 0) break;
+            // 位移不大时重叠很多，一两处小地方（悬浮按钮的边、小动图旁边的字）对不上不影响结论。
+            // 只在这几行上不同的重复表格不会因此错拼：错开几行的位移会同样说得通，最后按“分不清”处理。
+            // 还有别的块对不上时不能先放过小块：它们往往是侧栏里字少的那一边，要和侧栏一起去掉。
+            if (isSpots && Math.Abs(candidate.Shift) <= _height / 4 && count * 48 <= _stride) break;
             var layered = (ushort)(~candidate.Blocks | wrong);
             if (pass == 2 || !HasOwnMotion(layered, candidate, candidates)) return candidate;
             candidate = Tally(candidate.Shift, candidate.Slot, (ushort)~layered);

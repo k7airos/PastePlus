@@ -6621,12 +6621,14 @@ struct PastePlusCoreBehaviorTests {
             static let sidebar = Extras(rawValue: 64)
             static let video = Extras(rawValue: 128)
             static let button = Extras(rawValue: 256)
+            /// 两边的侧栏先跟着页面走，走到 `stickyTop` 才停住；右栏最外侧只有个别长行有字
+            static let stickySidebars = Extras(rawValue: 512)
 
             static func parse(_ text: Substring) -> Extras {
                 let names: [(Substring, Extras)] = [
                     ("header", .header), ("lateHeader", .lateHeader), ("shrinkingHeader", .shrinkingHeader),
                     ("glassHeader", .glassHeader), ("footer", .footer), ("lateFooter", .lateFooter),
-                    ("sidebar", .sidebar), ("video", .video), ("button", .button)
+                    ("sidebar", .sidebar), ("video", .video), ("button", .button), ("stickySidebars", .stickySidebars)
                 ]
                 return text.split(separator: "+").reduce(into: []) { result, name in
                     if let extra = names.first(where: { $0.0 == name }) { result.insert(extra.1) }
@@ -6634,7 +6636,7 @@ struct PastePlusCoreBehaviorTests {
             }
         }
 
-        static let width = 384, view = 400, height = 2_400, headerRows = 36, footerRows = 30, sidebarColumns = 110
+        static let width = 384, view = 400, height = 2_400, headerRows = 36, footerRows = 30, sidebarColumns = 110, stickyTop = 102
         let rgba: [UInt8]
 
         static func mix(_ a: Int, _ b: Int, _ c: Int) -> Int {
@@ -6723,6 +6725,13 @@ struct PastePlusCoreBehaviorTests {
             if extras.contains(.sidebar) {
                 for y in 0..<view { for x in 0..<Self.sidebarColumns { set(x, y, Self.ink(x - 8, y % 24 - 6, line: 2_000 + y / 24, count: 9) ? 60 : 236) } }
             }
+            if extras.contains(.stickySidebars) {
+                for y in 0..<view {
+                    let row = y + min(top, Self.stickyTop), line = row / 24
+                    for x in 0..<Self.sidebarColumns { set(x, y, Self.ink(x - 8, row % 24 - 6, line: 2_000 + line, count: 9) ? 60 : 236) }
+                    for x in 288..<width { set(x, y, Self.ink(x - 296, row % 24 - 6, line: 2_600 + line, count: line % 6 == 0 ? 10 : 6) ? 60 : 250) }
+                }
+            }
             let header = extras.contains(.header) || (extras.contains(.lateHeader) && tick > 0) || extras.contains(.glassHeader)
                 ? Self.headerRows : extras.contains(.shrinkingHeader) ? (tick > 0 ? Self.headerRows / 2 : Self.headerRows) : 0
             for y in 0..<header {
@@ -6808,6 +6817,8 @@ struct PastePlusCoreBehaviorTests {
     article sidebar 100 60 | 60 0 0 0 6374f88d
     article sidebar 100 230 | 230 0 0 0 9c65114d
     article sidebar 100 800 | gap 0 0 0 4fdc0afd
+    article stickySidebars 100 40 | 40 0 0 0 7defba85
+    article stickySidebars 100 90 | 90 0 0 0 b7aaba57
     article video 100 0 | 0 0 60 240 f26393d4
     article video 100 30 | 30 0 0 0 117a82ed
     article video 100 640 | gap 0 0 0 9bc43b17

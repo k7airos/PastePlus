@@ -134,7 +134,9 @@ public sealed class ScrollingCaptureTests
         LateHeader = 2,
         /// <summary>第一帧之后变矮的顶栏</summary>
         ShrinkingHeader = 4,
-        GlassHeader = 8, Footer = 16, LateFooter = 32, Sidebar = 64, Video = 128, Button = 256
+        GlassHeader = 8, Footer = 16, LateFooter = 32, Sidebar = 64, Video = 128, Button = 256,
+        /// <summary>两边的侧栏先跟着页面走，走到 StickyTop 才停住；右栏最外侧只有个别长行有字</summary>
+        StickySidebars = 512
     }
 
     /// <summary>
@@ -142,7 +144,7 @@ public sealed class ScrollingCaptureTests
     /// </summary>
     private sealed class LongPage
     {
-        internal const int Width = 384, View = 400, Height = 2_400, HeaderRows = 36, FooterRows = 30, SidebarColumns = 110;
+        internal const int Width = 384, View = 400, Height = 2_400, HeaderRows = 36, FooterRows = 30, SidebarColumns = 110, StickyTop = 102;
         internal readonly byte[] Bgra = new byte[Width * Height * 4];
 
         private static int Mix(int a, int b, int c)
@@ -237,6 +239,15 @@ public sealed class ScrollingCaptureTests
             {
                 for (var y = 0; y < View; y++) for (var x = 0; x < SidebarColumns; x++) Set(x, y, Ink(x - 8, y % 24 - 6, 2_000 + y / 24, 9) ? 60 : 236);
             }
+            if (extras.HasFlag(Extras.StickySidebars))
+            {
+                for (var y = 0; y < View; y++)
+                {
+                    int row = y + Math.Min(top, StickyTop), line = row / 24;
+                    for (var x = 0; x < SidebarColumns; x++) Set(x, y, Ink(x - 8, row % 24 - 6, 2_000 + line, 9) ? 60 : 236);
+                    for (var x = 288; x < Width; x++) Set(x, y, Ink(x - 296, row % 24 - 6, 2_600 + line, line % 6 == 0 ? 10 : 6) ? 60 : 250);
+                }
+            }
             var glass = extras.HasFlag(Extras.GlassHeader);
             var header = extras.HasFlag(Extras.Header) || glass || extras.HasFlag(Extras.LateHeader) && tick > 0 ? HeaderRows
                 : extras.HasFlag(Extras.ShrinkingHeader) ? (tick > 0 ? HeaderRows / 2 : HeaderRows) : 0;
@@ -316,6 +327,8 @@ public sealed class ScrollingCaptureTests
         article sidebar 100 60 | 60 0 0 0 6374f88d
         article sidebar 100 230 | 230 0 0 0 9c65114d
         article sidebar 100 800 | gap 0 0 0 4fdc0afd
+        article stickySidebars 100 40 | 40 0 0 0 7defba85
+        article stickySidebars 100 90 | 90 0 0 0 b7aaba57
         article video 100 0 | 0 0 60 240 f26393d4
         article video 100 30 | 30 0 0 0 117a82ed
         article video 100 640 | gap 0 0 0 9bc43b17

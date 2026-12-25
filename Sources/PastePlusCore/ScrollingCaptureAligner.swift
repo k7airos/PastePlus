@@ -848,14 +848,15 @@ private final class Comparison {
     /// 侧栏先跟着页面走一段再吸住时，同一时刻画面里有两种位移。
     private func judge(_ candidate: inout Candidate, among candidates: [Candidate]) {
         guard candidate.matching >= evidenceRows(candidate.shift) else { return }
-        // 位移不大时重叠很多，一两处小地方（悬浮按钮的边、小动图旁边的字）对不上不影响结论。
-        // 只在这几行上不同的重复表格不会因此错拼：错开几行的位移会同样说得通，最后按“分不清”处理。
-        let spots = (0..<16).filter { candidate.disagrees(in: $0) && candidate.places[$0] <= 2 && candidate.scattered[$0] * 5 <= candidate.matching }
-        let tolerated = abs(candidate.shift) <= height / 4 && spots.count * 48 <= stride ? Set(spots) : []
         // 去掉侧栏后切掉的首尾会变，交界处可能又多出一块，所以最多重算两次。
         for pass in 0...2 {
-            let wrong = (0..<16).filter { candidate.blocks[$0] && candidate.disagrees(in: $0) && !tolerated.contains($0) }
+            let wrong = (0..<16).filter { candidate.blocks[$0] && candidate.disagrees(in: $0) }
             if wrong.isEmpty { break }
+            // 位移不大时重叠很多，一两处小地方（悬浮按钮的边、小动图旁边的字）对不上不影响结论。
+            // 只在这几行上不同的重复表格不会因此错拼：错开几行的位移会同样说得通，最后按“分不清”处理。
+            // 还有别的块对不上时不能先放过小块：它们往往是侧栏里字少的那一边，要和侧栏一起去掉。
+            if abs(candidate.shift) <= height / 4, wrong.count * 48 <= stride,
+               wrong.allSatisfy({ candidate.places[$0] <= 2 && candidate.scattered[$0] * 5 <= candidate.matching }) { break }
             guard pass < 2 else { return }
             let layered = (0..<16).filter { !candidate.blocks[$0] } + wrong
             let rest = (0..<16).filter { !layered.contains($0) }
