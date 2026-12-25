@@ -628,7 +628,7 @@ def main() -> int:
             "outputWidth": 1280,
             "out": str(out_dir / "guide-03-quick-actions.png"),
         })
-        record("guide-03-quick-actions.png", cap("设置 › 快捷键与快速操作规则列表", "Settings › Shortcuts and Quick Action rules"))
+        record("guide-03-quick-actions.png", cap("设置 › 快捷键与自定义快捷键规则列表", "Settings › Shortcuts and Custom Shortcut rules"))
 
         # ------------------------------------------------------------------
         # 14. guide-10-storage.png (real SettingsPanelView: history & storage)

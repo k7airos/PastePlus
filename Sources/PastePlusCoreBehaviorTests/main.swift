@@ -8048,6 +8048,7 @@ extension PastePlusCoreBehaviorTests {
             expectEqual(HotKeySlot.previousScreenshotRegion.settingsTitle, "Prev Region")
             expectEqual(HotKeySlot.nextScreenshotRegion.settingsTitle, "Next Region")
             expectEqual(HotKeySlot.favorite.settingsTitle, "Favorite")
+            expectEqual(HotKeySlot.quickAction(UUID()).settingsTitle, "Custom Shortcut")
             expectEqual(MenuBarPresentation.default.accessibilityDescription, "PastePlus Clipboard History & Todos")
             expectEqual(MenuBarDropdownTab.allCases.map(\.title), ["All", "Favorites", "Text", "Links", "Images", "Todos", "QR"])
             expectEqual(TodoFactory.displayCategoryPath("最近待办"), "Recent Todos")
@@ -8064,6 +8065,7 @@ extension PastePlusCoreBehaviorTests {
 
         AppLocalization.withResolvedLanguage(.zhHans) {
             expectEqual(HotKeySlot.history.settingsTitle, "历史")
+            expectEqual(HotKeySlot.quickAction(UUID()).settingsTitle, "自定义快捷键")
             expectEqual(TodoFactory.displayCategoryPath("最近待办"), "最近待办")
             expectEqual(MenuBarDropdownTab.allCases.map(\.title), ["全部", "收藏", "文本", "链接", "图片", "待办", "二维码"])
             expectEqual(ScreenRecordQuality.high.displayName, "高")

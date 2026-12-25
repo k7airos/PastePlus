@@ -89,7 +89,7 @@ Most desktop workflows piece together 3–4 separate paid apps—a clipboard man
 | **Pin-to-Screen & Collage** | Float pins with scroll-zoom, opacity, click-through (`⇧⌥⌘P` / `Ctrl+Alt+Shift+P`), editable annotations & launch restore; 10-layout collage builder (1x–3x export) with **smart long-image paging** | ✅ | ✅ |
 | **Local Todo & QR** | Local task categories, priorities, due dates, QR generator & decoder | ✅ | ✅ |
 | **AI Assistant & Agents (Beta)** | `⌘K` AI assistant on screenshots (explain, redact, annotate, translate) powered by your local Claude Code / Codex / Antigravity or Ollama / LM Studio / custom models; **Send to AI** and CLI path references from history and pins; `pasteplus` CLI & MCP server | ✅ Beta | ✅ Beta (`Ctrl+K`) |
-| **Quick Actions** | Fully customizable `Action (Paste / Pin / Save) × Source × Slot 1–5 × Global Shortcut` workflows from any category | ✅ | ✅ |
+| **Custom Shortcuts** | Fully customizable `Action (Paste / Pin / Save) × Source × Slot 1–5 × Global Shortcut` workflows from any category | ✅ | ✅ |
 | **Themes & Appearance** | Trilingual UI (Follow System / 简体中文 / 繁體中文 / English), multi-theme styles, palettes & surface opacity | 5 styles × palettes (Follow System), **native macOS 26+ Liquid Glass** (`0%–100%` clear-to-solid opacity) + universal 50%–100% frosted opacity, 5 clothesline rails/hangers + softness & Custom Panel Backdrop | 5 styles × palettes (Follow System), universal 50%–100% acrylic opacity, 5 clothesline rails/hangers + softness & Custom Panel Backdrop |
 
 ### Default Shortcuts
@@ -115,7 +115,7 @@ Most desktop workflows piece together 3–4 separate paid apps—a clipboard man
 
 - **Penetrating Lower-Window Snap & Live X-Ray Preview**: Enable **Capture Occluded Windows** in *Settings → Screenshot → Advanced Settings*. When auto-snapping to a lower window or UI element, PastePlus previews and captures that window's unoccluded content without changing system window order (manual marquee drags still capture the visual screen composite).
 - **Three Direct-Capture & Workflow Engines**:
-  - **Customizable Quick Actions**: Combine `Action (Paste / Pin / Save) × Source (All / Text & Links / Images / Starred) × Slot 1–5 × Global Shortcut` to paste snippets, pin cards, or save copied images without even opening the panel.
+  - **Custom Shortcuts**: Combine `Action (Paste / Pin / Save) × Source (All / Text & Links / Images / Starred) × Slot 1–5 × Global Shortcut` to paste snippets, pin cards, or save copied images without even opening the panel.
   - **Quick Capture Presets**: Bind global shortcuts to skip the annotation bar and directly Copy, Pin, Save (to a chosen folder), or run OCR right after selection (hold `⌥` on macOS / `Alt` on Windows before releasing to drop into annotation instead).
   - **Global Direct Capture Modes**: Direct OCR (`⌥⌘O` / `Ctrl+Alt+O`), Direct Translate, and Direct Screen Recording (customizable in Settings) open the selection box and auto-launch the target tool as soon as you finish selecting.
 - **Power-User Craft & Productivity Details**:

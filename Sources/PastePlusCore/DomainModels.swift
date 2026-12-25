@@ -2253,7 +2253,7 @@ public enum HotKeySlot: Equatable, Sendable {
         case .copy: L("复制", "Copy")
         case .previousScreenshotRegion: L("上一截图区域", "Prev Region")
         case .nextScreenshotRegion: L("下一截图区域", "Next Region")
-        case .quickAction: L("快速操作", "Quick Action")
+        case .quickAction: L("自定义快捷键", "Custom Shortcut")
         case .screenshotQuickPreset: L("截图预设", "Screenshot Preset")
         case .favorite: L("收藏／取消收藏", "Favorite")
         case .screenshotSave: L("保存图片", "Save Screenshot")

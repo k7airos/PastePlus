@@ -702,8 +702,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } catch {
                 self.appState.persistenceMessage = L(
-                    "读取快速操作记录失败：\(error.localizedDescription)",
-                    "Failed to load quick action record: \(error.localizedDescription)"
+                    "读取自定义快捷键记录失败：\(error.localizedDescription)",
+                    "Failed to load custom shortcut record: \(error.localizedDescription)"
                 )
                 NSSound.beep()
             }
