@@ -91,8 +91,11 @@ public sealed partial class SettingsWindow : Window
 
     /// <param name="restartForUpdate">由 App 提供：先关闭托盘图标和数据库，再重启完成更新。</param>
     /// <param name="moveData">由 App 提供：记下新的数据位置并重启，重启后在打开数据库之前移动数据。</param>
-    public SettingsWindow(SettingsService settings, HistoryService history, UpdateService? updates, SyncController sync, AppPaths paths, Action restartForUpdate, Action<string> moveData)
+    private readonly Action _quit;
+
+    public SettingsWindow(SettingsService settings, HistoryService history, UpdateService? updates, SyncController sync, AppPaths paths, Action restartForUpdate, Action<string> moveData, Action quit)
     {
+        _quit = quit;
         _restartForUpdate = restartForUpdate;
         _moveData = moveData;
         _settings = settings;
@@ -667,7 +670,32 @@ public sealed partial class SettingsWindow : Window
         ];
         var selectedLanguageIndex = Math.Max(0, Array.IndexOf(languageOptions, current.Language));
 
-        var basicGroup = Group(L("基本", "Basic"), null,
+        // 与 mac 通用页相同：有「打开设置」快捷键才能隐藏图标；隐藏后在这里退出。
+        var openSettingsKey = current.OpenSettingsHotKey;
+        Grid quitRow = Row(L("退出 PastePlus", "Quit PastePlus"), L("图标隐藏后，从这里退出应用", "With the icon hidden, quit the app from here"),
+            ActionButton(L("退出", "Quit"), accent: false, _quit));
+        StackPanel basicGroup = null!;
+        var trayToggle = Toggle(current.ShowTrayIcon, on =>
+        {
+            _settings.Update(s => s with { ShowTrayIcon = on });
+            SetGroupRowVisibility(basicGroup, quitRow, !_settings.Current.ShowTrayIcon);
+        });
+        trayToggle.IsEnabled = openSettingsKey.IsAssigned;
+        FrameworkElement trayControl = trayToggle;
+        if (!openSettingsKey.IsAssigned)
+        {
+            var setShortcut = ActionButton(L("设置快捷键 →", "Set Shortcut →"), accent: false, () =>
+                ShowSection(Array.FindIndex(Sections, section => section.Key == "hotkeys"), targetId: "open_settings_shortcut", forceSidebarSync: true));
+            setShortcut.VerticalAlignment = VerticalAlignment.Center;
+            trayControl = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { setShortcut, trayToggle } };
+        }
+        var trayRow = Row(L("显示托盘图标", "Show Tray Icon"),
+            openSettingsKey.IsAssigned
+                ? L($"关闭后按 {openSettingsKey} 打开设置，也可以从历史面板进入", $"When off, press {openSettingsKey} to open Settings, or open it from the history panel")
+                : L("要隐藏图标，先给「打开设置」设一个快捷键", "To hide the icon, set a shortcut for Open Settings first"),
+            trayControl);
+
+        basicGroup = Group(L("基本", "Basic"), null,
             Row(L("语言", "Language"), null,
                 Segmented([L("跟随系统", "System"), "简体中文", "繁體中文", "English"], selectedLanguageIndex,
                     index => _settings.Update(s => s with { Language = languageOptions[index] }),
@@ -678,7 +706,11 @@ public sealed partial class SettingsWindow : Window
             {
                 try { AutoStart.SetEnabled(on); }
                 catch (Exception error) { Log.Error("设置开机自启失败", error); }
-            }), help: L("登录 Windows 后在托盘中静默运行。", "Start silently in the system tray when you sign in to Windows.")));
+            }), help: L("登录 Windows 后在托盘中静默运行。", "Start silently in the system tray when you sign in to Windows.")),
+            trayRow,
+            quitRow);
+        SetGroupRowVisibility(basicGroup, quitRow, !current.ShowTrayIcon);
+        RegisterSearchTarget("show_menu_bar_icon", trayRow);
         RegisterSearchTarget("general_basic", basicGroup);
         page.Children.Add(basicGroup);
 

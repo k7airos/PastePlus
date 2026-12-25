@@ -704,7 +704,9 @@ internal sealed class PinWindow : Window
             var toggleKey = _services.Settings.Current.PinClickThroughToggleHotKey;
             var enabledText = toggleKey.IsAssigned
                 ? L($"已开启穿透（按住 Ctrl+Alt 临时操作，或按 {toggleKey} 恢复）", $"Click-Through On (Hold Ctrl+Alt to interact, or press {toggleKey} to restore)")
-                : L("已开启穿透（按住 Ctrl+Alt 临时操作，或从托盘恢复）", "Click-Through On (Hold Ctrl+Alt to interact, or restore from tray)");
+                : _services.Settings.Current.ShowTrayIcon
+                    ? L("已开启穿透（按住 Ctrl+Alt 临时操作，或从托盘恢复）", "Click-Through On (Hold Ctrl+Alt to interact, or restore from tray)")
+                    : L("已开启穿透（按住 Ctrl+Alt 右键贴图可取消）", "Click-Through On (Hold Ctrl+Alt and right-click the pin to turn it off)");
             ShowHud(enabled ? enabledText : L("已关闭穿透", "Click-Through Off"));
         }
         if (notify) StateChanged?.Invoke(this, EventArgs.Empty);

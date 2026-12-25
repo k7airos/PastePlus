@@ -70,6 +70,15 @@ public static class SettingsSearchCatalog
             Keywords: "general 通用 login startup autostart windows tray 自启 开机 托盘",
             TargetId: "general_basic"),
         new(
+            Id: "gen.tray_icon",
+            SectionId: "general",
+            SectionTitle: SectionTitle("general"),
+            GroupTitle: L("基本", "Basic"),
+            Title: L("显示托盘图标", "Show Tray Icon"),
+            Summary: L("隐藏托盘图标需要先设「打开设置」快捷键", "Hiding the tray icon requires an Open Settings shortcut"),
+            Keywords: "general 通用 tray icon hide show menu bar quit 托盘 图标 隐藏 显示 菜单栏 通知区域 退出",
+            TargetId: "show_menu_bar_icon"),
+        new(
             Id: "gen.sound",
             SectionId: "general",
             SectionTitle: SectionTitle("general"),

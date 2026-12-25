@@ -83,6 +83,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private WinVTakeover? _winV;
     private SessionResumeMonitor? _winVResume;
     private TrayIcon _tray = null!;
+    private bool _openSettingsHotKeyFailed;
     private Notifier _notifier = null!;
     private CollectionExportService _collectionExport = null!;
     private HistoryWindow _historyWindow = null!;
@@ -217,7 +218,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
         CreateSync(paths);
 
-        _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus"));
+        _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus", visible: _settings.Current.ShowTrayIcon));
         _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open, path => FileExplorer.Reveal(path)));
         _collectionExport = new CollectionExportService(_history, _settings, _notifier, _dispatcher);
 
@@ -625,9 +626,12 @@ public sealed partial class App : Application, IXamlMetadataProvider
         var currentOpenSettings = settings.OpenSettingsHotKey;
         if (previous is null || currentOpenSettings != previous.OpenSettingsHotKey)
         {
-            if (!_hotKeys.Register(OpenSettingsHotKeyId, currentOpenSettings))
+            _openSettingsHotKeyFailed = !_hotKeys.Register(OpenSettingsHotKeyId, currentOpenSettings);
+            if (_openSettingsHotKeyFailed)
                 NotifyHotKeyConflict(currentOpenSettings, L($"{currentOpenSettings} 已被占用，请在设置中更换打开设置的快捷键。", $"{currentOpenSettings} is already in use. Change the open-settings shortcut in Settings."));
         }
+        // 快捷键被别的程序占用时图标照常显示（不改用户的设置），否则就没有打开设置的办法了。
+        _tray.SetVisible(settings.ShowTrayIcon || _openSettingsHotKeyFailed);
         if (previous is not null && !previous.IndexClipboardImagesWithOcr && settings.IndexClipboardImagesWithOcr)
         {
             _ocrIndexer?.Trigger(TimeSpan.FromMilliseconds(200));
@@ -892,7 +896,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _announcedVersion = state.Version;
             _notifier.ShowWithLink(
                 L($"PastePlus v{state.Version} 可以更新了", $"PastePlus v{state.Version} is available"),
-                L("打开设置 › 关于与支持，或右键托盘图标选择“下载并安装”。", "Open Settings › About & Support, or right-click the tray icon and choose Download & Install."),
+                _settings.Current.ShowTrayIcon
+                    ? L("打开设置 › 关于与支持，或右键托盘图标选择“下载并安装”。", "Open Settings › About & Support, or right-click the tray icon and choose Download & Install.")
+                    : L("打开设置 › 关于与支持，点“下载并安装”。", "Open Settings › About & Support and choose Download."),
                 L("查看更新内容", "View Release Notes"),
                 UpdateConfig.ChangelogUri(state.Version));
         }
@@ -903,7 +909,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
             {
                 _notifier.ShowWithLink(
                     L("PastePlus 有新版本", "PastePlus Update Ready"),
-                    L($"v{state.Version} 已下载，右键托盘图标选择“重启更新”。", $"v{state.Version} is downloaded. Right-click the tray icon and choose Restart to Update."),
+                    _settings.Current.ShowTrayIcon
+                        ? L($"v{state.Version} 已下载，右键托盘图标选择“重启更新”。", $"v{state.Version} is downloaded. Right-click the tray icon and choose Restart to Update.")
+                        : L($"v{state.Version} 已下载，打开设置 › 关于与支持，点“立即安装”。", $"v{state.Version} is downloaded. Open Settings › About & Support and choose Install Now."),
                     L("查看更新内容", "View Release Notes"),
                     UpdateConfig.ChangelogUri(state.Version));
             }
@@ -1493,7 +1501,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         if (_settingsWindow is null)
         {
-            _settingsWindow = new SettingsWindow(_settings, _history, _updates, _sync, AppPaths.Default, RestartForUpdate, RestartToMoveData);
+            _settingsWindow = new SettingsWindow(_settings, _history, _updates, _sync, AppPaths.Default, RestartForUpdate, RestartToMoveData,
+                quit: () => _dispatcher.TryEnqueue(Quit));
             _settingsWindow.SetPanelBackdropStore(_backdropStore);
             _settingsWindow.SetSoundFeedbackService(_soundFeedback);
             _settingsWindow.WhenClosed(() => _settingsWindow = null);

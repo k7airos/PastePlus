@@ -158,6 +158,7 @@ public static class SettingsCodec
             PasteQueueNextHotKey = DecodeHotKey(root["pasteQueueNextHotKey"] as JsonObject) ?? defaults.PasteQueueNextHotKey,
             PastePlainTextHotKey = DecodeHotKey(root["pastePlainTextHotKey"] as JsonObject) ?? defaults.PastePlainTextHotKey,
             OpenSettingsHotKey = DecodeHotKey(root["openSettingsHotKey"] as JsonObject) ?? defaults.OpenSettingsHotKey,
+            ShowTrayIcon = ReadBool(root, "showMenuBarIcon") ?? defaults.ShowTrayIcon,
             CustomAgentDescriptors = DecodeCustomAgentDescriptors(root["customAgentDescriptors"] as JsonArray),
             PreferredOutboundAgentID = ReadNonEmptyString(root, "preferredOutboundAgentID") ?? defaults.PreferredOutboundAgentID,
             AgentImageMaxPixelEdge = Math.Clamp(ReadInt(root, "agentImageMaxPixelEdge") ?? defaults.AgentImageMaxPixelEdge, 640, 4096),
@@ -170,7 +171,7 @@ public static class SettingsCodec
             TodoPanelOnLeft = ReadString(root, "todoPanelPlacement") == "left",
             QuickActions = DecodeQuickActions(root["quickActions"] as JsonArray),
             Guidance = DecodeGuidance(root["settingsGuidance"] as JsonObject),
-        }.NormalizeHistoryTabs();
+        }.NormalizeHistoryTabs().NormalizeTrayIcon();
     }
 
     /// <summary>把设置写回 <paramref name="original"/> 的副本，未知键原样保留。</summary>
@@ -287,6 +288,7 @@ public static class SettingsCodec
         root["pasteQueueNextHotKey"] = EncodeHotKey(settings.PasteQueueNextHotKey);
         root["pastePlainTextHotKey"] = EncodeHotKey(settings.PastePlainTextHotKey);
         root["openSettingsHotKey"] = EncodeHotKey(settings.OpenSettingsHotKey);
+        root["showMenuBarIcon"] = settings.NormalizeTrayIcon().ShowTrayIcon;
         root["customAgentDescriptors"] = EncodeCustomAgentDescriptors(settings.CustomAgentDescriptors);
         root["preferredOutboundAgentID"] = string.IsNullOrWhiteSpace(settings.PreferredOutboundAgentID) ? "claude-desktop" : settings.PreferredOutboundAgentID.Trim();
         root["agentImageMaxPixelEdge"] = Math.Clamp(settings.AgentImageMaxPixelEdge, 640, 4096);

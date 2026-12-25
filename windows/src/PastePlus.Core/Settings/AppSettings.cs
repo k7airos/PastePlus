@@ -678,6 +678,8 @@ public sealed record AppSettings
     public HotKey PastePlainTextHotKey { get; init; } = HotKey.Unset;
     /// <summary>「打开设置」全局快捷键（与 mac openSettingsHotKey 同键，默认未设）。</summary>
     public HotKey OpenSettingsHotKey { get; init; } = HotKey.Unset;
+    /// <summary>显示托盘图标（与 mac showMenuBarIcon 同键，默认显示；见 <see cref="NormalizeTrayIcon"/>）。</summary>
+    public bool ShowTrayIcon { get; init; } = true;
     /// <summary>自定义 AI Agent 描述列表（与 mac customAgentDescriptors 键对齐）。</summary>
     public IReadOnlyList<AgentDescriptor> CustomAgentDescriptors { get; init; } = Array.Empty<AgentDescriptor>();
     /// <summary>默认外发目标 AI Agent ID（与 mac preferredOutboundAgentID 键对齐）。</summary>
@@ -698,6 +700,13 @@ public sealed record AppSettings
     public bool HasAcceptedRemoteAgentPrivacyNotice { get; init; }
     public IReadOnlyList<QuickActionBinding> QuickActions { get; init; } = Array.Empty<QuickActionBinding>();
     public SettingsGuidance Guidance { get; init; } = new();
+
+    /// <summary>
+    /// 与 mac normalizeMenuBarIcon 相同：没有「打开设置」快捷键时图标一定显示，避免隐藏后找不到设置。
+    /// 快捷键被清空、恢复默认或被其他功能占用时图标随之恢复，之后重新设快捷键不会自动再隐藏。
+    /// </summary>
+    public AppSettings NormalizeTrayIcon() =>
+        ShowTrayIcon || OpenSettingsHotKey.IsAssigned ? this : this with { ShowTrayIcon = true };
 
     public AppSettings NormalizeHistoryTabs()
     {
