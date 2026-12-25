@@ -635,28 +635,30 @@ final class AgentRuntimeHost: @unchecked Sendable {
                 alert.addButton(withTitle: L("允许一次", "Allow Once"))
                 alert.addButton(withTitle: L("拒绝", "Deny"))
 
-                let response = alert.runModal()
-                let allowed: Bool
-                switch response {
-                case .alertFirstButtonReturn:
-                    var map = UserDefaults.standard.dictionary(forKey: Self.authorizedCallersDefaultsKey) as? [String: String] ?? [:]
-                    map[callerPath] = sha256
-                    UserDefaults.standard.set(map, forKey: Self.authorizedCallersDefaultsKey)
-                    allowed = true
-                case .alertSecondButtonReturn:
-                    self.stateLock.withLock {
-                        _ = self.allowOnceCallers.insert(key)
+                // 不进模态循环：等授权期间全局快捷键照常可用。每个调用方单独一组，互不顶掉。
+                NonModalAlert.show(alert, group: "agent-caller-\(key)") { response in
+                    let allowed: Bool
+                    switch response {
+                    case .alertFirstButtonReturn:
+                        var map = UserDefaults.standard.dictionary(forKey: Self.authorizedCallersDefaultsKey) as? [String: String] ?? [:]
+                        map[callerPath] = sha256
+                        UserDefaults.standard.set(map, forKey: Self.authorizedCallersDefaultsKey)
+                        allowed = true
+                    case .alertSecondButtonReturn:
+                        self.stateLock.withLock {
+                            _ = self.allowOnceCallers.insert(key)
+                        }
+                        allowed = true
+                    default:
+                        allowed = false
                     }
-                    allowed = true
-                default:
-                    allowed = false
-                }
 
-                let waiters = self.stateLock.withLock {
-                    self.pendingPromptWaiters.removeValue(forKey: key) ?? []
-                }
-                for waiter in waiters {
-                    waiter.resume(returning: allowed)
+                    let waiters = self.stateLock.withLock {
+                        self.pendingPromptWaiters.removeValue(forKey: key) ?? []
+                    }
+                    for waiter in waiters {
+                        waiter.resume(returning: allowed)
+                    }
                 }
             }
         }

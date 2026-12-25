@@ -63,6 +63,7 @@ struct SettingsPanelView: View {
     @State var clearHistoryMessage: String?
     @State var clearHistorySucceeded = false
     @State var isClearingHistory = false
+    @State var favoriteRecordCount: Int?
 
     @State var diagnosticsMessage: String?
     @State var diagnosticsSucceeded = false
@@ -80,7 +81,12 @@ struct SettingsPanelView: View {
     @State var highlightResetTask: Task<Void, Never>?
     @State private var didReloadSoundCatalogForSession = false
 
+    /// 设置窗口内的确认框与撤销条，子页面通过闭包发起。
+    @State var confirmation: SettingsConfirmation?
+    @State var undoAction: SettingsUndo?
+
     @State private var searchQuery = ""
+    @State private var activeSearchIndex = 0
     @FocusState private var isSearchFocused: Bool
 
     private var trimmedSearchQuery: String {
@@ -99,7 +105,7 @@ struct SettingsPanelView: View {
         let _ = theme.revision
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 206)
+                .frame(width: SettingsWindowLayout.sidebarWidth)
                 .overlay(alignment: .trailing) {
                     Rectangle()
                         .fill(PanelDesign.hairline)
@@ -109,7 +115,11 @@ struct SettingsPanelView: View {
             detail
         }
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 688, minHeight: 460)
+        .overlay(SettingsFeedbackOverlay(confirmation: $confirmation, undo: $undoAction))
+        .frame(
+            minWidth: SettingsWindowLayout.minimumWidth,
+            minHeight: SettingsWindowLayout.minimumHeight
+        )
         .background(
             ZStack {
                 if !(PanelTheme.usesNativeLiquidGlass && !reduceTransparency) {
@@ -148,6 +158,7 @@ struct SettingsPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: SettingsPanelNavigation.sectionRequested)) { _ in
             showPendingSection()
         }
+        .onChange(of: searchQuery) { _, _ in activeSearchIndex = 0 }
         .onChange(of: selectedSection) { oldSection, newSection in
             if oldSection != newSection {
                 markBadgesSeen(
@@ -237,8 +248,8 @@ struct SettingsPanelView: View {
                     ForEach(SettingsSidebarGroup.allCases) { group in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(group.title)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(PanelDesign.textDim)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PanelDesign.textMuted)
                                 .padding(.horizontal, 10)
                                 .padding(.bottom, 2)
 
@@ -275,19 +286,22 @@ struct SettingsPanelView: View {
 
     private dynamic var sidebarSearchField: ViewPart<some View> { ViewPart {
         HStack(spacing: 6) {
-            Image(appSymbol: "magnifyingglass", pointSize: 11.5)
+            Image(appSymbol: "magnifyingglass", pointSize: 12)
                 .foregroundStyle(isSearchFocused ? PanelDesign.accent : PanelDesign.textMuted)
 
             TextField(L("搜索设置…", "Search…"), text: $searchQuery)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
                 .focused($isSearchFocused)
                 .onSubmit {
-                    if let first = searchMatches.first {
-                        jumpToSearchResult(first)
+                    let matches = searchMatches
+                    if matches.indices.contains(activeSearchIndex) {
+                        jumpToSearchResult(matches[activeSearchIndex])
                     }
                 }
+                .onKeyPress(.upArrow) { moveSearchSelection(by: -1) }
+                .onKeyPress(.downArrow) { moveSearchSelection(by: 1) }
                 .onExitCommand {
                     if !searchQuery.isEmpty {
                         searchQuery = ""
@@ -302,14 +316,16 @@ struct SettingsPanelView: View {
                 } label: {
                     Image(appSymbol: "xmark.circle.fill", pointSize: 11)
                         .foregroundStyle(PanelDesign.textMuted)
+                        .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("清除搜索", "Clear Search"))
             } else if !isSearchFocused {
                 Text("⌘F")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(PanelDesign.textMuted)
-                    .padding(.horizontal, 4.5)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 1.5)
                     .background(PanelDesign.bgHover.opacity(PanelDesign.isDark ? 0.55 : 0.72))
                     .clipShape(PanelChromeShape(role: .control, corner: 4))
@@ -319,21 +335,22 @@ struct SettingsPanelView: View {
                     )
             }
         }
-        .padding(.horizontal, 9)
-        .frame(height: 29)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .frame(height: PanelDesign.controlHeightProminent)
         .background(
             NativeLiquidGlass.recessedWellFill(
                 for: PanelDesign.fieldFill,
                 reduceTransparency: reduceTransparency
             )
         )
-        .clipShape(PanelChromeShape(role: .control, corner: 7))
+        .clipShape(PanelChromeShape(role: .control))
         .overlay(
             PanelChromeBorder(
                 role: .control,
-                color: isSearchFocused ? PanelDesign.accent.opacity(0.55) : PanelDesign.borderSubtle,
+                color: isSearchFocused ? PanelDesign.controlSelectedBorderColor : PanelDesign.borderSubtle,
                 calibrationColor: PanelDesign.accentSecondary,
-                corner: 7
+                lineWidth: isSearchFocused ? 1.5 : 1
             )
         )
     } }
@@ -348,7 +365,7 @@ struct SettingsPanelView: View {
             }
         } label: {
             HStack(spacing: 9) {
-                Image(appSymbol: section.systemImage, pointSize: 13.5)
+                Image(appSymbol: section.systemImage, pointSize: 13)
                     .foregroundStyle(isSelected ? PanelDesign.accent : PanelDesign.textMuted)
                     .frame(width: 18, height: 18)
 
@@ -366,7 +383,7 @@ struct SettingsPanelView: View {
                 sidebarIndicatorDot(for: section)
             }
             .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: PanelDesign.controlHeightProminent, alignment: .leading)
             .background(isSelected ? PanelDesign.selectedFill : Color.clear)
             .clipShape(PanelChromeShape(role: .control, corner: 7))
             .overlay {
@@ -391,6 +408,7 @@ struct SettingsPanelView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .panelControlFocusRing(corner: 7)
         .frame(maxWidth: .infinity, alignment: .leading)
     } }
 
@@ -398,7 +416,7 @@ struct SettingsPanelView: View {
     private func sidebarIndicatorDot(for section: SettingsSection) -> some View {
         if section == .permissions && (!accessibilityGranted || !screenCaptureGranted) {
             Circle()
-                .fill(Color.orange)
+                .fill(PanelDesign.warning)
                 .frame(width: 6, height: 6)
                 .accessibilityLabel(L("存在未开启的权限", "Missing required permissions"))
         } else if section == .support && (updates.availableVersion != nil || updates.pendingInstallVersion != nil) {
@@ -452,7 +470,7 @@ struct SettingsPanelView: View {
         let matches = isSearching ? searchMatches : []
         return ScrollViewReader { scrollProxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 20) {
                     if isSearching {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(L("搜索结果", "Search Results"))
@@ -462,12 +480,12 @@ struct SettingsPanelView: View {
                                 .font(PanelDesign.captionFont.weight(.medium))
                                 .foregroundStyle(PanelDesign.textMuted)
                         }
-                        .padding(.top, 26)
-                        .padding(.bottom, 2)
+                        .padding(.top, 24)
 
                         SettingsSearchResultsView(
                             query: trimmedSearchQuery,
                             results: matches,
+                            activeIndex: activeSearchIndex,
                             onSelect: { jumpToSearchResult($0) },
                             onClear: { searchQuery = "" }
                         )
@@ -480,8 +498,7 @@ struct SettingsPanelView: View {
                                 SettingsBetaBadge()
                             }
                         }
-                        .padding(.top, 26)
-                        .padding(.bottom, 2)
+                        .padding(.top, 24)
 
                         if let persistenceMessage = appState.persistenceMessage {
                             Label(persistenceMessage, appSymbol: "exclamationmark.triangle.fill")
@@ -508,7 +525,11 @@ struct SettingsPanelView: View {
                             case .history:
                                 historyStorageSettings
                             case .sync:
-                                SyncSettingsView(appState: appState, highlightedTargetID: highlightedTargetID)
+                                SyncSettingsView(
+                                    appState: appState,
+                                    highlightedTargetID: highlightedTargetID,
+                                    confirm: { confirmation = $0 }
+                                )
                             case .recording:
                                 recordingSettings
                             case .agents:
@@ -525,8 +546,8 @@ struct SettingsPanelView: View {
                         .transition(.opacity)
                     }
                 }
-                .frame(maxWidth: 596, alignment: .leading)
-                .padding(.horizontal, 28)
+                .frame(maxWidth: SettingsWindowLayout.contentMaxWidth, alignment: .leading)
+                .padding(.horizontal, 24)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
@@ -553,6 +574,17 @@ struct SettingsPanelView: View {
     } }
 
     // MARK: - Lifecycle & Guidance Helpers
+
+    /// ↑/↓ 在结果间移动；没有结果时把按键留给输入框。
+    private func moveSearchSelection(by delta: Int) -> KeyPress.Result {
+        // 输入法选词期间，方向键归候选框。
+        if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
+        let count = searchMatches.count
+        guard count > 0 else { return .ignored }
+        activeSearchIndex = min(max(activeSearchIndex + delta, 0), count - 1)
+        pendingScrollTargetID = "search-result-\(activeSearchIndex)"
+        return .handled
+    }
 
     private func jumpToSearchResult(_ entry: SettingsSearchEntry) {
         searchQuery = ""
@@ -610,6 +642,8 @@ struct SettingsPanelView: View {
         isSoundEventsExpanded = false
         searchQuery = ""
         isSearchFocused = false
+        confirmation = nil
+        undoAction = nil
         highlightedTargetID = nil
         pendingScrollTargetID = nil
         highlightResetTask?.cancel()
@@ -809,7 +843,7 @@ private struct SettingsCopyableVersionPill: View {
         Button(action: copy) {
             HStack(spacing: 3) {
                 Text(didCopy ? L("已复制版本号", "Copied Version") : versionText)
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(didCopy ? PanelDesign.accent : (isHovering ? PanelDesign.textPrimary : PanelDesign.textMuted))
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
@@ -817,7 +851,7 @@ private struct SettingsCopyableVersionPill: View {
 
                 if isBeta && !didCopy {
                     Text("BETA")
-                        .font(.system(size: 7.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .tracking(0.2)
                         .foregroundStyle(PanelDesign.accent)
                         .padding(.horizontal, 3.5)

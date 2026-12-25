@@ -37,7 +37,7 @@ extension SettingsPanelView {
             }
 
             SettingsGroup(title: L("基本", "General")) {
-                SettingsRow(title: L("语言", "Language")) {
+                SettingsRow(title: L("语言", "Language"), isHighlighted: highlightedTargetID == "language") {
                     SettingsSegmentedPicker(
                         selection: languageBinding,
                         options: AppLanguage.allCases.map {
@@ -45,17 +45,20 @@ extension SettingsPanelView {
                         }
                     )
                 }
+                .id("language")
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("开机自启动", "Launch at Login"),
                     detail: launchAtLoginDetail,
-                    isEnabled: appState.launchAtLoginStatus.canToggle
+                    isEnabled: appState.launchAtLoginStatus.canToggle,
+                    isHighlighted: highlightedTargetID == "launch_at_login"
                 ) {
                     SettingsToggle(isOn: launchAtLoginBinding)
                         .disabled(!appState.launchAtLoginStatus.canToggle)
                 }
+                .id("launch_at_login")
 
                 SettingsDivider()
 
@@ -73,7 +76,9 @@ extension SettingsPanelView {
             ) {
                 SettingsRow(
                     title: L("图片与下载位置", "Images & Downloads"),
-                    detail: exportDirectoryDetail
+                    detail: exportDirectoryDetail,
+                    isHighlighted: highlightedTargetID == "export_directory",
+                    detailTruncation: .middle
                 ) {
                     HStack(spacing: 8) {
                         if !appState.settings.exportDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -92,6 +97,7 @@ extension SettingsPanelView {
                         .buttonStyle(CapsuleActionButtonStyle())
                     }
                 }
+                .id("export_directory")
 
                 SettingsDivider()
 
@@ -114,7 +120,8 @@ extension SettingsPanelView {
                 SettingsRow(
                     title: L("Markdown 导出位置", "Markdown Export Location"),
                     detail: markdownExportDirectoryDetail,
-                    isHighlighted: highlightedTargetID == "markdown_export_directory"
+                    isHighlighted: highlightedTargetID == "markdown_export_directory",
+                    detailTruncation: .middle
                 ) {
                     HStack(spacing: 8) {
                         if !appState.settings.markdownExportDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -145,10 +152,12 @@ extension SettingsPanelView {
             SettingsRow(
                 title: L("启用操作音效", "Enable Sound Feedback"),
                 detail: L("录屏时自动静音", "Muted while recording"),
-                isNew: isFeatureNew(FeatureBadgeCatalog.soundFeedback)
+                isNew: isFeatureNew(FeatureBadgeCatalog.soundFeedback),
+                isHighlighted: highlightedTargetID == "sound_feedback"
             ) {
                 SettingsToggle(isOn: soundFeedbackEnabledBinding)
             }
+            .id("sound_feedback")
 
             if isEnabled {
                 SettingsDivider()
@@ -186,7 +195,7 @@ extension SettingsPanelView {
                             .foregroundStyle(PanelDesign.textSecondary)
                             .frame(width: 12, height: 12)
                         Text(L("自定义各事件音色", "Customize Event Sounds"))
-                            .font(PanelDesign.captionFont.weight(.semibold))
+                            .font(PanelDesign.bodyMediumFont)
                             .foregroundStyle(PanelDesign.textPrimary)
                         if hasCustomEventSounds {
                             Text(L("已自定义", "Customized"))
@@ -199,8 +208,9 @@ extension SettingsPanelView {
                         }
                         Spacer()
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 10)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -224,7 +234,12 @@ extension SettingsPanelView {
             SettingsDivider()
             SettingsRow(title: event.title, isHighlighted: isHighlighted && index == 0) {
                 HStack(spacing: 8) {
-                    Picker("", selection: soundChoiceBinding(for: event)) {
+                    PanelMenuPicker(
+                        title: soundChoiceTitle(currentChoice, catalog: catalog),
+                        slotWidth: .custom(182),
+                        accessibilityLabel: L("\(event.title)音色", "\(event.title) sound")
+                    ) {
+                    Picker(event.title, selection: soundChoiceBinding(for: event)) {
                         Text(L("无（静音）", "None (Silent)"))
                             .tag(SoundChoice.none)
 
@@ -257,8 +272,8 @@ extension SettingsPanelView {
                         }
                     }
                     .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 184)
+                    .pickerStyle(.inline)
+                    }
 
                     Button {
                         SoundFeedbackManager.shared.audition(
@@ -296,7 +311,7 @@ extension SettingsPanelView {
             .buttonStyle(CapsuleActionButtonStyle())
             .disabled(soundSettings.eventSounds == SoundFeedbackSettings.defaultEventSounds())
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
     } }
 
@@ -340,6 +355,17 @@ extension SettingsPanelView {
         )
     }
 
+    private func soundChoiceTitle(_ choice: SoundChoice, catalog: SoundFeedbackCatalog) -> String {
+        guard catalog.contains(choice) else { return fallbackSoundChoiceTitle(choice, catalog: catalog) }
+        switch choice {
+        case .none: return L("无（静音）", "None (Silent)")
+        case let .system(name): return name
+        case let .coreAudioSystem(fileName):
+            return SoundFeedbackCatalogSpec.coreAudioEntry(for: fileName)?.displayName ?? fileName
+        case let .userSound(fileName): return catalog.displayName(forUserSound: fileName)
+        }
+    }
+
     private func fallbackSoundChoiceTitle(_ choice: SoundChoice, catalog: SoundFeedbackCatalog) -> String {
         switch choice {
         case .none:
@@ -379,8 +405,8 @@ extension SettingsPanelView {
             title: L("在菜单栏显示图标", "Show Icon in Menu Bar"),
             detail: shortcut.isAssigned
                 ? L(
-                    "关闭后按 \(shortcut.displayString) 打开设置，也可以从历史面板进入",
-                    "When off, press \(shortcut.displayString) to open Settings, or open it from the history panel"
+                    "关闭后按 \(shortcut.displayString) 打开设置",
+                    "When off, open Settings with \(shortcut.displayString)"
                 )
                 : L(
                     "要隐藏图标，先给「打开设置」设一个快捷键",

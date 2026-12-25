@@ -15,14 +15,14 @@ extension SettingsPanelView {
                     "Hold ⌥ before releasing to annotate instead."
                 )
             ) {
-                SettingsRow(title: L("选区后默认动作", "After Selection")) {
-                    Picker(L("选区后动作", "After Selection"), selection: postSelectionActionBinding) {
-                        ForEach(ScreenshotPostSelectionAction.allCases) { action in
-                            Text(action.title).tag(action)
-                        }
-                    }
-                    .settingsMenuPicker()
+                SettingsRow(title: L("选区后默认动作", "After Selection"), isHighlighted: highlightedTargetID == "screenshot_action") {
+                    PanelSelectionMenuPicker(
+                        selection: postSelectionActionBinding,
+                        options: ScreenshotPostSelectionAction.allCases.map { .init(value: $0, title: $0.title) },
+                        accessibilityLabel: L("选区后默认动作", "After Selection")
+                    )
                 }
+                .id("screenshot_action")
             }
 
             screenshotQuickPresetsSection
@@ -36,15 +36,16 @@ extension SettingsPanelView {
                 help: L("应用于复制与导出截图的默认外观；截图过程中可在工具栏「外观」面板里临时调整并实时预览。", "Default appearance for copied and exported screenshots; you can also live-preview temporary changes from the Style popover during capture.")
             ) {
                 ScreenshotStyleMiniPreview(style: appState.settings.screenshotStyle)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 8)
 
                 SettingsDivider()
 
-                SettingsRow(title: L("截图圆角", "Corner Radius")) {
+                SettingsRow(title: L("截图圆角", "Corner Radius"), isHighlighted: highlightedTargetID == "screenshot_style") {
                     SettingsNumericControl(value: screenshotCornerBinding, range: 0...200, unit: "pt")
                 }
+                .id("screenshot_style")
 
                 SettingsDivider()
 
@@ -74,14 +75,13 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("默认背景框", "Default Backdrop"),
-                    detail: L("导出与复制截图时可叠加纯色、渐变或自动取色衬底。", "Optional solid, gradient, or auto-tinted framing behind exports.")
+                    detail: L("导出时垫纯色、渐变或自动取色衬底", "Solid, gradient or auto-tinted framing")
                 ) {
-                    Picker(L("默认背景框", "Default Backdrop"), selection: screenshotBackdropBinding) {
-                        ForEach(ScreenshotBackdropPreset.allCases) { preset in
-                            Text(preset.title).tag(preset)
-                        }
-                    }
-                    .settingsMenuPicker()
+                    PanelSelectionMenuPicker(
+                        selection: screenshotBackdropBinding,
+                        options: ScreenshotBackdropPreset.allCases.map { .init(value: $0, title: $0.title) },
+                        accessibilityLabel: L("默认背景框", "Default Backdrop")
+                    )
                 }
 
                 if appState.settings.screenshotStyle.backdropPreset != .none {
@@ -89,14 +89,13 @@ extension SettingsPanelView {
 
                     SettingsRow(
                         title: L("默认外框比例", "Default Frame Ratio"),
-                        detail: L("仅扩张背景衬底以贴合目标比例，不会裁切截图内容。", "Expands backdrop padding to match the aspect ratio without cropping content.")
+                        detail: L("只扩张衬底，不裁切截图", "Pads the backdrop, never crops")
                     ) {
-                        Picker(L("默认外框比例", "Default Frame Ratio"), selection: screenshotBackdropAspectRatioBinding) {
-                            ForEach(ScreenshotBackdropAspectRatio.allCases) { ratio in
-                                Text(ratio.title).tag(ratio)
-                            }
-                        }
-                        .settingsMenuPicker()
+                        PanelSelectionMenuPicker(
+                            selection: screenshotBackdropAspectRatioBinding,
+                            options: ScreenshotBackdropAspectRatio.allCases.map { .init(value: $0, title: $0.title) },
+                            accessibilityLabel: L("默认外框比例", "Default Frame Ratio")
+                        )
                     }
                 }
 
@@ -104,14 +103,13 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("默认窗口顶栏", "Default Window Chrome"),
-                    detail: L("在截图上方附加浅色/深色窗口栏或极简眉栏。", "Optionally prepend a window header chrome bar on export.")
+                    detail: L("导出时在截图上方加窗口栏", "Adds a window bar on export")
                 ) {
-                    Picker(L("默认窗口顶栏", "Default Window Chrome"), selection: screenshotWindowChromeBinding) {
-                        ForEach(ScreenshotWindowChrome.allCases) { chrome in
-                            Text(chrome.title).tag(chrome)
-                        }
-                    }
-                    .settingsMenuPicker()
+                    PanelSelectionMenuPicker(
+                        selection: screenshotWindowChromeBinding,
+                        options: ScreenshotWindowChrome.allCases.map { .init(value: $0, title: $0.title) },
+                        accessibilityLabel: L("默认窗口顶栏", "Default Window Chrome")
+                    )
                 }
             }
 
@@ -129,10 +127,12 @@ extension SettingsPanelView {
             SettingsGroup(title: L("截图记忆", "Capture Memory")) {
                 SettingsRow(
                     title: L("记住最近截图", "Remember Recent Captures"),
-                    detail: L("保留最近 5 次截图与标注", "Keeps last 5 captures and annotations")
+                    detail: L("保留最近 5 次截图与标注", "Keeps last 5 captures and annotations"),
+                    isHighlighted: highlightedTargetID == "screenshot_memory"
                 ) {
                     SettingsToggle(isOn: rememberScreenshotScreenBinding)
                 }
+                .id("screenshot_memory")
 
                 SettingsDivider()
 
@@ -149,7 +149,8 @@ extension SettingsPanelView {
                 SettingsGroup(title: L("选区与画面", "Selection & Image")) {
                     SettingsRow(
                         title: L("元素吸附延迟", "Element Snap Delay"),
-                        help: L("0 ms 为即时吸附界面元素，调大需悬停更久。", "0 ms snaps immediately to UI elements; higher waits longer.")
+                        help: L("0 ms 为即时吸附界面元素，调大需悬停更久。", "0 ms snaps immediately to UI elements; higher waits longer."),
+                        isHighlighted: highlightedTargetID == "screenshot_selection"
                     ) {
                         SettingsSliderControl(
                             value: screenshotElementSnapDelayBinding,
@@ -165,6 +166,7 @@ extension SettingsPanelView {
                             }
                         }
                     }
+                    .id("screenshot_selection")
 
                     SettingsDivider()
 
@@ -182,27 +184,29 @@ extension SettingsPanelView {
 
                     SettingsRow(
                         title: L("HDR 显示器色彩校准", "HDR Color Calibration"),
-                        help: L("画面里有 HDR 视频或照片时平滑压缩高光，避免过曝，整张图会略暗；其他画面按原始像素截取。", "Compresses highlights when HDR video or photos are on screen, slightly darkening the shot; other screens are captured pixel-exact.")
+                        help: L("画面里有 HDR 视频或照片时平滑压缩高光，避免过曝，整张图会略暗；其他画面按原始像素截取。", "Compresses highlights when HDR video or photos are on screen, slightly darkening the shot; other screens are captured pixel-exact."),
+                        isHighlighted: highlightedTargetID == "screenshot_hdr"
                     ) {
                         SettingsToggle(isOn: hdrToneMappingEnabledBinding)
                     }
+                    .id("screenshot_hdr")
                 }
 
                 SettingsGroup(title: L("标注习惯", "Annotations")) {
-                    SettingsRow(title: L("记住上次工具", "Remember Last Tool")) {
+                    SettingsRow(title: L("记住上次工具", "Remember Last Tool"), isHighlighted: highlightedTargetID == "screenshot_annotations") {
                         SettingsToggle(isOn: screenshotRememberToolBinding)
                     }
+                    .id("screenshot_annotations")
 
                     if !appState.settings.screenshotStyle.rememberLastAnnotationTool {
                         SettingsDivider()
 
                         SettingsRow(title: L("默认标注工具", "Default Tool")) {
-                            Picker(L("默认标注工具", "Default Tool"), selection: screenshotDefaultToolBinding) {
-                                ForEach(ScreenshotAnnotationKind.allCases, id: \.self) { kind in
-                                    Text(kind.displayName).tag(kind)
-                                }
-                            }
-                            .settingsMenuPicker()
+                            PanelSelectionMenuPicker(
+                                selection: screenshotDefaultToolBinding,
+                                options: ScreenshotAnnotationKind.allCases.map { .init(value: $0, title: $0.displayName) },
+                                accessibilityLabel: L("默认标注工具", "Default Tool")
+                            )
                         }
                     }
 
@@ -218,23 +222,21 @@ extension SettingsPanelView {
                     SettingsDivider()
 
                     SettingsRow(title: L("荧光笔默认模式", "Highlighter Mode")) {
-                        Picker(L("荧光笔默认模式", "Highlighter Mode"), selection: screenshotHighlighterStyleBinding) {
-                            ForEach(ScreenshotHighlighterStyle.allCases) { style in
-                                Text(style.title).tag(style)
-                            }
-                        }
-                        .settingsMenuPicker()
+                        PanelSelectionMenuPicker(
+                            selection: screenshotHighlighterStyleBinding,
+                            options: ScreenshotHighlighterStyle.allCases.map { .init(value: $0, title: $0.title) },
+                            accessibilityLabel: L("荧光笔默认模式", "Highlighter Mode")
+                        )
                     }
 
                     SettingsDivider()
 
                     SettingsRow(title: L("橡皮擦默认模式", "Eraser Mode")) {
-                        Picker(L("橡皮擦默认模式", "Eraser Mode"), selection: screenshotEraserModeBinding) {
-                            ForEach(ScreenshotEraserMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .settingsMenuPicker()
+                        PanelSelectionMenuPicker(
+                            selection: screenshotEraserModeBinding,
+                            options: ScreenshotEraserMode.allCases.map { .init(value: $0, title: $0.title) },
+                            accessibilityLabel: L("橡皮擦默认模式", "Eraser Mode")
+                        )
                     }
                 }
             }
@@ -242,7 +244,7 @@ extension SettingsPanelView {
     } }
 
     private var screenshotQuickPresetsSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             SettingsGroupHeader(
                 title: L("快速截图预设", "Quick Capture Presets"),
                 help: L(
@@ -273,7 +275,7 @@ extension SettingsPanelView {
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
+                        .padding(16)
                 } else {
                     ForEach(Array(screenshotQuickPresets.enumerated()), id: \.element.id) { index, preset in
                         if index > 0 {
@@ -289,20 +291,18 @@ extension SettingsPanelView {
     private dynamic func screenshotQuickPresetRow(_ preset: ScreenshotQuickPreset) -> ViewPart<some View> { ViewPart {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField(
-                    L("预设名称", "Preset Name"),
+                PanelTextField(
+                    placeholder: L("预设名称", "Preset Name"),
                     text: presetNameBinding(for: preset.id)
                 )
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 100, maxWidth: 160)
+                .frame(minWidth: 80, maxWidth: 140)
 
-                Picker("", selection: presetActionBinding(for: preset.id)) {
-                    ForEach(ScreenshotQuickPresetAction.allCases) { action in
-                        Text(action.title).tag(action)
-                    }
-                }
-                .labelsHidden()
-                .settingsMenuPicker()
+                PanelSelectionMenuPicker(
+                    selection: presetActionBinding(for: preset.id),
+                    options: ScreenshotQuickPresetAction.allCases.map { .init(value: $0, title: $0.title) },
+                    slotWidth: .compact,
+                    accessibilityLabel: L("预设动作", "Preset Action")
+                )
 
                 Toggle(isOn: presetApplyStyleBinding(for: preset.id)) {
                     Text(L("样式", "Style"))
@@ -315,12 +315,10 @@ extension SettingsPanelView {
                 Spacer(minLength: 4)
 
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .screenshotQuickPreset(preset.id)))
-                    .frame(width: 140, height: 28)
+                    .frame(width: 152, height: PanelDesign.controlHeightStandard)
 
                 Button {
-                    var next = draftAssignmentSet
-                    next.screenshotQuickPresets.removeAll { $0.id == preset.id }
-                    applyDraftHotKeys(next)
+                    removeQuickPreset(preset)
                 } label: {
                     Image(appSymbol: "trash")
                 }
@@ -359,9 +357,22 @@ extension SettingsPanelView {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     } }
+
+    /// 删除后给 5 秒撤销机会，按原位置放回。
+    private func removeQuickPreset(_ preset: ScreenshotQuickPreset) {
+        var next = draftAssignmentSet
+        guard let index = next.screenshotQuickPresets.firstIndex(where: { $0.id == preset.id }) else { return }
+        next.screenshotQuickPresets.remove(at: index)
+        applyDraftHotKeys(next)
+        undoAction = SettingsUndo(message: L("已删除预设「\(preset.displayTitle)」", "Deleted preset \(preset.displayTitle)")) {
+            var restored = draftAssignmentSet
+            restored.screenshotQuickPresets.insert(preset, at: min(index, restored.screenshotQuickPresets.count))
+            applyDraftHotKeys(restored)
+        }
+    }
 
     private func presetNameBinding(for id: UUID) -> Binding<String> {
         Binding {
@@ -617,31 +628,31 @@ private struct ScreenshotTranslationEngineSettingsRow: View {
 
     @State private var installedCLIs: [AgentDescriptor] = []
 
+    private var translationOptions: [PanelSelectionMenuPicker<String>.Option] {
+        let system = ScreenshotTranslationProviderResolver.isAppleSystemAvailable
+            ? L("系统离线翻译（macOS 15+）", "Apple System Translation")
+            : L("系统离线翻译（需 macOS 15+）", "System Translation (macOS 15+)")
+        return [.init(value: "", title: system)]
+            + installedCLIs.map {
+                .init(value: LocalAgentProviderID.cliID(for: $0.id), title: "\($0.displayName) · \(L("本机 CLI", "Local CLI"))")
+            }
+            + appState.settings.agentEndpoints.map {
+                .init(value: $0.id, title: "\($0.name) · \($0.modelIdentifier.isEmpty ? L("未设模型", "No model") : $0.modelIdentifier)")
+            }
+    }
+
     var body: some View {
         SettingsRow(
             title: L("OCR 翻译引擎", "OCR Translation Engine"),
-            detail: L("默认使用 macOS 离线系统翻译；也可选用本机 CLI 或本地大模型服务。", "Uses Apple system translation by default, or any local CLI or model service.")
+            detail: L("默认用系统离线翻译", "System translation by default")
         ) {
             HStack(spacing: 8) {
-                Picker(L("OCR 翻译引擎", "OCR Translation Engine"), selection: selection) {
-                    Text(
-                        ScreenshotTranslationProviderResolver.isAppleSystemAvailable
-                            ? L("系统离线翻译（macOS 15+）", "Apple System Translation")
-                            : L("系统离线翻译（需 macOS 15+）", "System Translation (macOS 15+)")
-                    )
-                    .tag("")
-
-                    ForEach(installedCLIs) { cli in
-                        Text("\(cli.displayName) · \(L("本机 CLI", "Local CLI"))")
-                            .tag(LocalAgentProviderID.cliID(for: cli.id))
-                    }
-
-                    ForEach(appState.settings.agentEndpoints) { ep in
-                        Text("\(ep.name) · \(ep.modelIdentifier.isEmpty ? L("未设模型", "No model") : ep.modelIdentifier)")
-                            .tag(ep.id)
-                    }
-                }
-                .settingsMenuPicker(width: 200)
+                PanelSelectionMenuPicker(
+                    selection: selection,
+                    options: translationOptions,
+                    slotWidth: .wide,
+                    accessibilityLabel: L("OCR 翻译引擎", "OCR Translation Engine")
+                )
 
                 if installedCLIs.isEmpty && appState.settings.agentEndpoints.isEmpty {
                     Button(L("配置引擎…", "Configure…")) {

@@ -9,7 +9,7 @@ struct SettingsNewBadge: View {
     var body: some View {
         let _ = themeController.revision
         Text("NEW")
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 10, weight: .bold))
             .tracking(0.3)
             .foregroundStyle(PanelDesign.accent)
             .padding(.horizontal, 5)
@@ -35,7 +35,7 @@ struct SettingsBetaBadge: View {
     var body: some View {
         let _ = themeController.revision
         Text("BETA")
-            .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+            .font(.system(size: 10, weight: .bold))
             .tracking(0.35)
             .foregroundStyle(PanelDesign.accent)
             .padding(.horizontal, compact ? 4.5 : 6)
@@ -68,7 +68,7 @@ struct SettingsAdvancedSection<Content: View>: View {
 
     var body: some View {
         let _ = themeController.revision
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             Button {
                 withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
                     isExpanded.toggle()
@@ -97,9 +97,9 @@ struct SettingsAdvancedSection<Content: View>: View {
 
                     trailingPill
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(
                     NativeLiquidGlass.innerSurfaceFill(
                         for: isHovering ? PanelDesign.bgHover : PanelDesign.settingsGroup,
@@ -122,7 +122,7 @@ struct SettingsAdvancedSection<Content: View>: View {
             .accessibilityValue(isExpanded ? L("已展开", "Expanded") : L("已收起", "Collapsed"))
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 20) {
                     content()
                 }
                 .transition(.opacity)
@@ -195,8 +195,8 @@ struct SettingsInlineHintRow: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 }
 
@@ -242,7 +242,7 @@ struct SettingsQuickStartCard: View {
             }
 
             SettingsDivider()
-                .padding(.horizontal, -14)
+                .padding(.horizontal, -16)
 
             HStack(spacing: 12) {
                 permissionPill(
@@ -258,7 +258,7 @@ struct SettingsQuickStartCard: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             NativeLiquidGlass.innerSurfaceFill(
@@ -365,7 +365,7 @@ struct SettingsUpdateMicroBanner: View {
             Button(action: onDismiss) {
                 Image(appSymbol: "xmark", pointSize: 10)
                     .foregroundStyle(PanelDesign.textMuted)
-                    .frame(width: 20, height: 20)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

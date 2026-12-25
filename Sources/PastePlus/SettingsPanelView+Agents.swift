@@ -8,7 +8,10 @@ extension SettingsPanelView {
     var agentsSettings: some View {
         AgentSettingsSectionView(
             appState: appState,
-            isAdvancedExpanded: advancedBinding(for: .agents)
+            isAdvancedExpanded: advancedBinding(for: .agents),
+            highlightedTargetID: highlightedTargetID,
+            confirm: { confirmation = $0 },
+            offerUndo: { undoAction = $0 }
         )
     }
 }
@@ -16,6 +19,9 @@ extension SettingsPanelView {
 private struct AgentSettingsSectionView: View {
     @ObservedObject var appState: AppState
     @Binding var isAdvancedExpanded: Bool
+    let highlightedTargetID: String?
+    let confirm: (SettingsConfirmation) -> Void
+    let offerUndo: (SettingsUndo) -> Void
     @ObservedObject private var themeController = PanelThemeController.shared
 
     @State private var localDiscoveryResults: [DiscoveredLocalModelService] = []
@@ -173,7 +179,7 @@ private struct AgentSettingsSectionView: View {
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PanelDesign.accent.opacity(PanelDesign.isDark ? 0.12 : 0.08))
@@ -201,23 +207,23 @@ private struct AgentSettingsSectionView: View {
                 title: L("默认引擎", "Default Engine"),
                 detail: unifiedTargets.isEmpty
                     ? L("未检测到本机 CLI，可在下方添加模型服务。", "No local CLI detected. Add a model service below.")
-                    : L("用于截图 AI 助手与 OCR 翻译。", "Used by screenshot AI Assistant and OCR translation.")
+                    : L("用于截图 AI 助手与 OCR 翻译。", "Used by screenshot AI Assistant and OCR translation."),
+                isHighlighted: highlightedTargetID == "agent_engine"
             ) {
                 HStack(spacing: 8) {
                     if !unifiedTargets.isEmpty {
-                        Picker("", selection: Binding(
-                            get: { activeUnifiedTarget?.id ?? "" },
-                            set: { newID in
-                                unifiedEngineTestMessage = nil
-                                appState.updateSettings { $0.activeAgentProviderID = newID }
-                            }
-                        )) {
-                            ForEach(unifiedTargets) { target in
-                                Text("\(target.displayName) · \(target.subtitle)")
-                                    .tag(target.id)
-                            }
-                        }
-                        .settingsMenuPicker(width: 215)
+                        PanelSelectionMenuPicker(
+                            selection: Binding(
+                                get: { activeUnifiedTarget?.id ?? "" },
+                                set: { newID in
+                                    unifiedEngineTestMessage = nil
+                                    appState.updateSettings { $0.activeAgentProviderID = newID }
+                                }
+                            ),
+                            options: unifiedTargets.map { .init(value: $0.id, title: "\($0.displayName) · \($0.subtitle)") },
+                            slotWidth: .wide,
+                            accessibilityLabel: L("默认引擎", "Default Engine")
+                        )
 
                         Button {
                             testActiveUnifiedEngine()
@@ -240,6 +246,8 @@ private struct AgentSettingsSectionView: View {
                     }
                 }
             }
+
+            .id("agent_engine")
 
             if let descriptor = activeCLIDescriptor, let preference = activeCLIPreference {
                 SettingsDivider()
@@ -281,8 +289,8 @@ private struct AgentSettingsSectionView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
 
             SettingsDivider()
@@ -306,28 +314,31 @@ private struct AgentSettingsSectionView: View {
         ) {
             Group {
                 if activeCLIModelOptions.isEmpty && !isLoadingCLIModels {
-                    TextField(LocalAgentPreferenceDisplay.followCLIDefault, text: Binding(
-                        get: { preference.model },
-                        set: { newValue in
-                            appState.updateLocalAgentCLIPreference(agentID: descriptor.id) { $0.model = newValue }
-                        }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 215)
+                    PanelTextField(
+                        placeholder: LocalAgentPreferenceDisplay.followCLIDefault,
+                        text: Binding(
+                            get: { preference.model },
+                            set: { newValue in
+                                appState.updateLocalAgentCLIPreference(agentID: descriptor.id) { $0.model = newValue }
+                            }
+                        ),
+                        width: PanelDesign.slotWideWidth
+                    )
                 } else {
-                    Picker("", selection: Binding(
-                        get: { preference.model },
-                        set: { newValue in
-                            unifiedEngineTestMessage = nil
-                            appState.updateLocalAgentCLIPreference(agentID: descriptor.id) { $0.model = newValue }
-                        }
-                    )) {
-                        Text(LocalAgentPreferenceDisplay.followCLIDefault).tag("")
-                        ForEach(LocalAgentPreferenceDisplay.modelChoices(current: preference.model, options: activeCLIModelOptions)) { option in
-                            Text(option.displayName).tag(option.id)
-                        }
-                    }
-                    .settingsMenuPicker(width: 215)
+                    PanelSelectionMenuPicker(
+                        selection: Binding(
+                            get: { preference.model },
+                            set: { newValue in
+                                unifiedEngineTestMessage = nil
+                                appState.updateLocalAgentCLIPreference(agentID: descriptor.id) { $0.model = newValue }
+                            }
+                        ),
+                        options: [.init(value: "", title: LocalAgentPreferenceDisplay.followCLIDefault)]
+                            + LocalAgentPreferenceDisplay.modelChoices(current: preference.model, options: activeCLIModelOptions)
+                            .map { .init(value: $0.id, title: $0.displayName) },
+                        slotWidth: .wide,
+                        accessibilityLabel: L("默认模型", "Default Model")
+                    )
                     .disabled(isLoadingCLIModels)
                 }
             }
@@ -348,19 +359,19 @@ private struct AgentSettingsSectionView: View {
             title: L("思考强度", "Reasoning Effort"),
             detail: L("默认「低」，可在 AI 助手中临时调高。", "Defaults to Low; raise in AI Assistant when needed.")
         ) {
-            Picker("", selection: Binding(
-                get: { preference.effort },
-                set: { newValue in
-                    unifiedEngineTestMessage = nil
-                    appState.updateLocalAgentCLIPreference(agentID: descriptor.id) { $0.effort = newValue }
-                }
-            )) {
-                Text(LocalAgentPreferenceDisplay.followCLIDefault).tag("")
-                ForEach(LocalAgentReasoningEffort.allCases, id: \.rawValue) { effort in
-                    Text(effort.displayName).tag(effort.rawValue)
-                }
-            }
-            .settingsMenuPicker(width: 215)
+            PanelSelectionMenuPicker(
+                selection: Binding(
+                    get: { preference.effort },
+                    set: { newValue in
+                        unifiedEngineTestMessage = nil
+                        appState.updateLocalAgentCLIPreference(agentID: descriptor.id) { $0.effort = newValue }
+                    }
+                ),
+                options: [.init(value: "", title: LocalAgentPreferenceDisplay.followCLIDefault)]
+                    + LocalAgentReasoningEffort.allCases.map { .init(value: $0.rawValue, title: $0.displayName) },
+                slotWidth: .wide,
+                accessibilityLabel: L("思考强度", "Reasoning Effort")
+            )
         }
     }
 
@@ -373,20 +384,27 @@ private struct AgentSettingsSectionView: View {
         ) {
             SettingsRow(
                 title: L("默认目标", "Default Target"),
-                detail: L("右键「发送到 AI」默认项，已安装优先。", "Default for \"Send to AI\". Installed apps listed first.")
+                detail: L("右键「发送到 AI」默认项", "Default for \"Send to AI\""),
+                isHighlighted: highlightedTargetID == "agent_outbound"
             ) {
-                Picker("", selection: Binding(
-                    get: { appState.settings.preferredOutboundAgentID },
-                    set: { newValue in appState.updateSettings { $0.preferredOutboundAgentID = newValue } }
-                )) {
-                    ForEach(orderedAgents) { descriptor in
-                        let installed = installedAgentIDs.contains(descriptor.id)
-                        Text(installed ? "\(descriptor.displayName) · \(L("已安装", "Installed"))" : descriptor.displayName)
-                            .tag(descriptor.id)
-                    }
-                }
-                .settingsMenuPicker(width: 210)
+                PanelSelectionMenuPicker(
+                    selection: Binding(
+                        get: { appState.settings.preferredOutboundAgentID },
+                        set: { newValue in appState.updateSettings { $0.preferredOutboundAgentID = newValue } }
+                    ),
+                    options: orderedAgents.map { descriptor in
+                        .init(
+                            value: descriptor.id,
+                            title: installedAgentIDs.contains(descriptor.id)
+                                ? "\(descriptor.displayName) · \(L("已安装", "Installed"))"
+                                : descriptor.displayName
+                        )
+                    },
+                    slotWidth: .wide,
+                    accessibilityLabel: L("默认目标", "Default Target")
+                )
             }
+            .id("agent_outbound")
 
             SettingsDivider()
 
@@ -394,16 +412,15 @@ private struct AgentSettingsSectionView: View {
                 title: L("图片长边上限", "Max Image Edge"),
                 detail: L("发送前等比缩放以节省 Token。", "Downscales images before sending to save tokens.")
             ) {
-                Picker("", selection: Binding(
-                    get: { appState.settings.agentImageMaxPixelEdge },
-                    set: { val in appState.updateSettings { $0.agentImageMaxPixelEdge = val } }
-                )) {
-                    Text("1200 px").tag(1200)
-                    Text("1600 px").tag(1600)
-                    Text("2400 px").tag(2400)
-                    Text("4096 px").tag(4096)
-                }
-                .settingsMenuPicker(width: 120)
+                PanelSelectionMenuPicker(
+                    selection: Binding(
+                        get: { appState.settings.agentImageMaxPixelEdge },
+                        set: { val in appState.updateSettings { $0.agentImageMaxPixelEdge = val } }
+                    ),
+                    options: [1200, 1600, 2400, 4096].map { .init(value: $0, title: "\($0) px") },
+                    slotWidth: .compact,
+                    accessibilityLabel: L("图片长边上限", "Max Image Edge")
+                )
             }
         }
     } }
@@ -432,10 +449,10 @@ private struct AgentSettingsSectionView: View {
                         }
                     } label: {
                         Label(L("添加预设", "Add Preset"), appSymbol: "plus")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(PanelDesign.captionFont.weight(.medium))
                             .foregroundStyle(PanelDesign.textPrimary)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .frame(height: PanelDesign.controlHeightCompact)
                             .background(PanelDesign.bgHover)
                             .clipShape(PanelChromeShape(role: .capsule))
                             .overlay(
@@ -533,7 +550,7 @@ private struct AgentSettingsSectionView: View {
                                     .foregroundStyle(PanelDesign.textPrimary)
                                 if isActive {
                                     Text(L("默认", "Default"))
-                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .font(.system(size: 10, weight: .semibold))
                                         .foregroundStyle(PanelDesign.accent)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
@@ -556,7 +573,7 @@ private struct AgentSettingsSectionView: View {
                         .buttonStyle(CapsuleActionButtonStyle(isProminent: false))
 
                         Button {
-                            deleteEndpoint(ep)
+                            confirmDeleteEndpoint(ep)
                         } label: {
                             Image(appSymbol: "trash")
                         }
@@ -577,21 +594,27 @@ private struct AgentSettingsSectionView: View {
                         .foregroundStyle(PanelDesign.textPrimary)
 
                     HStack(spacing: 8) {
-                        TextField(L("名称（如 OpenAI）", "Name (e.g. OpenAI)"), text: $draftEndpointName)
-                            .textFieldStyle(.roundedBorder)
-                        Picker("", selection: $draftEndpointProtocol) {
-                            Text(L("OpenAI 兼容", "OpenAI-Compatible")).tag(ModelProtocolKind.openAICompatible)
-                            Text("Anthropic").tag(ModelProtocolKind.anthropicMessages)
-                        }
-                        .settingsMenuPicker(width: 145)
+                        PanelTextField(placeholder: L("名称（如 OpenAI）", "Name (e.g. OpenAI)"), text: $draftEndpointName)
+                        PanelSelectionMenuPicker(
+                            selection: $draftEndpointProtocol,
+                            options: [
+                                .init(value: ModelProtocolKind.openAICompatible, title: L("OpenAI 兼容", "OpenAI-Compatible")),
+                                .init(value: ModelProtocolKind.anthropicMessages, title: "Anthropic")
+                            ],
+                            accessibilityLabel: L("接口协议", "API Protocol")
+                        )
                     }
 
-                    TextField(L("API 地址（如 https://api.openai.com/v1）", "API Base URL (e.g. https://api.openai.com/v1)"), text: $draftEndpointURL)
-                        .textFieldStyle(.roundedBorder)
+                    PanelTextField(
+                        placeholder: L("API 地址（如 https://api.openai.com/v1）", "API Base URL (e.g. https://api.openai.com/v1)"),
+                        text: $draftEndpointURL
+                    )
 
                     HStack(spacing: 8) {
-                        TextField(L("模型名称（必填，如 gpt-6-luna）", "Model Name (required, e.g. gpt-6-luna)"), text: $draftEndpointModel)
-                            .textFieldStyle(.roundedBorder)
+                        PanelTextField(
+                            placeholder: L("模型名称（必填，如 gpt-6-luna）", "Model Name (required, e.g. gpt-6-luna)"),
+                            text: $draftEndpointModel
+                        )
                         if !fetchedModels.isEmpty {
                             Menu {
                                 ForEach(fetchedModels, id: \.self) { m in
@@ -599,10 +622,10 @@ private struct AgentSettingsSectionView: View {
                                 }
                             } label: {
                                 Text(L("选模型", "Pick"))
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(PanelDesign.captionFont.weight(.medium))
                                     .foregroundStyle(PanelDesign.textPrimary)
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
+                                    .frame(height: PanelDesign.controlHeightCompact)
                                     .background(PanelDesign.bgHover)
                                     .clipShape(PanelChromeShape(role: .capsule))
                                     .overlay(
@@ -618,8 +641,10 @@ private struct AgentSettingsSectionView: View {
                         }
                     }
 
-                    SecureField(L("API Key（本机 Ollama / LM Studio 可留空）", "API Key (optional for local Ollama / LM Studio)"), text: $draftEndpointAPIKey)
-                        .textFieldStyle(.roundedBorder)
+                    PanelSecureField(
+                        placeholder: L("API Key（本机 Ollama / LM Studio 可留空）", "API Key (optional for local Ollama / LM Studio)"),
+                        text: $draftEndpointAPIKey
+                    )
 
                     if let endpointTestStatus {
                         Label(
@@ -680,8 +705,7 @@ private struct AgentSettingsSectionView: View {
                 SettingsDivider()
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        TextField(L("显示名称（如 Perplexity）", "Display Name (e.g. Perplexity)"), text: $customAgentName)
-                            .textFieldStyle(.roundedBorder)
+                        PanelTextField(placeholder: L("显示名称（如 Perplexity）", "Display Name (e.g. Perplexity)"), text: $customAgentName)
                         Button {
                             chooseCustomAgentApplication()
                         } label: {
@@ -691,22 +715,23 @@ private struct AgentSettingsSectionView: View {
                     }
 
                     HStack(spacing: 8) {
-                        TextField(L("Bundle ID（选 App 自动填充）", "Bundle ID (auto-filled from .app)"), text: $customAgentBundleID)
-                            .textFieldStyle(.roundedBorder)
-                        TextField(L("CLI 命令名（可选）", "CLI Command (optional)"), text: $customAgentCLICommand)
-                            .textFieldStyle(.roundedBorder)
+                        PanelTextField(placeholder: L("Bundle ID（选 App 自动填充）", "Bundle ID (auto-filled from .app)"), text: $customAgentBundleID)
+                        PanelTextField(placeholder: L("CLI 命令名（可选）", "CLI Command (optional)"), text: $customAgentCLICommand)
                     }
 
                     HStack(spacing: 8) {
                         Text(L("CLI 路径格式", "CLI Path Format"))
                             .font(PanelDesign.captionFont)
                             .foregroundStyle(PanelDesign.textMuted)
-                        Picker("", selection: $customAgentRefStyle) {
-                            Text("@path").tag(AgentPathReferenceStyle.atPrefix)
-                            Text(L("带引号路径", "Quoted path")).tag(AgentPathReferenceStyle.plainQuotedPath)
-                            Text("Markdown ![](path)").tag(AgentPathReferenceStyle.markdownImage)
-                        }
-                        .settingsMenuPicker(width: 155)
+                        PanelSelectionMenuPicker(
+                            selection: $customAgentRefStyle,
+                            options: [
+                                .init(value: AgentPathReferenceStyle.atPrefix, title: "@path"),
+                                .init(value: AgentPathReferenceStyle.plainQuotedPath, title: L("带引号路径", "Quoted path")),
+                                .init(value: AgentPathReferenceStyle.markdownImage, title: "Markdown ![](path)")
+                            ],
+                            accessibilityLabel: L("CLI 路径格式", "CLI Path Format")
+                        )
                         Spacer()
                         Button(L("保存", "Save")) {
                             saveCustomAgent()
@@ -741,12 +766,7 @@ private struct AgentSettingsSectionView: View {
                         }
                         Spacer(minLength: 8)
                         Button {
-                            appState.updateSettings { settings in
-                                settings.customAgentDescriptors.removeAll { $0.id == custom.id }
-                                if settings.preferredOutboundAgentID == custom.id {
-                                    settings.preferredOutboundAgentID = "claude-desktop"
-                                }
-                            }
+                            removeCustomAgent(custom)
                         } label: {
                             Image(appSymbol: "trash")
                         }
@@ -772,7 +792,8 @@ private struct AgentSettingsSectionView: View {
                 title: L("启用本机接口", "Enable Local Service"),
                 detail: isRuntimeListening
                     ? L("运行中（仅本机当前用户）", "Running (current user only)")
-                    : L("已关闭", "Stopped")
+                    : L("已关闭", "Stopped"),
+                isHighlighted: highlightedTargetID == "agent_cli"
             ) {
                 SettingsToggle(isOn: Binding(
                     get: { appState.settings.enableAgentCLI },
@@ -783,6 +804,7 @@ private struct AgentSettingsSectionView: View {
                     }
                 ))
             }
+            .id("agent_cli")
 
             SettingsDivider()
 
@@ -814,7 +836,7 @@ private struct AgentSettingsSectionView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
 
             SettingsDivider()
 
@@ -880,7 +902,7 @@ private struct AgentSettingsSectionView: View {
 
     private func statusPill(_ title: String, tint: Color) -> some View {
         Text(title)
-            .font(.system(size: 9.5, weight: .semibold))
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
@@ -922,6 +944,35 @@ private struct AgentSettingsSectionView: View {
     }
 
     // MARK: - Actions
+
+    private func removeCustomAgent(_ custom: AgentDescriptor) {
+        guard let index = appState.settings.customAgentDescriptors.firstIndex(where: { $0.id == custom.id }) else { return }
+        let wasPreferred = appState.settings.preferredOutboundAgentID == custom.id
+        appState.updateSettings { settings in
+            settings.customAgentDescriptors.removeAll { $0.id == custom.id }
+            if settings.preferredOutboundAgentID == custom.id {
+                settings.preferredOutboundAgentID = "claude-desktop"
+            }
+        }
+        offerUndo(SettingsUndo(message: L("已移除「\(custom.displayName)」", "Removed \(custom.displayName)")) {
+            appState.updateSettings { settings in
+                settings.customAgentDescriptors.insert(custom, at: min(index, settings.customAgentDescriptors.count))
+                if wasPreferred { settings.preferredOutboundAgentID = custom.id }
+            }
+        })
+    }
+
+    /// 删除模型服务会一并删掉钥匙串里的 API Key，删了找不回来。
+    private func confirmDeleteEndpoint(_ config: ModelEndpointConfiguration) {
+        confirm(SettingsConfirmation(
+            config: PanelConfirmationConfig(
+                systemImage: "trash",
+                title: L("删除“\(config.name)”？", "Delete “\(config.name)”?"),
+                message: L("保存在钥匙串里的 API Key 会一起删除，无法恢复。", "Its API key in Keychain is deleted too. This can't be undone."),
+                confirmTitle: L("删除", "Delete")
+            )
+        ) { _ in deleteEndpoint(config) })
+    }
 
     private func chooseCustomAgentApplication() {
         let panel = NSOpenPanel()

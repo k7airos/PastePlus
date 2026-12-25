@@ -6,17 +6,17 @@ import SwiftUI
 
 extension SettingsPanelView {
     dynamic var permissionSettings: ViewPart<some View> { ViewPart {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 20) {
             SettingsGroup(title: L("系统授权", "System Permissions")) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         AppIcon(
                             systemName: "accessibility",
                             size: .sm,
-                            style: .badge(Color.indigo)
+                            style: .badge(PanelDesign.accent)
                         )
                         Text(L("辅助功能权限", "Accessibility Permission"))
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(PanelDesign.sectionTitleFont)
                             .foregroundStyle(PanelDesign.textPrimary)
                         Spacer()
                         Label(
@@ -55,6 +55,7 @@ extension SettingsPanelView {
                     }
                 }
                 .padding(16)
+                .id("permissions")
 
                 SettingsDivider()
 
@@ -63,10 +64,10 @@ extension SettingsPanelView {
                         AppIcon(
                             systemName: "rectangle.dashed.badge.record",
                             size: .sm,
-                            style: .badge(Color.red)
+                            style: .badge(PanelDesign.danger)
                         )
                         Text(L("屏幕录制权限", "Screen Recording Permission"))
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(PanelDesign.sectionTitleFont)
                             .foregroundStyle(PanelDesign.textPrimary)
                         Spacer()
                         Label(
@@ -186,7 +187,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("接收测试版更新", "Receive Beta Updates"),
-                    detail: L("提前体验新功能，关闭后下个正式版切回稳定版", "Early access; returns to stable on next release"),
+                    detail: L("关闭后下个正式版切回稳定版", "Turn off to return to stable"),
                     isEnabled: updates.isConfigured
                 ) {
                     SettingsToggle(isOn: Binding(
@@ -212,7 +213,9 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("反馈问题或建议", "Send Feedback"),
-                    detail: L("附带诊断日志至 \(FeedbackMailPolicy.recipient)", "Includes logs, sent to \(FeedbackMailPolicy.recipient)")
+                    detail: L("附带诊断日志至 \(FeedbackMailPolicy.recipient)", "Includes logs, sent to \(FeedbackMailPolicy.recipient)"),
+                    isHighlighted: highlightedTargetID == "support_feedback",
+                    detailTruncation: .middle
                 ) {
                     HStack(spacing: 8) {
                         Button {
@@ -222,7 +225,7 @@ extension SettingsPanelView {
                         } label: {
                             Image(appSymbol: "doc.on.doc")
                         }
-                        .buttonStyle(CapsuleActionButtonStyle())
+                        .buttonStyle(IconOnlyButtonStyle())
                         .help(L("复制邮箱", "Copy Email"))
                         .accessibilityLabel(L("复制邮箱", "Copy Email"))
 
@@ -234,6 +237,7 @@ extension SettingsPanelView {
                         .buttonStyle(CapsuleActionButtonStyle())
                     }
                 }
+                .id("support_feedback")
             }
 
             SettingsGroup(
@@ -268,7 +272,7 @@ extension SettingsPanelView {
                     .buttonStyle(CapsuleActionButtonStyle())
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 11)
+                .padding(.vertical, 10)
             }
 
             if let diagnosticsMessage {

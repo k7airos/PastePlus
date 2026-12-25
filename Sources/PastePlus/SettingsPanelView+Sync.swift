@@ -7,6 +7,8 @@ import SwiftUI
 struct SyncSettingsView: View {
     @ObservedObject var appState: AppState
     let highlightedTargetID: String?
+    /// 不可逆操作交给设置窗口的确认框。
+    let confirm: (SettingsConfirmation) -> Void
 
     @ObservedObject private var sync = SyncController.shared
     @ObservedObject private var theme = PanelThemeController.shared
@@ -95,7 +97,7 @@ struct SyncSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("在一台电脑上复制，另一台马上就能粘贴", "Copy on one computer, paste on another"))
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(PanelDesign.sectionTitleFont)
                         .foregroundStyle(PanelDesign.textPrimary)
                     Text(L(
                         "支持 Mac 和 Windows，文字、图片和文件都可以。只同步以后新复制的内容，以前的历史不会传过去。",
@@ -155,7 +157,7 @@ struct SyncSettingsView: View {
                             .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 8)
                 }
                 SettingsDivider()
                 inputRow(
@@ -176,15 +178,16 @@ struct SyncSettingsView: View {
                     )
                 ) {
                     VStack(alignment: .leading, spacing: 10) {
-                        TextField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $recoveryCode)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12.5, design: .monospaced))
+                        PanelTextField(
+                            placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX",
+                            text: $recoveryCode,
+                            isMonospaced: true
+                        )
                         HStack(spacing: 8) {
-                            TextField(
-                                L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)"),
+                            PanelTextField(
+                                placeholder: L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)"),
                                 text: $recoveryAddress
                             )
-                            .textFieldStyle(.roundedBorder)
                             Button(L("加入", "Join"), action: joinWithRecoveryCode)
                                 .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
                                 .disabled(recoveryCode.isEmpty)
@@ -497,7 +500,7 @@ struct SyncSettingsView: View {
     }
 
     private func confirmRemoval(id: String, name: String) {
-        confirm(
+        ask(
             L("移除“\(name)”？", "Remove “\(name)”?"),
             L("它会收不到之后的内容，恢复码也会更换。已经同步到它上面的内容收不回来。",
               "It won't receive anything new, and the recovery code will change. Content already synced to it can't be taken back."),
@@ -530,12 +533,12 @@ struct SyncSettingsView: View {
                 detail: L("更大的内容会先问你要不要接收", "You'll be asked before receiving anything larger"),
                 isEnabled: isEnabled, isHighlighted: highlightedTargetID == "sync_limit"
             ) {
-                Picker("", selection: setting(\.automaticLimitMB)) {
-                    ForEach(limitOptions, id: \.self) { value in
-                        Text(value >= 1000 ? "\(value / 1000) GB" : "\(value) MB").tag(value)
-                    }
-                }
-                .settingsMenuPicker(width: 110)
+                PanelSelectionMenuPicker(
+                    selection: setting(\.automaticLimitMB),
+                    options: limitOptions.map { .init(value: $0, title: $0 >= 1000 ? "\($0 / 1000) GB" : "\($0) MB") },
+                    slotWidth: .compact,
+                    accessibilityLabel: L("自动接收的大小上限", "Receive Automatically Up To")
+                )
                 .disabled(!isEnabled)
             }
             .id("sync_limit")
@@ -585,13 +588,13 @@ struct SyncSettingsView: View {
                 }
                 if showsRecoveryCode {
                     Text(sync.recoveryCode ?? "")
-                        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                        .font(PanelDesign.monoFont)
                         .foregroundStyle(PanelDesign.textPrimary)
                         .textSelection(.enabled)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 11)
+                        .padding(.bottom, 12)
                 }
             }
             .id("sync_recovery")
@@ -679,7 +682,7 @@ struct SyncSettingsView: View {
     }
 
     private func confirmLeaving() {
-        confirm(
+        ask(
             L("退出同步？", "Leave sync?"),
             sync.status.devices.isEmpty
                 ? L("这是唯一的设备，退出后恢复码作废。", "This is the only device, so the recovery code will stop working.")
@@ -691,13 +694,10 @@ struct SyncSettingsView: View {
 
     // MARK: - 小部件
 
-    private func confirm(_ title: String, _ detail: String, action: String, perform: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.addButton(withTitle: action).hasDestructiveAction = true
-        alert.addButton(withTitle: L("取消", "Cancel"))
-        NonModalAlert.show(alert, group: "sync") { if $0 == .alertFirstButtonReturn { perform() } }
+    private func ask(_ title: String, _ detail: String, action: String, perform: @escaping () -> Void) {
+        confirm(SettingsConfirmation(
+            config: PanelConfirmationConfig(title: title, message: detail, confirmTitle: action)
+        ) { _ in perform() })
     }
 
     private func setting<Value>(_ path: WritableKeyPath<SyncSettings, Value>) -> Binding<Value> {
@@ -716,16 +716,19 @@ struct SyncSettingsView: View {
                 .foregroundStyle(PanelDesign.textSecondary)
                 .fixedSize()
             Spacer(minLength: 8)
-            TextField(prompt, text: text)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 190)
-                .onSubmit { if !text.wrappedValue.isEmpty { perform() } }
+            PanelTextField(
+                placeholder: prompt,
+                text: text,
+                width: PanelDesign.slotStandardWidth,
+                onSubmit: { if !text.wrappedValue.isEmpty { perform() } }
+            )
             Button(action, action: perform)
                 .buttonStyle(CapsuleActionButtonStyle())
                 .disabled(text.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
     }
 
     private func errorText(_ text: String) -> some View {

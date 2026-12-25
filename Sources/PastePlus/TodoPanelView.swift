@@ -376,15 +376,16 @@ struct TodoPanelView: View {
         }
         .buttonStyle(.plain)
         .background(isSelected ? PanelDesign.selectedFill : Color.clear)
+        .panelHoverSurface()
         .overlay(
             PanelChromeBorder(
-                role: .card,
+                role: .control,
                 color: isSelected ? PanelDesign.accent.opacity(0.55) : Color.clear,
                 calibrationColor: PanelDesign.accentSecondary
             )
         )
-        .clipShape(PanelChromeShape(role: .card))
-        .contentShape(PanelChromeShape(role: .card))
+        .clipShape(PanelChromeShape(role: .control))
+        .contentShape(PanelChromeShape(role: .control))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(title)
     } }
@@ -576,7 +577,6 @@ private struct TodoEditorPopover: View {
     @State private var externalLinkString: String
     @State private var dueDate: Date?
     @State private var priority: TodoPriority
-    @FocusState private var titleFocused: Bool
 
     init(
         todo: TodoItem?,
@@ -608,10 +608,7 @@ private struct TodoEditorPopover: View {
                 .accessibilityLabel(L("取消", "Cancel"))
             }
 
-            TextField(L("标题", "Title"), text: $title)
-                .textFieldStyle(.roundedBorder)
-                .focused($titleFocused)
-                .onSubmit(save)
+            PanelTextField(placeholder: L("标题", "Title"), text: $title, onSubmit: save, autofocus: true)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(L("详情", "Details"))
@@ -633,16 +630,21 @@ private struct TodoEditorPopover: View {
                     )
             }
 
-            TextField(L("分类路径", "Category"), text: $categoryPath)
-                .textFieldStyle(.roundedBorder)
+            PanelTextField(placeholder: L("分类路径", "Category"), text: $categoryPath)
 
-            TextField(L("外部链接（可选）", "External Link (Optional)"), text: $externalLinkString)
-                .textFieldStyle(.roundedBorder)
+            PanelTextField(placeholder: L("外部链接（可选）", "External Link (Optional)"), text: $externalLinkString)
 
-            Picker(L("优先级", "Priority"), selection: $priority) {
-                ForEach(TodoPriority.allCases) { priority in
-                    Text(priority.panelTitle).tag(priority)
-                }
+            HStack {
+                Text(L("优先级", "Priority"))
+                    .font(PanelDesign.captionFont.weight(.semibold))
+                    .foregroundStyle(PanelDesign.mutedInk)
+                Spacer(minLength: 8)
+                SettingsSegmentedPicker(
+                    selection: $priority,
+                    options: TodoPriority.allCases.map { .init(value: $0, title: $0.panelTitle) }
+                )
+                .fixedSize()
+                .accessibilityLabel(L("优先级", "Priority"))
             }
 
             OptionalDueDateControl(dueDate: $dueDate)
@@ -665,9 +667,6 @@ private struct TodoEditorPopover: View {
         .appColorScheme()
         .presentationBackground {
             PanelBackdrop(level: .elevated)
-        }
-        .onAppear {
-            titleFocused = true
         }
     }
 

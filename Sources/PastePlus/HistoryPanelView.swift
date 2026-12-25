@@ -600,7 +600,7 @@ struct HistoryPanelView: View {
 }
 
 /// 顶栏右侧固定的 8 个图标，卡片栏与晾衣架共用：
-/// 星标、贴图、收藏夹、更多 ｜ 多选 ｜ 删除 ｜ 设置、关闭。
+/// 星标、贴图、收藏夹、更多 ｜ 多选 ｜ 删除、设置、关闭。
 /// 待办、二维码和文本处理在「更多」里（与卡片右键菜单同一份），快捷键不受影响。
 struct HistoryToolbarActions: View {
     @ObservedObject var model: HistoryPanelViewModel
@@ -664,8 +664,6 @@ struct HistoryToolbarActions: View {
                 action: model.requestDeleteConfirmation
             )
             .disabled(!model.selectedFilter.showsHistoryRecords)
-
-            divider
 
             PanelToolbarIconButton(systemName: "gearshape", helpText: L("打开设置", "Open Settings"), isGhost: true, action: onOpenSettings)
 

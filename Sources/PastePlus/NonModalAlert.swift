@@ -51,6 +51,8 @@ final class NonModalAlert: NSObject {
         }
         alert.layout()
         let window = alert.window
+        // 跟随应用主题的深浅色，系统外观不同时不至于明暗相反。
+        window.appearance = PanelTheme.nsAppearance
         // 浮动层级：从设置面板（可能是浮动层）里点出来时也能盖在上面。
         window.level = .floating
         window.hidesOnDeactivate = false

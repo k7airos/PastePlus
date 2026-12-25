@@ -242,6 +242,13 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(doc.settingsLayout.compactDropdownWidth, MenuBarDropdownLayout.preferredWidth)
         expectEqual(doc.states.disabledOpacity, 0.40)
         waveTwoLayoutContractsPass()
+        // 设置与拼图窗口尺寸
+        expectEqual(SettingsWindowLayout.defaultWidth, 812)
+        expectEqual(SettingsWindowLayout.defaultHeight, 600)
+        expectEqual(SettingsWindowLayout.sidebarWidth, 212)
+        expectEqual(SettingsWindowLayout.contentMaxWidth, 600)
+        expectTrue(SettingsWindowLayout.minimumWidth <= SettingsWindowLayout.defaultWidth)
+        expectTrue(CollageWindowLayout.minimumWidth == 940 && CollageWindowLayout.minimumHeight == 600)
 
         // 2. 纯整数字号阶梯（全局下限 10，禁半像素）
         expectEqual(doc.typography.minFontSize, 10)

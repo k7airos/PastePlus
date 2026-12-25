@@ -1414,6 +1414,22 @@ public struct ClipboardCardPresentation: Codable, Equatable, Sendable {
     public static let `default` = ClipboardCardPresentation(width: 220, height: 112, kindBadgeAnchor: .topLeading)
 }
 
+/// 设置窗口尺寸（DESIGN-SYSTEM-SPEC §6.2）。
+public enum SettingsWindowLayout {
+    public static let defaultWidth: CGFloat = 812
+    public static let defaultHeight: CGFloat = 600
+    public static let minimumWidth: CGFloat = 700
+    public static let minimumHeight: CGFloat = 460
+    public static let sidebarWidth: CGFloat = 212
+    public static let contentMaxWidth: CGFloat = 600
+}
+
+/// 拼图窗口的最小尺寸：左图源栏 212 + 右检查器 252 之外还要留出可用画布。
+public enum CollageWindowLayout {
+    public static let minimumWidth: CGFloat = 940
+    public static let minimumHeight: CGFloat = 600
+}
+
 public enum HistoryPanelLayout {
     public static let headerHeight: Double = 44
     public static let dividerHeight: Double = 1

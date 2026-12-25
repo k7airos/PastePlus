@@ -1074,6 +1074,8 @@ struct SettingsRow<Trailing: View>: View {
     var isEnabled = true
     var isNew = false
     var isHighlighted = false
+    /// 说明只占一行；路径一类的动态文字用中间省略。
+    var detailTruncation: Text.TruncationMode = .tail
     @ViewBuilder var trailing: () -> Trailing
 
     private var hasDetail: Bool {
@@ -1098,8 +1100,10 @@ struct SettingsRow<Trailing: View>: View {
                     Text(detail)
                         .font(PanelDesign.detailFont)
                         .foregroundStyle(PanelDesign.textMuted)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .truncationMode(detailTruncation)
+                        // 放不下时悬停能看到全文。
+                        .help(detail)
                 }
             }
             Spacer(minLength: 16)
@@ -1440,15 +1444,6 @@ struct SettingsToggle: View {
     }
 }
 
-/// 设置页统一的下拉菜单宽度与尺寸（向后兼容，推荐新代码优先用 PanelMenuPicker）。
-extension View {
-    func settingsMenuPicker(width: CGFloat = PanelDesign.slotStandardWidth) -> some View {
-        labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: width)
-    }
-}
-
 /// 把几个下拉选项并成一个控件：每格显示当前值，点击弹出菜单。
 /// 用在需要一行放下多个选择项的紧凑列表里。
 struct SettingsMenuChip: View {
@@ -1727,7 +1722,7 @@ struct SettingsNumericControl: View {
                     .foregroundStyle(PanelDesign.textPrimary)
                     .monospacedDigit()
                     .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 36, maxWidth: 56)
+                    .frame(minWidth: 36, maxWidth: .infinity)
                     .focused($isFocused)
                     .onSubmit { commitDraft() }
                     .onChange(of: isFocused) { _, focused in
@@ -1756,6 +1751,7 @@ struct SettingsNumericControl: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 3)
+        .frame(width: PanelDesign.slotCompactWidth)
         .modifier(SettingsFieldChrome(isFocused: isFocused))
         .onAppear {
             draft = "\(value)"
@@ -1812,7 +1808,7 @@ struct SettingsBudgetField: View {
                     .foregroundStyle(PanelDesign.textPrimary)
                     .monospacedDigit()
                     .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 48, maxWidth: 82)
+                    .frame(minWidth: 40, maxWidth: .infinity)
                     .focused($isFocused)
                     .onSubmit { commit() }
                     .onChange(of: isFocused) { _, focused in
@@ -1840,6 +1836,7 @@ struct SettingsBudgetField: View {
             }
             .padding(.leading, 10)
             .padding(.trailing, 3)
+            .frame(width: PanelDesign.slotStandardWidth)
             .modifier(SettingsFieldChrome(isFocused: isFocused, isInvalid: invalidDraft))
             if invalidDraft {
                 Text(L("请输入 \(range.lowerBound)–\(range.upperBound) 的整数", "Enter an integer between \(range.lowerBound) and \(range.upperBound)"))

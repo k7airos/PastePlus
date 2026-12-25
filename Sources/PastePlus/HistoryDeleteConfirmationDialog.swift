@@ -144,7 +144,6 @@ struct PanelConfirmationDialog<Accessory: View>: View {
                         .font(PanelDesign.detailFont)
                         .foregroundStyle(PanelDesign.textSecondary)
                         .lineSpacing(2)
-                        .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
 
