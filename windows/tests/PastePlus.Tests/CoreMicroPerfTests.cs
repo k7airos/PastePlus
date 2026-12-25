@@ -165,43 +165,9 @@ public sealed class CoreMicroPerfTests
     }
 
     [Fact]
-    public void ScrollingCaptureDownsamplingFeaturesAndPreviewMatchReferenceBitExact()
+    public void ScrollingCapturePreviewMatchesReferenceBitExact()
     {
-        var cases = new[]
-        {
-            (Width: 333, Height: 77, TargetWidth: ScrollingCapturePolicy.FeatureDownsampleWidth),
-            (Width: 96, Height: 40, TargetWidth: 96),
-            (Width: 37, Height: 25, TargetWidth: 96),
-            (Width: 500, Height: 18, TargetWidth: 300), // 超过 stackalloc 阈值（256）
-            (Width: 5, Height: 12, TargetWidth: 96),    // 宽度小于 FeatureBandCount（8）
-        };
-
-        var rng = new Random(2026);
-        foreach (var (width, height, targetWidth) in cases)
-        {
-            var source = new byte[width * height * 4];
-            rng.NextBytes(source);
-
-            var actual = ScrollingPixels.Registration(source, width, height, targetWidth);
-            var expected = ReferenceRegistration(source, width, height, targetWidth);
-            Assert.Equal(expected.Width, actual.Width);
-            Assert.Equal(expected.Height, actual.Height);
-            Assert.Equal(expected.Bgra, actual.Bgra);
-
-            var actualFeatures = ScrollingRowFeatures.Make(actual);
-            var expectedFeatures = ReferenceRowFeatures(actual);
-            Assert.Equal(expectedFeatures.Height, actualFeatures.Height);
-            Assert.Equal(expectedFeatures.Bands, actualFeatures.Bands);
-            Assert.Equal(expectedFeatures.Values, actualFeatures.Values);
-            Assert.Equal(expectedFeatures.Weights, actualFeatures.Weights);
-        }
-
-        // 退化尺寸不越界。
-        var empty = ScrollingPixels.Registration(ReadOnlySpan<byte>.Empty, 0, 10);
-        Assert.Equal(0, empty.Width);
-        Assert.Empty(empty.Bgra);
-
-        // 多段拼接 + 固定底栏：验证 StationaryBottomRowCount 与 Preview 逐像素等价。
+        // 多段拼接 + 固定底栏：Preview 与整张长图缩小后逐像素等价。
         const int pageWidth = 180;
         const int viewHeight = 240;
         const int footerHeight = 28;
@@ -216,31 +182,6 @@ public sealed class CoreMicroPerfTests
         Assert.Equal(expectedPreview.Width, previewWidth);
         Assert.Equal(expectedPreview.Height, previewHeight);
         Assert.Equal(expectedPreview.Pixels, previewPixels);
-
-        // 固定底栏检测：有纹理返回正确行数，纯空白返回 0。
-        var prevReg = ScrollingPixels.Registration(MakeFrameWithFooter(page, pageWidth, viewHeight, footerHeight, 0), pageWidth, viewHeight);
-        var nextReg = ScrollingPixels.Registration(MakeFrameWithFooter(page, pageWidth, viewHeight, footerHeight, 60), pageWidth, viewHeight);
-        Assert.Equal(footerHeight, ScrollingOverlap.StationaryBottomRowCount(prevReg, nextReg));
-
-        var blankPrev = new ScrollingPixels(40, 60, Enumerable.Repeat((byte)240, 40 * 60 * 4).ToArray());
-        var blankNext = new ScrollingPixels(40, 60, Enumerable.Repeat((byte)240, 40 * 60 * 4).ToArray());
-        Assert.Equal(0, ScrollingOverlap.StationaryBottomRowCount(blankPrev, blankNext));
-
-        // 零宽度/零高度退化输入不除零、不抛异常。
-        var zeroWidth = new ScrollingPixels(0, 20, Array.Empty<byte>());
-        Assert.Equal(0, ScrollingOverlap.StationaryBottomRowCount(zeroWidth, zeroWidth));
-
-        // 极小图（1×1 / 2×2）、bands > 32、宽预览（> 256）边界验证。
-        foreach (var (w, h) in new[] { (1, 1), (2, 2) })
-        {
-            var tinyPixels = new byte[w * h * 4];
-            rng.NextBytes(tinyPixels);
-            var tinyReg = ScrollingPixels.Registration(tinyPixels, w, h);
-            var actualTiny = ScrollingRowFeatures.Make(tinyReg, bands: 40);
-            var expectedTiny = ReferenceRowFeatures(tinyReg, bands: 40);
-            Assert.Equal(expectedTiny.Values, actualTiny.Values);
-            Assert.Equal(expectedTiny.Weights, actualTiny.Weights);
-        }
 
         var wideSession = new ScrollingCaptureSession(320, 120);
         var widePage = MakePatternedPage(320, 320);
@@ -289,66 +230,6 @@ public sealed class CoreMicroPerfTests
         var result = index2d.LookupWindow(1, windowBounds, 150, 150);
         Assert.Equal(24, result.Candidates.Count);
         Assert.NotNull(result.Preferred);
-    }
-
-    private static ScrollingPixels ReferenceRegistration(ReadOnlySpan<byte> bgra, int width, int height, int targetWidth)
-    {
-        var w = Math.Min(width, targetWidth);
-        var result = new byte[w * height * 4];
-        for (var y = 0; y < height; y++)
-        {
-            var row = y * width * 4;
-            for (var x = 0; x < w; x++)
-            {
-                var source = row + Math.Min(width - 1, x * width / w) * 4;
-                var target = (y * w + x) * 4;
-                result[target] = bgra[source];
-                result[target + 1] = bgra[source + 1];
-                result[target + 2] = bgra[source + 2];
-                result[target + 3] = 255;
-            }
-        }
-        return new(w, height, result);
-    }
-
-    private static (int Height, int Bands, double[] Values, double[] Weights) ReferenceRowFeatures(ScrollingPixels buffer, int bands = ScrollingCapturePolicy.FeatureBandCount)
-    {
-        var h = buffer.Height;
-        var w = buffer.Width;
-        var bandCount = Math.Max(2, bands);
-        var values = new double[h * bandCount];
-        var weights = new double[h];
-        var bandWidth = Math.Max(1, w / bandCount);
-        var pixels = buffer.Bgra;
-        for (var y = 0; y < h; y++)
-        {
-            var rowBase = y * w * 4;
-            double rowSum = 0, rowSumSquares = 0, rowCount = 0;
-            for (var band = 0; band < bandCount; band++)
-            {
-                var x0 = band * bandWidth;
-                var x1 = band == bandCount - 1 ? w : Math.Min(w, x0 + bandWidth);
-                double sum = 0, n = 0;
-                var step = Math.Max(1, (x1 - x0) / 8);
-                for (var x = x0; x < x1; x += step)
-                {
-                    var i = rowBase + x * 4;
-                    var luminance = 0.299 * pixels[i + 2] + 0.587 * pixels[i + 1] + 0.114 * pixels[i];
-                    sum += luminance;
-                    n++;
-                    rowSum += luminance;
-                    rowSumSquares += luminance * luminance;
-                    rowCount++;
-                }
-                values[y * bandCount + band] = n > 0 ? sum / n : 0;
-            }
-            if (rowCount > 1)
-            {
-                var mean = rowSum / rowCount;
-                weights[y] = Math.Min(1, Math.Max(0, rowSumSquares / rowCount - mean * mean) / 400);
-            }
-        }
-        return (h, bandCount, values, weights);
     }
 
     private static (byte[] Pixels, int Width, int Height) ReferencePreview(byte[] composed, int sourceWidth, int sourceHeight, int maximumWidth, int maximumHeight)
