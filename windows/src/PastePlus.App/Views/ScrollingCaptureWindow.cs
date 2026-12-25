@@ -19,8 +19,8 @@ namespace PastePlus.App.Views;
 /// 长截图（mac ScrollingCaptureHUDView + ScrollingCapturePreviewView）：截图遮罩关掉后，用户滚动选区里的内容，
 /// 屏幕顶部的浮条显示已捕获的段数和“完成”，选区旁边的小窗显示拼接预览，选区外侧有强调色细框。
 /// 完成后长图进入标注（与 mac 一样），在那里复制、保存或钉图。浮条、预览和细框都不会被截进去。
-/// 抓帧在后台线程上约 15 帧 / 秒（DXGI 桌面复制，画面没变时不拷贝），拼接规则与 mac 相同（<see cref="ScrollingCaptureSession"/>）：
-/// 滚太快对不上时不硬接，提示往回滚一点，重新对上后继续；固定的底栏只保留一份。
+/// 抓帧在后台线程上约 30 帧 / 秒（DXGI 桌面复制，画面没变时不拷贝），拼接规则与 mac 相同（<see cref="ScrollingCaptureSession"/>）：
+/// 滚太快对不上时不硬接，提示往回滚一点，重新对上后继续；固定的顶栏、底栏只保留一份。
 /// </summary>
 internal sealed class ScrollingCaptureWindow : Window
 {
@@ -34,7 +34,7 @@ internal sealed class ScrollingCaptureWindow : Window
     private readonly TextBlock _label;
     private readonly TextBlock _hint;
     private readonly Border _finish;
-    private const double SampleInterval = 1.0 / 15;
+    private const double SampleInterval = 1.0 / ScrollingCapturePolicy.TargetFps;
     private static string DefaultHint => L("请向下滚动；太快时会提示回滚，让画面保持重叠", "Scroll down slowly; scroll back slightly if prompted to keep overlap");
     private ScrollPreviewWindow? _preview;
     private RegionFrame? _frame;
@@ -174,7 +174,7 @@ internal sealed class ScrollingCaptureWindow : Window
                     strips = session.Strips;
                     height = session.Height;
                     gap = session.CoverageGap;
-                    if (strips != _previewStrips && clock.ElapsedMilliseconds - Interlocked.Read(ref _lastPreview) >= 250)
+                    if (strips != _previewStrips && (step == ScrollingStep.Limit || clock.ElapsedMilliseconds - Interlocked.Read(ref _lastPreview) >= 250))
                     {
                         preview = session.Preview();
                         _previewStrips = strips;
@@ -205,6 +205,7 @@ internal sealed class ScrollingCaptureWindow : Window
             _label.Text = strips <= 1 ? L("长截图 · 滚动内容", "Long Screenshot · Scroll content") : L($"已捕获 {strips} 段 · 约 {height}px", $"{strips} strips · ~{height}px");
             _hint.Text = step == ScrollingStep.Limit ? L("已达到长截图大小上限，请完成保存", "Maximum long screenshot size reached. Finish to save")
                 : gap ? L("滚动太快，请往回滚一点，让画面重新对上", "Scrolling too fast — scroll back slightly to realign")
+                : step == ScrollingStep.GapCleared ? L("重叠已恢复，可以继续向下滚动", "Overlap restored — continue scrolling down")
                 : DefaultHint;
             if (preview is { } image && _preview is not null)
             {
@@ -229,8 +230,11 @@ internal sealed class ScrollingCaptureWindow : Window
             var session = _session;
             if (_busy || session is null || _closed) return;
             int strips;
-            lock (session) strips = session.Strips;
-            if (strips <= 1) { _hint.Text = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet. Scroll down first"); return; }
+            bool gap;
+            bool truncated;
+            lock (session) (strips, gap, truncated) = (session.Strips, session.CoverageGap, session.Truncated);
+            if (!truncated && strips <= 1) { _hint.Text = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet. Scroll down first"); return; }
+            if (!truncated && gap) { _hint.Text = L("仍有内容缺口 — 请往回滚一点，重新对上后再完成", "Content gap still unresolved — scroll back slightly to realign before finishing"); return; }
             _busy = true;
             _label.Text = L("正在拼接…", "Stitching…");
             _finish.Visibility = Visibility.Collapsed;
