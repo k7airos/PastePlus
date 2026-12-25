@@ -83,6 +83,7 @@ internal sealed partial class ScreenshotWindow
     private async Task BeginScrollingCaptureAsync()
     {
         if (_closing || _imageMode || _saving || _modalDialogOpen || !CommitText() || !_locked) return;
+        ExitOcrMode();
         CloseRecordSettings();
         if (_region.Width < 8 || _region.Height < 16)
         {
@@ -246,6 +247,7 @@ internal sealed partial class ScreenshotWindow
         _lockedOccludedWindow = 0;
         _backgroundRefreshEpoch++;
         _region = entry.Region;
+        ExitOcrMode();
         ResetAgent();
         _document.Clear();
         foreach (var annotation in entry.Annotations) _document.Add(annotation);
@@ -446,13 +448,14 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
-    private Task RecognizeAsync() => OpenTextResultAsync(autoTranslate: false);
+    private Task RecognizeAsync() => StartInteractiveOcrAsync();
 
-    private Task TranslateAsync() => OpenTextResultAsync(autoTranslate: true);
+    private Task TranslateAsync() => _ocrActive ? TranslateOcrSelectionAsync() : OpenTextResultAsync(autoTranslate: true);
 
     private async Task OpenTextResultAsync(bool autoTranslate)
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
+        ExitOcrMode();
         CloseRecordSettings();
         if (_root.XamlRoot is not { } xamlRoot) return;
         var frame = _frame;
