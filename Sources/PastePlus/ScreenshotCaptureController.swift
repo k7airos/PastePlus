@@ -498,6 +498,7 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published private(set) var scrollStripCount = 0
     @Published private(set) var scrollEstimatedHeight = 0
     @Published private(set) var scrollStatusHint: String?
+    @Published private(set) var scrollAutoScrollState: ScrollingCaptureAutoScrollState = .manual
     /// Complete stitched image at thumbnail resolution; its height grows with captured content.
     @Published private(set) var scrollComposePreviewImage: NSImage?
 
@@ -535,6 +536,8 @@ final class ScreenshotCaptureController: ObservableObject {
     private var modalOverlaySuspensionDepth = 0
     private var scrollingSession: ScrollingCaptureSession?
     private var scrollingSessionID = UUID()
+    private var scrollAutoScrollMachine = ScrollingCaptureAutoScrollStateMachine()
+    private let scrollAutoScroller = ScrollingCaptureAutoScroller()
     /// Snapshot restored when long-capture is cancelled or fails.
     private var preScrollScreenImage: CGImage?
     private var preScrollScreenFrame: CGRect = .zero
@@ -1109,6 +1112,9 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollStripCount = 0
         scrollEstimatedHeight = 0
         scrollStatusHint = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
 
         var createdPanels: [ScreenshotOverlayPanel] = []
@@ -1176,6 +1182,9 @@ final class ScreenshotCaptureController: ObservableObject {
         savePrerenderTask?.cancel()
         savePrerenderTask = nil
         scrollingSessionID = UUID()
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         if phase == .scrollingCapture || scrollingSession != nil {
             scrollingSession?.cancel()
             scrollingSession = nil
@@ -4417,10 +4426,13 @@ final class ScreenshotCaptureController: ObservableObject {
         dragSession = nil
         draftAnnotation = nil
         statusMessage = nil
-        scrollStatusHint = L("请向下滚动；若速度过快，检测会暂停并提示回滚恢复重叠", "Scroll down steadily. If too fast, detection pauses and prompts you to scroll back to restore overlap.")
+        scrollStatusHint = L("请向下滚动，或点「自动滚动」自动采集；速度过快时会暂停并提示回滚", "Scroll down steadily or click Auto Scroll; if too fast, detection pauses and prompts you to rewind.")
         scrollStripCount = 0
         scrollEstimatedHeight = 0
         scrollComposePreviewImage = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
 
         preScrollScreenImage = screenImage
         preScrollScreenFrame = screenFrame
@@ -4452,30 +4464,49 @@ final class ScreenshotCaptureController: ObservableObject {
                         guard let self, self.scrollingSessionID == sessionID else { return }
                         self.scrollStripCount = count
                         self.scrollEstimatedHeight = height
+                        self.scrollAutoScrollMachine.recordStripProgress(stripCount: count)
+                        self.scrollAutoScrollState = self.scrollAutoScrollMachine.state
                         if let compose {
                             self.updateScrollComposePreview(from: compose)
                         }
-                        // Clear a recovered coverage warning once trusted progress resumes.
-                        let hintLower = self.scrollStatusHint?.lowercased() ?? ""
-                        if self.scrollStatusHint?.contains("缺口") == true
-                            || self.scrollStatusHint?.contains("已恢复") == true
-                            || self.scrollStatusHint?.contains("已還原") == true
-                            || self.scrollStatusHint?.contains("已恢復") == true
-                            || hintLower.contains("gap")
-                            || hintLower.contains("restored") {
-                            self.scrollStatusHint = L("请均匀向下滚动，保持选区重叠", "Scroll down steadily to keep overlap")
+                        if !self.scrollAutoScrollMachine.isRunning {
+                            // Clear a recovered coverage warning once trusted progress resumes.
+                            let hintLower = self.scrollStatusHint?.lowercased() ?? ""
+                            if self.scrollStatusHint?.contains("缺口") == true
+                                || self.scrollStatusHint?.contains("已恢复") == true
+                                || self.scrollStatusHint?.contains("已還原") == true
+                                || self.scrollStatusHint?.contains("已恢復") == true
+                                || hintLower.contains("gap")
+                                || hintLower.contains("restored") {
+                                self.scrollStatusHint = L("请均匀向下滚动，保持选区重叠", "Scroll down steadily to keep overlap")
+                            }
                         }
                         self.refreshScrollingChrome()
                     },
                     onCoverageGapChanged: { [weak self] hasGap in
                         guard let self, self.scrollingSessionID == sessionID else { return }
-                        self.scrollStatusHint = hasGap
-                            ? L("检测到内容缺口 — 请向上回滚到刚才位置，重合后再慢一些向下", "Content gap detected — scroll back up to overlap, then continue more slowly")
-                            : L("重叠已恢复，可以继续向下滚动", "Overlap restored — continue scrolling down")
+                        let action = self.scrollAutoScrollMachine.recordCoverageGap(hasGap)
+                        self.scrollAutoScrollState = self.scrollAutoScrollMachine.state
+                        if action == .stopInjecting {
+                            self.scrollAutoScroller.stop()
+                            self.scrollStatusHint = L(
+                                "检测到内容缺口，已暂停自动滚动 — 请向上回滚对齐后再继续",
+                                "Content gap detected, auto-scroll paused — scroll back up to realign before continuing"
+                            )
+                        } else {
+                            self.scrollStatusHint = hasGap
+                                ? L("检测到内容缺口 — 请向上回滚到刚才位置，重合后再慢一些向下", "Content gap detected — scroll back up to overlap, then continue more slowly")
+                                : L("重叠已恢复，可继续手动滚动或点击自动滚动", "Overlap restored — continue manually or resume auto-scroll")
+                        }
                         self.refreshScrollingChrome()
                     },
                     onLimit: { [weak self] in
                         guard let self, self.scrollingSessionID == sessionID else { return }
+                        let action = self.scrollAutoScrollMachine.recordLimitReached()
+                        if action == .stopInjecting {
+                            self.scrollAutoScroller.stop()
+                        }
+                        self.scrollAutoScrollState = self.scrollAutoScrollMachine.state
                         self.finishScrollingCapture(triggeredByLimit: true)
                     },
                     onFailure: { [weak self] error in
@@ -4490,18 +4521,143 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
+    func toggleScrollingAutoScroll() {
+        guard phase == .scrollingCapture, let selection else { return }
+
+        if scrollAutoScrollMachine.isRunning {
+            _ = scrollAutoScrollMachine.pauseByUser()
+            scrollAutoScroller.stop()
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "已暂停自动滚动 — 可手动滚动、回滚补缺口，或再次点击继续",
+                "Auto-scroll paused — scroll manually, rewind gaps, or click Auto Scroll to resume"
+            )
+            refreshScrollingChrome()
+            return
+        }
+
+        if scrollingSession?.hasUnresolvedGap == true || scrollAutoScrollMachine.hasUnresolvedGap {
+            _ = scrollAutoScrollMachine.recordCoverageGap(true)
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "仍有内容缺口 — 请向上回滚对齐后再开启自动滚动",
+                "Content gap unresolved — scroll back up to realign before starting auto-scroll"
+            )
+            refreshScrollingChrome()
+            return
+        }
+
+        let sessionID = scrollingSessionID
+        let result = scrollAutoScroller.start(
+            selection: selection,
+            hudFrameProvider: { [weak self] in self?.recordHUDPanel?.frame },
+            onPulse: { [weak self] in
+                self?.handleScrollingAutoScrollPulse(sessionID: sessionID)
+            },
+            onUserInterruption: { [weak self] in
+                self?.handleScrollingAutoScrollUserInterruption(sessionID: sessionID)
+            }
+        )
+
+        switch result {
+        case .started:
+            let action = scrollAutoScrollMachine.start()
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            if action != .startInjecting {
+                scrollAutoScroller.stop()
+                return
+            }
+            scrollStatusHint = L(
+                "正在自动向下滚动… 移动鼠标、点击或按键可随时暂停",
+                "Auto-scrolling down… Move mouse, click, or press any key to pause"
+            )
+        case .missingAccessibilityPermission:
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "自动滚动需要辅助功能权限，请在系统设置中授权后重试（仍可手动滚动）",
+                "Auto-scroll needs Accessibility permission in System Settings (manual scroll still works)"
+            )
+        case .failedToStart:
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "无法启动自动滚动，请改为手动滚动",
+                "Unable to start auto-scroll — please scroll manually"
+            )
+        }
+        refreshScrollingChrome()
+    }
+
+    private func handleScrollingAutoScrollPulse(sessionID: UUID) {
+        guard phase == .scrollingCapture, scrollingSessionID == sessionID, let selection else {
+            scrollAutoScroller.stop()
+            return
+        }
+        let action = scrollAutoScrollMachine.recordPulseTick()
+        scrollAutoScrollState = scrollAutoScrollMachine.state
+        switch action {
+        case .injectPulse:
+            scrollAutoScroller.injectScrollDownPulse(viewportPoints: selection.standardized.height)
+        case .stopAndFinish:
+            scrollAutoScroller.stop()
+            scrollStatusHint = L("已滚动到底部，正在完成拼接…", "Reached bottom — finishing stitch…")
+            finishScrollingCapture()
+        case .stopInjecting:
+            scrollAutoScroller.stop()
+            if scrollAutoScrollMachine.state == .pausedNotScrollable {
+                scrollStatusHint = L(
+                    "未检测到内容滚动 — 请确认选区可滚动，或改为手动滚动",
+                    "No scrolling detected — check the scroll area or scroll manually"
+                )
+            } else if scrollAutoScrollMachine.state == .pausedByGap {
+                scrollStatusHint = L(
+                    "检测到内容缺口，已暂停自动滚动 — 请向上回滚对齐后再继续",
+                    "Content gap detected, auto-scroll paused — scroll back up to realign before continuing"
+                )
+            }
+            refreshScrollingChrome()
+        case .none, .startInjecting:
+            break
+        }
+    }
+
+    private func handleScrollingAutoScrollUserInterruption(sessionID: UUID) {
+        guard phase == .scrollingCapture, scrollingSessionID == sessionID else {
+            scrollAutoScroller.stop()
+            return
+        }
+        let action = scrollAutoScrollMachine.recordUserInterruption()
+        scrollAutoScroller.stop()
+        scrollAutoScrollState = scrollAutoScrollMachine.state
+        if action == .stopInjecting {
+            scrollStatusHint = L(
+                "已暂停自动滚动 — 可手动滚动、回滚补缺口，或再次点击继续",
+                "Auto-scroll paused — scroll manually, rewind gaps, or click Auto Scroll to resume"
+            )
+            refreshScrollingChrome()
+        }
+    }
+
     func finishScrollingCapture(triggeredByLimit: Bool = false) {
         guard phase == .scrollingCapture else { return }
         if !triggeredByLimit, scrollStripCount <= 1 {
+            scrollAutoScroller.stop()
+            if scrollAutoScrollMachine.isRunning {
+                _ = scrollAutoScrollMachine.pauseByUser()
+                scrollAutoScrollState = scrollAutoScrollMachine.state
+            }
             scrollStatusHint = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet — scroll down first")
             refreshScrollingChrome()
             return
         }
         if !triggeredByLimit, scrollingSession?.hasUnresolvedGap == true {
+            scrollAutoScroller.stop()
+            _ = scrollAutoScrollMachine.recordCoverageGap(true)
+            scrollAutoScrollState = scrollAutoScrollMachine.state
             scrollStatusHint = L("仍有内容缺口 — 请向上回滚到刚才位置，重合后再完成", "Content gap still unresolved — scroll back up to overlap before finishing")
             refreshScrollingChrome()
             return
         }
+        scrollAutoScroller.stop()
         let sessionID = scrollingSessionID
         phase = .exporting
         statusMessage = L("正在拼接长图…", "Stitching long screenshot…")
@@ -4540,6 +4696,9 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         scrollingSessionID = UUID()
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         scrollingSession?.cancel()
         scrollingSession = nil
         restorePreScrollSession(message: L("已取消长截图", "Scrolling capture canceled"))
@@ -4547,6 +4706,9 @@ final class ScreenshotCaptureController: ObservableObject {
 
     private func failScrollingCapture(message: String) {
         scrollingSessionID = UUID()
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         Task { @MainActor [weak self] in
             guard let self else { return }
             _ = await self.scrollingSession?.stop(export: false)
@@ -4574,6 +4736,9 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollEstimatedHeight = 0
         scrollStatusHint = nil
         scrollComposePreviewImage = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
         phase = .annotating
         statusMessage = message
@@ -4626,6 +4791,9 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollEstimatedHeight = 0
         scrollStatusHint = nil
         scrollComposePreviewImage = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
         phase = .annotating
         statusMessage = truncated ? L("已达最大高度，已截取当前内容", "Maximum height reached; captured content up to this point") : nil
@@ -4668,6 +4836,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func leaveClickThroughScrollingChrome(restoreAnnotating: Bool) {
+        scrollAutoScroller.stop()
         recordFramePanel?.orderOut(nil)
         recordFramePanel?.close()
         recordFramePanel = nil
@@ -4698,7 +4867,7 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDPanel?.orderOut(nil)
         recordHUDPanel?.close()
 
-        let hudSize = NSSize(width: 360, height: 84)
+        let hudSize = NSSize(width: 468, height: 84)
         let screen = activeScreen(for: selection) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let origin = NSPoint(
@@ -8014,6 +8183,9 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDHostingView = nil
         scrollingSession?.cancel()
         scrollingSession = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
         isLongImageSession = false
         scrollStripCount = 0
@@ -8291,6 +8463,43 @@ struct ScrollingCaptureHUDView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 if !isExporting {
+                    let isAutoScrolling = controller.scrollAutoScrollState == .running
+                    Button {
+                        controller.toggleScrollingAutoScroll()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(appSymbol: isAutoScrolling ? "pause.fill" : "play.fill", pointSize: 9)
+                            Text(isAutoScrolling ? L("暂停", "Pause") : L("自动滚动", "Auto Scroll"))
+                        }
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isAutoScrolling ? PanelDesign.accent : ScreenshotToolbarChrome.label)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule().fill(
+                                isAutoScrolling
+                                    ? PanelDesign.accent.opacity(0.18)
+                                    : ScreenshotToolbarChrome.chipFill
+                            )
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isAutoScrolling
+                                    ? PanelDesign.accent.opacity(0.55)
+                                    : ScreenshotToolbarChrome.panelStroke,
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(
+                        isAutoScrolling
+                            ? L("暂停自动滚动（移动鼠标、点击或按键也会立即暂停）", "Pause auto-scroll (moving mouse, clicking, or pressing a key also pauses)")
+                            : L("开启自动向下滚动（任意操作可随时暂停）", "Start auto-scrolling down (any user input pauses immediately)")
+                    )
+
                     Button(L("完成", "Done")) {
                         controller.finishScrollingCapture()
                     }
