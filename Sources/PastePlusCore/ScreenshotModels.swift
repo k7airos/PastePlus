@@ -19,6 +19,12 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
     public var textFontNormalized: Double
     /// Mosaic block edge length in screen points.
     public var mosaicBlockSize: Double
+    /// 隐私遮挡模式：像素马赛克（默认）或高斯模糊。
+    public var mosaicStyle: ScreenshotMosaicStyle
+    /// 聚光灯暗色背景蒙版的不透明度（0.2…0.85，默认 0.55）。
+    public var spotlightOpacity: Double
+    /// 聚光灯焦点区域圆角半径（屏幕点，0…40，默认 8）。
+    public var spotlightCornerRadius: Double
     /// 新建文字是否使用编号，默认关闭。
     public var numberedTextEnabled: Bool
     /// 删除带编号的文字后是否重排，默认开启。
@@ -81,10 +87,24 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
     public static let elementSnapDelayStep: Int = 20
     public static let defaultHighlighterOpacity: Double = 0.38
     public static let highlighterOpacityRange: ClosedRange<Double> = 0.2...0.7
+    public static let defaultSpotlightOpacity: Double = 0.55
+    public static let spotlightOpacityRange: ClosedRange<Double> = 0.2...0.85
+    public static let defaultSpotlightCornerRadius: Double = 8
+    public static let spotlightCornerRadiusRange: ClosedRange<Double> = 0...40
 
     public static func clampedHighlighterOpacity(_ value: Double) -> Double {
         guard value.isFinite else { return defaultHighlighterOpacity }
         return min(max(value, highlighterOpacityRange.lowerBound), highlighterOpacityRange.upperBound)
+    }
+
+    public static func clampedSpotlightOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultSpotlightOpacity }
+        return min(max(value, spotlightOpacityRange.lowerBound), spotlightOpacityRange.upperBound)
+    }
+
+    public static func clampedSpotlightCornerRadius(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultSpotlightCornerRadius }
+        return min(max(value, spotlightCornerRadiusRange.lowerBound), spotlightCornerRadiusRange.upperBound)
     }
 
     public static func clampedElementSnapDelayMilliseconds(_ value: Int) -> Int {
@@ -111,6 +131,9 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         case strokeWidthNormalized
         case textFontNormalized
         case mosaicBlockSize
+        case mosaicStyle
+        case spotlightOpacity
+        case spotlightCornerRadius
         case numberedTextEnabled
         case renumberNumberedTextOnDelete
         case arrowCurved
@@ -145,6 +168,9 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         strokeWidthNormalized: Double = ScreenshotStyle.defaultStrokeWidthNormalized,
         textFontNormalized: Double = ScreenshotStyle.defaultTextFontNormalized,
         mosaicBlockSize: Double = ScreenshotStyle.defaultMosaicBlockSize,
+        mosaicStyle: ScreenshotMosaicStyle = .pixelate,
+        spotlightOpacity: Double = ScreenshotStyle.defaultSpotlightOpacity,
+        spotlightCornerRadius: Double = ScreenshotStyle.defaultSpotlightCornerRadius,
         numberedTextEnabled: Bool = false,
         renumberNumberedTextOnDelete: Bool = true,
         arrowCurved: Bool = false,
@@ -190,6 +216,9 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
                 Self.mosaicBlockSizeRange.upperBound
             )
             : Self.defaultMosaicBlockSize
+        self.mosaicStyle = mosaicStyle
+        self.spotlightOpacity = Self.clampedSpotlightOpacity(spotlightOpacity)
+        self.spotlightCornerRadius = Self.clampedSpotlightCornerRadius(spotlightCornerRadius)
         self.numberedTextEnabled = numberedTextEnabled
         self.renumberNumberedTextOnDelete = renumberNumberedTextOnDelete
         self.arrowCurved = arrowCurved
@@ -295,6 +324,11 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
                 ?? Self.defaultTextFontNormalized,
             mosaicBlockSize: try container.decodeIfPresent(Double.self, forKey: .mosaicBlockSize)
                 ?? Self.defaultMosaicBlockSize,
+            mosaicStyle: (try? container.decodeIfPresent(ScreenshotMosaicStyle.self, forKey: .mosaicStyle)) ?? .pixelate,
+            spotlightOpacity: (try? container.decodeIfPresent(Double.self, forKey: .spotlightOpacity))
+                ?? Self.defaultSpotlightOpacity,
+            spotlightCornerRadius: (try? container.decodeIfPresent(Double.self, forKey: .spotlightCornerRadius))
+                ?? Self.defaultSpotlightCornerRadius,
             numberedTextEnabled: try container.decodeIfPresent(Bool.self, forKey: .numberedTextEnabled) ?? false,
             renumberNumberedTextOnDelete: try container.decodeIfPresent(Bool.self, forKey: .renumberNumberedTextOnDelete)
                 ?? true,
@@ -373,6 +407,9 @@ public struct ScreenshotStyle: Equatable, Sendable, Codable {
         try container.encode(strokeWidthNormalized, forKey: .strokeWidthNormalized)
         try container.encode(textFontNormalized, forKey: .textFontNormalized)
         try container.encode(mosaicBlockSize, forKey: .mosaicBlockSize)
+        try container.encode(mosaicStyle, forKey: .mosaicStyle)
+        try container.encode(spotlightOpacity, forKey: .spotlightOpacity)
+        try container.encode(spotlightCornerRadius, forKey: .spotlightCornerRadius)
         try container.encode(numberedTextEnabled, forKey: .numberedTextEnabled)
         try container.encode(renumberNumberedTextOnDelete, forKey: .renumberNumberedTextOnDelete)
         try container.encode(arrowCurved, forKey: .arrowCurved)
@@ -735,6 +772,21 @@ public enum ScreenshotLineStyle: String, Codable, Equatable, Sendable, CaseItera
     }
 }
 
+/// 隐私遮挡样式：像素马赛克（默认）或高斯模糊。
+public enum ScreenshotMosaicStyle: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    case pixelate
+    case gaussianBlur
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .pixelate: L("马赛克", "Mosaic")
+        case .gaussianBlur: L("模糊", "Blur")
+        }
+    }
+}
+
 public enum ScreenshotAnnotationKind: String, Codable, Equatable, Sendable, CaseIterable {
     case line
     /// 画笔：自由绘制的笔迹，几何在 `points` 里。
@@ -744,6 +796,7 @@ public enum ScreenshotAnnotationKind: String, Codable, Equatable, Sendable, Case
     case arrow
     case highlighter
     case mosaic
+    case spotlight
     case text
     case stepStamp
     case eraser
@@ -752,7 +805,7 @@ public enum ScreenshotAnnotationKind: String, Codable, Equatable, Sendable, Case
     public var supportsSequenceNumber: Bool {
         switch self {
         case .text, .rectangle, .ellipse, .line, .arrow, .stepStamp: true
-        case .pen, .highlighter, .mosaic, .eraser: false
+        case .pen, .highlighter, .mosaic, .spotlight, .eraser: false
         }
     }
 
@@ -766,6 +819,7 @@ public enum ScreenshotAnnotationKind: String, Codable, Equatable, Sendable, Case
         case .arrow: L("箭头", "Arrow")
         case .highlighter: L("荧光笔", "Highlighter")
         case .mosaic: L("马赛克", "Mosaic")
+        case .spotlight: L("聚光灯", "Spotlight")
         case .text: L("文字", "Text")
         case .stepStamp: L("步骤序号", "Step Stamp")
         case .eraser: L("橡皮擦", "Eraser")
@@ -903,11 +957,24 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
     public var highlighterStyle: ScreenshotHighlighterStyle
     /// 荧光笔不透明度（0.2…0.7）；其他标注保留默认值。
     public var highlighterOpacity: Double
+    /// 遮挡模式（像素马赛克 / 高斯模糊）；缺省按 `.pixelate` 处理以兼容旧标注。
+    public var mosaicStyle: ScreenshotMosaicStyle?
+    /// 聚光灯压暗强度（0.2…0.85）；缺省按默认 `0.55` 处理。
+    public var spotlightOpacity: Double?
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, startX, startY, endX, endY, lineWidthNormalized, text, color, sequenceNumber
         case lineStyle, curvature, cornerRadiusNormalized, points
         case highlighterStyle, highlighterOpacity
+        case mosaicStyle, spotlightOpacity
+    }
+
+    public var resolvedMosaicStyle: ScreenshotMosaicStyle {
+        mosaicStyle ?? .pixelate
+    }
+
+    public var resolvedSpotlightOpacity: Double {
+        ScreenshotStyle.clampedSpotlightOpacity(spotlightOpacity ?? ScreenshotStyle.defaultSpotlightOpacity)
     }
 
     public var usesStrokePoints: Bool {
@@ -932,13 +999,19 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
         cornerRadiusNormalized: Double = 0,
         points: [ScreenshotPoint] = [],
         highlighterStyle: ScreenshotHighlighterStyle = .freehand,
-        highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity
+        highlighterOpacity: Double = ScreenshotStyle.defaultHighlighterOpacity,
+        mosaicStyle: ScreenshotMosaicStyle? = nil,
+        spotlightOpacity: Double? = nil
     ) {
         self.id = id
         self.kind = kind
         let resolvedHighlighterStyle: ScreenshotHighlighterStyle = kind == .highlighter ? highlighterStyle : .freehand
         self.highlighterStyle = resolvedHighlighterStyle
         self.highlighterOpacity = ScreenshotStyle.clampedHighlighterOpacity(highlighterOpacity)
+        self.mosaicStyle = kind == .mosaic ? mosaicStyle : nil
+        self.spotlightOpacity = kind == .spotlight
+            ? ScreenshotStyle.clampedSpotlightOpacity(spotlightOpacity ?? ScreenshotStyle.defaultSpotlightOpacity)
+            : nil
         let usesPoints = kind == .pen
             || (kind == .highlighter && resolvedHighlighterStyle == .freehand)
             || kind == .eraser
@@ -974,7 +1047,7 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
         self.sequenceNumber = kind.supportsSequenceNumber ? sequenceNumber.map { max(1, $0) } : nil
         self.lineStyle = (kind == .line || kind == .pen || kind == .ellipse) ? lineStyle : .solid
         self.curvature = kind == .arrow && curvature.isFinite ? min(max(curvature, -1), 1) : 0
-        self.cornerRadiusNormalized = kind == .rectangle && cornerRadiusNormalized.isFinite
+        self.cornerRadiusNormalized = (kind == .rectangle || kind == .spotlight) && cornerRadiusNormalized.isFinite
             ? min(max(cornerRadiusNormalized, 0), 1)
             : 0
     }
@@ -995,6 +1068,14 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
             Double.self,
             forKey: .highlighterOpacity
         )) ?? ScreenshotStyle.defaultHighlighterOpacity
+        let decodedMosaicStyle = try? container.decodeIfPresent(
+            ScreenshotMosaicStyle.self,
+            forKey: .mosaicStyle
+        )
+        let decodedSpotlightOpacity = try? container.decodeIfPresent(
+            Double.self,
+            forKey: .spotlightOpacity
+        )
         self.init(
             id: try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
             kind: try container.decode(ScreenshotAnnotationKind.self, forKey: .kind),
@@ -1011,7 +1092,9 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
             cornerRadiusNormalized: try container.decodeIfPresent(Double.self, forKey: .cornerRadiusNormalized) ?? 0,
             points: decodedPoints,
             highlighterStyle: decodedHighlighterStyle,
-            highlighterOpacity: decodedHighlighterOpacity
+            highlighterOpacity: decodedHighlighterOpacity,
+            mosaicStyle: decodedMosaicStyle,
+            spotlightOpacity: decodedSpotlightOpacity
         )
         // Preserve resize-produced, off-canvas coordinates across relaunch. New annotations still
         // use the clamping initializer above.
@@ -1030,6 +1113,12 @@ public struct ScreenshotAnnotation: Equatable, Sendable, Codable, Identifiable {
     /// 矩形实际绘制的圆角（与 `selectionShortSide` 同单位），不超过矩形短边的一半。
     public func rectangleCornerRadius(selectionShortSide: Double, rectWidth: Double, rectHeight: Double) -> Double {
         guard kind == .rectangle else { return 0 }
+        return max(0, min(cornerRadiusNormalized * selectionShortSide, min(abs(rectWidth), abs(rectHeight)) / 2))
+    }
+
+    /// 矩形或聚光灯焦点实际绘制的圆角（与 `selectionShortSide` 同单位），不超过框短边的一半。
+    public func resolvedCornerRadius(selectionShortSide: Double, rectWidth: Double, rectHeight: Double) -> Double {
+        guard kind == .rectangle || kind == .spotlight else { return 0 }
         return max(0, min(cornerRadiusNormalized * selectionShortSide, min(abs(rectWidth), abs(rectHeight)) / 2))
     }
 
@@ -1153,6 +1242,7 @@ public enum ScreenshotAnnotationRecolor {
         }
         guard let index,
               annotations[index].kind != .mosaic,
+              annotations[index].kind != .spotlight,
               annotations[index].kind != .eraser,
               annotations[index].color != color else {
             return nil
@@ -1206,8 +1296,9 @@ public enum ScreenshotAnnotationBatchDelete {
 }
 
 /// 将标注按还原橡皮擦（`restoreMask`）切分为有序图层段：
-/// 每段内先绘制马赛克，再绘制荧光笔（位于前景笔画/文字之下），最后绘制前景标注，
+/// 每段内先绘制马赛克/高斯模糊，再绘制荧光笔（位于前景笔画/文字之下），最后绘制前景标注，
 /// 随后由该段末尾的还原橡皮擦恢复原始未标注像素。
+/// 聚光灯标注由 `spotlights(in:)` 统一汇总为单一蒙版层，位于马赛克/模糊层之上、前景标注之下，严禁叠加变黑。
 public struct ScreenshotAnnotationRenderSegment: Equatable, Sendable {
     public var mosaics: [ScreenshotAnnotation]
     public var highlighters: [ScreenshotAnnotation]
@@ -1216,6 +1307,10 @@ public struct ScreenshotAnnotationRenderSegment: Equatable, Sendable {
 }
 
 public enum ScreenshotAnnotationLayering {
+    public static func spotlights(in annotations: [ScreenshotAnnotation]) -> [ScreenshotAnnotation] {
+        annotations.filter { $0.kind == .spotlight }
+    }
+
     public static func segments(from annotations: [ScreenshotAnnotation]) -> [ScreenshotAnnotationRenderSegment] {
         var result: [ScreenshotAnnotationRenderSegment] = []
         var mosaics: [ScreenshotAnnotation] = []
@@ -1243,6 +1338,9 @@ public enum ScreenshotAnnotationLayering {
             switch annotation.kind {
             case .mosaic:
                 mosaics.append(annotation)
+            case .spotlight:
+                // 聚光灯统一在单一蒙版层中合并挖空渲染，不进入分段叠加。
+                continue
             case .highlighter:
                 highlighters.append(annotation)
             case .eraser:
@@ -1407,7 +1505,13 @@ public enum ScreenshotAnnotationHitTest {
         threshold: Double = defaultNormalizedThreshold,
         selectionAspect: Double = 1
     ) -> ScreenshotAnnotation? {
-        for annotation in annotations.reversed() {
+        // 前景/非聚光灯标注优先命中，避免焦点内的箭头或文字被下方聚光灯吞掉点击。
+        for annotation in annotations.reversed() where annotation.kind != .spotlight {
+            if hits(annotation, x: x, y: y, threshold: threshold, selectionAspect: selectionAspect) {
+                return annotation
+            }
+        }
+        for annotation in annotations.reversed() where annotation.kind == .spotlight {
             if hits(annotation, x: x, y: y, threshold: threshold, selectionAspect: selectionAspect) {
                 return annotation
             }
@@ -1523,6 +1627,13 @@ public enum ScreenshotAnnotationHitTest {
                 return outer
             }
             return outer && !inner
+        case .spotlight:
+            let pad = max(threshold * 0.5, 0.008)
+            let minX = min(annotation.startX, annotation.endX)
+            let maxX = max(annotation.startX, annotation.endX)
+            let minY = min(annotation.startY, annotation.endY)
+            let maxY = max(annotation.startY, annotation.endY)
+            return x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad
         case .text:
             // Hit only slightly beyond the text box so drag doesn't steal large empty areas.
             let pad = max(0.003, annotation.lineWidthNormalized * 0.15)
@@ -1577,6 +1688,98 @@ public enum ScreenshotAnnotationHitTest {
             }
         }
         return false
+    }
+}
+
+/// 聚光灯焦点区域等矩形标注的缩放手柄命中与几何缩放计算。
+public enum ScreenshotAnnotationResize {
+    public static func supportsResize(_ kind: ScreenshotAnnotationKind) -> Bool {
+        kind == .spotlight
+    }
+
+    /// 将标注归一化边界转换为选区所在的 AppKit 屏幕点矩形（y 轴向上）。
+    public static func screenRect(
+        for annotation: ScreenshotAnnotation,
+        in selection: ScreenshotRect
+    ) -> ScreenshotRect {
+        let sel = selection.standardized
+        let minX = min(annotation.startX, annotation.endX)
+        let maxX = max(annotation.startX, annotation.endX)
+        let minY = min(annotation.startY, annotation.endY)
+        let maxY = max(annotation.startY, annotation.endY)
+        return ScreenshotRect(
+            x: sel.minX + minX * sel.width,
+            y: sel.maxY - maxY * sel.height,
+            width: (maxX - minX) * sel.width,
+            height: (maxY - minY) * sel.height
+        )
+    }
+
+    public static func handle(
+        atScreenX x: Double,
+        y: Double,
+        for annotation: ScreenshotAnnotation,
+        in selection: ScreenshotRect,
+        tolerance: Double = 7,
+        cornerTolerance: Double = 10
+    ) -> ScreenshotResizeHandle? {
+        guard supportsResize(annotation.kind) else { return nil }
+        let rect = screenRect(for: annotation, in: selection)
+        guard rect.width >= 1, rect.height >= 1 else { return nil }
+        return ScreenshotSelectionResize.handle(
+            atX: x,
+            y: y,
+            in: rect,
+            tolerance: tolerance,
+            bounds: nil,
+            cornerTolerance: cornerTolerance,
+            screenEdgeTolerance: tolerance
+        )
+    }
+
+    /// 拖动指定缩放手柄调整归一化边界（坐标系左上为原点，y 向下）。
+    public static func resized(
+        _ annotation: ScreenshotAnnotation,
+        handle: ScreenshotResizeHandle,
+        toNormalizedX x: Double,
+        y: Double,
+        minimumNormalizedWidth: Double = 0.01,
+        minimumNormalizedHeight: Double = 0.01
+    ) -> ScreenshotAnnotation {
+        let clampedX = min(max(x, 0), 1)
+        let clampedY = min(max(y, 0), 1)
+        let minW = min(max(0.004, minimumNormalizedWidth), 1)
+        let minH = min(max(0.004, minimumNormalizedHeight), 1)
+        var minX = min(annotation.startX, annotation.endX)
+        var maxX = max(annotation.startX, annotation.endX)
+        var minY = min(annotation.startY, annotation.endY)
+        var maxY = max(annotation.startY, annotation.endY)
+
+        switch handle {
+        case .left, .topLeft, .bottomLeft:
+            minX = min(clampedX, maxX - minW)
+        case .right, .topRight, .bottomRight:
+            maxX = max(clampedX, minX + minW)
+        case .top, .bottom:
+            break
+        }
+
+        // 注意：AppKit 屏幕坐标系里 `.top` 是视觉顶边（归一化 y 较小），`.bottom` 是视觉底边（归一化 y 较大）。
+        switch handle {
+        case .top, .topLeft, .topRight:
+            minY = min(clampedY, maxY - minH)
+        case .bottom, .bottomLeft, .bottomRight:
+            maxY = max(clampedY, minY + minH)
+        case .left, .right:
+            break
+        }
+
+        var copy = annotation
+        copy.startX = min(max(minX, 0), 1)
+        copy.endX = min(max(maxX, 0), 1)
+        copy.startY = min(max(minY, 0), 1)
+        copy.endY = min(max(maxY, 0), 1)
+        return copy
     }
 }
 
