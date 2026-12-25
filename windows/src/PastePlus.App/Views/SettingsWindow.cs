@@ -407,7 +407,7 @@ public sealed partial class SettingsWindow : Window
         pillContent.Children.Add(versionText);
         if (AppInfo.IsBeta)
         {
-            var betaLabel = Label("BETA", 10, _palette.Accent, FontWeights.Bold);
+            var betaLabel = Label("BETA", 10, _palette.TextPrimary, FontWeights.Bold);
             betaLabel.VerticalAlignment = VerticalAlignment.Center;
             betaBadge = new Border
             {
@@ -2038,12 +2038,17 @@ public sealed partial class SettingsWindow : Window
         };
         // 轻量样式：按钮模板在悬停、按下时会换用这些资源，直接设 Background 会在悬停时被系统颜色覆盖。
         var background = accent ? _palette.Accent : _palette.BgHighlight;
-        var hover = accent ? Palette.Alpha(_palette.Accent, 0.88) : _palette.BgHover;
+        var hover = accent
+            ? Palette.SolidButtonFill(_palette.Accent, _palette.AccentForeground, pressed: false)
+            : _palette.BgHover;
+        var pressed = accent
+            ? Palette.SolidButtonFill(_palette.Accent, _palette.AccentForeground, pressed: true)
+            : Palette.Alpha(hover, 0.82);
         var foreground = Palette.Brush(accent ? _palette.AccentForeground : _palette.TextPrimary);
         var border = Palette.Brush(accent ? Palette.Alpha(_palette.Accent, 0.72) : _palette.Border);
         button.Resources["ButtonBackground"] = Palette.Brush(background);
         button.Resources["ButtonBackgroundPointerOver"] = Palette.Brush(hover);
-        button.Resources["ButtonBackgroundPressed"] = Palette.Brush(hover, 0.82);
+        button.Resources["ButtonBackgroundPressed"] = Palette.Brush(pressed);
         button.Resources["ButtonBackgroundDisabled"] = Palette.Brush(background, Palette.DisabledOpacity);
         foreach (var state in new[] { "", "PointerOver", "Pressed" })
         {

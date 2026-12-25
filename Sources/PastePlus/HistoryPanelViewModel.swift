@@ -200,15 +200,19 @@ final class HistoryPanelViewModel: ObservableObject {
 
     /// 工具条上的条数：复制记录用数据库总数，其余用当前列表的条数。
     var itemCountText: String {
+        let total = appState.historyTotalCount
+        let itemsEn = total == 1 ? "1 item" : "\(total) items"
         switch selectedFilter {
         case .favorites where !appState.groups.isEmpty:
-            L("\(appState.groups.count) 个收藏夹 · \(appState.historyTotalCount) 条", "\(appState.groups.count) collections · \(appState.historyTotalCount) items")
+            let groupCount = appState.groups.count
+            let groupsEn = groupCount == 1 ? "1 collection" : "\(groupCount) collections"
+            return L("\(groupCount) 个收藏夹 · \(total) 条", "\(groupsEn) · \(itemsEn)")
         case .all, .favorites, .text, .link, .image:
-            L("\(appState.historyTotalCount) 条", "\(appState.historyTotalCount) items")
+            return L("\(total) 条", itemsEn)
         case .todos:
-            L("\(appState.todos.filter { !$0.isCompleted }.count) 项未完成", "\(appState.todos.filter { !$0.isCompleted }.count) open")
+            return L("\(appState.todos.filter { !$0.isCompleted }.count) 项未完成", "\(appState.todos.filter { !$0.isCompleted }.count) open")
         case .qrCodes:
-            L("\(appState.qrCodes.count) 个", "\(appState.qrCodes.count)")
+            return L("\(appState.qrCodes.count) 个", "\(appState.qrCodes.count)")
         }
     }
 

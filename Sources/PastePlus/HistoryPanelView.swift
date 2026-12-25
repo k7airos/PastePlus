@@ -898,6 +898,7 @@ private struct HistoryCard: View, Equatable {
 
             HistoryItemCardContent(item: item, colorInfo: resolvedColorInfo)
                 .environment(\.historyGroupExpanded, isFolderOpen)
+                .environment(\.isHistoryMultiSelecting, checkState != nil)
         }
         .overlay(alignment: .top) {
             GroupMembershipStripe(colorIndexes: groupColors)

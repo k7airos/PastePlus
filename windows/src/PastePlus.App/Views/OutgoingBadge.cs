@@ -49,9 +49,9 @@ internal sealed class OutgoingBadge
         _mark = Glyph(Icons.Completed, 13, palette.Success);
         (_mark.HorizontalAlignment, _mark.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
         (_mark.RenderTransform, _mark.RenderTransformOrigin) = (_markZoom, new Point(0.5, 0.5));
-        _name = Label("", 10.5, palette.TextPrimary, FontWeights.SemiBold);
+        _name = Label("", 10, palette.TextPrimary, FontWeights.SemiBold);
         _name.MaxWidth = 84;
-        _text = Label("", 10.5, palette.TextPrimary, FontWeights.SemiBold);
+        _text = Label("", 10, palette.TextPrimary, FontWeights.SemiBold);
         Typography.SetNumeralAlignment(_text, FontNumeralAlignment.Tabular);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(new Grid { Width = MarkSide, Height = MarkSide, Children = { _ring, _mark } });
@@ -62,7 +62,7 @@ internal sealed class OutgoingBadge
         }
         Element = new Border
         {
-            Height = 22, Padding = new Thickness(5, 0, isCompact ? 6 : 8, 0), CornerRadius = new CornerRadius(palette.ControlCorner > 0 ? 11 : 0),
+            Height = 22, Padding = new Thickness(5, 0, isCompact ? 6 : 8, 0), CornerRadius = new CornerRadius(Math.Min(11, palette.PillCorner)),
             Background = Palette.Brush(Palette.OpaqueComposite(palette.BgElevated, palette.BgBase)), BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
             RenderTransform = _zoom, RenderTransformOrigin = new Point(1, 1), IsHitTestVisible = false, Opacity = 0, Child = row,

@@ -2313,7 +2313,7 @@ internal sealed partial class ScreenshotWindow
     private void HandleEscape()
     {
         var state = new ScreenshotEscapeState(
-            HasTransient: _agentBubble is { IsHitTestVisible: true },
+            HasTransient: _chrome.Tips.IsOpen || _agentBubble is { IsHitTestVisible: true },
             IsStroking: IsStroking,
             IsAIRunning: _agentRun is not null,
             HasPanel: _recordPanel is not null || _agentDock is not null,
@@ -2322,7 +2322,10 @@ internal sealed partial class ScreenshotWindow
             HasActiveTool: _locked && _tool != CaptureTool.Select);
         switch (state.Step)
         {
-            case ScreenshotEscapeStep.DismissTransient: HideAgentBubble(); break;
+            case ScreenshotEscapeStep.DismissTransient:
+                if (_chrome.Tips.IsOpen) _chrome.Tips.HideAll();
+                else HideAgentBubble();
+                break;
             case ScreenshotEscapeStep.CancelStroke: CancelStroke(); break;
             case ScreenshotEscapeStep.StopAI: CancelAgentRun(announce: true); break;
             case ScreenshotEscapeStep.ClosePanel:

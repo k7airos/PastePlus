@@ -183,7 +183,7 @@ public class PanelBackdropPolicyTests
             Assert.True(clothesline < prevClothesline);
 
             Assert.Equal(scrim, clothesline, 6);
-            Assert.InRange(scrim, 0.40, 0.95);
+            Assert.InRange(scrim, 0.65, 0.95);
             Assert.InRange(panel, 0.35, 0.90);
             Assert.InRange(card, 0.60, 0.95);
             Assert.True(card > panel);
@@ -201,8 +201,8 @@ public class PanelBackdropPolicyTests
         Assert.Equal(1.0, PanelBackdropPolicy.ClotheslineCardScrimOpacity(1.0, isDark, reduceTransparency: true));
 
         // Exact formula parity with macOS PanelBackdropModels.swift.
-        Assert.Equal(isDark ? 0.88 : 0.90, PanelBackdropPolicy.ScrimOpacity(0.0, isDark), 6);
-        Assert.Equal(isDark ? 0.44 : 0.48, PanelBackdropPolicy.ScrimOpacity(1.0, isDark), 6);
+        Assert.Equal(isDark ? 0.92 : 0.94, PanelBackdropPolicy.ScrimOpacity(0.0, isDark), 6);
+        Assert.Equal(isDark ? 0.66 : 0.70, PanelBackdropPolicy.ScrimOpacity(1.0, isDark), 6);
         Assert.Equal(isDark ? 0.82 : 0.84, PanelBackdropPolicy.CardBarPanelScrimOpacity(0.0, isDark), 6);
         Assert.Equal(isDark ? 0.36 : 0.40, PanelBackdropPolicy.CardBarPanelScrimOpacity(1.0, isDark), 6);
         Assert.Equal(isDark ? 0.90 : 0.92, PanelBackdropPolicy.CardBarCardScrimOpacity(0.0, isDark), 6);

@@ -1104,6 +1104,9 @@ struct ScreenshotAgentPromptDockView: View {
     var onHeaderDrag: ((CGSize) -> Void)?
     var onHeaderDragEnded: (() -> Void)?
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var promptText = ""
     @State private var copiedMessageID: UUID?
     @State private var conversationContentHeight: CGFloat = 0
@@ -1125,6 +1128,7 @@ struct ScreenshotAgentPromptDockView: View {
     }
 
     var body: some View {
+        let _ = themeController.revision
         VStack(alignment: .leading, spacing: 8) {
             headerBar
 
@@ -1668,20 +1672,47 @@ struct ScreenshotAgentPromptDockView: View {
             }
         }
         .disabled(session.isRunning)
-        .opacity(session.isRunning ? 0.5 : 1)
+        .opacity(session.isRunning ? PanelDesign.disabledOpacity : 1)
     } }
 
     private dynamic var inputBar: ViewPart<some View> { ViewPart {
-        HStack(spacing: 8) {
+        let _ = themeController.revision
+        let isInputFocused = promptFocused && !session.isRunning
+        return HStack(spacing: 8) {
             TextField(
                 L("直接提问或下达标注指令，例如：解释这个报错 / 给敏感信息打码", "Ask about this capture or request annotations, e.g. Explain error / Redact emails"),
                 text: $promptText,
+                prompt: .panelPlaceholder(
+                    L("直接提问或下达标注指令，例如：解释这个报错 / 给敏感信息打码", "Ask about this capture or request annotations, e.g. Explain error / Redact emails")
+                ),
                 axis: .vertical
             )
+            .textFieldStyle(.plain)
+            .font(PanelDesign.bodyFont)
+            .foregroundStyle(PanelDesign.textPrimary)
             .lineLimit(1...4)
-            .textFieldStyle(.roundedBorder)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minHeight: PanelDesign.controlHeightStandard)
+            .background(
+                NativeLiquidGlass.recessedWellFill(
+                    for: PanelDesign.fieldFill,
+                    reduceTransparency: reduceTransparency
+                )
+                .clipShape(PanelChromeShape(role: .control))
+            )
+            .overlay(
+                PanelChromeBorder(
+                    role: .control,
+                    color: isInputFocused ? PanelDesign.controlSelectedBorderColor : PanelDesign.borderSubtle,
+                    calibrationColor: PanelDesign.accentSecondary,
+                    lineWidth: isInputFocused ? 1.5 : 1
+                )
+            )
             .focused($promptFocused)
             .disabled(session.isRunning)
+            .opacity(session.isRunning ? PanelDesign.disabledOpacity : 1)
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isInputFocused)
             .onSubmit {
                 submitTypedPrompt()
             }

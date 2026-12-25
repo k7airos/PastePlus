@@ -2636,7 +2636,7 @@ struct ScreenshotOverlayView: View {
 
     private dynamic var toolbarCancelButton: ViewPart<some View> { ViewPart {
         toolbarButton(.cancel, title: L("取消", "Cancel"), tooltipID: .cancel) {
-            controller.cancel()
+            controller.exitByEscape()
         }
     } }
 
@@ -3429,6 +3429,7 @@ struct ScreenshotOverlayView: View {
                     .clipShape(PanelChromeShape(role: .control, corner: 3))
             }
             .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         } else if ScreenshotToolbarChrome.isPixel {
             HStack(spacing: 6) {
                 HStack(spacing: 2) {
@@ -3458,6 +3459,7 @@ struct ScreenshotOverlayView: View {
                     .clipShape(PanelChromeShape(role: .control, corner: 3))
             }
             .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         } else if ScreenshotToolbarChrome.isBrutal {
             HStack(spacing: 7) {
                 Text(title)
@@ -3478,6 +3480,7 @@ struct ScreenshotOverlayView: View {
                     .background(PanelDesign.accentSecondary)
             }
             .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         }
     } }
 
@@ -3940,12 +3943,44 @@ struct RecordSettingsPanelView: View {
             HStack(spacing: 14) {
                 recordToggle(L("按键显示", "Key HUD"), isOn: Binding(
                     get: { controller.recordDraft.showKeyHUD },
-                    set: { controller.recordDraft.showKeyHUD = $0 }
+                    set: { controller.setRecordShowKeyHUD($0) }
                 ))
                 recordToggle(L("倒计时 3 秒", "3s Countdown"), isOn: Binding(
                     get: { controller.recordDraft.countdownEnabled },
                     set: { controller.recordDraft.countdownEnabled = $0 }
                 ))
+            }
+
+            if controller.recordDraft.showKeyHUD && !ScreenRecordInputOverlay.hasKeyCapturePermission {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(appSymbol: "exclamationmark.triangle.fill", pointSize: 11)
+                        .foregroundStyle(PanelDesign.warning)
+                    Text(L("需要输入监控或辅助功能权限才能显示其他应用按键", "Grant Input Monitoring or Accessibility to show keys from other apps"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(PanelDesign.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(L("去授权", "Open Settings")) {
+                        controller.openInputMonitoringSettings()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(ScreenshotChoiceButtonStyle(isSelected: false, horizontalPadding: 8))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    PanelChromeShape(role: .control, corner: 7)
+                        .fill(PanelDesign.warning.opacity(0.10))
+                )
+                .overlay(
+                    PanelChromeBorder(
+                        role: .control,
+                        color: PanelDesign.warning.opacity(0.32),
+                        calibrationColor: PanelDesign.warning,
+                        corner: 7
+                    )
+                    .allowsHitTesting(false)
+                )
             }
 
             let soundAvailable = controller.recordDraft.exportFormat == .mp4
@@ -4143,8 +4178,11 @@ private struct RecordAutoZoomTipView: View {
             } label: {
                 Image(appSymbol: "xmark", pointSize: 9)
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(L("关闭提示", "Dismiss tip"))
             .accessibilityHint(L("不再提示", "Don't show again"))
         }
         .padding(8)
@@ -4248,13 +4286,14 @@ private struct RecordDurationSecondsField: View {
 
 private struct ScreenshotToolbarInteractionChrome<Content: View>: View {
     @ObservedObject var interactionState: ScreenshotAnnotationInteractionState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
             .opacity(interactionState.isToolbarDimmedForInteraction ? 0.15 : 1.0)
             .allowsHitTesting(!interactionState.isToolbarDimmedForInteraction)
-            .animation(.easeOut(duration: 0.12), value: interactionState.isToolbarDimmedForInteraction)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: interactionState.isToolbarDimmedForInteraction)
     }
 }
 
@@ -4755,7 +4794,7 @@ struct ScreenshotPlainButtonStyle: ButtonStyle {
     }
 }
 
-private struct ScreenshotToolButtonStyle: ButtonStyle {
+struct ScreenshotToolButtonStyle: ButtonStyle {
     var isSelected: Bool
     var isSquare = true
     /// 实底主按钮，一个浮层里最多一颗。
@@ -4804,10 +4843,18 @@ private struct ScreenshotToolButtonBody: View {
                         PanelChromeShape(role: .capsule, corner: 6)
                             .fill(PanelDesign.pixelAccentGradient)
                     }
-                    if hovering, !pressed {
-                        // 实底按钮叠前景的反色，悬停时文字对比度只升不降。
+                    if isPrimary {
+                        if hovering || pressed {
+                            // 实底按钮叠前景的反色，悬停与按下时文字对比度只升不降。
+                            PanelChromeShape(role: .capsule, corner: 6)
+                                .fill(PanelDesign.solidButtonOverlay(
+                                    on: PanelDesign.accentForeground,
+                                    isPressed: pressed
+                                ))
+                        }
+                    } else if hovering, !pressed {
                         PanelChromeShape(role: .capsule, corner: 6)
-                            .fill(isPrimary ? Color.black.opacity(0.08) : ScreenshotToolbarChrome.label.opacity(0.08))
+                            .fill(ScreenshotToolbarChrome.label.opacity(0.08))
                     }
                 }
             )
@@ -4843,7 +4890,7 @@ private struct ScreenshotToolButtonBody: View {
     }
 
     private func fill(pressed: Bool) -> Color {
-        if isPrimary { return pressed ? PanelDesign.accent.opacity(0.86) : PanelDesign.accent }
+        if isPrimary { return PanelDesign.accent }
         if isSelected { return PanelDesign.accent.opacity(pressed ? 0.24 : 0.14) }
         return pressed ? ScreenshotToolbarChrome.buttonFillPressed : ScreenshotToolbarChrome.buttonFill
     }

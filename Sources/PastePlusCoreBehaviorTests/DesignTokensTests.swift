@@ -482,7 +482,7 @@ extension PastePlusCoreBehaviorTests {
 
         // Token 与共享组件文件里写死的字号一律为整数且不小于 10
         let fontSizePattern = /(?:system\(size|pointSize):\s*([0-9]+(?:\.[0-9]+)?)/
-        for file in ["PanelDesign", "PanelComponents", "AppIcon", "HistoryDeleteConfirmationDialog"] {
+        for file in ["PanelDesign", "PanelComponents", "AppIcon", "HistoryDeleteConfirmationDialog", "PasteQueueController"] {
             let source = try String(contentsOf: appSources.appendingPathComponent("\(file).swift"), encoding: .utf8)
             for match in source.matches(of: fontSizePattern) {
                 let size = Double(match.1) ?? 0

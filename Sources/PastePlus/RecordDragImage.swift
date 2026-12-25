@@ -53,15 +53,16 @@ enum RecordDragImage {
     }
 
     private static func badge(_ count: Int, at center: NSPoint) {
+        let foreground = NSColor(PanelDesign.dangerForeground)
         let text = NSAttributedString(string: "\(count)", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold), .foregroundColor: NSColor.white
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold), .foregroundColor: foreground
         ])
         let size = text.size()
         let rect = NSRect(x: center.x - max(size.width + 12, 24) / 2, y: center.y - 12, width: max(size.width + 12, 24), height: 24)
         let pill = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
-        NSColor(PanelDesign.danger).setFill()
+        NSColor(PanelDesign.dangerFill).setFill()
         pill.fill()
-        NSColor.white.withAlphaComponent(0.9).setStroke()
+        foreground.withAlphaComponent(0.9).setStroke()
         pill.lineWidth = 1.5
         pill.stroke()
         text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))

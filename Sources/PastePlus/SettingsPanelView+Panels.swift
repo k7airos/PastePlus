@@ -107,7 +107,7 @@ extension SettingsPanelView {
                     ]
                 )
                 .disabled(!canOpenInHistory)
-                .opacity(canOpenInHistory ? 1 : 0.56)
+                .opacity(canOpenInHistory ? 1 : PanelDesign.disabledOpacity)
             }
             .id("open_todo_in_history")
 

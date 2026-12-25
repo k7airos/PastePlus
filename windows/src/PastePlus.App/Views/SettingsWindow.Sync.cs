@@ -532,7 +532,8 @@ public sealed partial class SettingsWindow
             L("自动接收的大小上限", "Receive Automatically Up To"),
             L("更大的内容会先问你", "You're asked about larger items"),
             Choice([.. limits.Select(value => value >= 1000 ? $"{value / 1000} GB" : $"{value} MB")], Array.IndexOf(limits, current.AutomaticLimitMB),
-                index => UpdateSync(sync => sync with { AutomaticLimitMB = limits[index] })));
+                index => UpdateSync(sync => sync with { AutomaticLimitMB = limits[index] }),
+                width: SettingsLayout.CompactSlot));
         var group = Group(
             L("实时剪贴板", "Realtime Clipboard"),
             L("密码管理器等标记为机密的内容不会发送。暂停剪贴板监听时，这台电脑的复制也不会发送。",

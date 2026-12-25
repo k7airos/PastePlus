@@ -41,6 +41,7 @@ struct HistoryCardContent: View {
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isHistoryMultiSelecting) private var isMultiSelecting
     private var themeRevision: UInt { themeController.revision }
     @State private var fileSummary: FileRecordSummary?
 
@@ -108,13 +109,17 @@ struct HistoryCardContent: View {
                 let badgeTint = formattingState.isMarkup ? PanelDesign.accent : PanelDesign.kindText
                 Text(badgeTitle)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(badgeTint)
+                    .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(badgeTint.opacity(0.14))
+                    .background(badgeTint.opacity(0.12))
                     .clipShape(PanelChromeShape(role: .capsule))
+                    .overlay(
+                        PanelChromeShape(role: .capsule)
+                            .strokeBorder(badgeTint.opacity(0.36), lineWidth: 1)
+                    )
                     .help(formattingState.tooltip)
                     .layoutPriority(1.5)
             }
@@ -130,14 +135,17 @@ struct HistoryCardContent: View {
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(mutedInk)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
             Spacer(minLength: isFile ? 0 : 4)
             if record.isFavorite {
                 Image(appSymbol: "star.fill", pointSize: 10)
                     .foregroundStyle(isColorCard ? mutedInk : PanelDesign.warning)
                     .help(L("已收藏", "Favorited"))
             }
-            if isColorCard {
+            if isMultiSelecting {
+                // 多选模式下右上角放勾选圆，隐藏贴边装饰图标并让出宽度，避免叠打。
+                Color.clear
+                    .frame(width: 20, height: 14)
+            } else if isColorCard {
                 PanelChromeShape(role: .card, corner: min(3, PanelDesign.mediaCorner))
                     .fill(primaryInk.opacity(0.12))
                     .frame(width: 14, height: 14)

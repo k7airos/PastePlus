@@ -316,7 +316,8 @@ internal sealed class DeviceChip
         if (_outcome == OutgoingPhase.Failed) return _palette.Danger;
         if (_outcome == OutgoingPhase.Delivered) return _palette.Success;
         if (_isRefused) return _palette.Warning;
-        return _isHovered && Obstacle is null && _delivery is null ? _color : _palette.TextMuted;
+        // 设备色不保证 AA 对比度，悬停时只提亮为主文字色（对齐 macOS DeviceBarView）。
+        return _isHovered && Obstacle is null && _delivery is null ? _palette.TextPrimary : _palette.TextMuted;
     }
 }
 

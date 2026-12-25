@@ -290,7 +290,8 @@ public sealed partial class SettingsWindow
                 help: L("「发送到 AI」的首选项。", "The first choice for Send to AI.")),
             Row(L("图片长边上限", "Max Image Edge"), null,
                 Choice([.. edges.Select(edge => $"{edge} px")], Array.IndexOf(edges, edges.MinBy(edge => Math.Abs(edge - settings.AgentImageMaxPixelEdge))),
-                    index => _settings.Update(current => current with { AgentImageMaxPixelEdge = edges[index] })),
+                    index => _settings.Update(current => current with { AgentImageMaxPixelEdge = edges[index] }),
+                    width: SettingsLayout.CompactSlot),
                 help: L("发送前等比缩小，节省 Token；AI 助手同样适用。", "Downscales images before sending to save tokens; also applies to the AI Assistant.")));
     }
 

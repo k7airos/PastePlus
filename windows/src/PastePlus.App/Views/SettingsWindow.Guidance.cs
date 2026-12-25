@@ -88,7 +88,7 @@ public sealed partial class SettingsWindow
 
     private Border NewBadgePill(string? text = null)
     {
-        var label = Label(text ?? "NEW", 10, _palette.Accent, FontWeights.SemiBold);
+        var label = Label(text ?? "NEW", 10, _palette.TextPrimary, FontWeights.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
         return new Border
         {

@@ -65,61 +65,61 @@ struct ScreenshotToolbarTooltipContent: Equatable {
             return ScreenshotToolbarTooltipContent(
                 title: L("直线标注", "Line"),
                 detail: L("绘制直线，支持线型与序号", "Draw straight lines; hold ⇧ to snap"),
-                shortcut: L("⇧ 水平/竖直", "⇧ Snap")
+                shortcut: L("L · ⇧ 水平/竖直", "L · ⇧ Snap")
             )
         case .pen:
             return ScreenshotToolbarTooltipContent(
                 title: L("画笔", "Pen"),
                 detail: L("自由手绘标注，支持多种线型", "Freehand drawing with custom stroke styles"),
-                shortcut: nil
+                shortcut: "B"
             )
         case .rectangle:
             return ScreenshotToolbarTooltipContent(
                 title: L("矩形标注", "Rectangle"),
                 detail: L("框选高亮区域，支持圆角与序号", "Highlight areas with corner radius and numbers"),
-                shortcut: nil
+                shortcut: "R"
             )
         case .ellipse:
             return ScreenshotToolbarTooltipContent(
                 title: L("椭圆标注", "Ellipse"),
                 detail: L("绘制椭圆或正圆框选，支持线型与序号", "Draw ellipses or circles; hold ⇧ for circle"),
-                shortcut: L("⇧ 正圆", "⇧ Circle")
+                shortcut: L("O · ⇧ 正圆", "O · ⇧ Circle")
             )
         case .arrow:
             return ScreenshotToolbarTooltipContent(
                 title: L("箭头标注", "Arrow"),
                 detail: L("绘制指向箭头，支持直线或弧形", "Point out details with straight or curved arrows"),
-                shortcut: nil
+                shortcut: "A"
             )
         case .highlighter:
             return ScreenshotToolbarTooltipContent(
                 title: L("荧光笔", "Highlighter"),
                 detail: L("半透明高亮涂抹或框选，保持文字清晰", "Translucent highlight stroke or box behind ink"),
-                shortcut: L("⇧ 直线", "⇧ Straight")
+                shortcut: L("H · ⇧ 直线", "H · ⇧ Straight")
             )
         case .mosaic:
             return ScreenshotToolbarTooltipContent(
                 title: L("马赛克", "Mosaic"),
                 detail: L("涂抹遮挡敏感信息，可调颗粒大小", "Pixelate sensitive areas with adjustable block size"),
-                shortcut: nil
+                shortcut: "M"
             )
         case .text:
             return ScreenshotToolbarTooltipContent(
                 title: L("文字标注", "Text"),
                 detail: L("在选区添加多行文字说明，支持序号", "Add multi-line text notes with optional numbering"),
-                shortcut: nil
+                shortcut: "T"
             )
         case .stepStamp:
             return ScreenshotToolbarTooltipContent(
                 title: L("步骤序号", "Step Stamp"),
                 detail: L("单击放置高对比度序号圆章，删除自动重排", "Click to place numbered step badges; auto-renumbers"),
-                shortcut: nil
+                shortcut: "N"
             )
         case .eraser:
             return ScreenshotToolbarTooltipContent(
                 title: L("橡皮擦", "Eraser"),
                 detail: L("整条擦除标注，或涂抹还原选区原始画面", "Erase annotations or restore original crop pixels"),
-                shortcut: nil
+                shortcut: "E"
             )
         case .colorPicker:
             if isPickingColor {

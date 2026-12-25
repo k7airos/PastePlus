@@ -139,14 +139,14 @@ public static class PanelBackdropPolicy
         Math.Round(ClampedBlurRadius(value), MidpointRounding.AwayFromZero);
 
     /// <summary>
-    /// 晾衣架卡片、悬浮工具条及卡片栏顶栏上叠加的主题遮罩不透明度。
-    /// 显影度越高，遮罩越淡以透出更多背景图，同时保留明暗主题下的可读性下限。
+    /// 晾衣架卡片、悬浮工具条及卡片栏顶栏上叠加的主题遮罩不透明度（Design System 2.0 §6.1）。
+    /// 显影度越高，遮罩越淡以透出更多背景图，同时保持浅色 0.70 / 暗色 0.66 的可读性安全下限。
     /// </summary>
     public static double ScrimOpacity(double intensity, bool isDark, bool reduceTransparency = false)
     {
         if (reduceTransparency) return 1.0;
         var t = ClampedIntensity(intensity);
-        return isDark ? (0.88 - t * 0.44) : (0.90 - t * 0.42);
+        return isDark ? (0.92 - t * 0.26) : (0.94 - t * 0.24);
     }
 
     /// <summary>标准横向卡片栏底板容器的主题遮罩不透明度。</summary>

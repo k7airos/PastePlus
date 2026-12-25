@@ -1019,7 +1019,8 @@ internal sealed class FolderGridWindow : Window
         {
             var selected = i == _selectedIndex;
             _tiles[i].BorderThickness = new Thickness(selected ? _palette.SelectionBorderWidth : 1);
-            _tiles[i].BorderBrush = Palette.CardBorderBrush(_palette, selected, hover: false);
+            // 无左轨小瓷砖采用 Tier A（Accent@1.0 全框，对齐 macOS FolderGridPopover）。
+            _tiles[i].BorderBrush = Palette.CardBorderBrush(_palette, selected, hover: false, fullAccent: true);
         }
         if (scroll)
         {

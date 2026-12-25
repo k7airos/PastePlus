@@ -83,8 +83,8 @@ public sealed partial class SettingsWindow
         var isCustomRetention = initialPresetIndex < 0;
         var selectedRetentionSegment = isCustomRetention ? 4 : initialPresetIndex;
 
-        var retention = Number(isCustomRetention ? limits.RetentionDays : Math.Max(1, limits.RetentionDays), 0, 3_650);
-        var count = Number(limits.MaximumRecordCount, 1, 100_000);
+        var retention = Number(isCustomRetention ? limits.RetentionDays : Math.Max(1, limits.RetentionDays), 0, 3_650, SettingsLayout.StandardSlot);
+        var count = Number(limits.MaximumRecordCount, 1, 100_000, SettingsLayout.StandardSlot);
         var textItem = Number(limits.MaximumTextItemBytes / MB, 1, 64, SettingsLayout.StandardSlot);
         var textTotal = Number(limits.MaximumTotalTextBytes / MB, 16, 16_384, SettingsLayout.StandardSlot);
         var imageItem = Number(limits.MaximumImageBytes / MB, 1, 512, SettingsLayout.StandardSlot);

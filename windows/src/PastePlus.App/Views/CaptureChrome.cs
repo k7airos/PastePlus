@@ -575,6 +575,8 @@ internal sealed class CaptureTooltips
 
     public CaptureTooltips(CaptureChrome chrome) => _chrome = chrome;
 
+    public bool IsOpen => _popup is { IsOpen: true };
+
     /// <summary>给控件挂提示文字；再次调用只换文字，null 表示不提示。</summary>
     public void Set(FrameworkElement target, string? title)
     {

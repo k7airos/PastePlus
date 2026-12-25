@@ -1084,7 +1084,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             try { await _copyImage(await File.ReadAllBytesAsync(path)); Hide(); }
             catch (Exception error) { Log.Error("托盘复制二维码失败", error); Notice?.Invoke(this, L("无法读取二维码图片", "Unable to read QR code image")); }
         }
-        var button = ItemButton(content, padding: 0);
+        var button = ItemButton(content, padding: 0, fullSelectionBorder: true);
         button.Height = TrayPanelLayout.TileSide;
         button.SetTooltip(qr.Content.Length > 200 ? qr.Content[..200] : qr.Content, syncAutomationName: false);
         AutomationProperties.SetName(button, L("复制二维码，", "Copy QR code, ") + qr.Content);
@@ -1109,10 +1109,10 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         return button;
     }
 
-    private SurfaceButton RecordButton(ClipboardRecord record, UIElement content, double padding = 10, Action<Palette, bool, bool, bool>? stateHook = null)
+    private SurfaceButton RecordButton(ClipboardRecord record, UIElement content, double padding = 10, Action<Palette, bool, bool, bool>? stateHook = null, bool fullSelectionBorder = false)
     {
         if (_sync is not null) content = WithOutgoingBadge(record.Id, content);
-        var button = ItemButton(content, padding, stateHook);
+        var button = ItemButton(content, padding, stateHook, fullSelectionBorder);
         AutomationProperties.SetName(button, record.Preview.Length > 120 ? record.Preview[..120] : record.Preview);
         button.Click += async (_, _) => await PasteAsync(record, stripFormatting: IsDown(VirtualKey.Shift));
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items => PopulateRecordMenuItems(items, record, button));
@@ -1121,9 +1121,10 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         return button;
     }
 
-    /// <summary>托盘里的一行或一格：常态 BgElevated，悬停 BgHover，选中强调色描边（Spec §4.3 Tier B）。</summary>
-    private SurfaceButton ItemButton(UIElement content, double padding, Action<Palette, bool, bool, bool>? stateHook = null)
+    /// <summary>托盘里的一行或一格：常态 BgElevated，悬停 BgHover，选中强调色描边（带左轨项走 Tier B Accent@0.80；无左轨图片/二维码方格走 Tier A Accent@1.0）。</summary>
+    private SurfaceButton ItemButton(UIElement content, double padding, Action<Palette, bool, bool, bool>? stateHook = null, bool fullSelectionBorder = false)
     {
+        var borderOpacity = fullSelectionBorder ? Palette.ControlSelectedBorderOpacity : Palette.CardSelectedBorderOpacity;
         var button = InteractiveSurfaceButton(
             _palette,
             content,
@@ -1133,13 +1134,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             pressScale: 1,
             contentHorizontalAlignment: HorizontalAlignment.Stretch,
             contentVerticalAlignment: VerticalAlignment.Stretch,
-            customPainter: static (p, hover, pressed, selected) =>
+            customPainter: (p, hover, pressed, selected) =>
             {
                 var fill = pressed ? Palette.BlendTint(p.BgElevated, p.Accent, Palette.PressedFillOpacity)
                     : hover ? p.BgHover
                     : selected && !p.UsesHardShadow ? Palette.BlendTint(p.BgElevated, p.Accent, 0.05)
                     : p.BgElevated;
-                var border = selected ? Palette.Alpha(p.Accent, Palette.CardSelectedBorderOpacity)
+                var border = selected ? Palette.Alpha(p.Accent, borderOpacity)
                     : hover ? Palette.Alpha(p.Accent, 0.48)
                     : p.Border;
                 return (fill, border, selected ? p.SelectionBorderWidth : 1);
@@ -1189,7 +1190,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 Child = BuildFolderDots(colors, _palette),
             });
         }
-        var tile = RecordButton(record, content, padding: 0);
+        var tile = RecordButton(record, content, padding: 0, fullSelectionBorder: true);
         tile.Height = TrayPanelLayout.TileSide;
         tile.SetTooltip(TileTip(record, now), syncAutomationName: false);
         _imageTiles.Add((tile, record));
@@ -1203,9 +1204,9 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         preview.TextWrapping = TextWrapping.Wrap;
         preview.TextTrimming = TextTrimming.CharacterEllipsis;
         preview.MaxLines = 2;
-        preview.LineHeight = 18;
+        preview.LineHeight = 19;
         preview.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        preview.Height = 36;
+        preview.Height = 38;
 
         var detail = new SourceBadge(record.Source, _sync, _palette.TextMuted, time: TimeLabel.Format(record.CreatedAt, now));
         _timeLabels.Add((detail, record));

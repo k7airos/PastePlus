@@ -199,8 +199,8 @@ extension SettingsPanelView {
                             .foregroundStyle(PanelDesign.textPrimary)
                         if hasCustomEventSounds {
                             Text(L("已自定义", "Customized"))
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(PanelDesign.accent)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(PanelDesign.textPrimary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(PanelDesign.accent.opacity(0.12))

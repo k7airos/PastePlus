@@ -191,6 +191,22 @@ public sealed partial class DesignTokensTests
             Assert.Contains(".Resources[\"TextControlPlaceholderForeground\" + state] = Palette.Brush(_palette.TextMuted);", Read("windows/src/PastePlus.App/Views/" + file));
     }
 
+    /// <summary>受控界面源码里写死的文字字号一律为不小于 10 的纯整数（Spec §2）。</summary>
+    [Fact]
+    public void TrackedViewsUseIntegerFontSizesAtLeastTen()
+    {
+        var minFontSize = Tokens.GetProperty("typography").GetProperty("minFontSize").GetDouble();
+        foreach (var file in new[] { "OutgoingBadge.cs", "ScreenshotWindow.Agent.cs" })
+        {
+            var source = Read("windows/src/PastePlus.App/Views/" + file);
+            foreach (Match match in Regex.Matches(source, @"(?:\bLabel\s*\([^;]*?,\s*|FontSize\s*=\s*)([0-9]+(?:\.[0-9]+)?)\b"))
+            {
+                var size = double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+                Assert.True(size >= minFontSize && Math.Truncate(size) == size, $"{file} 字号 {match.Groups[1].Value} 必须为不小于 {minFontSize} 的整数");
+            }
+        }
+    }
+
     private static string Read(string relativePath, [CallerFilePath] string thisFile = "") =>
         File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", "..", relativePath));
 

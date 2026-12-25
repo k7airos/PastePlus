@@ -1183,8 +1183,8 @@ internal sealed partial class CollageWindow : Window
                 ToggleFavorite(layout);
             },
             tone: SurfaceButtonTone.Ghost,
-            width: 20,
-            height: 20,
+            width: 24,
+            height: 24,
             cornerRadius: Math.Min(6, _palette.ControlCorner),
             padding: new Thickness(0),
             pressScale: Palette.IconPressScale,

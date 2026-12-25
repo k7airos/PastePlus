@@ -234,9 +234,9 @@ internal sealed class GroupCard : IPanelCard
         var count = Label(L($"{summary.MemberCount} 条", summary.MemberCount == 1 ? "1 item" : $"{summary.MemberCount} items"), 10, _palette.TextMuted, FontWeights.Medium);
         var age = Label(TimeLabel.Format(summary.Group.UpdatedAt, now), 10, _palette.TextMuted, FontWeights.Medium);
         var action = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-        var gridIcon = Glyph(Icons.Grid, 10, _tint);
+        var gridIcon = Glyph(Icons.Grid, 10, _palette.TextSecondary);
         gridIcon.VerticalAlignment = VerticalAlignment.Center;
-        var status = Label(L("点击查看", "View"), 10, _tint, FontWeights.Medium);
+        var status = Label(L("点击查看", "View"), 10, _palette.TextSecondary, FontWeights.Medium);
         status.VerticalAlignment = VerticalAlignment.Center;
         action.Children.Add(gridIcon);
         action.Children.Add(status);

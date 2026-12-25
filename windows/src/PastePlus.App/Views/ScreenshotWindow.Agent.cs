@@ -535,7 +535,7 @@ internal sealed partial class ScreenshotWindow
         var body = new Grid { ColumnSpacing = 8 };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var label = Label(text, 11.5, color);
+        var label = Label(text, 11, color);
         label.TextWrapping = TextWrapping.Wrap;
         label.VerticalAlignment = VerticalAlignment.Center;
         body.Children.Add(label);
@@ -615,7 +615,7 @@ internal sealed partial class ScreenshotWindow
 
     private Border AgentLiveRow()
     {
-        _agentLiveStatus = Label("", 11.5, _palette.TextSecondary, Microsoft.UI.Text.FontWeights.Medium);
+        _agentLiveStatus = Label("", 11, _palette.TextSecondary, Microsoft.UI.Text.FontWeights.Medium);
         _agentLiveTime = Label("", 11, _palette.TextMuted);
         _agentLivePreview = Label("", 12, _palette.TextPrimary);
         _agentLivePreview.TextWrapping = TextWrapping.Wrap;
@@ -701,23 +701,38 @@ internal sealed partial class ScreenshotWindow
         _agentOptions.Children.Add(include);
     }
 
-    private Border AgentMenu(string title, string tooltip, bool disabled, Action<MenuFlyout> fill)
+    private SurfaceButton AgentMenu(string title, string tooltip, bool disabled, Action<MenuFlyout> fill)
     {
         var label = _chrome.Text(title, 11, _chrome.LabelColor, semibold: false);
         label.MaxWidth = 150;
-        var chip = _chrome.Chip(label, Glyph(Icons.ChevronDown, 10, _chrome.LabelMuted));
-        _chrome.Tips.Set(chip, tooltip);
-        AutomationProperties.SetName(chip, $"{tooltip}：{title}");
-        if (disabled) { chip.Opacity = Palette.DisabledOpacity; return chip; }
-        chip.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
-            fill(menu);
-            menu.Closed += (_, _) => FocusAgentInput();
-            menu.ShowAt(chip);
-        };
-        return chip;
+        var body = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        body.Children.Add(label);
+        body.Children.Add(Glyph(Icons.ChevronDown, 10, _chrome.LabelMuted));
+        SurfaceButton button = null!;
+        button = InteractiveSurfaceButton(
+            _palette,
+            body,
+            () =>
+            {
+                var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+                fill(menu);
+                menu.Closed += (_, _) => FocusAgentInput();
+                menu.ShowAt(button);
+            },
+            height: 28,
+            minWidth: 28,
+            cornerRadius: _palette.CardCorner == 0 ? 0 : Math.Min(11, _palette.PillCorner),
+            padding: new Thickness(7, 0, 7, 0),
+            automationName: L($"{tooltip}：{title}", $"{tooltip}: {title}"),
+            enabled: !disabled,
+            customPainter: (palette, hover, pressed, _) => (
+                hover || pressed ? _chrome.ButtonPressed : _chrome.ChipFill,
+                pressed ? Palette.Alpha(palette.Accent, 0.64) : hover ? Palette.Alpha(palette.Accent, 0.48) : Color.FromArgb(0, 0, 0, 0),
+                1.5),
+            stateHook: (_, _, _, _) => { });
+        button.DoubleTapped += (_, args) => args.Handled = true;
+        _chrome.Tips.Set(button, tooltip);
+        return button;
     }
 
     private static void AddAgentChoice(MenuFlyout menu, string title, bool selected, Action action)
@@ -986,16 +1001,6 @@ internal sealed partial class ScreenshotWindow
             return true;
         }
         if (_text.Visibility == Visibility.Visible) return false;
-        if (args.Key == VirtualKey.Escape && (_agentDock is not null || _agentRun is not null))
-        {
-            if (_agentDock is not null && _agentComposing) return true; // 留给输入法取消组词
-            args.Handled = true;
-            if (args.KeyStatus.WasKeyDown) return true;
-            // 先收起面板（处理继续），再按一次停止处理，最后才退出截图。
-            if (_agentDock is not null) CloseAgentDock();
-            else CancelAgentRun(announce: true);
-            return true;
-        }
         if (_agentDock is not { } dock || _root.XamlRoot is not { } root) return false;
         for (var element = FocusManager.GetFocusedElement(root) as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
         {

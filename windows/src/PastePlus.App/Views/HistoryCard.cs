@@ -449,8 +449,10 @@ internal sealed class HistoryCard : IPanelCard
             CornerRadius = new CornerRadius(palette.PillCorner),
             Padding = new Thickness(5, 1, 5, 1),
             Background = Palette.Brush(Palette.BlendTint(palette.BgElevated, tint, Palette.SemanticCapsuleOpacity)),
+            BorderBrush = Palette.Brush(tint, 0.36),
+            BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = Label(title, 10, tint, FontWeights.Medium),
+            Child = Label(title, 10, palette.TextPrimary, FontWeights.Medium),
         };
         ToolTipService.SetToolTip(pill, formatting.Tooltip);
         return pill;

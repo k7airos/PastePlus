@@ -120,7 +120,7 @@ public sealed partial class SettingsWindow
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = initial.HasCustomEventSounds ? Visibility.Visible : Visibility.Collapsed,
-            Child = Label(L("已自定义", "Customized"), 10, _palette.Accent, FontWeights.SemiBold),
+            Child = Label(L("已自定义", "Customized"), 10, _palette.TextPrimary, FontWeights.SemiBold),
         };
 
         var disclosureContent = new StackPanel

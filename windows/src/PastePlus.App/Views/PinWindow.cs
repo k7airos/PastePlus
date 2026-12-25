@@ -62,7 +62,7 @@ internal sealed class PinWindow : Window
     private ShadowLayer _elevatedShadow;
     private readonly Border _hoverBorder;
     private readonly Microsoft.UI.Xaml.Shapes.Rectangle _clickThroughCue;
-    private readonly Border _closeButton;
+    private readonly SurfaceButton _closeButton;
     private readonly TextBlock _hudText;
     private readonly Border _hudToast;
     private readonly FrameworkElement _view;
@@ -209,29 +209,40 @@ internal sealed class PinWindow : Window
             Child = _hudText,
         };
 
-        _closeButton = new Border
+        // 视觉圆维持 20×20（距角 4epx），外层基于真实 Button 扩至 24×24 热区；Click 在指针松手时触发（WCAG 2.5.2）。
+        var closeCircle = new Border
         {
             Width = 20,
             Height = 20,
             CornerRadius = new CornerRadius(10),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 4, 4, 0),
             Background = Palette.Brush(Color.FromArgb(158, 0, 0, 0)),
             BorderBrush = Palette.Brush(Color.FromArgb(64, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             Child = Glyph(Icons.Close, 10, Color.FromArgb(255, 255, 255, 255)),
-            Visibility = Visibility.Collapsed,
         };
-        ToolTipService.SetToolTip(_closeButton, L("关闭钉图（Esc）", "Close Pin (Esc)"));
-        AutomationProperties.SetName(_closeButton, L("关闭", "Close"));
-        // 按下只拦住拖动，松手（Tapped）才关闭，按错了可以移开指针反悔。
+        _closeButton = InteractiveSurfaceButton(
+            palette,
+            closeCircle,
+            Close,
+            tone: SurfaceButtonTone.Ghost,
+            width: 24,
+            height: 24,
+            cornerRadius: 12,
+            pressScale: Palette.IconPressScale,
+            automationName: L("关闭", "Close"),
+            tooltip: L("关闭钉图（Esc）", "Close Pin (Esc)"),
+            customPainter: (_, _, _, _) => (Color.FromArgb(0, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 0),
+            stateHook: (_, hover, pressed, _) =>
+            {
+                closeCircle.Background = Palette.Brush(Color.FromArgb((byte)(pressed ? 204 : hover ? 189 : 158), 0, 0, 0));
+                closeCircle.BorderBrush = Palette.Brush(Color.FromArgb((byte)(hover || pressed ? 115 : 64), 255, 255, 255));
+            });
+        _closeButton.HorizontalAlignment = HorizontalAlignment.Right;
+        _closeButton.VerticalAlignment = VerticalAlignment.Top;
+        _closeButton.Margin = new Thickness(0, 2, 2, 0);
+        _closeButton.Visibility = Visibility.Collapsed;
         _closeButton.PointerPressed += (_, args) => args.Handled = true;
-        _closeButton.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            Close();
-        };
+        _closeButton.DoubleTapped += (_, args) => args.Handled = true;
 
         Title = L("PastePlus 钉图", "PastePlus Pin");
         var presenter = OverlappedPresenter.Create();
@@ -604,6 +615,7 @@ internal sealed class PinWindow : Window
 
         _hoverBorder.BorderBrush = Palette.Brush(palette.Accent);
         _clickThroughCue.Stroke = Palette.Brush(Palette.Alpha(palette.Accent, 0.78));
+        _closeButton.SetPalette(palette, cornerRadius: 12);
         UpdateCornerRadii();
 
         if (AccentRgb(palette) != previousAccentRgb || Math.Abs(_cornerRadius - previousCornerRadius) > 0.1)

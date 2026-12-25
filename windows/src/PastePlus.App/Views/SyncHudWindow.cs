@@ -246,7 +246,7 @@ internal sealed class SyncHudWindow : Window
 
     private FontIcon Mark(SyncHudIcon icon)
     {
-        var glyph = Glyph(GlyphOf(icon), 14, icon == SyncHudIcon.Warning ? _palette.Warning : _palette.Accent);
+        var glyph = Glyph(GlyphOf(icon), 14, icon == SyncHudIcon.Warning ? _palette.Danger : _palette.Accent);
         glyph.VerticalAlignment = VerticalAlignment.Center;
         return glyph;
     }

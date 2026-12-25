@@ -1,6 +1,7 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Recording;
 using PastePlus.Core.Settings;
 using static PastePlus.App.Views.PanelControls;
@@ -98,7 +99,8 @@ public sealed partial class SettingsWindow
         };
 
         var fps = Choice([.. RecordingQuality.FrameRates.Select(rate => $"{rate} fps")], Array.IndexOf(RecordingQuality.FrameRates, RecordingQuality.ClampFps(current.Fps)),
-            index => { Save(r => r with { Fps = RecordingQuality.FrameRates[index] }); RefreshEstimate(); });
+            index => { Save(r => r with { Fps = RecordingQuality.FrameRates[index] }); RefreshEstimate(); },
+            width: SettingsLayout.CompactSlot);
         var format = Segmented(["MP4", "GIF"], current.Gif ? 1 : 0, index =>
         {
             var gif = index == 1;

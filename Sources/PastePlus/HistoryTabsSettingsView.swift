@@ -151,7 +151,7 @@ struct HistoryTabsSettingsView: View {
                                 .lineLimit(1)
                             Text("⌘\(index + 1)")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(isDefault ? PanelDesign.accent : PanelDesign.textMuted)
+                                .foregroundStyle(isDefault ? PanelDesign.textPrimary : PanelDesign.textMuted)
                         }
                         .padding(.horizontal, 9)
                         .frame(height: 25)
@@ -315,7 +315,7 @@ struct HistoryTabsSettingsView: View {
             .font(.system(size: 10, weight: .semibold, design: visibleIndex == nil ? .default : .monospaced))
             .foregroundStyle(
                 isDefault
-                    ? PanelDesign.accent
+                    ? PanelDesign.textPrimary
                     : (visibleIndex == nil ? PanelDesign.textMuted : PanelDesign.textSecondary)
             )
             .padding(.horizontal, 6)

@@ -382,7 +382,7 @@ public sealed partial class SettingsWindow
         };
         var model = new TextBox
         {
-            Width = 118,
+            Width = SettingsLayout.CompactSlot,
             PlaceholderText = "gpt-6-luna",
             Text = current.TranslationModel,
         };

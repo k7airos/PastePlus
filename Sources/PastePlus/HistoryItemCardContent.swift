@@ -339,12 +339,17 @@ struct GroupCardContent: View {
                 .padding(.horizontal, 12)
 
             HStack(spacing: 6) {
-                Text(L("\(summary.memberCount) 条", "\(summary.memberCount) items"))
+                Text(L("\(summary.memberCount) 条", summary.memberCount == 1 ? "1 item" : "\(summary.memberCount) items"))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Text(summary.group.updatedAt.panelRelativeAge)
+                    .lineLimit(1)
                 Spacer(minLength: 4)
                 Label(isExpanded ? L("已打开", "Open") : L("点击查看", "View"), appSymbol: "square.grid.2x2")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(PanelDesign.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(PanelDesign.textMuted)
@@ -445,7 +450,7 @@ struct GroupMembershipStripe: View {
             let shown = Array(colorIndexes.prefix(3))
             HStack(spacing: 2) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, index in
-                    Capsule().fill(ClipboardGroupColors.color(index))
+                    PanelChromeShape(role: .capsule).fill(ClipboardGroupColors.color(index))
                 }
                 if colorIndexes.count > shown.count {
                     Text("+\(colorIndexes.count - shown.count)")
@@ -463,10 +468,20 @@ private struct HistoryGroupExpandedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct HistoryMultiSelectingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// 收藏夹卡片的网格是否打开，卡片底部据此显示「点击查看 / 已打开」。
     var historyGroupExpanded: Bool {
         get { self[HistoryGroupExpandedKey.self] }
         set { self[HistoryGroupExpandedKey.self] = newValue }
+    }
+
+    /// 历史卡片是否处于多选模式，头部据此避让右上角勾选圆。
+    var isHistoryMultiSelecting: Bool {
+        get { self[HistoryMultiSelectingKey.self] }
+        set { self[HistoryMultiSelectingKey.self] = newValue }
     }
 }

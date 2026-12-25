@@ -63,7 +63,7 @@ internal sealed class ScrollingCaptureWindow : Window
         {
             try { await FinishAsync(); }
             catch (Exception error) { Log.Error("完成长截图失败", error); }
-        }, tone: SurfaceButtonTone.Primary, height: 26, cornerRadius: 13, padding: new Thickness(10, 0, 10, 0), automationName: L("完成拼接", "Finish stitching"));
+        }, tone: SurfaceButtonTone.Primary, height: 28, cornerRadius: 14, padding: new Thickness(10, 0, 10, 0), automationName: L("完成拼接", "Finish stitching"));
         _finish.VerticalAlignment = VerticalAlignment.Center;
         // 浮条不抢焦点，回车和 Esc 在滚动中的应用里到不了这里，所以按钮上不标快捷键。
         var cancel = RecordingWindow.HudCloseButton(palette, L("取消长截图", "Cancel long screenshot"), Close);
@@ -102,6 +102,7 @@ internal sealed class ScrollingCaptureWindow : Window
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         FloatingWindow.Prepare(this);
         CaptureExclusion.Exclude(hwnd);
+        WindowHelper.PreventActivation(hwnd);
         _workArea = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new PointInt32(_workArea.X, _workArea.Y));
         var scale = WindowHelper.ScaleFor(hwnd);
@@ -303,6 +304,7 @@ internal sealed class ScrollPreviewWindow : Window
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         FloatingWindow.Prepare(this);
         CaptureExclusion.Exclude(hwnd);
+        WindowHelper.PreventActivation(hwnd);
         TransparentWindow.SetMouseTransparent(hwnd, true);
         var area = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new PointInt32(area.X, area.Y));

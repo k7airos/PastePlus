@@ -308,7 +308,8 @@ private struct SyncHUDView: View {
                 SyncHUDOutgoingCard(delivery: delivery) { hud.onCancelDelivery(delivery) }
             }
             ForEach(hud.messages) { message in
-                SyncHUDCard(message.symbol, message.title, detail: message.detail) {
+                let tint = message.symbol == "exclamationmark.triangle" ? PanelDesign.danger : PanelDesign.accent
+                SyncHUDCard(message.symbol, message.title, detail: message.detail, tint: tint) {
                     if let action = message.action {
                         Button(action == .openSettings ? L("查看", "View") : L("查看文件", "Show File")) {
                             hud.perform(action, for: message)

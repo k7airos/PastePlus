@@ -226,7 +226,7 @@ public sealed partial class SettingsWindow
             titleLabel.VerticalAlignment = VerticalAlignment.Center;
             pillContent.Children.Add(titleLabel);
 
-            var hintLabel = Label(shortcut, 10, isDefault ? _palette.Accent : _palette.TextMuted, FontWeights.Medium);
+            var hintLabel = Label(shortcut, 10, isDefault ? _palette.TextPrimary : _palette.TextMuted, FontWeights.Medium);
             hintLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             hintLabel.VerticalAlignment = VerticalAlignment.Center;
             pillContent.Children.Add(hintLabel);
@@ -374,7 +374,7 @@ public sealed partial class SettingsWindow
             ColumnSpacing = 10,
             MinHeight = SettingsLayout.RowMinHeight,
             Padding = new Thickness(16, 10, 16, 10),
-            Opacity = isVisible ? 1 : 0.56,
+            Opacity = isVisible ? 1 : Palette.DisabledOpacity,
         };
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -450,7 +450,7 @@ public sealed partial class SettingsWindow
         var label = Label(
             text,
             10,
-            isDefault ? _palette.Accent : isVisible ? _palette.TextSecondary : _palette.TextMuted,
+            isDefault ? _palette.TextPrimary : isVisible ? _palette.TextSecondary : _palette.TextMuted,
             FontWeights.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
 
@@ -470,8 +470,8 @@ public sealed partial class SettingsWindow
     {
         var button = new Button
         {
-            Width = 26,
-            Height = 26,
+            Width = 24,
+            Height = 24,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
             BorderThickness = new Thickness(1),

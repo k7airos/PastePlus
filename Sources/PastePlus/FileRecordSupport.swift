@@ -160,6 +160,7 @@ struct FileRecordPreview: View {
     var record: ClipboardRecord
     var summary: FileRecordSummary?
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.isPanelVisible) private var isPanelVisible
     @State private var thumbnail: FileThumbnail?
 
@@ -181,6 +182,7 @@ struct FileRecordPreview: View {
     }
 
     var body: some View {
+        let _ = themeController.revision
         VStack(spacing: PanelDesign.spacingXS) {
             Group {
                 if let resolvedThumbnail {
@@ -195,7 +197,7 @@ struct FileRecordPreview: View {
                                     .strokeBorder(PanelDesign.borderSubtle, lineWidth: 1)
                             }
                         }
-                        .opacity(summary?.firstExists == false ? 0.45 : 1)
+                        .opacity(summary?.firstExists == false ? PanelDesign.disabledOpacity : 1)
                 } else {
                     Color.clear
                 }

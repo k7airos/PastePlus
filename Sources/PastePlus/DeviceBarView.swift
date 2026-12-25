@@ -324,7 +324,7 @@ private struct DeviceBarIcon: View {
             case .delivered:
                 symbol("checkmark", PanelDesign.success, solidForeground: PanelDesign.successForeground)
             case .failed:
-                symbol("exclamationmark", PanelDesign.danger, solidForeground: PanelDesign.dangerForeground)
+                symbol("exclamationmark", PanelDesign.dangerFill, solidForeground: PanelDesign.dangerForeground)
             default:
                 symbol(platform == .mac ? "laptopcomputer" : "desktopcomputer", color)
                     .saturation(isReady || delivery != nil ? 1 : 0.2)

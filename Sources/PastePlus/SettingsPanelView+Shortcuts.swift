@@ -275,7 +275,7 @@ extension SettingsPanelView {
     }
 
     private var quickActionsSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             SettingsGroupHeader(
                 title: L("快速操作", "Quick Actions"),
                 help: L(

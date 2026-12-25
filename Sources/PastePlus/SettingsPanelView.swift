@@ -856,7 +856,7 @@ private struct SettingsCopyableVersionPill: View {
                     Text("BETA")
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.2)
-                        .foregroundStyle(PanelDesign.accent)
+                        .foregroundStyle(PanelDesign.textPrimary)
                         .padding(.horizontal, 3.5)
                         .padding(.vertical, 0.75)
                         .background(PanelDesign.accent.opacity(0.14))

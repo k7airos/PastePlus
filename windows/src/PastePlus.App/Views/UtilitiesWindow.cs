@@ -528,7 +528,7 @@ internal sealed class UtilitiesWindow : Window
         main.ColumnDefinitions.Add(new ColumnDefinition());
         // 完成态用实心圆 + 勾，和 mac checkmark.circle.fill 一样醒目。
         UIElement mark = todo.Completed
-            ? new Grid { Children = { Glyph("", 18, _palette.Success), Glyph("", 10, _palette.AccentForeground) } }
+            ? new Grid { Children = { Glyph("", 18, _palette.Success), Glyph("", 10, _palette.SuccessForeground) } }
             : Glyph("", 18, _palette.TextMuted);
         var checkName = todo.Completed ? L("标记为未完成", "Mark as Incomplete") : L("标记为完成", "Mark as Completed");
         var check = InteractiveSurfaceButton(
@@ -971,7 +971,7 @@ internal sealed class UtilitiesWindow : Window
     {
         var button = InteractiveSurfaceButton(
             _palette, Glyph(glyph, 12, color), () => { try { action(); } catch (Exception error) { Fail(error); } },
-            tone: SurfaceButtonTone.Ghost, width: 26, height: 26, cornerRadius: Math.Min(7, _palette.ControlCorner), padding: new Thickness(0),
+            tone: SurfaceButtonTone.Ghost, width: 24, height: 24, cornerRadius: Math.Min(6, _palette.ControlCorner), padding: new Thickness(0),
             automationName: tooltip, tooltip: tooltip);
         // 别让点按钮同时选中或打开整张卡片。
         button.Tapped += (_, args) => args.Handled = true;

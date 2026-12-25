@@ -162,7 +162,7 @@ internal sealed partial class ScreenshotWindow
         if (_pinEdit is null) copy.Primary = true;
         output.Children.Add(copy.Element);
 
-        Group().Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图并放弃标注（Esc / 右键）", "Cancel: exit capture and discard annotations (Esc / Right-click)"), _finish).Element);
+        Group().Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图（Esc / 右键）", "Cancel: exit capture (Esc / Right-click)"), ExitByEscape).Element);
 
         _options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Height = 28, HorizontalAlignment = HorizontalAlignment.Center };
         var rows = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };

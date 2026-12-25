@@ -551,7 +551,7 @@ private struct AgentSettingsSectionView: View {
                                 if isActive {
                                     Text(L("默认", "Default"))
                                         .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(PanelDesign.accent)
+                                        .foregroundStyle(PanelDesign.textPrimary)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(PanelDesign.accent.opacity(0.14))

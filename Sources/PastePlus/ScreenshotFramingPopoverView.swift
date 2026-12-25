@@ -189,7 +189,7 @@ struct ScreenshotFramingPopoverView: View {
             .foregroundStyle(
                 controller.sessionFramingMatchesSavedDefault
                     ? ScreenshotToolbarChrome.labelMuted
-                    : PanelDesign.accent
+                    : ScreenshotToolbarChrome.label
             )
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -554,11 +554,7 @@ struct ScreenshotFramingPopoverView: View {
                     Text(L("还原直出", "Reset"))
                         .font(.system(size: 10, weight: .semibold))
                 }
-                .foregroundStyle(
-                    style.hasAnyVisualStyle
-                        ? ScreenshotToolbarChrome.label
-                        : ScreenshotToolbarChrome.labelMuted.opacity(0.5)
-                )
+                .foregroundStyle(ScreenshotToolbarChrome.label)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(
@@ -568,9 +564,11 @@ struct ScreenshotFramingPopoverView: View {
             }
             .buttonStyle(ScreenshotPlainButtonStyle())
             .disabled(!style.hasAnyVisualStyle)
+            .opacity(style.hasAnyVisualStyle ? 1 : PanelDesign.disabledOpacity)
 
             Spacer(minLength: 4)
 
+            let saveDefaultDisabled = controller.sessionFramingMatchesSavedDefault && !controller.framingDefaultSavedFeedback
             Button {
                 controller.saveSessionFramingAsDefault()
             } label: {
@@ -589,8 +587,8 @@ struct ScreenshotFramingPopoverView: View {
                 .foregroundStyle(
                     controller.framingDefaultSavedFeedback
                         ? PanelDesign.success
-                        : (controller.sessionFramingMatchesSavedDefault
-                            ? ScreenshotToolbarChrome.labelMuted.opacity(0.55)
+                        : (saveDefaultDisabled
+                            ? ScreenshotToolbarChrome.label
                             : PanelDesign.accentForeground)
                 )
                 .padding(.horizontal, 10)
@@ -600,14 +598,15 @@ struct ScreenshotFramingPopoverView: View {
                         .fill(
                             controller.framingDefaultSavedFeedback
                                 ? PanelDesign.success.opacity(0.16)
-                                : (controller.sessionFramingMatchesSavedDefault
+                                : (saveDefaultDisabled
                                     ? ScreenshotToolbarChrome.chipFill
                                     : PanelDesign.accent)
                         )
                 )
             }
             .buttonStyle(ScreenshotPlainButtonStyle())
-            .disabled(controller.sessionFramingMatchesSavedDefault && !controller.framingDefaultSavedFeedback)
+            .disabled(saveDefaultDisabled)
+            .opacity(saveDefaultDisabled ? PanelDesign.disabledOpacity : 1)
         }
         .padding(.top, 2)
     } }

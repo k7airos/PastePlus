@@ -66,7 +66,6 @@ struct IncomingCardContent: View {
                 }
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(PanelDesign.textMuted)
-                .minimumScaleFactor(0.8)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -160,12 +159,13 @@ struct SyncProgressBarStyle: ProgressViewStyle {
     var tint: Color?
 
     func makeBody(configuration: Configuration) -> some View {
-        Capsule()
+        let shape = PanelChromeShape(role: .capsule)
+        shape
             .fill(PanelDesign.textMuted.opacity(0.2))
             .frame(height: height)
             .overlay {
                 GeometryReader { proxy in
-                    Capsule()
+                    shape
                         .fill(tint ?? PanelDesign.accent)
                         .frame(width: max(height, proxy.size.width * (configuration.fractionCompleted ?? 0)))
                 }

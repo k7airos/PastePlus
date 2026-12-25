@@ -25,6 +25,8 @@ final class ScreenRecordController: ObservableObject {
     @Published private(set) var recordTotalDuration: TimeInterval = ScreenRecordSettings.defaultDurationSeconds
     @Published private(set) var recordCountdownValue: Int?
     @Published private(set) var statusMessage: String?
+    /// 开启按键显示但未授予输入监控/辅助功能权限时，在录屏浮条上给出一次性温和提示。
+    @Published private(set) var keyCaptureWarning: String?
     /// 保存框被取消后录像仍在临时目录，浮条停在“未保存”状态等用户决定。
     @Published private(set) var isAwaitingSave = false
     /// 浮条正在显示「继续 / 停止并保存 / 丢弃」三选确认。
@@ -101,8 +103,23 @@ final class ScreenRecordController: ObservableObject {
         recordRemaining = sanitized.isUnlimited ? 0 : sanitized.durationSeconds
         recordCountdownValue = nil
         statusMessage = nil
+        keyCaptureWarning = nil
         let sessionID = UUID()
+        let showKeyHUD = sanitized.showKeyHUD
         recordingSessionID = sessionID
+        recordOverlay.onKeyCaptureUnavailable = { [weak self] in
+            guard let self, self.recordingSessionID == sessionID, showKeyHUD else { return }
+            self.keyCaptureWarning = L(
+                "未授予输入监控权限，仅显示本应用按键",
+                "Input Monitoring not granted; other apps' keys won't appear"
+            )
+            let warningSessionID = sessionID
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, self.recordingSessionID == warningSessionID else { return }
+                self.keyCaptureWarning = nil
+            }
+        }
         phase = sanitized.countdownEnabled ? .countdown : .recording
 
         installKeyMonitor()
@@ -613,6 +630,7 @@ final class ScreenRecordController: ObservableObject {
         recordPrepareTask = nil
         recordSession?.cancel()
         recordSession = nil
+        recordOverlay.onKeyCaptureUnavailable = nil
         recordOverlay.stop()
         recordOverlay.discardHistory()
         cancelAutoZoomPrerender()
@@ -621,6 +639,7 @@ final class ScreenRecordController: ObservableObject {
         removeKeyMonitor()
         hideRecordingChrome()
         statusMessage = nil
+        keyCaptureWarning = nil
         isAwaitingSave = false
         isConfirmingExit = false
         phase = .idle

@@ -994,6 +994,7 @@ struct ClotheslineHangingCard<Content: View>: View {
             // 头部自带 10pt 上边距，这里只补足剩余部分。
             Color.clear.frame(height: ClotheslineLayout.pegClearance - 9)
             content
+                .environment(\.isHistoryMultiSelecting, checkState != nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: ClotheslineLayout.cardWidth, height: ClotheslineLayout.cardHeight)
@@ -1905,7 +1906,7 @@ struct MultiSelectCheckmark: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(isChecked ? PanelDesign.accent : PanelDesign.bgElevated.opacity(0.92))
+                .fill(isChecked ? PanelDesign.accent : ViewportBackdropColor.solid(PanelDesign.bgElevated))
             Circle()
                 .strokeBorder(isChecked ? PanelDesign.accent : PanelDesign.textMuted, lineWidth: 1.5)
             if isChecked {
@@ -1914,7 +1915,12 @@ struct MultiSelectCheckmark: View {
             }
         }
         .frame(width: 20, height: 20)
-        .shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
+        .shadow(
+            color: PanelDesign.isBrutal ? .clear : Color.black.opacity(0.18),
+            radius: PanelDesign.usesHardShadow ? 0 : 2,
+            x: PanelDesign.usesHardShadow ? 1 : 0,
+            y: PanelDesign.isBrutal ? 0 : 1
+        )
         .accessibilityHidden(true)
     }
 }

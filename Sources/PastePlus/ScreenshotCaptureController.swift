@@ -4360,7 +4360,7 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
-    private func exitByEscape() {
+    func exitByEscape() {
         let hasUnsaved = isEditingPin ? annotations != editingOriginalAnnotations : !annotations.isEmpty
         let policy = ScreenshotExitPolicy.resolve(
             hasUnsavedAnnotations: hasUnsaved,
@@ -4566,6 +4566,26 @@ final class ScreenshotCaptureController: ObservableObject {
     func setAutoZoomSensitivity(_ sensitivity: ScreenRecordAutoZoomSensitivity) {
         recordDraft.autoZoomSensitivity = sensitivity
         appState?.updateSettings { $0.screenRecordSettings.autoZoomSensitivity = sensitivity }
+    }
+
+    func setRecordShowKeyHUD(_ enabled: Bool) {
+        recordDraft.showKeyHUD = enabled
+        fitRecordSettingsPanelHeight()
+    }
+
+    /// 打开系统设置的「输入监控 / 辅助功能」隐私页前先收起 `.screenSaver` 截图遮罩，避免挡住系统设置窗口。
+    func openInputMonitoringSettings() {
+        dismissRecordPopover()
+        cancel()
+        let urls = [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ]
+        for raw in urls {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
     }
 
     /// Sound choices are saved immediately, like auto zoom.
@@ -5017,7 +5037,7 @@ final class ScreenshotCaptureController: ObservableObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.ignoresMouseEvents = false
         panel.appearance = PanelTheme.nsAppearance
 
@@ -5030,7 +5050,6 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDHostingView = hosting
         recordHUDPanel = panel
         panel.orderFrontRegardless()
-        panel.makeKey()
     }
 
     var scrollHUDMaxWidth: CGFloat {
@@ -8584,63 +8603,64 @@ struct RecordSessionHUDView: View {
             }
         }()
 
-        return HStack(spacing: 10) {
-            if controller.phase == .recording && isUnlimited {
-                Circle()
-                    .fill(PanelDesign.danger)
-                    .frame(width: 10, height: 10)
-                    .frame(width: 16, height: 16)
-                    .accessibilityLabel(L("录制中", "Recording"))
-            } else if controller.phase == .recording || isExporting {
-                RecordProgressRing(progress: progress, tint: PanelDesign.danger)
-            } else {
-                Circle()
-                    .fill(PanelDesign.warning)
-                    .frame(width: 10, height: 10)
-                    .frame(width: 16, height: 16)
-            }
-            Text(label)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(ScreenshotToolbarChrome.label)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if controller.phase == .recording, let shortcut = controller.globalStopShortcut {
-                Text(shortcut)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+        return VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                if controller.phase == .recording && isUnlimited {
+                    Circle()
+                        .fill(PanelDesign.danger)
+                        .frame(width: 10, height: 10)
+                        .frame(width: 16, height: 16)
+                        .accessibilityLabel(L("录制中", "Recording"))
+                } else if controller.phase == .recording || isExporting {
+                    RecordProgressRing(progress: progress, tint: PanelDesign.danger)
+                } else {
+                    Circle()
+                        .fill(PanelDesign.warning)
+                        .frame(width: 10, height: 10)
+                        .frame(width: 16, height: 16)
+                }
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
                     .lineLimit(1)
-                    .help(L("在任何应用里按 \(shortcut) 停止并保存", "Press \(shortcut) in any app to stop and save"))
-            }
-            if controller.phase == .recording || isUnsaved {
-                Button(isUnsaved ? L("保存…", "Save…") : L("停止", "Stop")) {
-                    if isUnsaved {
-                        controller.saveAgain()
-                    } else {
-                        controller.stopRecordingEarly()
-                    }
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(PanelDesign.accentForeground)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(PanelDesign.accent))
-                .buttonStyle(.plain)
-                .help(isUnsaved ? L("重新选择保存位置", "Choose where to save") : L("提前结束并导出", "Stop and export early"))
-            }
-            if !isExporting {
-                Button {
-                    controller.requestCancel()
-                } label: {
-                    Image(appSymbol: "xmark", pointSize: 10)
+                Spacer(minLength: 8)
+                if controller.phase == .recording, let shortcut = controller.globalStopShortcut {
+                    Text(shortcut)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+                        .lineLimit(1)
+                        .help(L("在任何应用里按 \(shortcut) 停止并保存", "Press \(shortcut) in any app to stop and save"))
                 }
-                .buttonStyle(.plain)
-                .help(isUnsaved ? L("丢弃录像…", "Discard recording…") : L("取消录屏", "Cancel recording"))
-                .accessibilityLabel(L("取消录屏", "Cancel recording"))
+                if controller.phase == .recording || isUnsaved {
+                    Button(isUnsaved ? L("保存…", "Save…") : L("停止", "Stop")) {
+                        if isUnsaved {
+                            controller.saveAgain()
+                        } else {
+                            controller.stopRecordingEarly()
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(ScreenshotToolButtonStyle(isSelected: false, isSquare: false, isPrimary: true))
+                    .panelControlFocusRing(role: .capsule)
+                    .help(isUnsaved ? L("重新选择保存位置", "Choose where to save") : L("提前结束并导出", "Stop and export early"))
+                }
+                if !isExporting {
+                    Button {
+                        controller.requestCancel()
+                    } label: {
+                        Image(appSymbol: "xmark", pointSize: 10)
+                    }
+                    .buttonStyle(HUDCloseButtonStyle())
+                    .panelControlFocusRing(role: .capsule)
+                    .help(isUnsaved ? L("丢弃录像…", "Discard recording…") : L("取消录屏", "Cancel recording"))
+                    .accessibilityLabel(L("取消录屏", "Cancel recording"))
+                }
+            }
+            if controller.phase == .recording, let warning = controller.keyCaptureWarning {
+                Text(warning)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PanelDesign.warning)
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 14)
@@ -8655,6 +8675,54 @@ struct RecordSessionHUDView: View {
             .clipShape(Capsule())
         )
         .overlay(Capsule().strokeBorder(ScreenshotToolbarChrome.panelStroke, lineWidth: 1))
+    }
+}
+
+/// 浮条关闭按钮样式：24×24 热区，补齐 Hover 底色/描边与按压反馈。
+private struct HUDCloseButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HUDCloseButtonBody(configuration: configuration)
+    }
+}
+
+private struct HUDCloseButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    var body: some View {
+        let _ = themeController.revision
+        let hovering = isHovering && isEnabled
+        let pressed = configuration.isPressed && isEnabled
+        configuration.label
+            .foregroundStyle(hovering || pressed ? ScreenshotToolbarChrome.label : ScreenshotToolbarChrome.labelMuted)
+            .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+            .background(
+                PanelChromeShape(role: .capsule, corner: 6)
+                    .fill(
+                        pressed
+                            ? ScreenshotToolbarChrome.buttonFillPressed
+                            : (hovering ? ScreenshotToolbarChrome.chipFill : Color.clear)
+                    )
+            )
+            .overlay {
+                if hovering || pressed {
+                    PanelChromeShape(role: .capsule, corner: 6)
+                        .stroke(
+                            PanelDesign.accent.opacity(pressed ? 0.64 : 0.48),
+                            lineWidth: 1
+                        )
+                        .padding(0.5)
+                }
+            }
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+            .onHover { isHovering = isEnabled ? $0 : false }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { isHovering = false }
+            }
     }
 }
 
@@ -8738,26 +8806,20 @@ struct ScrollingCaptureHUDView: View {
                     Button(L("完成", "Done")) {
                         controller.finishScrollingCapture()
                     }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(PanelDesign.accentForeground)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(PanelDesign.accent))
-                    .buttonStyle(.plain)
-                    .help(L("完成拼接（回车）", "Finish stitching (Return)"))
+                    .buttonStyle(ScreenshotToolButtonStyle(isSelected: false, isSquare: false, isPrimary: true))
+                    .panelControlFocusRing(role: .capsule)
+                    .help(L("完成拼接", "Finish stitching"))
                 }
                 Button {
                     controller.cancelScrollingCapture()
                 } label: {
                     Image(appSymbol: "xmark", pointSize: 10)
-                        .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help(L("取消（Esc）", "Cancel (Esc)"))
+                .buttonStyle(HUDCloseButtonStyle())
+                .panelControlFocusRing(role: .capsule)
+                .help(L("取消长截图", "Cancel long screenshot"))
+                .accessibilityLabel(L("取消长截图", "Cancel long screenshot"))
             }
             if let hint = controller.scrollStatusHint, !isExporting {
                 Text(hint)

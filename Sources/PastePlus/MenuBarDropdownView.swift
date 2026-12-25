@@ -656,7 +656,17 @@ struct MenuBarDropdownView: View {
                                     .frame(height: PanelDesign.hitTargetMicro)
                                     .background(selectedTab == tab ? PanelDesign.selectedFill : Color.clear)
                                     .clipShape(PanelChromeShape(role: .capsule))
-                                    .panelHoverSurface(cornerRadius: 14)
+                                    .overlay {
+                                        if selectedTab == tab {
+                                            PanelChromeBorder(
+                                                role: .capsule,
+                                                color: PanelDesign.controlSelectedBorderColor,
+                                                calibrationColor: PanelDesign.accentSecondary,
+                                                lineWidth: PanelDesign.selectionBorderWidth
+                                            )
+                                        }
+                                    }
+                                    .panelHoverSurface(cornerRadius: PanelDesign.recipe.shape == .chamfered ? PanelDesign.controlCorner : 14)
                             }
                             .buttonStyle(.plain)
                             .panelControlFocusRing(role: .capsule)
@@ -1291,13 +1301,17 @@ struct MenuBarDropdownView: View {
                 let badgeTint = formattingState.isMarkup ? PanelDesign.accent : PanelDesign.kindText
                 Text(badgeTitle)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(badgeTint)
+                    .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(badgeTint.opacity(0.14))
+                    .background(badgeTint.opacity(0.12))
                     .clipShape(PanelChromeShape(role: .capsule))
+                    .overlay(
+                        PanelChromeShape(role: .capsule)
+                            .strokeBorder(badgeTint.opacity(0.36), lineWidth: 1)
+                    )
                     .help(formattingState.tooltip)
             }
 

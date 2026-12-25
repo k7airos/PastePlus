@@ -181,8 +181,8 @@ struct ScreenshotAgentQuickBubbleView: View {
         }()
         let scaleAnchor: UnitPoint = resolved.edge == .below ? .top : .bottom
         let transitionAnimation: Animation = state.isVisible
-            ? (reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.22, dampingFraction: 0.88))
-            : .easeOut(duration: 0.14)
+            ? (reduceMotion ? .linear(duration: 0.08) : .spring(response: 0.22, dampingFraction: 0.88))
+            : (reduceMotion ? .linear(duration: 0.08) : .timingCurve(0.3, 0, 1, 1, duration: 0.10))
 
         HStack(spacing: 4) {
             // 第一个默认按钮：对话
@@ -389,7 +389,9 @@ struct ScreenshotAgentWorkingGlowView: View {
                 .opacity(glowOpacity)
                 .transaction { tx in
                     tx.disablesAnimations = false
-                    tx.animation = .easeInOut(duration: isRunning ? 0.26 : 0.30)
+                    tx.animation = reduceMotion
+                        ? .linear(duration: 0.08)
+                        : .easeInOut(duration: isRunning ? 0.26 : 0.30)
                 }
             }
         }
@@ -582,7 +584,7 @@ struct ScreenshotAgentWorkingBadgeView: View {
         .scaleEffect(reduceMotion ? 1 : (isAppeared ? 1 : 0.94), anchor: .leading)
         .transaction { tx in
             tx.disablesAnimations = false
-            tx.animation = reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.24, dampingFraction: 0.88)
+            tx.animation = reduceMotion ? .linear(duration: 0.08) : .spring(response: 0.24, dampingFraction: 0.88)
         }
         .onGeometryChange(for: CGSize.self) { geometry in
             geometry.size

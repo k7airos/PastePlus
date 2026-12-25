@@ -515,15 +515,15 @@ struct ClotheslineHistoryPanelView: View {
             }
             .padding(.trailing, 8)
             .transition(.opacity)
-        }
 
-        // 收集模式提示放在工具条里：工具条下面就是横杆和夹子，没有空位。
-        if let collecting = appState.collectingGroupID.flatMap(appState.group(id:)) {
-            GroupCollectingChip(group: collecting) {
-                appState.stopCollecting()
-                model.showFeedback(.groupCollectingStopped(collecting.name))
+            // 收起态把收集模式提示放在胶囊末尾；展开态放在 expandedActions 条数胶囊之前，确保关闭钮始终位于最右侧。
+            if let collecting = appState.collectingGroupID.flatMap(appState.group(id:)) {
+                GroupCollectingChip(group: collecting) {
+                    appState.stopCollecting()
+                    model.showFeedback(.groupCollectingStopped(collecting.name))
+                }
+                .transition(.opacity)
             }
-            .transition(.opacity)
         }
     } }
 
@@ -549,6 +549,14 @@ struct ClotheslineHistoryPanelView: View {
         HStack(spacing: PanelDesign.spacingS) {
             PanelFilterStrip(filters: model.visibleFilters, selection: model.selectedFilter) {
                 model.selectedFilter = $0
+            }
+
+            if let collecting = appState.collectingGroupID.flatMap(appState.group(id:)) {
+                GroupCollectingChip(group: collecting) {
+                    appState.stopCollecting()
+                    model.showFeedback(.groupCollectingStopped(collecting.name))
+                }
+                .layoutPriority(2)
             }
 
             PanelStatusChip(

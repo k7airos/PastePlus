@@ -762,7 +762,8 @@ final class PinnedScreenshotWindow: NSPanel {
         let onComplete: (() -> Void)?
     }
 
-    private let closeSize: CGFloat = 20
+    private let closeVisualSize: CGFloat = 20
+    private let closeHitSize: CGFloat = 24
     private let closeInset: CGFloat = 4
     private let minZoom: CGFloat = 0.35
     private let maxZoom: CGFloat = 4.0
@@ -907,10 +908,7 @@ final class PinnedScreenshotWindow: NSPanel {
         closeButton.bezelStyle = .circular
         closeButton.isBordered = false
         closeButton.wantsLayer = true
-        closeButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-        closeButton.layer?.cornerRadius = closeSize / 2
-        closeButton.layer?.borderWidth = 1
-        closeButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+        closeButton.layer?.backgroundColor = NSColor.clear.cgColor
         closeButton.contentTintColor = .white
         closeButton.image = AppSymbols.image(for: "xmark", pointSize: 8)
         closeButton.setAccessibilityLabel(L("关闭", "Close"))
@@ -946,11 +944,13 @@ final class PinnedScreenshotWindow: NSPanel {
         imageView.frame = content
         borderView.frame = content
         // AppKit y grows upward: maxY is the visual top-right of the image.
+        // 视觉圆维持 20×20（距角 4pt），点击热区向外扩至 24×24。
+        let closeOffset = (closeHitSize - closeVisualSize) / 2
         closeButton.frame = NSRect(
-            x: content.maxX - closeSize - closeInset,
-            y: content.maxY - closeSize - closeInset,
-            width: closeSize,
-            height: closeSize
+            x: content.maxX - closeHitSize - (closeInset - closeOffset),
+            y: content.maxY - closeHitSize - (closeInset - closeOffset),
+            width: closeHitSize,
+            height: closeHitSize
         )
         layoutHUDView()
         contentView?.updateTrackingAreas()
@@ -2580,9 +2580,63 @@ private final class NonHitTestImageView: NSImageView {
 }
 
 /// One-click close without first activating the pin window.
+/// 视觉圆维持 20×20，外层热区 24×24，满足 hitTargetMicro 下限。
 @MainActor
 private final class PinCloseButton: NSButton {
+    private let visualDiameter: CGFloat = 20
+    private var isHovering = false
+    private var trackingAreaRef: NSTrackingArea?
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef {
+            removeTrackingArea(trackingAreaRef)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if !isHovering {
+            isHovering = true
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if isHovering {
+            isHovering = false
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let diameter = min(visualDiameter, min(bounds.width, bounds.height))
+        let insetX = (bounds.width - diameter) / 2
+        let insetY = (bounds.height - diameter) / 2
+        let circleRect = bounds.insetBy(dx: insetX, dy: insetY)
+
+        let fillAlpha: CGFloat = isHighlighted ? 0.80 : (isHovering ? 0.74 : 0.62)
+        NSColor.black.withAlphaComponent(fillAlpha).setFill()
+        NSBezierPath(ovalIn: circleRect).fill()
+
+        let strokePath = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.5, dy: 0.5))
+        strokePath.lineWidth = 1
+        NSColor.white.withAlphaComponent(isHovering ? 0.45 : 0.25).setStroke()
+        strokePath.stroke()
+
+        super.draw(dirtyRect)
+    }
 }
 
 @MainActor
