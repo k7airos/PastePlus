@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using PastePlus.App.Services;
 using PastePlus.Core.Agents;
 using PastePlus.Core.Diagnostics;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Windowing;
@@ -104,7 +105,7 @@ public sealed partial class SettingsWindow
 
     private Border BuildAgentsBanner()
     {
-        var text = Label(L("Beta 功能，未主动调用时不会在后台运行。截图后按 Ctrl+K 打开 AI 助手。", "Beta feature. Nothing runs in the background until invoked. Press Ctrl+K while capturing to open the AI Assistant."), 11.5, _palette.TextSecondary);
+        var text = Label(L("Beta 功能，未主动调用时不会在后台运行。截图后按 Ctrl+K 打开 AI 助手。", "Beta feature. Nothing runs in the background until invoked. Press Ctrl+K while capturing to open the AI Assistant."), 12, _palette.TextSecondary);
         text.TextWrapping = TextWrapping.Wrap;
         var row = new Grid { ColumnSpacing = 10 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -114,7 +115,7 @@ public sealed partial class SettingsWindow
         row.Children.Add(text);
         return new Border
         {
-            Padding = new Thickness(14, 10, 14, 10),
+            Padding = new Thickness(16, 10, 16, 10),
             CornerRadius = new CornerRadius(_palette.CardCorner),
             Background = Palette.Brush(_palette.Accent, _palette.IsDark ? 0.12 : 0.08),
             BorderBrush = Palette.Brush(_palette.Accent, 0.28),
@@ -126,10 +127,10 @@ public sealed partial class SettingsWindow
     /// <summary>一整行的说明文字，可带颜色（测试结果、扫描结果）。</summary>
     private Border NoteRow(string text, Color? color = null)
     {
-        var label = Label(text, 11.5, color ?? _palette.TextMuted);
+        var label = Label(text, 12, color ?? _palette.TextMuted);
         label.TextWrapping = TextWrapping.Wrap;
         label.IsTextSelectionEnabled = true;
-        return new Border { Padding = new Thickness(16, 9, 16, 9), Child = label };
+        return new Border { Padding = new Thickness(16, 10, 16, 10), Child = label };
     }
 
     private static StackPanel Buttons(params FrameworkElement[] items)
@@ -141,9 +142,7 @@ public sealed partial class SettingsWindow
 
     private Button WideChoice(string[] titles, int selected, Action<int> changed)
     {
-        var button = Choice(titles, selected, changed);
-        button.MaxWidth = 260;
-        return button;
+        return Choice(titles, selected, changed, SettingsLayout.WideSlot);
     }
 
     private async Task DetectAgentsAsync(bool refresh, Action rendered, CancellationToken cancel)
@@ -174,9 +173,10 @@ public sealed partial class SettingsWindow
         {
             rows.Add(Row(L("默认引擎", "Default Engine"),
                 _agentsDetected
-                    ? L("没有找到 Claude Code、Codex、Antigravity 等命令行工具，可安装后重新检测，或在下方添加模型服务。", "No Claude Code, Codex or Antigravity CLI found. Install one and rescan, or add a model service below.")
+                    ? L("没有找到命令行工具", "No CLI found")
                     : L("正在检测本机的命令行工具…", "Looking for local CLIs…"),
-                ActionButton(L("重新检测", "Rescan"), accent: false, () => { _agentsDetected = false; render(); _ = DetectAgentsAsync(refresh: true, render, cancel); })));
+                ActionButton(L("重新检测", "Rescan"), accent: false, () => { _agentsDetected = false; render(); _ = DetectAgentsAsync(refresh: true, render, cancel); }),
+                help: L("安装 Claude Code、Codex、Antigravity 等命令行工具后重新检测，或在下方添加模型服务。", "Install Claude Code, Codex, Antigravity or another CLI and rescan, or add a model service below.")));
         }
         else
         {
@@ -197,7 +197,7 @@ public sealed partial class SettingsWindow
                 if (active.SupportsEffort)
                 {
                     string[] efforts = ["", .. LocalAgentCliPreference.Efforts];
-                    rows.Add(Row(L("思考强度", "Reasoning Effort"), L("默认「低」，复杂问题可在助手中临时调高", "Defaults to Low; raise it in the assistant for harder questions"),
+                    rows.Add(Row(L("思考强度", "Reasoning Effort"), L("默认「低」，可在助手中临时调高", "Defaults to Low"),
                         WideChoice([.. efforts.Select(LocalAgentCliPreference.EffortTitle)], Array.IndexOf(efforts, preference.Effort),
                             index => LocalAgentRuntime.SavePreference(_settings, new(agent.Id, LocalAgentCliPreference.For(agent.Id, _settings.Current.LocalAgentCliPreferences).Model, efforts[index])))));
                 }
@@ -205,7 +205,7 @@ public sealed partial class SettingsWindow
             }
             if (_agentsTestStatus is { } status) rows.Add(NoteRow(status.Text, status.Color));
         }
-        rows.Add(Row(L("默认附带截图画面", "Include Screenshot Image"), L("关闭后只发送识别出的文字和位置", "When off, only recognized text and positions are sent"),
+        rows.Add(Row(L("默认附带截图画面", "Include Screenshot Image"), L("关闭后只发送识别出的文字和位置", "Off: only text and positions are sent"),
             Toggle(settings.SendImageToAgent, on => _settings.Update(current => current with { SendImageToAgent = on }))));
         return GroupWithHelp(L("AI 引擎", "AI Engine"),
             L("直接调用本机已登录的命令行工具，或使用下方添加的模型服务。截图翻译也可以改用这些引擎，在「截图 › OCR 翻译服务」中选择。", "Uses signed-in local CLIs directly, or the model services below. OCR translation can use the same engines; choose one in Screenshot › OCR Translation Service."),
@@ -283,13 +283,15 @@ public sealed partial class SettingsWindow
         return GroupWithHelp(L("外发到 AI 应用", "Send to AI Apps"),
             L("从历史卡片、钉图或快速操作把内容发到桌面 AI 应用；命令行工具则复制文件引用路径。", "Send items from history, pins or quick actions to desktop AI apps; for CLIs, a file reference is copied."),
             null,
-            Row(L("默认目标", "Default Target"), L("「发送到 AI」的首选项，已安装的排在前面", "First choice for Send to AI; installed apps are listed first"),
+            Row(L("默认目标", "Default Target"), L("已安装的排在前面", "Installed apps are listed first"),
                 WideChoice([.. agents.Select(agent => _agentsInstalledIds.Contains(agent.Id) ? $"{agent.DisplayName} · {L("已安装", "Installed")}" : agent.DisplayName)],
                     Math.Max(0, Array.FindIndex(agents, agent => agent.Id == settings.PreferredOutboundAgentID)),
-                    index => _settings.Update(current => current with { PreferredOutboundAgentID = agents[index].Id }))),
-            Row(L("图片长边上限", "Max Image Edge"), L("发送前等比缩小，节省 Token；AI 助手同样适用", "Downscales images before sending to save tokens; also applies to the AI Assistant"),
+                    index => _settings.Update(current => current with { PreferredOutboundAgentID = agents[index].Id })),
+                help: L("「发送到 AI」的首选项。", "The first choice for Send to AI.")),
+            Row(L("图片长边上限", "Max Image Edge"), null,
                 Choice([.. edges.Select(edge => $"{edge} px")], Array.IndexOf(edges, edges.MinBy(edge => Math.Abs(edge - settings.AgentImageMaxPixelEdge))),
-                    index => _settings.Update(current => current with { AgentImageMaxPixelEdge = edges[index] }))));
+                    index => _settings.Update(current => current with { AgentImageMaxPixelEdge = edges[index] })),
+                help: L("发送前等比缩小，节省 Token；AI 助手同样适用。", "Downscales images before sending to save tokens; also applies to the AI Assistant.")));
     }
 
     // ───────────── 模型服务 ─────────────
@@ -316,7 +318,7 @@ public sealed partial class SettingsWindow
 
         var rows = new List<FrameworkElement>
         {
-            Row(L("模型服务", "Model Services"), L("扫描本机的 Ollama / LM Studio，或添加兼容接口", "Scan local Ollama / LM Studio, or add a compatible API"), Buttons(add, scan)),
+            Row(L("模型服务", "Model Services"), L("扫描本机或添加兼容接口", "Scan locally or add an API"), Buttons(add, scan)),
         };
         if (_agentsScanStatus is { } scanned) rows.Add(NoteRow(scanned));
         foreach (var service in _agentsFoundServices)
@@ -336,16 +338,18 @@ public sealed partial class SettingsWindow
             var isActive = settings.ActiveAgentProviderID == endpoint.Id;
             var remove = IconButton(_palette, Icons.Delete, L($"删除模型服务：{endpoint.Name}", $"Delete service: {endpoint.Name}"), () =>
             {
-                if (!MessageBoxes.Confirm(Hwnd, L("删除模型服务", "Delete Model Service"), L($"删除「{endpoint.Name}」和保存在本机的 API Key？", $"Delete \"{endpoint.Name}\" and its stored API key?"))) return;
-                AgentCredentialStore.Remove(endpoint);
-                _settings.Update(current => current with
+                ConfirmIrreversible(L("删除模型服务？", "Delete Model Service?"), L($"会删除「{endpoint.Name}」和保存在本机的 API Key。", $"Deletes \"{endpoint.Name}\" and its stored API key."), L("删除服务", "Delete Service"), () =>
                 {
-                    AgentEndpoints = [.. current.AgentEndpoints.Where(item => item.Id != endpoint.Id)],
-                    ActiveAgentProviderID = current.ActiveAgentProviderID == endpoint.Id ? "" : current.ActiveAgentProviderID,
-                    ScreenshotTranslationProviderID = current.ScreenshotTranslationProviderID == endpoint.Id ? "" : current.ScreenshotTranslationProviderID,
+                    AgentCredentialStore.Remove(endpoint);
+                    _settings.Update(current => current with
+                    {
+                        AgentEndpoints = [.. current.AgentEndpoints.Where(item => item.Id != endpoint.Id)],
+                        ActiveAgentProviderID = current.ActiveAgentProviderID == endpoint.Id ? "" : current.ActiveAgentProviderID,
+                        ScreenshotTranslationProviderID = current.ScreenshotTranslationProviderID == endpoint.Id ? "" : current.ScreenshotTranslationProviderID,
+                    });
+                    render();
+                    renderEngine();
                 });
-                render();
-                renderEngine();
             });
             AutomationProperties.SetName(remove, L($"删除模型服务：{endpoint.Name}", $"Delete service: {endpoint.Name}"));
             var use = ActionButton(isActive ? L("默认", "Default") : L("设为默认", "Use"), accent: false, () =>
@@ -411,7 +415,7 @@ public sealed partial class SettingsWindow
         var visionRow = new Grid();
         visionRow.Children.Add(Row(L("模型支持图片", "Model Accepts Images"), null, Toggle(vision, on => vision = on), help: L("纯文本模型请关闭，只发送识别出的文字。", "Turn off for text-only models; only recognized text is sent.")));
         ((Grid)visionRow.Children[0]).Padding = new Thickness(0, 4, 0, 4);
-        var status = Label("", 11.5, _palette.TextMuted);
+        var status = Label("", 12, _palette.TextMuted);
         status.TextWrapping = TextWrapping.Wrap;
         status.Visibility = Visibility.Collapsed;
         void Show(string text, Color color)
@@ -484,7 +488,7 @@ public sealed partial class SettingsWindow
         return new StackPanel
         {
             Padding = new Thickness(16, 12, 16, 12), Spacing = 10,
-            Children = { Label(L("配置模型服务", "Configure Model Service"), 12.5, _palette.TextPrimary, FontWeights.SemiBold), name, protocolRow, url, model, key, visionRow, status, actions },
+            Children = { Label(L("配置模型服务", "Configure Model Service"), 12, _palette.TextPrimary, FontWeights.SemiBold), name, protocolRow, url, model, key, visionRow, status, actions },
         };
     }
 
@@ -548,15 +552,15 @@ public sealed partial class SettingsWindow
                     render(null);
                 }),
                 help: L("开启后，Claude Code、Codex、Cursor 等可以搜索和读取剪贴板历史、写入剪贴板、截取窗口和标注图片。只给你信任的 Agent 配置。", "Lets Claude Code, Codex, Cursor and others search and read clipboard history, write the clipboard, capture windows and annotate images. Only configure agents you trust.")),
-            Row(L("MCP 配置", "MCP Configuration"), L("复制后粘贴到 Claude、Cursor 等客户端的 MCP 设置", "Copy into the MCP settings of Claude, Cursor and others"),
+            Row(L("MCP 配置", "MCP Configuration"), L("粘贴到客户端的 MCP 设置里", "Paste into your client's MCP settings"),
                 ActionButton(L("复制", "Copy"), accent: false, () => Copy(AgentShim.McpConfiguration(executable), L("已复制 MCP 配置。", "MCP configuration copied.")))),
             Row(L("pasteplus 命令", "pasteplus Command"), state switch
             {
-                AgentShimInstaller.State.Installed => L("已安装，可在终端运行 pasteplus --help", "Installed. Run pasteplus --help in a terminal"),
-                AgentShimInstaller.State.Outdated => L("PastePlus 的位置变了，需要更新", "PastePlus has moved; an update is needed"),
-                _ => L("在终端里使用 PastePlus，安装时会加入当前用户的 PATH", "Use PastePlus in a terminal; installing adds it to your user PATH"),
+                AgentShimInstaller.State.Installed => L("已安装，可运行 pasteplus --help", "Installed: pasteplus --help"),
+                AgentShimInstaller.State.Outdated => L("PastePlus 的位置变了，需要更新", "PastePlus moved; update it"),
+                _ => L("安装时加入当前用户的 PATH", "Adds it to your user PATH"),
             }, install),
-            Row(L("Agent 使用说明", "Agent Skill Guide"), L("复制一段说明给 Agent，让它知道有哪些命令", "Copy a guide that tells an agent which commands exist"),
+            Row(L("Agent 使用说明", "Agent Skill Guide"), L("让 Agent 知道有哪些命令", "Tells an agent the commands"),
                 ActionButton(L("复制", "Copy"), accent: false, () => Copy(AgentShim.SkillGuide(executable), L("已复制使用说明。", "Skill guide copied.")))),
         };
         if (note is { } message) rows.Add(NoteRow(message.Text, message.Color));
@@ -571,7 +575,7 @@ public sealed partial class SettingsWindow
         var rows = new List<FrameworkElement>
         {
             Row(L("自定义目标", "Custom Targets"),
-                custom.Count == 0 ? L("选择一个程序，或填写命令行工具的命令名", "Pick a program, or enter a CLI command name") : L($"已添加 {custom.Count} 项", $"{custom.Count} added"),
+                custom.Count == 0 ? L("选择程序或填写命令名", "Pick a program or command") : L($"已添加 {custom.Count} 项", $"{custom.Count} added"),
                 ActionButton(_agentsAddingCustom ? L("收起", "Hide") : L("添加…", "Add…"), accent: false, () => { _agentsAddingCustom = !_agentsAddingCustom; render(); })),
         };
         if (_agentsAddingCustom) rows.Add(BuildCustomTargetEditor(render));
@@ -579,12 +583,29 @@ public sealed partial class SettingsWindow
         {
             var remove = IconButton(_palette, Icons.Delete, L($"移除：{agent.DisplayName}", $"Remove: {agent.DisplayName}"), () =>
             {
+                var index = _settings.Current.CustomAgentDescriptors.ToList().FindIndex(item => item.Id == agent.Id);
+                if (index < 0) return;
+                var wasPreferred = _settings.Current.PreferredOutboundAgentID == agent.Id;
                 _settings.Update(current => current with
                 {
                     CustomAgentDescriptors = [.. current.CustomAgentDescriptors.Where(item => item.Id != agent.Id)],
                     PreferredOutboundAgentID = current.PreferredOutboundAgentID == agent.Id ? DefaultOutboundAgentId : current.PreferredOutboundAgentID,
                 });
                 render();
+                ShowUndo(L($"已移除「{agent.DisplayName}」", $"Removed {agent.DisplayName}"), () =>
+                {
+                    _settings.Update(current =>
+                    {
+                        var list = current.CustomAgentDescriptors.ToList();
+                        list.Insert(Math.Min(index, list.Count), agent);
+                        return current with
+                        {
+                            CustomAgentDescriptors = [.. list],
+                            PreferredOutboundAgentID = wasPreferred ? agent.Id : current.PreferredOutboundAgentID,
+                        };
+                    });
+                    RebuildSectionKeepingScroll();
+                });
             });
             AutomationProperties.SetName(remove, L($"移除：{agent.DisplayName}", $"Remove: {agent.DisplayName}"));
             var summary = string.Join(" · ", new[] { agent.WindowsExecutableHints.FirstOrDefault(), agent.CliCommandNames.FirstOrDefault() is { } command ? $"CLI: {command}" : null }.OfType<string>());
@@ -598,7 +619,7 @@ public sealed partial class SettingsWindow
         var name = new TextBox { Header = L("显示名称", "Display Name"), PlaceholderText = "Perplexity" };
         var program = new TextBox { Header = L("程序（.exe）", "Program (.exe)"), PlaceholderText = @"C:\…\Perplexity.exe" };
         var command = new TextBox { Header = L("命令行命令名（可选）", "CLI Command (optional)"), PlaceholderText = "mycli" };
-        var status = Label("", 11.5, _palette.Warning);
+        var status = Label("", 12, _palette.Warning);
         status.TextWrapping = TextWrapping.Wrap;
         status.Visibility = Visibility.Collapsed;
         var choose = ActionButton(L("选择程序…", "Choose…"), accent: false, () =>

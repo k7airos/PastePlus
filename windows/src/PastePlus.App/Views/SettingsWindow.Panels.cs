@@ -56,8 +56,9 @@ public sealed partial class SettingsWindow
 
         var behaviorGroup = Group(L("通用行为", "Behavior"), null,
             Row(L("点击外部自动隐藏", "Auto-Hide on Click Outside"),
-                L("对历史面板与待办面板生效，固定后不受影响", "Applies to History and Todos; pinned panels stay open"),
-                Toggle(current.AutoHidePanels, on => _settings.Update(s => s with { AutoHidePanels = on }))));
+                L("固定的面板不受影响", "Pinned panels stay open"),
+                Toggle(current.AutoHidePanels, on => _settings.Update(s => s with { AutoHidePanels = on })),
+                help: L("对历史面板与待办面板生效。", "Applies to the history and todo panels.")));
         RegisterSearchTarget("auto_hide_panels", behaviorGroup);
         page.Children.Add(behaviorGroup);
     }
@@ -78,12 +79,12 @@ public sealed partial class SettingsWindow
             SetGroupRowVisibility(group, placement, index == 0);
         });
         mode.IsHitTestVisible = canOpenInHistory;
-        mode.Opacity = canOpenInHistory ? 1 : 0.56;
+        mode.Opacity = canOpenInHistory ? 1 : Palette.DisabledOpacity;
         AutomationProperties.SetName(mode, L("待办打开方式", "Open Todos In"));
 
         group = Group(L("待办面板", "Todo Panel"), null,
             Row(L("待办打开方式", "Open Todos In"),
-                canOpenInHistory ? null : L("「待办」标签已隐藏，固定打开独立窗口", "Todos tab is hidden; opens the standalone window"),
+                canOpenInHistory ? null : L("「待办」标签已隐藏", "Todos tab is hidden"),
                 mode),
             placement);
         SetGroupRowVisibility(group, placement, !opensInHistory);

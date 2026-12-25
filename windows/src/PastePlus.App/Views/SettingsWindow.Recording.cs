@@ -53,9 +53,9 @@ public sealed partial class SettingsWindow
         void SyncDurationState(bool gif, int durationSeconds)
         {
             var unlimited = !gif && durationSeconds == 0;
-            unlimitedRow.Opacity = gif ? 0.56 : 1;
+            unlimitedRow.Opacity = gif ? Palette.DisabledOpacity : 1;
             unlimitedRow.IsHitTestVisible = !gif;
-            durationRow.Opacity = unlimited ? 0.56 : 1;
+            durationRow.Opacity = unlimited ? Palette.DisabledOpacity : 1;
             durationRow.IsHitTestVisible = !unlimited;
         }
 
@@ -97,7 +97,7 @@ public sealed partial class SettingsWindow
             RefreshEstimate();
         };
 
-        var fps = Dropdown([.. RecordingQuality.FrameRates.Select(rate => $"{rate} fps")], Array.IndexOf(RecordingQuality.FrameRates, RecordingQuality.ClampFps(current.Fps)),
+        var fps = Choice([.. RecordingQuality.FrameRates.Select(rate => $"{rate} fps")], Array.IndexOf(RecordingQuality.FrameRates, RecordingQuality.ClampFps(current.Fps)),
             index => { Save(r => r with { Fps = RecordingQuality.FrameRates[index] }); RefreshEstimate(); });
         var format = Segmented(["MP4", "GIF"], current.Gif ? 1 : 0, index =>
         {
@@ -145,12 +145,12 @@ public sealed partial class SettingsWindow
         page.Children.Add(parameters);
 
         var outputGroup = Group(L("保存", "Saving"), null,
-            Row(L("录屏保存位置", "Save Location"), null,
-                FolderPickerControl(
-                    current.Directory,
-                    L("选择录屏保存位置", "Choose Recording Save Folder"),
-                    () => _settings.Current.Recording.Directory,
-                    path => Save(r => r with { Directory = path })),
+            FolderRow(
+                L("录屏保存位置", "Save Location"),
+                current.Directory,
+                L("选择录屏保存位置", "Choose Recording Save Folder"),
+                () => _settings.Current.Recording.Directory,
+                path => Save(r => r with { Directory = path }),
                 help: L("不询问时录完直接保存到这里；询问时也会默认打开此目录。", "Recordings save here when prompt is off, and Save As opens here.")),
             Row(L("每次询问保存位置", "Ask Every Time"), null, Toggle(current.AskOutputPath, on => Save(r => r with { AskOutputPath = on }))));
         RegisterSearchTarget("recording_output", outputGroup);
@@ -199,34 +199,5 @@ public sealed partial class SettingsWindow
                 help: L("左下角显示快捷键和回车、方向键等编辑键，不显示输入的文字。", "Shows shortcuts and editing keys at bottom-left; hides typed text.")));
         RegisterSearchTarget("recording_overlays", overlaysGroup);
         page.Children.Add(overlaysGroup);
-    }
-
-    /// <summary>下拉选择（mac 设置里的 Picker）：超过 4 个选项时代替分段选择；按钮上显示当前值。</summary>
-    private Button Dropdown(string[] titles, int selected, Action<int> changed)
-    {
-        selected = Math.Clamp(selected, 0, titles.Length - 1);
-        var text = Label(titles[selected], 12, _palette.TextPrimary, FontWeights.SemiBold);
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        content.Children.Add(text);
-        content.Children.Add(Glyph(Icons.ChevronDown, 9, _palette.TextMuted));
-        var button = ActionButton("", accent: false, () => { });
-        button.Content = content;
-        var menu = new MenuFlyout();
-        for (var index = 0; index < titles.Length; index++)
-        {
-            var option = index;
-            var item = new ToggleMenuFlyoutItem { Text = titles[index], IsChecked = index == selected };
-            item.Click += (_, _) =>
-            {
-                selected = option;
-                text.Text = titles[option];
-                for (var other = 0; other < menu.Items.Count; other++)
-                    if (menu.Items[other] is ToggleMenuFlyoutItem toggle) toggle.IsChecked = other == option;
-                changed(option);
-            };
-            menu.Items.Add(item);
-        }
-        button.Flyout = menu;
-        return button;
     }
 }

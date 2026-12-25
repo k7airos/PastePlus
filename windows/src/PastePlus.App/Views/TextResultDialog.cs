@@ -12,6 +12,7 @@ namespace PastePlus.App.Views;
 /// <summary>识别结果可选择复制与保存 TXT；翻译仅在用户配置并主动点击时发送，密钥存系统凭据库。</summary>
 internal static class TextResultDialog
 {
+
     private static readonly HashSet<XamlRoot> OpenDialogs = [];
 
     /// <param name="recognizeAsync">异步执行文字识别；弹窗先立即显示加载态，识别完成后自动填入结果。</param>
@@ -58,7 +59,7 @@ internal static class TextResultDialog
             IReadOnlyList<StructuredOcrBlock> recognizedBlocks = [];
             var recognizing = true;
             var statusOverridden = false;
-            var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
+            var panel = new StackPanel { Spacing = 10, MinWidth = 420, RequestedTheme = palette.ElementTheme };
 
             void EnsureForeground()
             {
@@ -85,7 +86,7 @@ internal static class TextResultDialog
 
             var target = new TextBox
             {
-                Width = 108,
+                Width = 112,
                 VerticalAlignment = VerticalAlignment.Center,
                 PlaceholderText = L("目标语言", "Target"),
                 Text = L("简体中文", "繁體中文", "English"),
@@ -103,47 +104,46 @@ internal static class TextResultDialog
             };
             ToolTipService.SetToolTip(restoreOriginal, L("恢复翻译前的识别原文", "Restore the original recognized text"));
 
-            var saveText = new Button { Content = PanelControls.SingleLineContent(L("保存 TXT", "Save TXT")), VerticalAlignment = VerticalAlignment.Center, IsEnabled = false };
-            ToolTipService.SetToolTip(saveText, L("保存识别文字为 TXT", "Save recognized text as TXT"));
+            // 顶栏两组：左边翻译（目标语言、翻译、恢复原文），右边结构化复制菜单和接口配置。
+            MenuFlyoutItem Entry(string text, string tooltip)
+            {
+                var item = new MenuFlyoutItem { Text = text, IsEnabled = false };
+                ToolTipService.SetToolTip(item, tooltip);
+                return item;
+            }
+            var copyMarkdownTable = Entry(L("复制 Markdown 表格", "Copy as Markdown Table"), L("按列聚簇并复制为 Markdown 表格", "Format recognized blocks as a Markdown table and copy"));
+            var copyTsvTable = Entry(L("复制 TSV", "Copy as TSV"), L("按列聚簇并复制为制表符分隔文本（可直接粘贴到 Excel）", "Format recognized blocks as TSV for Excel/Sheets"));
+            var copyCleanCode = Entry(L("复制去行号代码", "Copy Code Without Line Numbers"), L("自动剥离代码左侧行号并保留缩进后复制", "Strip line numbers while preserving indentation and copy"));
+            var saveText = Entry(L("保存 TXT…", "Save TXT…"), L("保存识别文字为 TXT", "Save recognized text as TXT"));
+
+            var structuredMenu = new MenuFlyout();
+            structuredMenu.Items.Add(copyMarkdownTable);
+            structuredMenu.Items.Add(copyTsvTable);
+            structuredMenu.Items.Add(copyCleanCode);
+            structuredMenu.Items.Add(new MenuFlyoutSeparator());
+            structuredMenu.Items.Add(saveText);
+            var structuredContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            structuredContent.Children.Add(new TextBlock { Text = L("结构化复制", "Copy As"), VerticalAlignment = VerticalAlignment.Center });
+            structuredContent.Children.Add(new FontIcon { Glyph = PanelControls.Icons.ChevronDown, FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
+            var structured = new Button { Content = structuredContent, Flyout = structuredMenu, VerticalAlignment = VerticalAlignment.Center };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(structured, L("结构化复制", "Copy As"));
 
             var configExpanded = false;
-            var toggleConfig = new Button { VerticalAlignment = VerticalAlignment.Center };
+            var toggleConfig = new Button { Content = new FontIcon { Glyph = PanelControls.Icons.Settings, FontSize = 14 }, VerticalAlignment = VerticalAlignment.Center, Width = 36, Padding = new Thickness(0), Height = 32 };
 
-            var actionBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            actionBar.Children.Add(target);
-            actionBar.Children.Add(translate);
-            actionBar.Children.Add(restoreOriginal);
-            actionBar.Children.Add(saveText);
-            actionBar.Children.Add(toggleConfig);
-
-            var copyMarkdownTable = new Button
-            {
-                Content = PanelControls.SingleLineContent(L("复制 Markdown 表格", "Markdown Table")),
-                VerticalAlignment = VerticalAlignment.Center,
-                IsEnabled = false,
-            };
-            ToolTipService.SetToolTip(copyMarkdownTable, L("按列聚簇并复制为 Markdown 表格", "Format recognized blocks as a Markdown table and copy"));
-
-            var copyTsvTable = new Button
-            {
-                Content = PanelControls.SingleLineContent(L("复制 TSV", "TSV")),
-                VerticalAlignment = VerticalAlignment.Center,
-                IsEnabled = false,
-            };
-            ToolTipService.SetToolTip(copyTsvTable, L("按列聚簇并复制为制表符分隔文本（可直接粘贴到 Excel）", "Format recognized blocks as TSV for Excel/Sheets"));
-
-            var copyCleanCode = new Button
-            {
-                Content = PanelControls.SingleLineContent(L("去行号代码", "Clean Code")),
-                VerticalAlignment = VerticalAlignment.Center,
-                IsEnabled = false,
-            };
-            ToolTipService.SetToolTip(copyCleanCode, L("自动剥离代码左侧行号并保留缩进后复制", "Strip line numbers while preserving indentation and copy"));
-
-            var structuredBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            structuredBar.Children.Add(copyMarkdownTable);
-            structuredBar.Children.Add(copyTsvTable);
-            structuredBar.Children.Add(copyCleanCode);
+            var translateGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            translateGroup.Children.Add(target);
+            translateGroup.Children.Add(translate);
+            translateGroup.Children.Add(restoreOriginal);
+            var copyGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+            copyGroup.Children.Add(structured);
+            copyGroup.Children.Add(toggleConfig);
+            var actionBar = new Grid { ColumnSpacing = 16 };
+            actionBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            actionBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            actionBar.Children.Add(translateGroup);
+            Grid.SetColumn(copyGroup, 1);
+            actionBar.Children.Add(copyGroup);
 
             var endpoint = new TextBox
             {
@@ -213,9 +213,9 @@ internal static class TextResultDialog
             {
                 configExpanded = expanded;
                 configPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-                toggleConfig.Content = PanelControls.SingleLineContent(expanded
-                    ? L("收起配置 ▴", "Hide API ▴")
-                    : L("翻译配置 ▾", "API ▾"));
+                var name = expanded ? L("收起翻译配置", "Hide translation settings") : L("翻译配置", "Translation settings");
+                ToolTipService.SetToolTip(toggleConfig, name);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggleConfig, name);
             }
             SetConfigExpanded(false);
             toggleConfig.Click += (_, _) => SetConfigExpanded(!configExpanded);
@@ -462,13 +462,15 @@ internal static class TextResultDialog
 
             panel.Children.Add(editor);
             panel.Children.Add(actionBar);
-            panel.Children.Add(structuredBar);
             panel.Children.Add(configPanel);
             panel.Children.Add(statusRow);
+
+            PanelControls.ApplySystemControlTheme(panel, palette);
 
             var dialog = new ContentDialog
             {
                 XamlRoot = root,
+                RequestedTheme = palette.ElementTheme,
                 Title = autoTranslate ? L("识别并翻译", "OCR & Translate") : L("识别文字", "Recognized Text"),
                 Content = new ScrollViewer { Content = panel, MaxHeight = 560 },
                 PrimaryButtonText = L("复制文字", "Copy"),

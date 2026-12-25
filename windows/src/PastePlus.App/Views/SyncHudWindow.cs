@@ -187,7 +187,7 @@ internal sealed class SyncHudWindow : Window
             icon.Foreground = Palette.Brush(delivery.Phase switch
             {
                 OutgoingPhase.Delivered => _palette.Success,
-                OutgoingPhase.Failed => _palette.Warning,
+                OutgoingPhase.Failed => _palette.Danger,
                 OutgoingPhase.Cancelled => _palette.TextMuted,
                 _ => color,
             });
@@ -208,7 +208,7 @@ internal sealed class SyncHudWindow : Window
 
     private Card MoreCard(string key, int count)
     {
-        var label = Label(L($"另外还有 {count} 份在接收", $"Receiving {count} more"), 11.5, _palette.TextMuted, FontWeights.Medium);
+        var label = Label(L($"另外还有 {count} 份在接收", $"Receiving {count} more"), 12, _palette.TextMuted, FontWeights.Medium);
         label.Margin = new Thickness(12, 6, 12, 6);
         return new Card(key, Surface(label));
     }
@@ -224,14 +224,14 @@ internal sealed class SyncHudWindow : Window
 
     private TextBlock TitleText(string text)
     {
-        var label = Label(text, 12.5, _palette.TextPrimary, FontWeights.SemiBold);
+        var label = Label(text, 13, _palette.TextPrimary, FontWeights.SemiBold);
         label.TextWrapping = TextWrapping.Wrap;
         return label;
     }
 
     private TextBlock DetailText(string text)
     {
-        var label = Label(text, 11.5, _palette.TextMuted);
+        var label = Label(text, 12, _palette.TextMuted);
         label.TextWrapping = TextWrapping.Wrap;
         label.MaxLines = 4;
         return label;

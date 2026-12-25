@@ -117,7 +117,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private HistoryTab? _lastHistoryTab;
     private Debouncer? _lastHistoryTabSave;
     private CollageWindow? _collageWindow;
-    private readonly List<UtilitiesWindow> _utilities = [];
+    // 待办与二维码窗口全应用只有一个；收起只是隐藏。
+    private UtilitiesWindow? _utilitiesWindow;
     private readonly List<Window> _mediaWindows = [];
     private bool _recordHotKeyRegistered;
 
@@ -420,7 +421,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         switch (TodoShortcutRoutingPolicy.Resolve(settings.OpenTodoInHistoryPanel, settings.HistoryTabs, isVisible, currentTab))
         {
             case TodoShortcutAction.ToggleStandaloneTodoPanel:
-                OpenUtilities(qr: false);
+                OpenUtilities(qr: false, toggle: true);
                 break;
             case TodoShortcutAction.ShowHistoryOnTodos:
                 if (isCursor)
@@ -792,7 +793,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _syncHud?.ApplyTheme(palette);
         _collageWindow?.ApplyTheme(palette);
         _pinBoard.ApplyTheme(palette);
-        foreach (var window in _utilities) window.ApplyTheme(palette);
+        _utilitiesWindow?.ApplyTheme(palette);
     }
 
     private void ApplyLanguage()
@@ -801,7 +802,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _settingsWindow?.ApplyLanguage();
         _trayWindow.ApplyLanguage();
         _syncHud?.ApplyLanguage();
-        foreach (var window in _utilities) window.ApplyLanguage();
+        _utilitiesWindow?.ApplyLanguage();
+        _collageWindow?.ApplyLanguage();
     }
 
     /// <summary>启动时清理一次过期记录，之后每天一次。</summary>
@@ -933,7 +935,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private bool IsBusyForUpdate() =>
         _historyWindow.AppWindow.IsVisible || _trayWindow.AppWindow.IsVisible || _settingsWindow is not null
         || _captureFlight.IsInFlight || _captureWindows.Count > 0 || _pinBoard.OpenPinCount > 0 || _collageWindow is not null
-        || _utilities.Count > 0 || _mediaWindows.Count > 0;
+        || _utilitiesWindow is { } utilities && (utilities.IsPanelVisible || utilities.HasUnsavedInput) || _mediaWindows.Count > 0;
 
     private void ShowTrayMenu()
     {
@@ -1507,13 +1509,31 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _collageWindow.Activate();
     }
 
-    private UtilitiesWindow OpenUtilities(bool qr)
+    /// <param name="toggle">快捷键是开关：同一页已经在前台时再按一次收起。</param>
+    private UtilitiesWindow OpenUtilities(bool qr, bool toggle = false)
     {
         _trayWindow.Hide();
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var window = new UtilitiesWindow(_store, _settings, Palette.For(_settings.Current), _history.CopyUnrecordedImageAsync, qr, _settings.Current.TodoPanelOnLeft);
-        if (started.ElapsedMilliseconds > 150) Log.Info($"待办窗口创建耗时 {started.ElapsedMilliseconds} ms");
-        _utilities.Add(window); window.WhenClosed(() => { _utilities.Remove(window); MemoryTrim.Schedule(); }); window.Activate();
+        var left = _settings.Current.TodoPanelOnLeft;
+        if (_utilitiesWindow is not { } window)
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            window = new UtilitiesWindow(_store, _settings, Palette.For(_settings.Current), _history.CopyUnrecordedImageAsync, qr, left);
+            if (started.ElapsedMilliseconds > 150) Log.Info($"待办窗口创建耗时 {started.ElapsedMilliseconds} ms");
+            _utilitiesWindow = window;
+            window.WhenClosed(() => { _utilitiesWindow = null; MemoryTrim.Schedule(); });
+            window.ShowPanel(qr, left);
+            return window;
+        }
+        switch (UtilitiesPanelPolicy.Resolve(window.IsPanelInFront, window.IsShowingQr, qr, toggle))
+        {
+            case UtilitiesPanelAction.Hide:
+                window.HidePanel();
+                MemoryTrim.Schedule();
+                break;
+            default:
+                window.ShowPanel(qr, left);
+                break;
+        }
         return window;
     }
 
@@ -1604,7 +1624,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _captureHosts.Clear();
         _pinBoard?.FlushOnShutdown();
         foreach (var pin in (_pinBoard?.OpenPins.ToArray() ?? [])) pin.Close();
-        foreach (var window in _utilities.ToArray()) window.Close();
+        _utilitiesWindow?.Close();
         foreach (var window in _mediaWindows.ToArray()) window.Close();
         _collageWindow?.Close();
         _historyWindow.Destroy();

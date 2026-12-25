@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
 using PastePlus.Core.Storage;
 using PastePlus.Native.Capture;
@@ -26,7 +27,8 @@ namespace PastePlus.App.Views;
 /// <summary>
 /// 待办与二维码面板，对应 mac 版 TodoPanelView + QRCodeListContent：
 /// 顶栏（重置、条数、待办 / 二维码切换、新建、钉住）；待办页左侧分类栏、右侧状态筛选和待办卡片，
-/// 编辑用贴在按钮旁的弹出框；二维码页是卡片网格。删除后底部提示可以撤销。
+/// 编辑用贴在按钮旁的弹出框；二维码页是卡片网格。删除后底部提示可以撤销（Ctrl+Z）。
+/// 全应用只有一个：快捷键开关、Esc 和失焦只是隐藏，没保存的输入都还在。
 /// Windows 版二维码页多一行“输入文字生成 / 识别剪贴板图片”，mac 只能从复制历史生成。
 /// </summary>
 internal sealed class UtilitiesWindow : Window
@@ -58,6 +60,21 @@ internal sealed class UtilitiesWindow : Window
     private readonly List<(Guid Id, Border Card, Action<bool> SetSelected)> _rows = [];
     private ScrollViewer? _listScroller;
     private bool _closed;
+    private Action? _bannerUndo;
+    private bool _dialogOpen;
+    private bool _dragging;
+    private string _qrDraft = "";
+    private Flyout? _editor;
+    // 没点保存也没点取消就关掉的编辑框内容；Guid.Empty 是还没建的那条。
+    private readonly Dictionary<Guid, TodoDraft> _drafts = [];
+    private readonly ImeCompositionTracker _ime = new();
+
+    private const int DefaultWidth = 640;
+    private const int DefaultHeight = 620;
+    private const int MinimumWidth = 560;
+    private const int MinimumHeight = 420;
+
+    private sealed record TodoDraft(TodoRecord? Source, string Title, string Detail, string Category, string Link, string Priority, DateTimeOffset? Due);
 
     public UtilitiesWindow(HistoryStore store, SettingsService settings, Palette palette, Func<byte[], Task> copy, bool qr, bool left = false)
     {
@@ -68,21 +85,88 @@ internal sealed class UtilitiesWindow : Window
         _root.RowDefinitions.Add(new RowDefinition());
         BuildChrome();
         _root.PreviewKeyDown += OnKeyDown;
+        _ime.Attach(_root);
+        _root.DragEnter += (_, _) => _dragging = true;
+        _root.DragLeave += (_, _) => _dragging = false;
+        _root.Drop += (_, _) => _dragging = false;
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated) OnDeactivated();
+        };
         Content = _root;
 
         _bannerTimer = new UiTimer(DispatcherQueue, TimeSpan.FromSeconds(4), () => HideBanner());
         this.WhenClosed(() => { _closed = true; _bannerTimer.Dispose(); _bannerExpired?.Invoke(); _bannerExpired = null; });
 
+        Dock(left, keepSize: false);
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        {
+            var scale = WindowHelper.ScaleFor(Hwnd);
+            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
+            presenter.PreferredMinimumWidth = (int)(MinimumWidth * scale);
+            presenter.PreferredMinimumHeight = (int)(MinimumHeight * scale);
+        }
+    }
+
+    private nint Hwnd => Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+
+    /// <summary>贴在鼠标所在屏幕的右侧或左侧（设置 › 面板 › 待办面板，mac todoPanelPlacement）。</summary>
+    private void Dock(bool left, bool keepSize)
+    {
         var cursor = WindowHelper.CursorPosition();
         var area = DisplayArea.GetFromPoint(new Windows.Graphics.PointInt32(cursor.X, cursor.Y), DisplayAreaFallback.Nearest).WorkArea;
+        var size = AppWindow.Size;
+        var before = WindowHelper.ScaleFor(Hwnd);
         AppWindow.Move(new Windows.Graphics.PointInt32(area.X, area.Y));
-        var scale = WindowHelper.ScaleFor(Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id));
-        var width = Math.Min(area.Width, (int)(640 * scale));
-        var height = Math.Min(area.Height, (int)(620 * scale));
-        // 贴在屏幕右侧或左侧（设置 › 面板 › 待办面板，mac todoPanelPlacement）。
+        var scale = WindowHelper.ScaleFor(Hwnd);
+        var width = Math.Min(area.Width, (int)((keepSize ? size.Width / before : DefaultWidth) * scale));
+        var height = Math.Min(area.Height, (int)((keepSize ? size.Height / before : DefaultHeight) * scale));
         var margin = (int)(12 * scale);
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(left ? area.X + margin : area.X + area.Width - width - margin, area.Y + margin, width, height));
+    }
+
+    public bool IsShowingQr => _qr;
+
+    public bool IsPanelVisible => !_closed && AppWindow.IsVisible
+        && !(AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped && AppWindow.Presenter.As<OverlappedPresenter>().State == OverlappedPresenterState.Minimized);
+
+    /// <summary>看得见而且就在前台；被别的窗口盖住时快捷键应该是叫到前面，不是收起。</summary>
+    public bool IsPanelInFront => IsPanelVisible && WindowHelper.ForegroundWindow() == Hwnd;
+
+    /// <summary>有还没保存的待办或二维码输入（应用自动更新重启前要看）。</summary>
+    public bool HasUnsavedInput => _editor?.IsOpen == true || _drafts.Count > 0 || _qrDraft.Trim().Length > 0;
+
+    /// <summary>打开到指定页并叫到前台；本来隐藏着就重新贴边。</summary>
+    public void ShowPanel(bool qr, bool left)
+    {
+        _qr = qr;
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        {
+            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
+            if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        }
+        if (!AppWindow.IsVisible) Dock(left, keepSize: true);
+        // 隐藏期间数据可能变了（历史转待办、同步）。
         Render();
+        AppWindow.Show();
+        Activate();
+        WindowHelper.BringToForeground(Hwnd);
+    }
+
+    /// <summary>只隐藏不关闭，输入框里的内容和筛选都留着。</summary>
+    public void HidePanel()
+    {
+        if (_closed) return;
+        _editor?.Hide();
+        AppWindow.Hide();
+    }
+
+    private void OnDeactivated()
+    {
+        if (_closed || !AppWindow.IsVisible) return;
+        var popupOpen = _editor?.IsOpen == true
+            || _root.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is not ToolTip);
+        if (UtilitiesPanelPolicy.ShouldHideOnDeactivate(_settings.Current.AutoHidePanels, _pinned, popupOpen, _dialogOpen, _dragging)) AppWindow.Hide();
     }
 
     /// <summary>窗口骨架（底色、顶栏、分隔线、内容区）；换主题时整个重建，筛选和选中保留。</summary>
@@ -148,7 +232,7 @@ internal sealed class UtilitiesWindow : Window
         return header;
     }
 
-    private void SwitchTab(bool qr)
+    public void SwitchTab(bool qr)
     {
         _qr = qr;
         Render();
@@ -258,13 +342,14 @@ internal sealed class UtilitiesWindow : Window
         _body.Children.Add(content);
     }
 
-    private Border CategoryButton(string categoryKey, int count)
+    private SurfaceButton CategoryButton(string categoryKey, int count)
     {
         var selected = _category == categoryKey;
         var displayTitle = categoryKey == AllCategories ? L("全部", "All") : TodoRecord.DisplayCategory(categoryKey);
         var bar = new Border { Width = _palette.AccentBarWidth, Height = 16, CornerRadius = new CornerRadius(Math.Min(_palette.AccentBarWidth / 2, _palette.ControlCorner)), Background = Palette.Brush(selected ? _palette.Accent : Color.FromArgb(0, 0, 0, 0)) };
         var text = Label(displayTitle, 13, selected ? _palette.TextPrimary : _palette.TextMuted, selected ? FontWeights.SemiBold : FontWeights.Medium);
         text.VerticalAlignment = VerticalAlignment.Center;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
         var badge = new Border
         {
             Padding = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(_palette.ControlCorner), Background = Palette.Brush(_palette.BgHighlight),
@@ -277,20 +362,14 @@ internal sealed class UtilitiesWindow : Window
         row.Children.Add(bar);
         Grid.SetColumn(text, 1); row.Children.Add(text);
         Grid.SetColumn(badge, 2); row.Children.Add(badge);
-        var button = new Border
-        {
-            MinHeight = 36, Padding = new Thickness(10, 0, 10, 0), CornerRadius = new CornerRadius(_palette.ControlCorner), Child = row,
-            Background = Palette.Brush(selected ? _palette.SelectedFill : Color.FromArgb(0, 0, 0, 0)),
-            BorderBrush = Palette.Brush(selected ? Palette.Alpha(_palette.Accent, 0.55) : Color.FromArgb(0, 0, 0, 0)), BorderThickness = new Thickness(selected ? _palette.SelectionBorderWidth : 1),
-        };
-        if (!selected)
-        {
-            button.PointerEntered += (_, _) => button.Background = Palette.Brush(_palette.BgHighlight);
-            button.PointerExited += (_, _) => button.Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
-        }
-        button.Tapped += (_, args) => { args.Handled = true; _category = categoryKey; Render(); };
-        ToolTipService.SetToolTip(button, displayTitle);
-        return button;
+        return InteractiveSurfaceButton(
+            _palette, row, () => { _category = categoryKey; Render(); },
+            tone: SurfaceButtonTone.Ghost, minHeight: 36, cornerRadius: _palette.ControlCorner, padding: new Thickness(10, 0, 10, 0),
+            automationName: displayTitle, tooltip: displayTitle, selected: selected,
+            contentHorizontalAlignment: HorizontalAlignment.Stretch,
+            customPainter: (palette, hover, _, isSelected) => isSelected
+                ? (palette.SelectedFill, Palette.Alpha(palette.Accent, 0.55), palette.SelectionBorderWidth)
+                : (hover ? palette.BgHighlight : Color.FromArgb(0, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 1));
     }
 
     /// <summary>mac TodoRow：左侧状态色竖条；上面一行优先级、分类、截止状态；下面完成圈、标题、详情和操作。</summary>
@@ -336,20 +415,18 @@ internal sealed class UtilitiesWindow : Window
         var main = new Grid { Padding = new Thickness(10, 0, 10, 12), ColumnSpacing = 10 };
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         main.ColumnDefinitions.Add(new ColumnDefinition());
-        var check = new Border
-        {
-            Width = 28, Height = 28, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), VerticalAlignment = VerticalAlignment.Top,
-            Child = Glyph(todo.Completed ? "" : "", 18, todo.Completed ? _palette.Success : _palette.TextMuted),
-        };
-        if (todo.Completed && check.Child is FontIcon done)
-        {
-            // 完成态用实心圆 + 勾，和 mac checkmark.circle.fill 一样醒目。
-            check.Child = new Grid { Children = { Glyph("", 18, _palette.Success), Glyph("", 10, _palette.AccentForeground) } };
-            _ = done;
-        }
-        ToolTipService.SetToolTip(check, todo.Completed ? L("标记为未完成", "Mark as Incomplete") : L("标记为完成", "Mark as Completed"));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, todo.Completed ? L("标记为未完成", "Mark as Incomplete") : L("标记为完成", "Mark as Completed"));
-        check.Tapped += (_, args) => { args.Handled = true; ToggleTodo(todo); };
+        // 完成态用实心圆 + 勾，和 mac checkmark.circle.fill 一样醒目。
+        UIElement mark = todo.Completed
+            ? new Grid { Children = { Glyph("", 18, _palette.Success), Glyph("", 10, _palette.AccentForeground) } }
+            : Glyph("", 18, _palette.TextMuted);
+        var checkName = todo.Completed ? L("标记为未完成", "Mark as Incomplete") : L("标记为完成", "Mark as Completed");
+        var check = InteractiveSurfaceButton(
+            _palette, mark, () => ToggleTodo(todo),
+            tone: SurfaceButtonTone.Ghost, width: 28, height: 28, cornerRadius: 14, padding: new Thickness(0),
+            automationName: checkName, tooltip: checkName);
+        check.VerticalAlignment = VerticalAlignment.Top;
+        check.Tapped += (_, args) => args.Handled = true;
+        check.DoubleTapped += (_, args) => args.Handled = true;
         main.Children.Add(check);
         var texts = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         var title = Label(todo.Title, 14, todo.Completed ? _palette.TextMuted : _palette.TextPrimary, FontWeights.SemiBold);
@@ -407,6 +484,9 @@ internal sealed class UtilitiesWindow : Window
             card.BorderBrush = Palette.Brush(isSelected ? Palette.Alpha(_palette.Accent, 0.7) : overdue ? Palette.Alpha(_palette.Danger, 0.5) : _palette.Border);
         }
         ApplySelection(selected);
+        // 按钮平时看不见，键盘 Tab 进来时要显示出来。
+        actionsHost.GotFocus += (_, _) => ShowActions(true);
+        actionsHost.LostFocus += (_, _) => ShowActions(hovering || _selected == todo.Id);
         card.PointerEntered += (_, _) => { hovering = true; ShowActions(true); };
         card.PointerExited += (_, _) => { hovering = false; ShowActions(_selected == todo.Id); };
         card.Tapped += (_, _) => SelectTodo(todo.Id);
@@ -483,48 +563,46 @@ internal sealed class UtilitiesWindow : Window
         FrameworkElement anchor = _addButton;
         if (existing && _rows.FirstOrDefault(row => row.Id == original!.Id).Card is { } row) anchor = row;
 
-        var flyout = new Flyout { Placement = existing ? FlyoutPlacementMode.Left : FlyoutPlacementMode.BottomEdgeAlignedRight };
+        _editor?.Hide();
+        // 上次没保存也没取消就关掉的，接着编辑。
+        var key = existing ? original!.Id : Guid.Empty;
+        var draft = existing || original is null ? _drafts.GetValueOrDefault(key) : null;
+        if (!existing) original ??= draft?.Source;
+        var presenter = new Style(typeof(FlyoutPresenter));
+        presenter.Setters.Add(new Setter(Control.BackgroundProperty, Palette.Brush(Palette.OpaqueComposite(_palette.BgElevated, _palette.BgBase))));
+        presenter.Setters.Add(new Setter(Control.BorderBrushProperty, Palette.Brush(_palette.Border)));
+        presenter.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        presenter.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(_palette.CardCorner)));
+        presenter.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(16)));
+        var flyout = new Flyout { Placement = existing ? FlyoutPlacementMode.Left : FlyoutPlacementMode.BottomEdgeAlignedRight, FlyoutPresenterStyle = presenter };
         var panel = new StackPanel { Spacing = 10, Width = 340, RequestedTheme = _palette.ElementTheme };
         ApplySystemControlTheme(panel, _palette);
         var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         heading.Children.Add(Glyph(existing ? "" : "", 14, _palette.Accent));
         heading.Children.Add(Label(existing ? L("编辑待办", "Edit Todo") : L("新建待办", "New Todo"), 15, _palette.TextPrimary, FontWeights.SemiBold));
         panel.Children.Add(heading);
-        var title = new TextBox { PlaceholderText = L("标题", "Title"), Text = original?.Title ?? "" };
+        var title = new TextBox { PlaceholderText = L("标题", "Title"), Text = draft?.Title ?? original?.Title ?? "" };
         // AcceptsReturn 要先于 Text：单行模式下赋带换行的文本会把第一个换行之后的内容丢掉。
-        var detail = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 76, PlaceholderText = L("详情", "Notes"), Text = original?.Detail ?? "" };
-        var category = new TextBox { PlaceholderText = L("分类路径", "Category"), Text = TodoRecord.DisplayCategory(original?.Category) };
-        var linkBox = new TextBox { PlaceholderText = L("外部链接（可选）", "Link (optional)"), Text = original?.Link ?? "" };
+        var detail = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 76, PlaceholderText = L("详情", "Notes"), Text = draft?.Detail ?? original?.Detail ?? "" };
+        var category = new TextBox { PlaceholderText = L("分类路径", "Category"), Text = draft?.Category ?? TodoRecord.DisplayCategory(original?.Category) };
+        var linkBox = new TextBox { PlaceholderText = L("外部链接（可选）", "Link (optional)"), Text = draft?.Link ?? original?.Link ?? "" };
         panel.Children.Add(title);
         panel.Children.Add(Caption(L("详情", "Notes")));
         panel.Children.Add(detail);
         panel.Children.Add(category);
         panel.Children.Add(linkBox);
-        var priorityValue = original?.Priority ?? "normal";
+        var priorityValue = draft?.Priority ?? original?.Priority ?? "normal";
         var priorities = new[] { ("low", L("低", "Low")), ("normal", L("普通", "Normal")), ("high", L("高", "High")) };
-        var priorityRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var priorityRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         priorityRow.Children.Add(Caption(L("优先级", "Priority")));
-        var priorityChips = new List<Border>();
-        void PaintPriority()
-        {
-            for (var index = 0; index < priorityChips.Count; index++)
-            {
-                var on = priorities[index].Item1 == priorityValue;
-                priorityChips[index].Background = Palette.Brush(on ? _palette.Accent : _palette.BgHighlight);
-                ((TextBlock)priorityChips[index].Child).Foreground = Palette.Brush(on ? _palette.AccentForeground : _palette.TextSecondary);
-            }
-        }
-        foreach (var (value, label) in priorities)
-        {
-            var chip = new Border { Padding = new Thickness(12, 4, 12, 4), CornerRadius = new CornerRadius(_palette.ControlCorner), Child = Label(label, 12, _palette.TextSecondary, FontWeights.SemiBold) };
-            chip.Tapped += (_, _) => { priorityValue = value; PaintPriority(); };
-            priorityChips.Add(chip);
-            priorityRow.Children.Add(chip);
-        }
-        PaintPriority();
+        var priorityPicker = CreateSegmented(_palette, [.. priorities.Select(item => item.Item2)],
+            Math.Max(0, Array.FindIndex(priorities, item => item.Item1 == priorityValue)),
+            index => priorityValue = priorities[index].Item1, 56);
+        priorityRow.Children.Add(priorityPicker.Root);
         panel.Children.Add(priorityRow);
-        var hasDue = new ToggleSwitch { Header = null, OnContent = L("设置截止日期", "Due Date"), OffContent = L("设置截止日期", "Due Date"), IsOn = original?.Due is not null };
-        var due = new CalendarDatePicker { Date = original?.Due ?? DateTimeOffset.Now.Date, Visibility = hasDue.IsOn ? Visibility.Visible : Visibility.Collapsed };
+        var initialDue = draft is not null ? draft.Due : original?.Due;
+        var hasDue = new ToggleSwitch { Header = null, OnContent = L("设置截止日期", "Due Date"), OffContent = L("设置截止日期", "Due Date"), IsOn = initialDue is not null };
+        var due = new CalendarDatePicker { Date = initialDue ?? DateTimeOffset.Now.Date, Visibility = hasDue.IsOn ? Visibility.Visible : Visibility.Collapsed };
         hasDue.Toggled += (_, _) => due.Visibility = hasDue.IsOn ? Visibility.Visible : Visibility.Collapsed;
         panel.Children.Add(hasDue);
         panel.Children.Add(due);
@@ -535,7 +613,20 @@ internal sealed class UtilitiesWindow : Window
         var cancel = new Button { Content = SingleLineContent(L("取消", "Cancel")) };
         var save = new Button { Content = SingleLineContent(existing ? L("保存", "Save") : L("创建", "Create")), Style = AccentStyle(), IsEnabled = title.Text.Trim().Length > 0 };
         title.TextChanged += (_, _) => save.IsEnabled = title.Text.Trim().Length > 0;
-        cancel.Click += (_, _) => flyout.Hide();
+        // 只有保存和取消（含 Esc）才丢掉输入。
+        var finished = false;
+        void Discard()
+        {
+            finished = true;
+            flyout.Hide();
+        }
+        cancel.Click += (_, _) => Discard();
+        panel.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != VirtualKey.Escape || panel.XamlRoot is { } root && _ime.IsComposing(FocusManager.GetFocusedElement(root))) return;
+            args.Handled = true;
+            Discard();
+        };
         void Save()
         {
             if (title.Text.Trim().Length == 0) return;
@@ -548,7 +639,7 @@ internal sealed class UtilitiesWindow : Window
                     Due = hasDue.IsOn ? due.Date?.Date : null,
                 };
                 _store.SaveTodo(record);
-                flyout.Hide();
+                Discard();
                 if (!existing) { _filter = 0; _category = AllCategories; }
                 _selected = record.Id;
                 Render();
@@ -557,12 +648,25 @@ internal sealed class UtilitiesWindow : Window
             catch (Exception failure) { error.Text = failure.Message; Log.Error("保存待办失败", failure); }
         }
         save.Click += (_, _) => Save();
-        title.KeyDown += (_, args) => { if (args.Key == VirtualKey.Enter) { args.Handled = true; Save(); } };
+        // 弹出框不在窗口根元素下，组词状态要单独挂一次。
+        _ime.Attach(panel);
+        title.KeyDown += (_, args) => { if (args.Key == VirtualKey.Enter && !_ime.IsComposing(title)) { args.Handled = true; Save(); } };
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
         panel.Children.Add(buttons);
         flyout.Content = panel;
         flyout.Opened += (_, _) => title.Focus(FocusState.Programmatic);
+        TodoDraft Current() => new(original, title.Text, detail.Text, category.Text, linkBox.Text, priorityValue, hasDue.IsOn ? due.Date : null);
+        var opened = Current();
+        flyout.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_editor, flyout)) _editor = null;
+            var value = Current();
+            var changed = draft is not null || value with { Due = null } != opened with { Due = null } || value.Due?.Date != opened.Due?.Date;
+            if (finished || !changed) _drafts.Remove(key);
+            else _drafts[key] = value;
+        };
+        _editor = flyout;
         Activate();
         flyout.ShowAt(anchor);
     }
@@ -586,7 +690,9 @@ internal sealed class UtilitiesWindow : Window
         _body.RowDefinitions.Add(new RowDefinition());
 
         // Windows 独有：输入文字直接生成，或识别剪贴板图片里的二维码。
-        var input = new TextBox { PlaceholderText = L("输入文字或链接，回车生成二维码", "Enter text or link, press Enter to generate QR code"), AcceptsReturn = false };
+        var input = new TextBox { PlaceholderText = L("输入文字或链接，回车生成二维码", "Enter text or link, press Enter to generate QR code"), AcceptsReturn = false, Text = _qrDraft };
+        // 切页、换主题、隐藏都不丢正在输入的内容。
+        input.TextChanged += (_, _) => _qrDraft = input.Text;
         var generate = new Button { Content = SingleLineContent(L("生成", "Generate")), Style = AccentStyle() };
         var scan = new Button { Content = SingleLineContent(L("识别剪贴板图片", "Scan Clipboard")) };
         ToolTipService.SetToolTip(scan, L("读取剪贴板里图片上的二维码内容", "Decode QR code from the image in your clipboard"));
@@ -601,11 +707,12 @@ internal sealed class UtilitiesWindow : Window
             await File.WriteAllBytesAsync(path, png);
             try { _store.SaveQr(new(id, input.Text, filename, null, DateTimeOffset.UtcNow)); }
             catch { File.Delete(path); throw; }
+            _qrDraft = "";
             Render();
             ShowBanner(L("二维码已生成", "QR code generated"), "", _palette.Success);
         }
         generate.Click += async (_, _) => { try { await GenerateAsync(); } catch (Exception error) { Fail(error); } };
-        input.KeyDown += async (_, args) => { if (args.Key == VirtualKey.Enter) { args.Handled = true; try { await GenerateAsync(); } catch (Exception error) { Fail(error); } } };
+        input.KeyDown += async (_, args) => { if (args.Key == VirtualKey.Enter && !_ime.IsComposing(input)) { args.Handled = true; try { await GenerateAsync(); } catch (Exception error) { Fail(error); } } };
         scan.Click += async (_, _) =>
         {
             try
@@ -693,7 +800,13 @@ internal sealed class UtilitiesWindow : Window
         {
             if (!File.Exists(path)) { ShowBanner(L("二维码图片文件不存在", "QR code image file not found"), Icons.Warning, _palette.Danger); return; }
             var initialDirectory = ExportPaths.ResolveExportDirectory(_settings.Current);
-            if (await ImageRendering.SaveAsAsync(await File.ReadAllBytesAsync(path), Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id), initialDirectory))
+            var bytes = await File.ReadAllBytesAsync(path);
+            bool saved;
+            // 保存对话框开着时窗口会失焦，不能跟着收起。
+            _dialogOpen = true;
+            try { saved = await ImageRendering.SaveAsAsync(bytes, Hwnd, initialDirectory); }
+            finally { _dialogOpen = false; }
+            if (saved)
                 ShowBanner(L("二维码已导出", "QR code exported"), "", _palette.Success);
         }));
         left.Children.Add(SmallIcon(Icons.Folder, L("在资源管理器中显示", "Show in Explorer"), _palette.TextSecondary, () =>
@@ -742,19 +855,19 @@ internal sealed class UtilitiesWindow : Window
 
     // ───────────── 通用 ─────────────
 
-    private Border SmallIcon(string glyph, string tooltip, Color color, Action action)
+    private SurfaceButton SmallIcon(string glyph, string tooltip, Color color, Action action)
     {
-        var button = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(Math.Min(7, _palette.ControlCorner)), Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(glyph, 12, color) };
-        button.PointerEntered += (_, _) => button.Background = Palette.Brush(_palette.BgHover);
-        button.PointerExited += (_, _) => button.Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
-        button.Tapped += (_, args) => { args.Handled = true; try { action(); } catch (Exception error) { Fail(error); } };
+        var button = InteractiveSurfaceButton(
+            _palette, Glyph(glyph, 12, color), () => { try { action(); } catch (Exception error) { Fail(error); } },
+            tone: SurfaceButtonTone.Ghost, width: 26, height: 26, cornerRadius: Math.Min(7, _palette.ControlCorner), padding: new Thickness(0),
+            automationName: tooltip, tooltip: tooltip);
+        // 别让点按钮同时选中或打开整张卡片。
+        button.Tapped += (_, args) => args.Handled = true;
         button.DoubleTapped += (_, args) => args.Handled = true;
-        ToolTipService.SetToolTip(button, tooltip);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
         return button;
     }
 
-    private Border SmallIcon(string glyph, string tooltip, Color color, Func<Task> action) =>
+    private SurfaceButton SmallIcon(string glyph, string tooltip, Color color, Func<Task> action) =>
         SmallIcon(glyph, tooltip, color, () => { _ = Run(); async Task Run() { try { await action(); } catch (Exception error) { Fail(error); } } });
 
     /// <summary>mac PanelEmptyState：圆形图标徽章、标题、说明，放在卡片里。</summary>
@@ -792,19 +905,14 @@ internal sealed class UtilitiesWindow : Window
         content.Children.Add(text);
         if (undo is not null)
         {
-            var action = new Border { Padding = new Thickness(10, 3, 10, 3), CornerRadius = new CornerRadius(_palette.ControlCorner), Background = Palette.Brush(_palette.Accent, 0.14), Child = Label(L("撤销", "Undo"), 12, _palette.Accent, FontWeights.SemiBold) };
-            action.Tapped += (_, args) =>
-            {
-                args.Handled = true;
-                _bannerExpired = null;
-                try { undo(); HideBanner(); Render(); }
-                catch (Exception error) { Fail(error); }
-            };
+            _bannerUndo = undo;
+            var action = InteractiveSurfaceButton(
+                _palette, Label(L("撤销", "Undo"), 12, _palette.Accent, FontWeights.SemiBold), RunUndo,
+                height: 24, padding: new Thickness(10, 0, 10, 0), cornerRadius: _palette.ControlCorner,
+                automationName: L("撤销", "Undo"), tooltip: L("撤销（Ctrl+Z）", "Undo (Ctrl+Z)"));
             content.Children.Add(action);
         }
-        var close = new Border { Width = 20, Height = 20, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(Icons.Close, 9, _palette.TextMuted) };
-        close.Tapped += (_, args) => { args.Handled = true; HideBanner(); };
-        content.Children.Add(close);
+        content.Children.Add(IconButton(_palette, Icons.Close, L("关闭提示", "Dismiss"), HideBanner, size: 24, iconSize: 10));
         _banner = new Border
         {
             Height = 34, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(0, 0, 0, 14), CornerRadius = new CornerRadius(_palette.CardCorner),
@@ -818,11 +926,21 @@ internal sealed class UtilitiesWindow : Window
         _bannerTimer.Start();
     }
 
+    private void RunUndo()
+    {
+        if (_bannerUndo is not { } undo) return;
+        _bannerUndo = null;
+        _bannerExpired = null;
+        try { undo(); HideBanner(); Render(); }
+        catch (Exception error) { Fail(error); }
+    }
+
     private void HideBanner()
     {
         _bannerTimer.Stop();
         if (_banner is not null) _body.Children.Remove(_banner);
         _banner = null;
+        _bannerUndo = null;
         var expired = _bannerExpired;
         _bannerExpired = null;
         expired?.Invoke();
@@ -834,13 +952,18 @@ internal sealed class UtilitiesWindow : Window
         ShowBanner(error.Message, Icons.Warning, _palette.Danger);
     }
 
-    /// <summary>mac 的键盘操作：Ctrl+N 新建；↑↓ 选择，空格完成，回车编辑，Delete 删除；Esc 关闭。</summary>
+    /// <summary>mac 的键盘操作：Ctrl+N 新建；↑↓ 选择，空格完成，回车编辑，Delete 删除；Ctrl+Z 撤销删除；Esc 收起。</summary>
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        var focused = _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
+        if (_ime.IsComposing(focused)) return;
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        if (ctrl && args.Key == VirtualKey.Z && _bannerUndo is not null && focused is not TextBox) { args.Handled = true; RunUndo(); return; }
         if (ctrl && args.Key == VirtualKey.N) { args.Handled = true; _ = EditTodoAsync(null); return; }
-        if (args.Key == VirtualKey.Escape) { args.Handled = true; Close(); return; }
-        if (_qr || _root.XamlRoot is null || FocusManager.GetFocusedElement(_root.XamlRoot) is TextBox) return;
+        if (args.Key == VirtualKey.Escape) { args.Handled = true; HidePanel(); return; }
+        if (_qr || focused is null or TextBox) return;
+        // 焦点在按钮上时，空格和回车归按钮自己。
+        if (focused is ButtonBase && args.Key is VirtualKey.Space or VirtualKey.Enter) return;
         var todos = FilteredTodos(_store.Todos());
         if (todos.Count == 0) return;
         var index = Math.Max(0, todos.ToList().FindIndex(todo => todo.Id == _selected));

@@ -18,6 +18,7 @@ using Windows.Storage;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
+using WinRT;
 using static PastePlus.App.Views.PanelControls;
 using Path = System.IO.Path;
 
@@ -75,7 +76,7 @@ internal sealed partial class CollageWindow : Window
     private readonly Dictionary<int, SlotImage> _slots = [];
     private readonly Dictionary<int, (double Zoom, double X, double Y)> _crops = [];
     private readonly List<ClipboardRecord> _records = [];
-    private SegmentedControl _aspectChoices = null!;
+    private Action<int> _selectAspect = null!;
     private SegmentedControl _scaleChoices = null!;
     private Palette? _pendingPalette;
     private int _layout;
@@ -85,6 +86,13 @@ internal sealed partial class CollageWindow : Window
     private uint _background, _borderColor;
     private string _backgroundPath;
     private string? _backgroundName;
+    private bool _backgroundFromClipboard;
+    private bool _pendingLanguage;
+
+    private const int DefaultWidth = 1100;
+    private const int DefaultHeight = 720;
+    private const int MinimumWidth = 940;
+    private const int MinimumHeight = 600;
     private BitmapImage? _backgroundImage;
     private WriteableBitmap? _checkerboardBitmap;
     private (int Width, int Height, bool IsDark) _checkerboardKey;
@@ -136,14 +144,20 @@ internal sealed partial class CollageWindow : Window
             _persist.Dispose(); // 退订计时器，关掉的拼图窗口（连同图片）才能被回收（见 UiTimer、WindowEvents）
         });
 
-        // mac 最小 940×600；放在鼠标所在屏幕中间，不超过工作区。
+        // 与 mac 一样默认 1100×720、最小 940×600；放在鼠标所在屏幕中间，不超过工作区。
         var cursor = Native.Windowing.WindowHelper.CursorPosition();
         var area = Microsoft.UI.Windowing.DisplayArea.GetFromPoint(new Windows.Graphics.PointInt32(cursor.X, cursor.Y), Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new Windows.Graphics.PointInt32(area.X, area.Y));
         var scale = Native.Windowing.WindowHelper.ScaleFor(Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id));
-        var windowWidth = Math.Min(area.Width - (int)(24 * scale), (int)(1120 * scale));
-        var windowHeight = Math.Min(area.Height - (int)(24 * scale), (int)(720 * scale));
+        var windowWidth = Math.Min(area.Width - (int)(24 * scale), (int)(DefaultWidth * scale));
+        var windowHeight = Math.Min(area.Height - (int)(24 * scale), (int)(DefaultHeight * scale));
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + (area.Width - windowWidth) / 2, area.Y + (area.Height - windowHeight) / 2, windowWidth, windowHeight));
+        if (AppWindow.Presenter.Kind == Microsoft.UI.Windowing.AppWindowPresenterKind.Overlapped)
+        {
+            var presenter = AppWindow.Presenter.As<Microsoft.UI.Windowing.OverlappedPresenter>();
+            presenter.PreferredMinimumWidth = (int)(MinimumWidth * scale);
+            presenter.PreferredMinimumHeight = (int)(MinimumHeight * scale);
+        }
         BuildInspector();
         Render();
         _ = LoadSourcesAsync();
@@ -164,7 +178,7 @@ internal sealed partial class CollageWindow : Window
         Native.Windowing.WindowHelper.UseDarkTitleBar(Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id), _palette.IsDark);
         ApplySystemControlTheme(_root, _palette);
 
-        _pixels = Label("", 10, _palette.TextDim, FontWeights.Medium);
+        _pixels = Label("", 10, _palette.TextMuted, FontWeights.Medium);
         _pixels.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         _pixels.MinWidth = 82;
         _pixels.VerticalAlignment = VerticalAlignment.Center;
@@ -180,11 +194,11 @@ internal sealed partial class CollageWindow : Window
         Grid.SetRow(body, 2);
         _root.Children.Add(body);
 
-        _sourceCount = Label("", 10, _palette.TextDim, FontWeights.SemiBold);
+        _sourceCount = Label("", 10, _palette.TextMuted, FontWeights.SemiBold);
         body.Children.Add(BuildSourcePanel());
         AddDivider(body, 1);
 
-        _canvasHint = Label("", 11, _palette.TextDim);
+        _canvasHint = Label("", 11, _palette.TextMuted);
         var canvasArea = BuildCanvasArea();
         Grid.SetColumn(canvasArea, 2);
         body.Children.Add(canvasArea);
@@ -221,11 +235,32 @@ internal sealed partial class CollageWindow : Window
         RenderSources();
     }
 
+    /// <summary>切换语言立即生效；正在导出时等导出完再换。</summary>
+    public void ApplyLanguage()
+    {
+        if (_closed) return;
+        if (_exporting)
+        {
+            _pendingLanguage = true;
+            return;
+        }
+        _pendingLanguage = false;
+        Title = L("PastePlus 拼图", "PastePlus Collage");
+        _status.Visibility = Visibility.Collapsed;
+        BuildChrome();
+        Render();
+        RenderSources();
+    }
+
     private void FlushPendingTheme()
     {
-        if (_closed || _exporting || _pendingPalette is not { } pending) return;
-        _pendingPalette = null;
-        ApplyTheme(pending);
+        if (_closed || _exporting) return;
+        if (_pendingPalette is { } pending)
+        {
+            _pendingPalette = null;
+            ApplyTheme(pending);
+        }
+        if (_pendingLanguage) ApplyLanguage();
     }
 
     // ───────────── 顶栏 ─────────────
@@ -236,10 +271,7 @@ internal sealed partial class CollageWindow : Window
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _aspectChoices = CreateSegmented(_palette, AspectTitles, _aspect, index => { _aspect = index; Changed(); }, minItemWidth: 40);
-        _aspectChoices.Root.VerticalAlignment = VerticalAlignment.Center;
-        ToolTipService.SetToolTip(_aspectChoices.Root, L("画布比例（切换时保留当前版式）", "Canvas aspect ratio (keeps current layout)"));
-        header.Children.Add(_aspectChoices.Root);
+        header.Children.Add(AspectPicker());
         var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         var export = Label(L("导出", "Export"), 11, _palette.TextMuted);
         export.VerticalAlignment = VerticalAlignment.Center;
@@ -256,31 +288,56 @@ internal sealed partial class CollageWindow : Window
         return header;
     }
 
+    /// <summary>画布比例有 5 项，用下拉。</summary>
+    private SurfaceButton AspectPicker()
+    {
+        var name = L("画布比例（切换时保留当前版式）", "Canvas aspect ratio (keeps current layout)");
+        var text = Label(AspectTitles[_aspect], 12, _palette.TextPrimary, FontWeights.SemiBold);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var chevron = Glyph(Icons.ChevronDown, 10, _palette.TextMuted);
+        chevron.VerticalAlignment = VerticalAlignment.Center;
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { text, chevron } };
+        var button = InteractiveSurfaceButton(
+            _palette, content, null, height: 30, minWidth: 80, padding: new Thickness(12, 0, 10, 0), cornerRadius: _palette.ControlCorner,
+            automationName: L("画布比例", "Canvas Aspect Ratio"), tooltip: name);
+        button.VerticalAlignment = VerticalAlignment.Center;
+        var menu = new MenuFlyout();
+        for (var index = 0; index < AspectTitles.Length; index++)
+        {
+            var option = index;
+            var item = new ToggleMenuFlyoutItem { Text = AspectTitles[index], IsChecked = index == _aspect };
+            item.Click += (_, _) => { _aspect = option; Changed(); };
+            menu.Items.Add(item);
+        }
+        button.Flyout = menu;
+        _selectAspect = selected =>
+        {
+            text.Text = AspectTitles[selected];
+            for (var index = 0; index < menu.Items.Count; index++)
+                if (menu.Items[index] is ToggleMenuFlyoutItem item) item.IsChecked = index == selected;
+        };
+        return button;
+    }
+
     /// <summary>mac CollageCommandButton：图标 + 文字的胶囊，主操作填强调色。</summary>
-    private Border CommandButton(string title, string glyph, string tooltip, bool prominent, Func<Task> action, bool compact = false)
+    private SurfaceButton CommandButton(string title, string glyph, string tooltip, bool prominent, Func<Task> action, bool compact = false)
     {
         var foreground = prominent ? _palette.AccentForeground : _palette.TextPrimary;
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         content.Children.Add(Glyph(glyph, compact ? 10 : 12, foreground));
         content.Children.Add(Label(title, compact ? 11 : 12, foreground, FontWeights.SemiBold));
-        var fill = prominent ? _palette.Accent : _palette.BgHighlight;
-        var button = new Border
+        async void Run()
         {
-            Height = compact ? 24 : 30, Padding = new Thickness(compact ? 8 : 12, 0, compact ? 8 : 12, 0), CornerRadius = new CornerRadius(_palette.ControlCorner),
-            Background = Palette.Brush(fill), BorderBrush = Palette.Brush(prominent ? fill : _palette.Border), BorderThickness = new Thickness(1), Child = content,
-        };
-        button.PointerEntered += (_, _) => button.Background = Palette.Brush(prominent ? Palette.Alpha(fill, 0.9) : _palette.BgHover);
-        button.PointerExited += (_, _) => button.Background = Palette.Brush(fill);
-        button.Tapped += async (_, args) =>
-        {
-            args.Handled = true;
             try { await action(); }
-            catch (Exception error) { Log.Error("拼图操作失败", error); ShowStatus("操作失败：" + error.Message); }
-        };
-        ToolTipService.SetToolTip(button, tooltip);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
-        return button;
+            catch (Exception error) { Log.Error("拼图操作失败", error); ShowStatus(OperationFailed(error)); }
+        }
+        return InteractiveSurfaceButton(
+            _palette, content, Run, tone: prominent ? SurfaceButtonTone.Primary : SurfaceButtonTone.Neutral,
+            height: compact ? 24 : 30, padding: new Thickness(compact ? 8 : 12, 0, compact ? 8 : 12, 0), cornerRadius: _palette.ControlCorner,
+            automationName: title, tooltip: tooltip);
     }
+
+    private static string OperationFailed(Exception error) => L($"操作失败：{error.Message}", $"Something went wrong: {error.Message}");
 
     // ───────────── 左栏：图片 ─────────────
 
@@ -303,7 +360,7 @@ internal sealed partial class CollageWindow : Window
         _sourcesScroller = new ScrollViewer { Content = _sources, Padding = new Thickness(12, 0, 12, 12) };
         Grid.SetRow(_sourcesScroller, 1);
         panel.Children.Add(_sourcesScroller);
-        var hint = Label(L("点击依次填入 · 拖到指定格子", "Click to fill next · Drag to any slot"), 11, _palette.TextDim);
+        var hint = Label(L("点击依次填入 · 拖到指定格子", "Click to fill next · Drag to any slot"), 11, _palette.TextMuted);
         hint.HorizontalAlignment = HorizontalAlignment.Center;
         var footer = new Border { Padding = new Thickness(0, 8, 0, 8), BorderBrush = Palette.Brush(_palette.Border), BorderThickness = new Thickness(0, 1, 0, 0), Child = hint };
         Grid.SetRow(footer, 2);
@@ -404,7 +461,7 @@ internal sealed partial class CollageWindow : Window
         {
             args.Handled = true;
             try { await FillFromRecordAsync(record); }
-            catch (Exception error) { Log.Error("填入拼图图片失败", error); ShowStatus("无法读取这张图片"); }
+            catch (Exception error) { Log.Error("填入拼图图片失败", error); ShowStatus(L("无法读取这张图片", "Unable to read this image")); }
         };
         host.CanDrag = true;
         host.DragStarting += (_, args) => args.Data.SetText(RecordDragPrefix + record.Id.ToString("D"));
@@ -620,7 +677,7 @@ internal sealed partial class CollageWindow : Window
             placeholder.Children.Add(number);
             if (width > 110 && height > 70)
             {
-                var hint = Label(L("点左侧图片或拖入", "Click left or drop image"), 10, _palette.TextDim);
+                var hint = Label(L("点左侧图片或拖入", "Click left or drop image"), 10, _palette.TextMuted);
                 hint.HorizontalAlignment = HorizontalAlignment.Center;
                 placeholder.Children.Add(hint);
             }
@@ -634,14 +691,15 @@ internal sealed partial class CollageWindow : Window
             cell.Children.Add(new Rectangle { Stroke = Palette.Brush(_palette.Accent), StrokeThickness = 2, RadiusX = radius, RadiusY = radius, IsHitTestVisible = false });
             if (_slots.ContainsKey(index))
             {
-                var remove = new Border
-                {
-                    Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-                    Background = Palette.Brush(Color.FromArgb(200, 0, 0, 0)), Child = Glyph(Icons.Close, 9, Color.FromArgb(255, 255, 255, 255)),
-                };
-                ToolTipService.SetToolTip(remove, L("移除这张图片（Delete）", "Remove image (Delete)"));
-                remove.PointerPressed += (_, args) => args.Handled = true;
-                remove.Tapped += (_, args) => { args.Handled = true; RemoveSlot(index); };
+                var remove = InteractiveSurfaceButton(
+                    _palette, Glyph(Icons.Close, 10, _palette.TextPrimary), () => RemoveSlot(index),
+                    width: 24, height: 24, cornerRadius: 12, padding: new Thickness(0),
+                    automationName: L("移除这张图片", "Remove image"), tooltip: L("移除这张图片（Delete）", "Remove image (Delete)"),
+                    // 压在任意照片上，底色必须不透明。
+                    customPainter: (palette, hover, _, _) => (Palette.OpaqueComposite(hover ? palette.BgHover : palette.BgElevated, palette.BgBase), palette.Border, 1));
+                remove.Margin = new Thickness(6);
+                remove.HorizontalAlignment = HorizontalAlignment.Right;
+                remove.VerticalAlignment = VerticalAlignment.Top;
                 cell.Children.Add(remove);
             }
         }
@@ -732,7 +790,7 @@ internal sealed partial class CollageWindow : Window
                     if (oversized) ShowStatus(added > 0 ? L("部分图片超过 50 MB 已跳过", "Skipped some images over 50 MB") : L("图片文件不能超过 50 MB", "Image files cannot exceed 50 MB"));
                 }
             }
-            catch (Exception error) { Log.Error("拖入拼图失败", error); ShowStatus("只能拖入图片文件"); }
+            catch (Exception error) { Log.Error("拖入拼图失败", error); ShowStatus(L("只能拖入图片文件", "Only image files can be dropped here")); }
         };
         if (_slots.ContainsKey(index))
         {
@@ -811,7 +869,7 @@ internal sealed partial class CollageWindow : Window
             Grid.SetRow(tile, position / 3);
             templates.Children.Add(tile);
         }
-        _inspector.Children.Add(Section(L("版式", "Layout"), Label(L($"{slots.Length} 张", $"{slots.Length} slots"), 11, _palette.TextDim), templates));
+        _inspector.Children.Add(Section(L("版式", "Layout"), Label(L($"{slots.Length} 张", $"{slots.Length} slots"), 11, _palette.TextMuted), templates));
 
         var presets = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 72, ItemHeight = 30 };
         foreach (var preset in Presets)
@@ -846,7 +904,7 @@ internal sealed partial class CollageWindow : Window
         var colors = new StackPanel { Spacing = 10 };
         colors.Children.Add(ColorRow(L("背景", "Background"), _background, value => _background = value));
         var borderRow = ColorRow(L("边框", "Border"), _borderColor, value => _borderColor = value);
-        borderRow.Opacity = _border > 0 ? 1 : 0.5;
+        borderRow.Opacity = _border > 0 ? 1 : Palette.DisabledOpacity;
         ToolTipService.SetToolTip(borderRow, _border > 0 ? L("边框颜色", "Border color") : L("先调大边框粗细", "Increase border width first"));
         colors.Children.Add(borderRow);
         _inspector.Children.Add(Section(L("颜色", "Colors"), null, colors));
@@ -857,7 +915,7 @@ internal sealed partial class CollageWindow : Window
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             row.Children.Add(new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)), BorderBrush = Palette.Brush(_palette.BorderSubtle), BorderThickness = new Thickness(1), Background = new ImageBrush { ImageSource = _backgroundImage, Stretch = Stretch.UniformToFill } });
             var texts = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-            texts.Children.Add(Label(_backgroundName ?? L("背景图片", "Background Image"), 11, _palette.TextSecondary));
+            texts.Children.Add(Label(_backgroundName ?? (_backgroundFromClipboard ? L("剪贴板图片", "Clipboard Image") : L("背景图片", "Background Image")), 11, _palette.TextSecondary));
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             var replace = Label(L("更换", "Replace"), 11, _palette.Accent, FontWeights.SemiBold);
             replace.Tapped += async (_, args) =>
@@ -932,7 +990,7 @@ internal sealed partial class CollageWindow : Window
         var star = new Border
         {
             Width = 18, Height = 18, Margin = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(favorite ? "" : "", 10, favorite ? _palette.Warning : _palette.TextDim),
+            Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(favorite ? "" : "", 10, favorite ? _palette.Warning : _palette.TextMuted),
             Opacity = favorite ? 1 : 0,
         };
         ToolTipService.SetToolTip(star, favorite ? L("取消收藏", "Unstar") : L("收藏这个版式", "Star this layout"));
@@ -1021,7 +1079,7 @@ internal sealed partial class CollageWindow : Window
         {
             if (await ClipboardImageAsync() is not { } bytes) { ShowStatus(L("剪贴板里没有图片", "No image in clipboard")); return; }
             var decoded = await Native.Capture.PixelImages.DecodeAsync(bytes);
-            await SetBackgroundAsync(await Native.Capture.PixelImages.EncodeAsync(decoded.Pixels, decoded.Width, decoded.Height), L("剪贴板图片", "Clipboard Image"));
+            await SetBackgroundAsync(await Native.Capture.PixelImages.EncodeAsync(decoded.Pixels, decoded.Width, decoded.Height), null);
         }
         catch (Exception error)
         {
@@ -1053,13 +1111,15 @@ internal sealed partial class CollageWindow : Window
         }
     }
 
-    private async Task SetBackgroundAsync(byte[] png, string name)
+    /// <param name="name">文件名；来自剪贴板时为空。</param>
+    private async Task SetBackgroundAsync(byte[] png, string? name)
     {
         _backgroundModified = true;
         _backgroundPath = Path.Combine(AppPaths.Default.Root, "collage-background.png");
         await File.WriteAllBytesAsync(_backgroundPath, png);
         _backgroundImage = await ImageRendering.LoadAsync(png);
         _backgroundName = name;
+        _backgroundFromClipboard = name is null;
         Changed();
     }
 
@@ -1088,7 +1148,7 @@ internal sealed partial class CollageWindow : Window
     /// <summary>版式、比例、风格变化：重画画布和右栏，并延迟保存为下次的默认值。</summary>
     private void Changed()
     {
-        _aspectChoices.SetSelected(_aspect);
+        _selectAspect(_aspect);
         _scaleChoices.SetSelected(_scale - 1);
         Render();
         _persist.Restart();
@@ -1199,10 +1259,20 @@ internal sealed partial class CollageWindow : Window
                 case VirtualKey.S when ctrl: args.Handled = true; await ExportAsync(save: true); break;
                 case VirtualKey.V when ctrl: args.Handled = true; await PasteAsync(); break;
                 case VirtualKey.Delete or VirtualKey.Back when _selectedSlot is { } slot && _slots.ContainsKey(slot): args.Handled = true; RemoveSlot(slot); break;
-                case VirtualKey.Escape: args.Handled = true; Close(); break;
+                // 先退掉格子选中，再按一次才关窗口。
+                case VirtualKey.Escape:
+                    args.Handled = true;
+                    if (_selectedSlot is null) Close();
+                    else
+                    {
+                        _selectedSlot = null;
+                        _pan = null;
+                        Render();
+                    }
+                    break;
             }
         }
-        catch (Exception error) { Log.Error("拼图快捷键失败", error); ShowStatus("操作失败：" + error.Message); }
+        catch (Exception error) { Log.Error("拼图快捷键失败", error); ShowStatus(OperationFailed(error)); }
     }
 
     private static Color Argb(uint value) => Color.FromArgb((byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value);

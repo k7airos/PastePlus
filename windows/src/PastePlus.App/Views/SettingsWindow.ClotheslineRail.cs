@@ -57,23 +57,16 @@ public sealed partial class SettingsWindow
             StepFrequency = 5,
             SmallChange = 5,
             LargeChange = 20,
-            Width = 136,
             Value = Math.Round(initialSoftness * 100.0),
             IsThumbToolTipEnabled = false,
             VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(slider, L("晾衣杆软硬度", "Rail Softness"));
 
-        var valueLabel = Label(FormatRailSoftness(initialSoftness), 11.5, _palette.TextSecondary, FontWeights.Medium);
-        valueLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        valueLabel.MinWidth = 40;
-        valueLabel.VerticalAlignment = VerticalAlignment.Center;
-        valueLabel.TextAlignment = TextAlignment.Right;
+        var valueLabel = Label(FormatRailSoftness(initialSoftness), 11, _palette.TextSecondary, FontWeights.Medium);
 
         Action onReset = null!;
-        var resetButton = IconButton(
-            _palette,
-            Icons.Refresh,
+        var resetButton = SliderResetButton(
             L($"恢复「{styleMeta.DisplayName}」默认（{defaultPercent}%）", $"Reset to \"{styleMeta.DisplayName}\" default ({defaultPercent}%)"),
             () => DispatcherQueue.TryEnqueue(() =>
             {
@@ -103,8 +96,7 @@ public sealed partial class SettingsWindow
             }
 
             valueLabel.Text = FormatRailSoftness(softness);
-            resetButton.Opacity = isCustom ? 1.0 : 0.42;
-            resetButton.IsHitTestVisible = isCustom;
+            SetResetButtonEnabled(resetButton, isCustom);
         }
 
         slider.ValueChanged += (_, args) =>
@@ -121,8 +113,7 @@ public sealed partial class SettingsWindow
             _railSoftnessDirty = true;
             valueLabel.Text = FormatRailSoftness(next.Get(_railSoftnessStyle));
             var isCustom = next.HasCustom(_railSoftnessStyle);
-            resetButton.Opacity = isCustom ? 1.0 : 0.42;
-            resetButton.IsHitTestVisible = isCustom;
+            SetResetButtonEnabled(resetButton, isCustom);
             _railSoftnessDebouncer?.Restart();
         };
         slider.PointerCaptureLost += (_, _) => FlushPendingRailSoftness();
@@ -143,15 +134,7 @@ public sealed partial class SettingsWindow
             }
         };
 
-        var control = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        control.Children.Add(slider);
-        control.Children.Add(valueLabel);
-        control.Children.Add(resetButton);
+        var control = SliderSlot(slider, valueLabel, resetButton);
 
         SyncControls();
         _detachPage += DetachClotheslineRailSoftnessSection;

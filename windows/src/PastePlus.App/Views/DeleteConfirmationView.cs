@@ -78,7 +78,7 @@ internal sealed class PanelConfirmationView
         _detail = Label(config.Detail, 12, palette.TextSecondary);
         _detail.LineHeight = 16;
         _detail.TextWrapping = TextWrapping.Wrap;
-        _detail.MaxLines = 3;
+        _detail.MaxLines = 10;
         _detail.Margin = new Thickness(0, 4, 0, 0);
 
         var text = new StackPanel();

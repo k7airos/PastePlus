@@ -769,8 +769,8 @@ public sealed partial class HistoryWindow : Window
     }
 
     /// <summary>
-    /// 工具栏右侧固定 8 个按钮（卡片栏与晾衣架共用）：星标、贴图、收藏夹、更多 ｜ 多选 ｜ 删除 ｜ 设置、关闭。
-    /// 前四个作用于当前卡片；删除两侧都有分隔线，避免误点。
+    /// 工具栏右侧固定 8 个按钮（卡片栏与晾衣架共用）：星标、贴图、收藏夹、更多 ｜ 多选 ｜ 删除、设置、关闭。
+    /// 前四个作用于当前卡片（与 mac 同一排列）。
     /// </summary>
     private StackPanel BuildToolbarActions()
     {
@@ -805,7 +805,6 @@ public sealed partial class HistoryWindow : Window
                 _multiSelectToolbarButton,
                 _deleteToolbarDivider,
                 _deleteToolbarButton,
-                ToolbarDivider(_palette),
                 ToolbarGhostIconButton(_palette, Icons.Settings, L("打开设置", "Open Settings"), OpenSettings),
                 ToolbarGhostIconButton(_palette, Icons.Close, L("关闭复制面板（Esc）", "Close History Panel (Esc)"), Hide),
             },

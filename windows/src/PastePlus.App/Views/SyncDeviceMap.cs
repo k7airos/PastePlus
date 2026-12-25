@@ -11,7 +11,6 @@ using PastePlus.Core.Services;
 using PastePlus.Sync;
 using Windows.Foundation;
 using Windows.UI;
-using Windows.UI.ViewManagement;
 using static PastePlus.App.Views.PanelControls;
 using Path = Microsoft.UI.Xaml.Shapes.Path;
 
@@ -31,7 +30,7 @@ internal sealed class SyncDeviceMap
     private readonly Palette _palette;
     private readonly Func<string, Flyout> _editor;
     private readonly Action<SyncDeviceStatus> _remove;
-    private readonly bool _animates = new UISettings().AnimationsEnabled;
+    private static bool Animates => Motion.AnimationsEnabled;
     private readonly Canvas _lines = new() { IsHitTestVisible = false };
     private readonly StackPanel _others = new() { Spacing = 16, VerticalAlignment = VerticalAlignment.Center };
     private readonly SyncDeviceTile _own;
@@ -59,7 +58,7 @@ internal sealed class SyncDeviceMap
         _palette = palette;
         _editor = editor;
         _remove = remove;
-        _own = new SyncDeviceTile(palette, SyncPlatform.Windows, 44, _animates);
+        _own = new SyncDeviceTile(palette, SyncPlatform.Windows, 44, Animates);
         _ownName = Name("");
         // 两边留一样宽，名字才能对准图标的正中。
         _ownName.MaxWidth = OwnWidth - ChevronSpace * 2;
@@ -92,7 +91,7 @@ internal sealed class SyncDeviceMap
         _vacantTitle = Name("");
         _vacantHint = Detail(L("点「添加设备」，再到另一台电脑上加入", "Click Add Device, then join from the other computer"));
         _vacancy = Line(_vacantTile, new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { _vacantTitle, _vacantHint } });
-        _vacantLine = new SyncLinkLine(palette, _lines, _animates, () => { });
+        _vacantLine = new SyncLinkLine(palette, _lines, Animates, () => { });
 
         var layout = new Grid { ColumnSpacing = Gap, Padding = new Thickness(8, 20, 16, 20) };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -150,7 +149,7 @@ internal sealed class SyncDeviceMap
     /// <summary>有一份内容正在走：一个点沿着连线移动，到了那头荡开一圈。</summary>
     public void Show(SyncPulse pulse)
     {
-        if (!_animates || !_rows.TryGetValue(pulse.DeviceId, out var row)) return;
+        if (!Animates || !_rows.TryGetValue(pulse.DeviceId, out var row)) return;
         var target = pulse.IsOutgoing ? row.Tile : _own;
         row.Line.Carry(pulse.IsOutgoing, Palette.GroupColor(pulse.IsOutgoing ? _status.DeviceColor : row.Device.Color), target.Ripple);
     }
@@ -174,7 +173,7 @@ internal sealed class SyncDeviceMap
 
     private Row Build(SyncDeviceStatus device)
     {
-        var tile = new SyncDeviceTile(_palette, device.Platform, 38, _animates);
+        var tile = new SyncDeviceTile(_palette, device.Platform, 38, Animates);
         var (name, detail) = (Name(device.Name), Detail(""));
         var chevron = Chevron();
         // 名字太长时自己截短，箭头一直跟在后面。
@@ -186,7 +185,7 @@ internal sealed class SyncDeviceMap
         title.Children.Add(chevron);
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { title, detail } };
         var button = DeviceButton(() => device.Id, tile, chevron, Line(tile.Element, texts), () => _remove(_rows[device.Id].Device));
-        return new Row(tile, name, detail, new SyncLinkLine(_palette, _lines, _animates, tile.Ripple), button) { Device = device };
+        return new Row(tile, name, detail, new SyncLinkLine(_palette, _lines, Animates, tile.Ripple), button) { Device = device };
     }
 
     /// <summary>设备本身就是按钮：点它，旁边弹出改名、换颜色和移除的小卡片；右键也有同样的操作。</summary>
@@ -248,7 +247,7 @@ internal sealed class SyncDeviceMap
     /// <summary>跟在名字后面，表示点了会展开。</summary>
     private FontIcon Chevron()
     {
-        var chevron = Glyph(Icons.ChevronDown, 8, _palette.TextDim);
+        var chevron = Glyph(Icons.ChevronDown, 10, _palette.TextDim);
         (chevron.Margin, chevron.Width, chevron.VerticalAlignment) = (new Thickness(5, 1, 0, 0), ChevronSpace - 5, VerticalAlignment.Center);
         AutomationProperties.SetAccessibilityView(chevron, AccessibilityView.Raw);
         return chevron;

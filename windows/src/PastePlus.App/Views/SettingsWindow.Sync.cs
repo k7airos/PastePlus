@@ -130,7 +130,7 @@ public sealed partial class SettingsWindow
 
     private StackPanel BuildSyncIntroduction(Action render)
     {
-        var title = Label(L("在一台电脑上复制，另一台马上就能粘贴", "Copy on one computer, paste on another"), 13.5, _palette.TextPrimary, FontWeights.SemiBold);
+        var title = Label(L("在一台电脑上复制，另一台马上就能粘贴", "Copy on one computer, paste on another"), 14, _palette.TextPrimary, FontWeights.SemiBold);
         title.TextWrapping = TextWrapping.Wrap;
         var content = new StackPanel
         {
@@ -200,7 +200,7 @@ public sealed partial class SettingsWindow
             var icon = Glyph(device.Platform == SyncPlatform.Mac ? Icons.Laptop : Icons.Desktop, 15, _palette.TextSecondary);
             var row = SyncLine(SyncIconAndText(SyncIconBox(icon), Label(device.Name, 13, _palette.TextPrimary, FontWeights.Medium)),
                 ActionButton(L("连接", "Connect"), accent: true, () => _sync.PairWithNearby(device.Id)));
-            row.Padding = new Thickness(16, 9, 16, 9);
+            row.Padding = new Thickness(16, 10, 16, 10);
             list.Children.Add(row);
         }
         return list;
@@ -208,7 +208,7 @@ public sealed partial class SettingsWindow
 
     private StackPanel BuildSyncRecoveryCodeForm(TextBlock error)
     {
-        var code = new TextBox { PlaceholderText = "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12.5 };
+        var code = new TextBox { PlaceholderText = "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
         AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
         var address = new TextBox { PlaceholderText = L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)") };
         AutomationProperties.SetName(address, L("另一台的地址", "Address of the other computer"));
@@ -429,12 +429,12 @@ public sealed partial class SettingsWindow
         return group;
     }
 
-    private void ConfirmRemoving(SyncDeviceStatus device)
-    {
-        if (MessageBoxes.Confirm(Hwnd, L($"移除「{device.Name}」？", $"Remove “{device.Name}”?"), L(
-            "它会收不到之后的内容，恢复码也会更换。已经同步到它上面的内容收不回来。",
-            "It won't receive anything new, and the recovery code will change. Content already synced to it can't be taken back."))) _sync.Remove(device.Id);
-    }
+    private void ConfirmRemoving(SyncDeviceStatus device) => ConfirmIrreversible(
+        L($"移除「{device.Name}」？", $"Remove “{device.Name}”?"),
+        L("它会收不到之后的内容，恢复码也会更换。已经同步到它上面的内容收不回来。",
+          "It won't receive anything new, and the recovery code will change. Content already synced to it can't be taken back."),
+        L("移除", "Remove"),
+        () => _sync.Remove(device.Id));
 
     /// <summary>点设备弹出的小卡片。颜色点了就生效，名字在收起时改好，按 Esc 不改。</summary>
     private Flyout BuildSyncEditor(string id)
@@ -523,14 +523,14 @@ public sealed partial class SettingsWindow
         FrameworkElement Enabled(FrameworkElement row)
         {
             if (IsSyncOn) return row;
-            row.Opacity = 0.56;
+            row.Opacity = Palette.DisabledOpacity;
             row.IsHitTestVisible = false;
             return row;
         }
         int[] limits = [.. SyncSettings.AutomaticLimitOptions.Append(current.AutomaticLimitMB).Distinct().Order()];
         var limit = Row(
             L("自动接收的大小上限", "Receive Automatically Up To"),
-            L("更大的内容会先问你要不要接收", "You'll be asked before receiving anything larger"),
+            L("更大的内容会先问你", "You're asked about larger items"),
             Choice([.. limits.Select(value => value >= 1000 ? $"{value / 1000} GB" : $"{value} MB")], Array.IndexOf(limits, current.AutomaticLimitMB),
                 index => UpdateSync(sync => sync with { AutomaticLimitMB = limits[index] })));
         var group = Group(
@@ -540,8 +540,9 @@ public sealed partial class SettingsWindow
             Enabled(Row(L("把这台电脑的复制发给其他设备", "Send Copies to Other Devices"), null, Toggle(current.SendsClipboard, on => UpdateSync(sync => sync with { SendsClipboard = on })))),
             Enabled(Row(L("接收其他设备的复制", "Receive Copies from Other Devices"), null, Toggle(current.ReceivesClipboard, on => UpdateSync(sync => sync with { ReceivesClipboard = on })))),
             Enabled(limit),
-            Row(L("收到的文件", "Received Files"), L("保留 7 天，最多占用 2 GB。收藏了的会一直保留。", "Kept for 7 days, up to 2 GB. Favorites are always kept."),
-                ActionButton(L("打开", "Open"), accent: false, ShowReceivedFiles)));
+            Row(L("收到的文件", "Received Files"), L("保留 7 天，最多占用 2 GB", "Kept 7 days, up to 2 GB"),
+                ActionButton(L("打开", "Open"), accent: false, ShowReceivedFiles),
+                help: L("收藏了的会一直保留。", "Favorites are always kept.")));
         RegisterSearchTarget("sync_send", group);
         RegisterSearchTarget("sync_limit", limit);
         return group;
@@ -563,11 +564,11 @@ public sealed partial class SettingsWindow
 
     private StackPanel BuildSyncRecovery()
     {
-        var code = Label("", 12.5, _palette.TextPrimary, FontWeights.Medium);
+        var code = Label("", 13, _palette.TextPrimary, FontWeights.Medium);
         code.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         code.TextWrapping = TextWrapping.Wrap;
         code.IsTextSelectionEnabled = true;
-        code.Margin = new Thickness(16, 0, 16, 11);
+        code.Margin = new Thickness(16, 0, 16, 10);
         code.Visibility = Visibility.Collapsed;
         AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
 
@@ -594,7 +595,7 @@ public sealed partial class SettingsWindow
             }
             catch (Exception error) { Log.Error("复制恢复码失败", error); }
         });
-        var row = Row(L("不核对数字也能加入", "Join Without Comparing Numbers"), L("另一台电脑不在手边时，新电脑用恢复码就能加入", "For when your other computers are out of reach"), Buttons(show, copy));
+        var row = Row(L("不核对数字也能加入", "Join Without Comparing Numbers"), L("另一台电脑不在手边时用", "When others are out of reach"), Buttons(show, copy));
 
         var group = Group(
             L("恢复码", "Recovery Code"),
@@ -606,14 +607,15 @@ public sealed partial class SettingsWindow
     }
 
     private Border BuildSyncLeaving() => Card(
-        Row(L("退出同步", "Leave Sync"), L("只影响这台电脑，历史记录都会保留", "Only affects this computer. Your history is kept."),
-            ActionButton(L("退出…", "Leave…"), accent: false, () =>
-            {
-                if (MessageBoxes.Confirm(Hwnd, L("退出同步？", "Leave sync?"), _sync.Status.Devices.Count == 0
+        Row(L("退出同步", "Leave Sync"), L("历史记录都会保留", "Your history is kept"),
+            ActionButton(L("退出…", "Leave…"), accent: false, () => ConfirmIrreversible(
+                L("退出同步？", "Leave sync?"),
+                _sync.Status.Devices.Count == 0
                     ? L("这是唯一的设备，退出后恢复码作废。", "This is the only device, so the recovery code will stop working.")
                     : L("这台电脑会忘掉同步密钥和设备名单，其他设备之间照常同步。",
-                        "This computer will forget the sync key and device list. Other devices keep syncing with each other."))) _sync.LeaveSpace();
-            })));
+                        "This computer will forget the sync key and device list. Other devices keep syncing with each other."),
+                L("退出同步", "Leave Sync"),
+                () => _sync.LeaveSpace()))));
 
     /// <summary>开始同步前后都能看到：能用哪些网络、内容经过哪里。</summary>
     private void BuildSyncExplanation(StackPanel page)

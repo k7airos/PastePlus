@@ -40,7 +40,7 @@ mac 源码改了而这里没跟上时，以 mac 源码为准，并顺手把本�
 | 页面标题 | `pageTitleFont` | 22 | SemiBold | 设置页每个分区的大标题 |
 | 品牌 / 小节标题 | `brandFont` / `sectionTitleFont` | 14 | SemiBold | 侧栏“PastePlus”、空状态标题、主题卡标题 |
 | 正文 | `bodyFont` | 13 | Regular | 卡片预览文字、搜索框输入、设置侧栏项 |
-| 设置行标题 | `bodyFont.medium` | 13 | Medium | `SettingsRow` 左侧标题 |
+| 设置行标题 | `bodyFont` | 13 | Regular | `SettingsRow` 左侧标题 |
 | 标签 | `labelFont` | 12 | SemiBold | 按钮文字、筛选胶囊、状态胶囊、提示条、设置分组标题、卡片类型名 |
 | 说明 | `captionFont` | 11 | Medium | 设置行说明、脚注、页面副标题、分段选择（SemiBold） |
 | 等宽工具 | `utilityFont` | 11 | Medium | 快捷键标签、版本号、路径 |
@@ -51,7 +51,7 @@ mac 源码改了而这里没跟上时，以 mac 源码为准，并顺手把本�
   所以中文的层级**主要靠颜色**（`TextPrimary` / `TextSecondary` / `TextMuted`）区分，不靠 Medium 和 Regular 的差别；
   SemiBold 只用在上表规定的位置，不要给正文、说明加粗。
 - 单行文字一律 `TextTrimming = CharacterEllipsis`，胶囊、按钮、卡片头部不允许折行。
-- 多行说明（设置行说明、脚注）设 `TextWrapping = Wrap`，行高约字号 × 1.45（11 号字 `LineHeight = 16`）。其他地方不手调行高。
+- 设置行说明只占一行（12 号）；脚注和弹窗里的多行说明设 `TextWrapping = Wrap`，行高约字号 × 1.45（11 号字 `LineHeight = 16`）。其他地方不手调行高。
 
 ---
 
@@ -178,19 +178,35 @@ mac 源码改了而这里没跟上时，以 mac 源码为准，并顺手把本�
 
 ### 设置窗口
 
+数值在 `PastePlus.Core/Presentation/SettingsLayout.cs`，改布局先改这里。
+
 | 项 | 值 |
 | :--- | :--- |
-| 窗口最小尺寸 | 620 × 420 |
-| 侧栏宽 | 178，右侧 1 像素分隔线 |
-| 侧栏品牌行 | 左右 14，上 18；图标 18 × 18，文字 14 SemiBold |
-| 侧栏项 | 高 ≥ 32，左右 10，项间距 4，图标与文字间距 10 |
-| 内容区 | 左右 28，上 24，下 26 |
-| 页面标题与副标题 | 间距 4 |
-| 分组之间 | 20 |
-| 分组标题 → 卡片 → 脚注 | 间距 7；标题和脚注左右缩进 4 |
-| 设置行 | 左右 14，上下 9，最小高 46，标题与说明间距 3，左右两侧间距 16 |
-| 设置行分隔线 | 1 像素 `BorderSubtle`，左缩进 14，右侧顶格 |
+| 窗口 | 默认 812 × 600，最小 700 × 460 |
+| 侧栏 | 宽 212，右侧 1 像素分隔线；搜索框和侧栏项高 32 |
+| 侧栏项 | 常态无框无底；`BETA` 标记和 6 × 6 提醒圆点可同时出现（权限类提醒用 `Warning`） |
+| 阅读列 | 最宽 600，页边距左右 24、上 24、下 28 |
+| 分组之间 | 20；分组标题、卡片、脚注间距 8 |
+| 设置行 | 左右 16，上下 10；单行最小高 44，带说明 56 |
+| 行标题 / 说明 | 13 Regular / 12 Regular `TextMuted`，说明只占一行（超出省略并给提示），长说明放进标题旁的“?” |
+| 右侧控件槽 | 高 30；紧凑 124、标准 168（下拉、快捷键框）、宽 220（滑块 136 + 8 + 数值 44 + 8 + 重置 24；长名称下拉）；规则卡片里的快捷键框 152 |
+| 选文件夹的行 | 当前路径写在说明行（中间省略，完整路径在提示里），右侧「重置」（改过才有）+「更改…」 |
+| 分段与下拉 | 2～4 个选项用分段，5 个以上用下拉（按钮显示当前值，菜单打勾） |
+| 规则卡片 | 快速操作、快速截图预设：一张卡片，每条两行。上行是下拉 / 名称和右上角删除，下行是附加项和右下角快捷键框 |
+| 提示条 | 内容列底部；撤销条 5 秒（`Ctrl+Z`），错误和警告 8 秒 |
 | 主题卡网格 | 6 套主题响应式 2/3 列网格（最小宽 145，间距 12，卡片内边距 10，最小高 78）；半透明主题（`SupportsTranslucency`）下方附不透明度滑块（`SurfaceSolidity`，拖动期间仅原地更新不重建视觉树） |
+
+设置里的快捷键框录到不能用的组合时，原因写在框外的状态行里。
+
+### 工具窗口与弹窗
+
+| 窗口 | 规格 |
+| :--- | :--- |
+| 待办与二维码 `UtilitiesWindow` | 全应用一个；默认 640 × 620，最小 560 × 420；贴鼠标所在屏幕左侧或右侧。快捷键同一页再按一次收起，换页直接切换，被盖住时叫到前面。`Esc` 和失焦只隐藏，输入保留 |
+| 失焦自动隐藏 | 跟随「点击外部自动隐藏」；钉住、有弹出框或菜单、保存对话框开着、正在拖入时不隐藏（`UtilitiesPanelPolicy`） |
+| 待办编辑弹出框 | 宽 340，`BgElevated` + `Border` + `CardCorner`，内边距 16；优先级用分段；只有保存、取消、`Esc` 丢掉输入，其他方式关掉下次接着编辑 |
+| 拼图 `CollageWindow` | 默认 1100 × 720，最小 940 × 600；比例用下拉；`Esc` 先取消格子选中，再按才关窗；切换语言立即生效 |
+| 识别结果 `TextResultDialog` | 跟随主题深浅色；顶栏左「目标语言 112 + 翻译 + 恢复原文」，右「结构化复制」菜单（含保存 TXT）+ 接口配置齿轮 |
 
 ---
 
@@ -261,14 +277,14 @@ mac 源码改了而这里没跟上时，以 mac 源码为准，并顺手把本�
 | 空状态 | 卡片表面，内边距 14，纵向间距 10：xl 徽章 → 14 SemiBold 标题 → 11 号说明（居中，可换行） | `PanelEmptyState` |
 | 卡片表面 | 圆角 12；常态 `BgElevated` + `Border` 1 像素；选中 `SelectedFill` 叠在底色上 + `Accent` 1.5 像素；阴影见第 2 节；选中变化 180 ms | `PasteCardSurface` |
 | 选中竖条 | 宽 `AccentBarWidth`（常规 3、像素 4、粗野主义 6），上下各缩 10；未选中类型色 `@0.55` 且纵向缩到 0.78；选中走按主题区分的 `AccentGradient`（粗野主义实色 `Accent`，赛博朋克/像素双段撞色，其余 `Accent → AccentSecondary` 竖向渐变） | `PanelAccentRail` |
-| 设置分组 | 标题（12 SemiBold `TextSecondary`）→ 卡片（`BgElevated`，圆角 `CardCorner`，`BorderSubtle` 描边，分组阴影）→ 脚注（11 `TextMuted`） | `SettingsGroup` |
-| 设置行 | 左：标题 13 Medium + 可选说明 11；右：控件，垂直居中 | `SettingsRow` |
+| 设置分组 | 标题（12 SemiBold `TextSecondary`）→ 卡片（`BgElevated`，圆角 `CardCorner`，`BorderSubtle` 描边，分组阴影）→ 脚注（12 `TextMuted`） | `SettingsGroup` |
+| 设置行 | 左：标题 13 Regular + 可选说明 12（一行）；右：控件，垂直居中 | `SettingsRow` |
 | 分段选择 | 外框 `BgHighlight` + `BorderSubtle`，内边距 2，圆角 `ControlCorner`；每项高 24、最小宽 56、左右 11、11 SemiBold；选中块 `BgElevated` + `Accent@0.38` 描边；用于 2～4 个互斥选项，更多选项改用下拉菜单 | `SettingsSegmentedPicker` |
 | 数字输入 | 高 30，圆角 `ControlCorner`，`BgHighlight` 底；右侧 −/+ 步进按钮各 24 × 24，中间 1 × 14 分隔线，单位文字 11 `TextMuted` | `SettingsNumericControl` |
 | 开关 | 系统 `ToggleSwitch`，打开时填充和描边改成 `Accent`，滑块圆点用 `AccentForeground`（保证黄色强调主题下高对比） | `SettingsToggle` |
 | 滑块 | 系统 `Slider`，经 `ApplySystemControlTheme` 统一配色：滑块与已填充轨道用 `Accent`，未填充轨道用 `Border` | `Slider` |
 | 快捷键标签 | 等宽 11，左右 8、上下 3，圆角 6，`BgHighlight` 底 | 设置 → 快捷键 |
-| 删除确认框 `DeleteConfirmationView` | 宽 292，圆角 `CardCorner`，`BgElevated` + `Border`，浮层阴影；左侧 30 圆形 `Danger@0.14` 徽章，文字列：13 SemiBold 标题、11 号 `TextSecondary` 条数、12 号勾选项；分隔线下左侧 10 号 `TextDim` 键盘提示，右侧取消 / 删除各 64×30、圆角 `ControlCorner`；卡片栏、托盘、设置里加半透明遮罩 | `HistoryDeleteConfirmationDialog` |
+| 确认框 `PanelConfirmationView`（历史删除用 `DeleteConfirmationView` 包装） | 宽 320，外框 `PopoverCorner`；标题 14 SemiBold、说明 12、底部键盘提示 10 `TextMuted`；按钮最小宽 68、高 28，默认焦点在“取消”；卡片栏、托盘、设置里加半透明遮罩 | `HistoryDeleteConfirmationDialog` |
 | 收藏夹网格窗 `FolderGridWindow` | 独立无边框置顶复用窗口，内边距 12、圆角 `CardCorner`、`BgElevated` + `Border`；顶部 10×10 颜色点 + 13 SemiBold 名称 + 11 号条数 + 收集 / 编辑 / 关闭按钮；3–5 列、最多 3 行滚动，格子 108×112（预览 80 + 底部 32） | `FolderGridPopover` |
 | 收藏夹浮层 `GroupEditorView` | 宽 312–380，圆角 `CardCorner`，`BgElevated` + `Border`；顶部文件夹图标 + 标题 + 主操作按钮 + 关闭；名称输入框、8 色 18×18 圆形色板、收集开关；卡片栏 / 托盘带遮罩，晾衣架悬浮顶部 | `GroupEditorPanel` / `GroupEditorForm` |
 | 收藏夹卡片 `GroupCard` | 176×176（与记录卡片同尺寸）；头部 9×9 颜色点 + 12 SemiBold 名称 + 文件夹图标；中间 2×2 最多 4 个成员缩略拼贴；底部条数 + 更新时间 + 「点击查看 / 已打开」；晾衣架背面错开两张无阴影纸片 | `GroupCardContent` |
@@ -343,9 +359,11 @@ mac 源码改了而这里没跟上时，以 mac 源码为准，并顺手把本�
 ### 删除与确认
 
 - 删除单条记录：不弹确认，直接删，提示条告知结果，能撤销就给“撤销”。
-- 清空、批量删除等无法恢复的操作：面板和设置里统一用 `DeleteConfirmationView`（与 mac 0.18.12 的面板内确认一致），
-  标题说清范围，说明里写条数；默认焦点在“取消”，←/→/Tab 切换、Enter 执行、Esc 取消；确认按钮用 `Danger` 色。
-  其他工作区窗口里的单条确认仍可用 `ContentDialog`，确认按钮写具体动作，不写“确定”。
+- 历史面板和托盘里的批量删除、清空沿用 `DeleteConfirmationView`。
+- 清空、批量删除、移除同步设备、退出同步、删除模型服务、迁移数据位置等无法恢复的操作：用窗口内的 `PanelConfirmationView`
+  （宽 320），标题说清范围，说明里写后果；默认焦点在“取消”，焦点困在弹窗里，`Esc` 只关弹窗；确认按钮用 `Danger` 色并写具体动作。
+- 能撤销的单条删除（快速操作规则、快速预设、自定义目标、待办、二维码）：不弹确认，给 5 秒撤销条。
+- 不用系统 MessageBox；只有界面还没建好时（应用启动失败）例外。
 
 ---
 

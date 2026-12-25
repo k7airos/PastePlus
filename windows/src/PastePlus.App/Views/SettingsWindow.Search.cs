@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Settings;
 using Windows.System;
 using Windows.UI;
@@ -18,13 +19,14 @@ public sealed partial class SettingsWindow
     private TextBox? _searchBox;
     private Border? _searchFrame;
     private FontIcon? _searchIcon;
-    private Border? _searchClearButton;
+    private FrameworkElement? _searchClearButton;
     private Border? _searchShortcutHint;
     private readonly Dictionary<string, FrameworkElement> _searchTargets = new(StringComparer.Ordinal);
-    private Border? _highlightedTargetBorder;
-    private Brush? _highlightedTargetOriginalBrush;
-    private Thickness _highlightedTargetOriginalThickness;
+    private Action? _restoreHighlight;
     private UiTimer? _searchHighlightTimer;
+    private readonly ImeCompositionTracker _ime = new();
+    private readonly List<(SurfaceButton Row, SettingsSearchEntry Entry)> _searchRows = [];
+    private int _searchActive;
 
     private bool IsSearching => !string.IsNullOrWhiteSpace(_searchQuery);
 
@@ -40,6 +42,7 @@ public sealed partial class SettingsWindow
     {
         ClearSearchTargetHighlight();
         _searchTargets.Clear();
+        _searchRows.Clear();
     }
 
     private void DetachSearchResources()
@@ -60,7 +63,7 @@ public sealed partial class SettingsWindow
         var transparent = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
         var corner = Math.Min(7, _palette.ControlCorner);
 
-        var icon = Glyph(Icons.Search, 11.5, _palette.TextMuted);
+        var icon = Glyph(Icons.Search, 12, _palette.TextMuted);
         icon.VerticalAlignment = VerticalAlignment.Center;
         _searchIcon = icon;
 
@@ -68,7 +71,7 @@ public sealed partial class SettingsWindow
         {
             Text = _searchQuery,
             PlaceholderText = L("搜索设置…", "Search…"),
-            FontSize = 12.5,
+            FontSize = 13,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(0, 2, 0, 2),
             MinHeight = 0,
@@ -87,37 +90,17 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(box, L("搜索设置", "Search Settings"));
         _searchBox = box;
 
-        var clearIcon = Glyph(Icons.Close, 9.5, _palette.TextMuted);
-        var clearButton = new Border
-        {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(Math.Min(5, _palette.ControlCorner)),
-            Background = transparent,
-            VerticalAlignment = VerticalAlignment.Center,
-            Visibility = string.IsNullOrEmpty(_searchQuery) ? Visibility.Collapsed : Visibility.Visible,
-            Child = clearIcon,
-        };
-        clearButton.PointerEntered += (_, _) =>
-        {
-            clearButton.Background = Palette.Brush(_palette.BgHover);
-            clearIcon.Foreground = Palette.Brush(_palette.TextPrimary);
-        };
-        clearButton.PointerExited += (_, _) =>
-        {
-            clearButton.Background = transparent;
-            clearIcon.Foreground = Palette.Brush(_palette.TextMuted);
-        };
-        clearButton.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            ClearSearch(restoreSection: true);
-        };
-        ToolTipService.SetToolTip(clearButton, L("清除搜索 (Esc)", "Clear Search (Esc)"));
-        AutomationProperties.SetName(clearButton, L("清除搜索", "Clear Search"));
+        var clearButton = InteractiveSurfaceButton(_palette, Glyph(Icons.Close, 10, _palette.TextMuted), () => ClearSearch(restoreSection: true),
+            tone: SurfaceButtonTone.Ghost,
+            width: 24,
+            height: 24,
+            cornerRadius: Math.Min(5, _palette.ControlCorner),
+            automationName: L("清除搜索", "Clear Search"),
+            tooltip: L("清除搜索 (Esc)", "Clear Search (Esc)"));
+        clearButton.Visibility = string.IsNullOrEmpty(_searchQuery) ? Visibility.Collapsed : Visibility.Visible;
         _searchClearButton = clearButton;
 
-        var hintLabel = Label("Ctrl+F", 9.5, _palette.TextDim, FontWeights.Medium);
+        var hintLabel = Label("Ctrl+F", 10, _palette.TextMuted, FontWeights.Medium);
         hintLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         hintLabel.VerticalAlignment = VerticalAlignment.Center;
         var hintBadge = new Border
@@ -150,9 +133,9 @@ public sealed partial class SettingsWindow
 
         var frame = new Border
         {
-            Height = 30,
+            Height = 32,
             Margin = new Thickness(12, 12, 12, 8),
-            Padding = new Thickness(9, 0, 7, 0),
+            Padding = new Thickness(9, 0, 4, 0),
             CornerRadius = new CornerRadius(corner),
             Background = Palette.Brush(_palette.BgHighlight),
             BorderBrush = Palette.Brush(_palette.BorderSubtle),
@@ -193,22 +176,50 @@ public sealed partial class SettingsWindow
                 ShowSection(_section, forceSidebarSync: false);
             }
         };
-        box.KeyDown += (_, args) =>
-        {
-            if (args.Key == VirtualKey.Enter && IsSearching)
-            {
-                var matches = SettingsSearchCatalog.Search(_searchQuery);
-                if (matches.Count > 0)
-                {
-                    args.Handled = true;
-                    JumpToSearchResult(matches[0]);
-                }
-            }
-        };
         frame.Tapped += (_, _) => box.Focus(FocusState.Pointer);
 
         UpdateAffordances();
         return frame;
+    }
+
+    /// <summary>↑↓ 在结果间移动（焦点留在搜索框），Enter 跳过去；Esc 先清空搜索回到原分区，再按一次离开搜索框。</summary>
+    private void HandleSearchKey(KeyRoutedEventArgs args)
+    {
+        var inSearch = _searchBox is not null && _root.XamlRoot is { } root && ReferenceEquals(FocusManager.GetFocusedElement(root), _searchBox);
+        if (args.Key == VirtualKey.Escape)
+        {
+            if (IsSearching || !string.IsNullOrEmpty(_searchBox?.Text))
+            {
+                ClearSearch(restoreSection: true);
+                args.Handled = true;
+            }
+            else if (inSearch)
+            {
+                _detail.Focus(FocusState.Programmatic);
+                args.Handled = true;
+            }
+            return;
+        }
+        if (!inSearch || !IsSearching || _searchRows.Count == 0) return;
+        switch (args.Key)
+        {
+            case VirtualKey.Down or VirtualKey.Up:
+                _searchActive = SettingsSearchNavigation.Move(_searchActive, _searchRows.Count, args.Key == VirtualKey.Down ? 1 : -1);
+                PaintSearchSelection();
+                _searchRows[_searchActive].Row.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                break;
+            case VirtualKey.Enter:
+                JumpToSearchResult(_searchRows[_searchActive].Entry);
+                break;
+            default:
+                return;
+        }
+        args.Handled = true;
+    }
+
+    private void PaintSearchSelection()
+    {
+        for (var index = 0; index < _searchRows.Count; index++) _searchRows[index].Row.SetSelected(index == _searchActive);
     }
 
     private void FocusSearchBox()
@@ -259,7 +270,7 @@ public sealed partial class SettingsWindow
         var trimmed = _searchQuery.Trim();
         var matches = SettingsSearchCatalog.Search(trimmed);
 
-        var page = new StackPanel { Spacing = 18, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var page = new StackPanel { Spacing = 20, MaxWidth = SettingsLayout.ColumnMaxWidth, HorizontalAlignment = HorizontalAlignment.Stretch };
         var headerRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -330,16 +341,20 @@ public sealed partial class SettingsWindow
                 {
                     list.Children.Add(SettingsDivider());
                 }
-                list.Children.Add(BuildSearchResultRow(matches[i]));
+                var row = BuildSearchResultRow(matches[i]);
+                _searchRows.Add((row, matches[i]));
+                list.Children.Add(row);
             }
             page.Children.Add(Card(list));
         }
+        _searchActive = 0;
+        PaintSearchSelection();
 
         _detail.Content = page;
         _detail.ChangeView(null, 0, null, disableAnimation: true);
     }
 
-    private Border BuildSearchResultRow(SettingsSearchEntry entry)
+    private SurfaceButton BuildSearchResultRow(SettingsSearchEntry entry)
     {
         var section = Array.Find(Sections, s => string.Equals(s.Key, entry.SectionId, StringComparison.OrdinalIgnoreCase))
             ?? Sections[0];
@@ -351,13 +366,13 @@ public sealed partial class SettingsWindow
             CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
             Background = Palette.Brush(_palette.Accent, 0.12),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = Glyph(section.Glyph, 12.5, _palette.Accent),
+            Child = Glyph(section.Glyph, 12, _palette.Accent),
         };
 
         var titleLabel = Label(entry.Title, 13, _palette.TextPrimary, FontWeights.Medium);
         titleLabel.VerticalAlignment = VerticalAlignment.Center;
 
-        var breadcrumb = Label($"{entry.SectionTitle} › {entry.GroupTitle}", 10.5, _palette.TextMuted, FontWeights.Medium);
+        var breadcrumb = Label($"{entry.SectionTitle} › {entry.GroupTitle}", 11, _palette.TextMuted, FontWeights.Medium);
         breadcrumb.VerticalAlignment = VerticalAlignment.Center;
 
         var topLine = new Grid { ColumnSpacing = 8 };
@@ -386,29 +401,17 @@ public sealed partial class SettingsWindow
         Grid.SetColumn(chevron, 2);
         grid.Children.Add(chevron);
 
-        var transparent = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
-        var row = new Border
-        {
-            Padding = new Thickness(16, 10, 16, 10),
-            Background = transparent,
-            Child = grid,
-        };
-        row.PointerEntered += (_, _) =>
-        {
-            row.Background = Palette.Brush(_palette.BgHover, 0.65);
-            chevron.Foreground = Palette.Brush(_palette.Accent);
-        };
-        row.PointerExited += (_, _) =>
-        {
-            row.Background = transparent;
-            chevron.Foreground = Palette.Brush(_palette.TextDim);
-        };
-        row.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            JumpToSearchResult(entry);
-        };
-        AutomationProperties.SetName(row, entry.Title);
+        var transparent = Color.FromArgb(0, 0, 0, 0);
+        var row = InteractiveSurfaceButton(_palette, grid, () => JumpToSearchResult(entry),
+            minHeight: SettingsLayout.TallRowMinHeight,
+            cornerRadius: _palette.ControlCorner,
+            padding: new Thickness(SettingsLayout.RowInset, SettingsLayout.RowPadding, SettingsLayout.RowInset, SettingsLayout.RowPadding),
+            pressScale: 1,
+            automationName: entry.Title,
+            contentHorizontalAlignment: HorizontalAlignment.Stretch,
+            customPainter: (palette, hover, _, selected) => (selected ? palette.SelectedFill : hover ? palette.BgHover : transparent, transparent, 0),
+            stateHook: (palette, hover, _, selected) => chevron.Foreground = Palette.Brush(hover || selected ? palette.Accent : palette.TextDim));
+        row.HorizontalAlignment = HorizontalAlignment.Stretch;
         return row;
     }
 
@@ -438,41 +441,54 @@ public sealed partial class SettingsWindow
         if (!_searchTargets.TryGetValue(targetId, out var target)) return;
         ScheduleBringIntoView(target);
 
-        var targetBorder = target as Border;
-        if (targetBorder is null && target is StackPanel stack)
-        {
-            foreach (var child in stack.Children)
-            {
-                if (child is Border border)
-                {
-                    targetBorder = border;
-                    break;
-                }
-            }
-        }
-        if (targetBorder is null) return;
-
         ClearSearchTargetHighlight();
-        _highlightedTargetBorder = targetBorder;
-        _highlightedTargetOriginalBrush = targetBorder.BorderBrush;
-        _highlightedTargetOriginalThickness = targetBorder.BorderThickness;
-        targetBorder.BorderBrush = Palette.Brush(_palette.Accent);
-        targetBorder.BorderThickness = new Thickness(Math.Max(1.5, targetBorder.BorderThickness.Left));
+        // 设置组高亮它的卡片；单行、按钮这类目标直接高亮自己。
+        var element = target is StackPanel stack && stack.Children.OfType<Border>().FirstOrDefault() is { } card ? card : target;
+        _restoreHighlight = Highlight(element);
+        if (_restoreHighlight is null) return;
 
         _searchHighlightTimer?.Dispose();
         _searchHighlightTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(1300), ClearSearchTargetHighlight);
         _searchHighlightTimer.Restart();
     }
 
+    /// <summary>Accent 12% 底色加 1.5 描边；返回还原方法。</summary>
+    private Action? Highlight(FrameworkElement element)
+    {
+        var stroke = Palette.Brush(_palette.Accent, 0.60);
+        var fill = Palette.Brush(_palette.Accent, 0.12);
+        var thickness = new Thickness(1.5);
+        switch (element)
+        {
+            case Border border:
+                var (borderBack, borderBrush, borderWidth) = (border.Background, border.BorderBrush, border.BorderThickness);
+                // 卡片保留自己的底色，强调色叠在上面。
+                border.Background = Palette.Brush(Palette.OpaqueComposite(Palette.Alpha(_palette.Accent, 0.12), Palette.OpaqueComposite(_palette.BgElevated, _palette.BgBase)));
+                border.BorderBrush = stroke;
+                border.BorderThickness = thickness;
+                return () => (border.Background, border.BorderBrush, border.BorderThickness) = (borderBack, borderBrush, borderWidth);
+            case Grid grid:
+                var (gridBack, gridBrush, gridWidth, gridCorner) = (grid.Background, grid.BorderBrush, grid.BorderThickness, grid.CornerRadius);
+                (grid.Background, grid.BorderBrush, grid.BorderThickness, grid.CornerRadius) = (fill, stroke, thickness, new CornerRadius(_palette.ControlCorner));
+                return () => (grid.Background, grid.BorderBrush, grid.BorderThickness, grid.CornerRadius) = (gridBack, gridBrush, gridWidth, gridCorner);
+            case StackPanel panel:
+                var (panelBack, panelBrush, panelWidth, panelCorner) = (panel.Background, panel.BorderBrush, panel.BorderThickness, panel.CornerRadius);
+                (panel.Background, panel.BorderBrush, panel.BorderThickness, panel.CornerRadius) = (fill, stroke, thickness, new CornerRadius(_palette.ControlCorner));
+                return () => (panel.Background, panel.BorderBrush, panel.BorderThickness, panel.CornerRadius) = (panelBack, panelBrush, panelWidth, panelCorner);
+            case Control control:
+                var (oldBrush, oldWidth) = (control.BorderBrush, control.BorderThickness);
+                control.BorderBrush = stroke;
+                control.BorderThickness = thickness;
+                return () => (control.BorderBrush, control.BorderThickness) = (oldBrush, oldWidth);
+            default:
+                return null;
+        }
+    }
+
     private void ClearSearchTargetHighlight()
     {
         _searchHighlightTimer?.Stop();
-        if (_highlightedTargetBorder is { } border)
-        {
-            border.BorderBrush = _highlightedTargetOriginalBrush;
-            border.BorderThickness = _highlightedTargetOriginalThickness;
-        }
-        _highlightedTargetBorder = null;
-        _highlightedTargetOriginalBrush = null;
+        _restoreHighlight?.Invoke();
+        _restoreHighlight = null;
     }
 }

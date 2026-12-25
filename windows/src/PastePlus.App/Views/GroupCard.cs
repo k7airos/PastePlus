@@ -232,7 +232,7 @@ internal sealed class GroupCard : IPanelCard
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var count = Label(L($"{summary.MemberCount} 条", summary.MemberCount == 1 ? "1 item" : $"{summary.MemberCount} items"), 10, _palette.TextMuted, FontWeights.Medium);
-        var age = Label(TimeLabel.Format(summary.Group.UpdatedAt, now), 10, _palette.TextDim, FontWeights.Medium);
+        var age = Label(TimeLabel.Format(summary.Group.UpdatedAt, now), 10, _palette.TextMuted, FontWeights.Medium);
         var action = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         var gridIcon = Glyph(Icons.Grid, 10, _tint);
         gridIcon.VerticalAlignment = VerticalAlignment.Center;
