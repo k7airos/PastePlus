@@ -106,14 +106,14 @@ struct HistoryInspectorPanel: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PanelDesign.mutedInk)
                 TextEditor(text: $model.todoTitle)
-                    .font(.system(size: 12))
+                    .font(PanelDesign.bodyFont)
                     .scrollContentBackground(.hidden)
                     .frame(height: 50)
                     .padding(5)
                     .background(PanelDesign.fieldFill)
-                    .clipShape(RoundedRectangle(cornerRadius: PanelDesign.cardRadius, style: .continuous))
+                    .clipShape(PanelChromeShape(role: .control))
                     .overlay(
-                        RoundedRectangle(cornerRadius: PanelDesign.cardRadius, style: .continuous)
+                        PanelChromeShape(role: .control)
                             .stroke(PanelDesign.hairline, lineWidth: 1)
                     )
             }
@@ -123,9 +123,7 @@ struct HistoryInspectorPanel: View {
                     Text(L("分类", "Category"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(PanelDesign.mutedInk)
-                    TextField(L("分类路径", "Category"), text: $model.categoryPath)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
+                    PanelTextField(placeholder: L("分类路径", "Category"), text: $model.categoryPath)
                 }
 
                 HStack(spacing: PanelDesign.spacingXS) {
@@ -156,14 +154,10 @@ struct HistoryInspectorPanel: View {
             Text(L("二维码内容", "QR Content"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(PanelDesign.mutedInk)
-            TextField(
-                model.selectedQRCodeDefaultContent == nil ? L("当前记录不支持二维码", "This item cannot be converted to a QR code") : L("二维码内容", "QR Content"),
+            PanelTextField(
+                placeholder: model.selectedQRCodeDefaultContent == nil ? L("当前记录不支持二维码", "This item cannot be converted to a QR code") : L("二维码内容", "QR Content"),
                 text: $model.qrContent
             )
-            .font(.system(size: 12))
-            .textFieldStyle(.roundedBorder)
-            .controlSize(.small)
-            .frame(height: HistoryPanelLayout.qrInputHeight)
             .disabled(model.selectedQRCodeDefaultContent == nil)
 
             if let qrErrorMessage = model.qrErrorMessage {
@@ -184,7 +178,8 @@ struct HistoryInspectorPanel: View {
                 .foregroundStyle(PanelDesign.mutedInk)
             ScrollView(.vertical, showsIndicators: true) {
                 Text(recognized.isEmpty ? L("未检测到可识别文字", "No recognizable text found") : recognized)
-                    .font(.system(size: 12))
+                    .font(PanelDesign.bodyFont)
+                    .lineSpacing(PanelDesign.bodyLineSpacing)
                     .foregroundStyle(recognized.isEmpty ? PanelDesign.textMuted : PanelDesign.textPrimary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -192,9 +187,9 @@ struct HistoryInspectorPanel: View {
             }
             .frame(height: 88)
             .background(PanelDesign.fieldFill)
-            .clipShape(RoundedRectangle(cornerRadius: PanelDesign.cardRadius, style: .continuous))
+            .clipShape(PanelChromeShape(role: .control))
             .overlay(
-                RoundedRectangle(cornerRadius: PanelDesign.cardRadius, style: .continuous)
+                PanelChromeShape(role: .control)
                     .stroke(PanelDesign.hairline, lineWidth: 1)
             )
         }

@@ -182,6 +182,42 @@ extension PastePlusCoreBehaviorTests {
         return Double(source[range][value])
     }
 
+    /// 历史、晾衣架与菜单栏下拉的布局数值和「收藏」页键盘顺序。
+    private static func waveTwoLayoutContractsPass() {
+        expectTrue((200...240).contains(HistoryPanelLayout.searchFieldWidth))
+        // 色带要让开 2pt 选中边框。
+        expectTrue(HistoryPanelLayout.membershipStripeTopInset >= 4)
+        expectTrue(ClotheslineLayout.membershipStripeBottomInset >= 4)
+        expectEqual(ClotheslineLayout.toolbarCapsuleHeight, 32)
+        expectEqual(ClotheslineLayout.toolbarViewportMargin, 32)
+        expectTrue(ClotheslineLayout.toolbarCapsuleHeight + 6 <= ClotheslineLayout.toolbarZoneHeight)
+        expectEqual(MenuBarDropdownLayout.folderTileHeight, 56)
+        expectTrue((64...72).contains(MenuBarDropdownLayout.favoriteCardHeight))
+        expectEqual(MenuBarDropdownLayout.favoriteThumbnailSide, 44)
+
+        // 3 个收藏夹（两列两行）+ 2 条收藏。
+        func move(_ index: Int, _ direction: MenuBarDropdownLayout.SelectionMove) -> Int {
+            MenuBarDropdownLayout.favoritesIndex(from: index, move: direction, folderCount: 3, total: 5)
+        }
+        expectEqual(move(0, .down), 2)
+        expectEqual(move(1, .down), 2)
+        expectEqual(move(2, .down), 3)
+        expectEqual(move(3, .down), 4)
+        expectEqual(move(4, .down), 4)
+        expectEqual(move(4, .up), 3)
+        expectEqual(move(3, .up), 2)
+        expectEqual(move(2, .up), 0)
+        expectEqual(move(0, .up), 0)
+        expectEqual(move(0, .right), 1)
+        expectEqual(move(2, .right), 2)
+        expectEqual(move(3, .right), 3)
+        expectEqual(move(3, .left), 3)
+        // 只有收藏夹、只有收藏、空列表。
+        expectEqual(MenuBarDropdownLayout.favoritesIndex(from: 1, move: .down, folderCount: 2, total: 2), 1)
+        expectEqual(MenuBarDropdownLayout.favoritesIndex(from: 0, move: .up, folderCount: 0, total: 3), 0)
+        expectEqual(MenuBarDropdownLayout.favoritesIndex(from: 0, move: .down, folderCount: 0, total: 0), 0)
+    }
+
     static func designTokensAndContrastContractsPass() throws {
         let testFileURL = URL(fileURLWithPath: #filePath)
         let repoRoot = testFileURL
@@ -205,6 +241,7 @@ extension PastePlusCoreBehaviorTests {
         expectEqual(doc.controlHeights.prominent, 32)
         expectEqual(doc.settingsLayout.compactDropdownWidth, MenuBarDropdownLayout.preferredWidth)
         expectEqual(doc.states.disabledOpacity, 0.40)
+        waveTwoLayoutContractsPass()
 
         // 2. 纯整数字号阶梯（全局下限 10，禁半像素）
         expectEqual(doc.typography.minFontSize, 10)

@@ -158,6 +158,39 @@ struct PanelFilterButton: View {
     }
 }
 
+/// 顶栏筛选胶囊组：放得下时平铺，放不下时横向滚动，不把右侧固定按钮挤出屏幕。
+struct PanelFilterStrip: View {
+    var filters: [HistoryFilter]
+    var selection: HistoryFilter
+    var onSelect: (HistoryFilter) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            chips
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    // 焦点环画在胶囊外侧，内外各补 3pt 抵消，避免被滚动区域裁掉。
+                    chips.padding(3)
+                }
+                .padding(-3)
+                .onAppear { proxy.scrollTo(selection) }
+                .onChange(of: selection) { proxy.scrollTo(selection) }
+            }
+        }
+    }
+
+    private var chips: some View {
+        HStack(spacing: PanelDesign.spacingXS) {
+            ForEach(filters) { filter in
+                PanelFilterButton(title: filter.title, tint: filter.tint, isSelected: selection == filter) {
+                    onSelect(filter)
+                }
+                .id(filter)
+            }
+        }
+    }
+}
+
 struct PanelStatusChip: View {
     var text: String
     var systemImage: String?
@@ -1221,6 +1254,8 @@ struct PanelTextField: View {
     var alignment: TextAlignment = .leading
     var onSubmit: () -> Void = {}
     var onFocusChange: ((Bool) -> Void)? = nil
+    /// 表单弹出时直接把焦点放进来。
+    var autofocus: Bool = false
 
     @FocusState private var isFocused: Bool
     @ObservedObject private var themeController = PanelThemeController.shared
@@ -1246,6 +1281,10 @@ struct PanelTextField: View {
             .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
             .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isFocused)
             .accessibilityLabel(placeholder)
+            .onAppear {
+                // 下一轮再请求焦点，等输入框挂进窗口。
+                if autofocus { Task { @MainActor in isFocused = true } }
+            }
     }
 }
 

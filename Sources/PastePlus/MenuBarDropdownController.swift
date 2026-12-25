@@ -138,7 +138,7 @@ final class MenuBarDropdownController: NSObject {
     func setContent<Content: View>(_ content: Content) {
         let hosting = NSHostingView(rootView: PanelVisibilityHost(visibility: contentVisibility, content: content))
         hosting.appearance = PanelTheme.nsAppearance
-        let container = PanelVibrancyContainerView(hostingView: hosting, cornerRadiusOverride: 10)
+        let container = PanelVibrancyContainerView(hostingView: hosting, cornerRadiusOverride: PanelDesign.popoverCorner)
         vibrancyContainer = container
         panel.contentView = container
     }
@@ -152,6 +152,7 @@ final class MenuBarDropdownController: NSObject {
         let nsAppearance = PanelTheme.nsAppearance
         panel.appearance = nsAppearance
         panel.contentView?.appearance = nsAppearance
+        vibrancyContainer?.cornerOverride = PanelDesign.popoverCorner
         vibrancyContainer?.applyTheme()
         panel.contentView?.needsLayout = true
         panel.contentView?.needsDisplay = true

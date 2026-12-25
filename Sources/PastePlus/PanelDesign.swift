@@ -2723,7 +2723,8 @@ final class PanelVibrancyContainerView: NSView {
     private let vibrancyView: PanelVibrancyNSView
     private var nativeGlassView: NSView?
     private let hostingView: NSView
-    private let cornerOverride: CGFloat?
+    /// 圆角随主题变化的面板在换主题时改这个值，再调 `applyTheme()`。
+    var cornerOverride: CGFloat?
     /// 为 true 时仅在 macOS 26+ 原生液态玻璃下启用玻璃容器，其余主题保持窗口原有不透明行为（如设置/拼图窗口）。
     private let nativeGlassOnly: Bool
 
@@ -3283,12 +3284,15 @@ private struct IconOnlyButtonBody: View {
 struct ToolbarGhostIconButtonStyle: ButtonStyle {
     var isActive: Bool = false
     var isDestructive: Bool = false
+    /// 顶栏为 28；气泡标题行这类小图标传 24。
+    var side: CGFloat = PanelDesign.controlHeightCompact
 
     func makeBody(configuration: Configuration) -> some View {
         ToolbarGhostIconButtonBody(
             configuration: configuration,
             isActive: isActive,
-            isDestructive: isDestructive
+            isDestructive: isDestructive,
+            side: side
         )
     }
 }
@@ -3297,6 +3301,7 @@ private struct ToolbarGhostIconButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let isActive: Bool
     let isDestructive: Bool
+    let side: CGFloat
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.isFocused) private var isFocused
@@ -3308,7 +3313,6 @@ private struct ToolbarGhostIconButtonBody: View {
         let _ = themeController.revision
         let effectiveHover = isEnabled && isHovering
         let effectivePressed = isEnabled && configuration.isPressed
-        let side = PanelDesign.controlHeightCompact
 
         configuration.label
             .foregroundStyle(foregroundColor(effectiveHover: effectiveHover, effectivePressed: effectivePressed))

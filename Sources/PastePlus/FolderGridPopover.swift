@@ -61,7 +61,7 @@ struct FolderGridPopover: View {
         // 气泡底色跟主题走：系统默认材质只认系统外观，深色主题配浅色系统时文字会看不清。
         .presentationBackground {
             NativeLiquidGlassBackground(
-                shape: RoundedRectangle(cornerRadius: PanelDesign.radius, style: .continuous),
+                shape: PanelChromeShape(role: .panel, corner: PanelDesign.popoverCorner),
                 layer: .card
             ) {
                 PanelBackdrop(level: .elevated)
@@ -81,54 +81,53 @@ struct FolderGridPopover: View {
                 .foregroundStyle(PanelDesign.textMuted)
             Spacer(minLength: 8)
 
-            let isCollecting = appState.collectingGroupID == group.id
-            Button {
-                grid.onToggleCollecting(group)
-            } label: {
-                Image(appSymbol: isCollecting ? "stop.circle.fill" : "tray.and.arrow.down", pointSize: 12)
-                    .foregroundStyle(isCollecting ? tint : PanelDesign.textMuted)
-            }
-            .buttonStyle(.plain)
-            .help(isCollecting ? L("停止收集", "Stop Collecting") : L("开始收集：之后复制的内容自动放进来", "Start Collecting: automatically add future copies here"))
+            HStack(spacing: PanelDesign.spacingXS) {
+                let isCollecting = appState.collectingGroupID == group.id
+                headerButton(
+                    isCollecting ? "stop.circle.fill" : "tray.and.arrow.down",
+                    help: isCollecting ? L("停止收集", "Stop Collecting") : L("开始收集：之后复制的内容自动放进来", "Start Collecting: automatically add future copies here"),
+                    isActive: isCollecting
+                ) {
+                    grid.onToggleCollecting(group)
+                }
 
-            let isExporting = appState.isExportingGroup(group.id)
-            Button {
-                grid.onExport(group)
-            } label: {
-                if isExporting {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 12, height: 12)
-                } else {
-                    Image(appSymbol: "square.and.arrow.up", pointSize: 12)
-                        .foregroundStyle(memberCount == 0 ? PanelDesign.textDim : PanelDesign.textMuted)
+                let isExporting = appState.isExportingGroup(group.id)
+                Button {
+                    grid.onExport(group)
+                } label: {
+                    if isExporting {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(appSymbol: "square.and.arrow.up", pointSize: 12)
+                    }
+                }
+                .buttonStyle(ToolbarGhostIconButtonStyle(side: PanelDesign.hitTargetMicro))
+                .disabled(memberCount == 0 || isExporting)
+                .help(isExporting ? L("正在后台导出…", "Exporting in background…") : L("导出为 Markdown", "Export as Markdown"))
+                .accessibilityLabel(L("导出为 Markdown", "Export as Markdown"))
+
+                headerButton("pencil", help: L("重命名和颜色", "Rename & Color")) {
+                    grid.edit(group)
+                }
+
+                headerButton("xmark", help: L("关闭（Esc）", "Close (Esc)")) {
+                    grid.close()
                 }
             }
-            .buttonStyle(.plain)
-            .disabled(memberCount == 0 || isExporting)
-            .help(isExporting ? L("正在后台导出…", "Exporting in background…") : L("导出为 Markdown", "Export as Markdown"))
-
-            Button {
-                grid.edit(group)
-            } label: {
-                Image(appSymbol: "pencil", pointSize: 12)
-                    .foregroundStyle(PanelDesign.textMuted)
-            }
-            .buttonStyle(.plain)
-            .help(L("重命名和颜色", "Rename & Color"))
-
-            Button {
-                grid.close()
-            } label: {
-                Image(appSymbol: "xmark", pointSize: 11)
-                    .foregroundStyle(PanelDesign.textMuted)
-            }
-            .buttonStyle(.plain)
-            .help(L("关闭（Esc）", "Close (Esc)"))
         }
         .frame(width: gridWidth)
         .padding(.horizontal, Self.gridInset)
     } }
+
+    private func headerButton(_ symbol: String, help: String, isActive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(appSymbol: symbol, pointSize: 12)
+        }
+        .buttonStyle(ToolbarGhostIconButtonStyle(isActive: isActive, side: PanelDesign.hitTargetMicro))
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
 
     @ViewBuilder
     private dynamic var content: ViewPart<some View> { ViewPart {
@@ -179,7 +178,7 @@ struct FolderGridPopover: View {
                 ClotheslineDragSourceView(
                     records: { [record] },
                     clickID: record.id,
-                    corner: PanelTheme.current.recipe.metrics.cardCorner,
+                    corner: PanelDesign.tileCorner,
                     onSelect: { _ in grid.selectedRecordID = record.id },
                     onDoubleTap: { modifiers in
                         grid.paste(record, stripFormatting: modifiers.contains(.shift))
@@ -224,27 +223,30 @@ private struct FolderTile: View {
                 .overlay { preview(colorInfo: colorInfo) }
                 .clipped()
             HStack(spacing: 4) {
-                Image(appSymbol: record.kind.panelFooterIcon, pointSize: 9)
+                Image(appSymbol: record.kind.panelFooterIcon, pointSize: 10)
                     .foregroundStyle(colorInfo?.mutedInk ?? record.kind.panelTint)
                 Text(record.panelRelativeAge)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if record.isFavorite {
-                    Image(appSymbol: "star.fill", pointSize: 8)
+                    Image(appSymbol: "star.fill", pointSize: 10)
                         .foregroundStyle(colorInfo?.mutedInk ?? PanelDesign.warning)
                 }
             }
-            .font(.system(size: 9, weight: .medium))
+            .font(.system(size: 10, weight: .medium))
             .foregroundStyle(colorInfo?.mutedInk ?? PanelDesign.textMuted)
             .padding(.horizontal, 7)
             .frame(maxHeight: .infinity)
         }
         .frame(width: FolderGridPopover.tileWidth, height: FolderGridPopover.tileHeight)
-        .background(colorInfo?.fill ?? PanelDesign.cardFill)
-        .clipShape(PanelChromeShape(role: .card))
+        .background {
+            colorInfo?.fill ?? PanelDesign.cardFill
+            if isSelected { PanelDesign.selectedFill }
+        }
+        .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
         // 边框整条画在格子里面：沿边缘居中描边时外侧一半会被相邻格子或滚动区域盖住，粗细就不均匀。
         .overlay(
-            PanelChromeShape(role: .card)
+            PanelChromeShape(role: .card, corner: PanelDesign.tileCorner)
                 .strokeBorder(
                     isSelected ? PanelDesign.accent : PanelDesign.hairline,
                     lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1
@@ -279,7 +281,7 @@ private struct FolderTile: View {
             VStack(alignment: .leading, spacing: 3) {
                 if let host = record.urlString.flatMap(URL.init(string:))?.host() {
                     Label(host, appSymbol: "globe")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(PanelDesign.accentSecondary)
                         .lineLimit(1)
                 }
@@ -295,7 +297,7 @@ private struct FolderTile: View {
                 Image(appSymbol: "doc", pointSize: 18)
                     .foregroundStyle(PanelDesign.textDim)
                 Text(URL(fileURLWithPath: record.filePaths.first ?? record.preview).lastPathComponent)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(PanelDesign.textMuted)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)

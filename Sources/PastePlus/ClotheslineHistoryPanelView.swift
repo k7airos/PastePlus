@@ -391,6 +391,8 @@ struct ClotheslineHistoryPanelView: View {
     /// 横杆在它下面，卡片不会与它重叠，因此不必再靠边停放。
     private var toolbar: some View {
         toolbarCapsule
+            // 左右合计留出的边距：展开后最宽为视口宽减去它。
+            .padding(.horizontal, ClotheslineLayout.toolbarViewportMargin / 2)
             .frame(maxWidth: .infinity)
             .deviceBarAnchor(.clothesline)
             .padding(.top, 6)
@@ -399,7 +401,7 @@ struct ClotheslineHistoryPanelView: View {
     }
 
     private var toolbarCapsule: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: PanelDesign.spacingS) {
             if model.isMultiSelecting {
                 multiSelectBar
                     .transition(.opacity)
@@ -407,8 +409,9 @@ struct ClotheslineHistoryPanelView: View {
                 standardToolbarContent
             }
         }
-        .padding(.horizontal, isToolbarExpanded || model.isMultiSelecting ? 14 : 6)
-        .padding(.vertical, 6)
+        .padding(.horizontal, isToolbarExpanded || model.isMultiSelecting ? 8 : 2)
+        .environment(\.panelCompactToolbar, true)
+        .frame(height: ClotheslineLayout.toolbarCapsuleHeight)
         .background(toolbarBackground)
         .contentShape(Rectangle())
         .onHover(perform: handleToolbarHover)
@@ -480,16 +483,16 @@ struct ClotheslineHistoryPanelView: View {
     @ViewBuilder
     private dynamic var standardToolbarContent: ViewPart<some View> { ViewPart {
         if isToolbarExpanded {
-            PanelToolbarIconButton(systemName: "arrow.clockwise", helpText: L("回到最新记录", "Back to Latest")) {
+            PanelToolbarIconButton(systemName: "arrow.left.to.line", helpText: L("回到最新记录", "Back to Latest"), isGhost: true) {
                 model.returnToLatest()
             }
             .transition(.opacity)
         }
 
         PanelSearchField(
-            placeholder: L("搜索内容或来源应用", "Search content or source app"),
+            placeholder: L("搜索内容或应用", "Search history or app"),
             text: $model.searchText,
-            width: 220,
+            width: HistoryPanelLayout.searchFieldWidth,
             focusRequestID: model.searchFocusRequestID,
             onSubmit: {
                 let strip = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.shift)
@@ -502,7 +505,7 @@ struct ClotheslineHistoryPanelView: View {
             expandedActions
                 .transition(.opacity)
         } else {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 if model.selectedFilter != model.defaultFilter {
                     activeFilterChip(model.selectedFilter)
                 }
@@ -510,7 +513,7 @@ struct ClotheslineHistoryPanelView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PanelDesign.textSecondary)
             }
-            .padding(.trailing, 2)
+            .padding(.trailing, 8)
             .transition(.opacity)
         }
 
@@ -531,34 +534,28 @@ struct ClotheslineHistoryPanelView: View {
                 .fill(filter.tint)
                 .frame(width: 6, height: 6)
             Text(filter.title)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(filter.tint)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(PanelDesign.textPrimary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2.5)
-        .background(filter.tint.opacity(PanelDesign.isDark ? 0.2 : 0.12), in: Capsule())
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(filter.tint.opacity(0.10), in: PanelChromeShape(role: .capsule))
     }
 
-    /// 悬停时出现在搜索框右侧的筛选与操作。
+    /// 悬停时出现在搜索框右侧的筛选与操作。窄屏放不下时筛选胶囊改为横向滚动，
+    /// 右侧固定图标始终留在屏幕内。
     private var expandedActions: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: PanelDesign.spacingXS) {
-                ForEach(model.visibleFilters) { filter in
-                    PanelFilterButton(
-                        title: filter.title,
-                        tint: filter.tint,
-                        isSelected: model.selectedFilter == filter
-                    ) {
-                        model.selectedFilter = filter
-                    }
-                }
+        HStack(spacing: PanelDesign.spacingS) {
+            PanelFilterStrip(filters: model.visibleFilters, selection: model.selectedFilter) {
+                model.selectedFilter = $0
             }
 
             PanelStatusChip(
                 text: model.itemCountText,
                 systemImage: "clock.arrow.circlepath"
             )
+            .fixedSize()
 
             if model.selectedFilter == .image {
                 Button {
@@ -570,59 +567,8 @@ struct ClotheslineHistoryPanelView: View {
                 .help(L("打开拼图窗口", "Open Collage Window"))
             }
 
-            PanelToolbarIconButton(systemName: "checklist", helpText: L("将当前记录转为待办", "Convert to Todo")) {
-                model.openInspector(.todo)
-            }
-            .disabled(model.selectedRecord == nil)
-
-            PanelToolbarIconButton(
-                systemName: model.selectedRecord?.isFavorite == true ? "star.fill" : "star",
-                helpText: model.selectedRecord?.isFavorite == true ? L("取消收藏", "Unfavorite") : L("收藏", "Favorite"),
-                foreground: model.selectedRecord?.isFavorite == true ? PanelDesign.warning : nil
-            ) {
-                if let selectedRecord = model.selectedRecord { model.toggleFavorite(selectedRecord) }
-            }
-            .disabled(model.selectedRecord == nil)
-
-            PanelToolbarIconButton(
-                systemName: "pin.fill",
-                helpText: L("贴图到屏幕（\(appState.settings.pinHotKey.displayString)）", "Pin to Screen (\(appState.settings.pinHotKey.displayString))")
-            ) {
-                model.pinSelectedRecord()
-            }
-            .disabled(model.selectedRecord == nil)
-
-            PanelToolbarIconButton(systemName: "qrcode", helpText: L("将当前记录转为二维码", "Convert to QR Code")) {
-                model.openInspector(.qrCode)
-            }
-            .disabled(model.selectedQRCodeDefaultContent == nil)
-
-            groupMenuButton
-
-            PanelToolbarIconButton(systemName: "checkmark.circle", helpText: L("多选（⌘ 或 ⇧ 点击卡片也可以）", "Multi-select (or ⌘/⇧-click cards)")) {
-                model.enterMultiSelect()
-            }
-            .disabled(!model.canMultiSelect || model.displayedItems.allSatisfy { $0.record == nil })
-
-            if model.selectedFilter.showsHistoryRecords {
-                PanelToolbarIconButton(systemName: "trash", helpText: L("删除当前分类的记录", "Delete Items in Current Filter"), action: model.requestDeleteConfirmation)
-            }
-
-            PanelToolbarIconButton(systemName: "gearshape", helpText: L("打开设置", "Open Settings"), action: onOpenSettings)
-
-            PanelToolbarIconButton(systemName: "xmark", helpText: L("关闭复制面板", "Close History Panel"), action: onClose)
+            HistoryToolbarActions(model: model, appState: appState, onOpenSettings: onOpenSettings, onClose: onClose)
         }
-    }
-
-    /// 「收藏夹」按钮：作用于当前选中的记录，弹出收藏到收藏夹菜单。
-    private var groupMenuButton: some View {
-        // 和其他工具条图标用同一个按钮，点击时在光标处弹出菜单。
-        PanelToolbarIconButton(systemName: "folder", helpText: L("收藏到收藏夹（⌘G 新建收藏夹）", "Add to Collection (⌘G New Collection)")) {
-            if let record = model.selectedRecord {
-                HistoryMenuPopup.show(model.addToGroupEntries(for: [record.id]))
-            }
-        }
-        .disabled(model.selectedRecord == nil)
     }
 
     /// 工具条的实色底。透明背景下必须保证控件可读；启用自定义背景图时作为视口取景窗显示对应切片。
@@ -737,7 +683,7 @@ struct ClotheslineHistoryPanelView: View {
     }
 
     private var inspectorLayer: some View {
-        let shape = RoundedRectangle(cornerRadius: PanelDesign.radius, style: .continuous)
+        let shape = PanelChromeShape(role: .panel)
         let usesNativeGlass = PanelTheme.usesNativeLiquidGlass && !reduceTransparency
         return inspectorContent
             .background {

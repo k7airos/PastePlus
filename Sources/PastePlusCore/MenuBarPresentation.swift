@@ -66,6 +66,44 @@ public enum MenuBarDropdownLayout {
     public static let mediaGridColumns = 2
     public static let mediaGridPadding: Double = 8
     public static let mediaGridSpacing: Double = 8
+    /// 「收藏」页上半区的收藏夹瓷砖高度。
+    public static let folderTileHeight: Double = 56
+    /// 「收藏」页下半区单列卡片的固定高度（规范区间 64–72）。
+    public static let favoriteCardHeight: Double = 68
+    /// 收藏卡右侧缩略图或颜色块边长。
+    public static let favoriteThumbnailSide: Double = 44
+
+    public enum SelectionMove: Sendable {
+        case up, down, left, right
+    }
+
+    /// 「收藏」页的键盘选择：前 `folderCount` 项是两列收藏夹瓷砖，其后是单列收藏卡。
+    ///
+    /// 瓷砖区上下按行移动、左右按顺序移动；从最后一行往下进入第一张收藏卡，
+    /// 从第一张收藏卡往上回到瓷砖最后一行的行首。收藏卡区只响应上下。
+    public static func favoritesIndex(from index: Int, move: SelectionMove, folderCount: Int, total: Int) -> Int {
+        guard total > 0 else { return 0 }
+        let current = min(max(index, 0), total - 1)
+        let folders = min(max(folderCount, 0), total)
+        let columns = mediaGridColumns
+        if current < folders {
+            switch move {
+            case .left: return max(current - 1, 0)
+            case .right: return min(current + 1, folders - 1)
+            case .up: return current >= columns ? current - columns : current
+            case .down:
+                if current / columns < (folders - 1) / columns { return min(current + columns, folders - 1) }
+                return folders < total ? folders : current
+            }
+        }
+        switch move {
+        case .up:
+            if current > folders { return current - 1 }
+            return folders > 0 ? (folders - 1) / columns * columns : current
+        case .down: return min(current + 1, total - 1)
+        case .left, .right: return current
+        }
+    }
 
     /// Side length so a fixed column count fills `panelWidth` without large side gutters.
     public static func mediaThumbLength(panelWidth: Double) -> Double {

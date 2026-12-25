@@ -140,8 +140,8 @@ enum FileRecordSupport {
     }
 }
 
-/// Card body for file records: the whole body is the thumbnail (or icon). The type and size
-/// live in the card header and the item count in the footer.
+/// Card body for file records: thumbnail (or icon) with the file name underneath. The type and
+/// size live in the card header and the item count in the footer.
 struct FileRecordPreview: View {
     var record: ClipboardRecord
     var summary: FileRecordSummary?
@@ -158,17 +158,36 @@ struct FileRecordPreview: View {
         return FileRecordSupport.cachedThumbnail(for: first, side: Self.thumbnailSide)
     }
 
+    /// 缩略图下方的文件名：同一类型的文件靠它区分。
+    private var fileName: String {
+        let paths = record.filePaths
+        guard let first = paths.first else { return record.preview }
+        let name = (first as NSString).lastPathComponent
+        return paths.count == 1 ? name : L("\(name) 等 \(paths.count) 项", "\(name) + \(paths.count - 1) more")
+    }
+
     var body: some View {
-        Group {
-            if let resolvedThumbnail {
-                Image(nsImage: resolvedThumbnail)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .opacity(summary?.firstExists == false ? 0.45 : 1)
-            } else {
-                Color.clear
+        VStack(spacing: PanelDesign.spacingXS) {
+            Group {
+                if let resolvedThumbnail {
+                    Image(nsImage: resolvedThumbnail)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
+                        .opacity(summary?.firstExists == false ? 0.45 : 1)
+                } else {
+                    Color.clear
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Text(fileName)
+                .font(PanelDesign.captionFont)
+                .foregroundStyle(summary?.isMissing == true ? PanelDesign.textMuted : PanelDesign.textPrimary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: isPanelVisible ? record.id : nil) {

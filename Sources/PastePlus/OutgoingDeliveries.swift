@@ -245,7 +245,7 @@ private struct OutgoingBadgeContent: View {
                     .frame(width: 14, height: 14)
                     if !isCompact || phase == .sending {
                         Text(text(phase))
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(PanelDesign.textPrimary)
                             .lineLimit(1)
@@ -255,8 +255,17 @@ private struct OutgoingBadgeContent: View {
                 .padding(.leading, 5)
                 .padding(.trailing, 8)
                 .frame(height: 22)
-                .background(Capsule().fill(PanelDesign.bgElevated).shadow(color: .black.opacity(0.16), radius: 4, y: 1.5))
-                .overlay(Capsule().strokeBorder(border(phase, color).opacity(0.55), lineWidth: 1))
+                .background(
+                    PanelChromeShape(role: .capsule)
+                        .fill(PanelDesign.bgElevated)
+                        .shadow(
+                            color: PanelDesign.isBrutal ? .clear : .black.opacity(0.16),
+                            radius: PanelDesign.usesHardShadow ? 0 : 4,
+                            x: PanelDesign.usesHardShadow ? 2 : 0,
+                            y: PanelDesign.usesHardShadow ? 2 : 1.5
+                        )
+                )
+                .overlay(PanelChromeShape(role: .capsule).strokeBorder(border(phase, color).opacity(0.55), lineWidth: 1))
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(directory.name(ofDevice: delivery.deviceID)) \(text(phase))")
