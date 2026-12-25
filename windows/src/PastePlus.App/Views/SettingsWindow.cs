@@ -90,6 +90,7 @@ public sealed partial class SettingsWindow : Window
     private int _section;
     private Action? _detachPage;
     private Action? _pendingFocusAdvanced;
+    private (bool IsPaletteChip, ThemeStyle Style, ThemeColorSelection Selection)? _pendingThemeKeyboardFocus;
     private UiTimer? _versionTimer;
     private bool _closed;
 
@@ -139,6 +140,7 @@ public sealed partial class SettingsWindow : Window
             _opacitySlider = null;
             _opacityValueLabel = null;
             _opacityResetButton = null;
+            _pendingThemeKeyboardFocus = null;
             _opacityCommitDebouncer.Dispose();
             _versionTimer?.Dispose();
             _versionTimer = null;
@@ -542,6 +544,7 @@ public sealed partial class SettingsWindow : Window
         {
             FlushPendingOpacity();
             DismissViewedBadges();
+            _pendingThemeKeyboardFocus = null;
         }
         _section = index;
         if ((sectionChanged || forceSidebarSync) && _root.Children.Count > 0)
@@ -742,20 +745,35 @@ public sealed partial class SettingsWindow : Window
 
         // 第一层：5 张主题形态卡片（默认现代 / 流光玻璃 / 赛博朋克 / 像素背包 / 粗野主义）
         var styleCards = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        var styleCardViews = new List<Border>(Palette.Styles.Count);
-        foreach (var info in Palette.Styles)
+        var styleCardViews = new List<SurfaceButton>(Palette.Styles.Count);
+        var selectedStyleIndex = -1;
+        for (var i = 0; i < Palette.Styles.Count; i++)
         {
+            var info = Palette.Styles[i];
             var rememberedSelection = current.ColorSelectionFor(info.Style);
             var previewPalette = Palette.For(
                 info.Style,
                 rememberedSelection,
                 ThemeSurfaceOpacity.DefaultOpacity(info.Style),
                 systemPrefersDark);
-            var card = ThemeStyleCard(info, previewPalette, selected: currentStyle == info.Style);
+            var isSelectedStyle = currentStyle == info.Style;
+            if (isSelectedStyle) selectedStyleIndex = i;
+            var card = ThemeStyleCard(info, previewPalette, selected: isSelectedStyle);
             styleCardViews.Add(card);
             styleCards.Children.Add(card);
         }
-        BindResponsiveGrid(styleCards, styleCardViews, wideBreakpoint: 460, wideColumns: 3, narrowColumns: 2);
+        var styleColumns = BindResponsiveGrid(styleCards, styleCardViews, wideBreakpoint: 460, wideColumns: 3, narrowColumns: 2);
+        BindSingleSelectGroup(styleCardViews, selectedStyleIndex, styleColumns, nextIndex =>
+        {
+            var targetStyle = Palette.Styles[nextIndex].Style;
+            if (_settings.Current.ThemeStyle == targetStyle)
+            {
+                styleCardViews[nextIndex].Focus(FocusState.Keyboard);
+                return;
+            }
+            _pendingThemeKeyboardFocus = (IsPaletteChip: false, Style: targetStyle, Selection: default);
+            SwitchThemeStyleDeferred(targetStyle);
+        });
 
         var styleGroup = new StackPanel { Spacing = 8 };
         styleGroup.Children.Add(GroupHeader(L("主题形态", "Theme Style")));
@@ -763,23 +781,27 @@ public sealed partial class SettingsWindow : Window
         RegisterSearchTarget("theme_style", styleGroup);
         page.Children.Add(styleGroup);
 
-        // 第二层：当前形态的配色胶囊（平铺无外框，支持跟随系统 + 该形态内全部配色，纯 Border 杜绝默认 Button 闪烁）
+        // 第二层：当前形态的配色胶囊（平铺无外框，支持跟随系统 + 该形态内全部配色，基于真实 SurfaceButton 支持键盘与焦点环）
         var availablePalettes = currentStyle.AvailablePalettes();
+        var chipViews = new List<SurfaceButton>(availablePalettes.Count + 1);
+        var chipSelections = new List<ThemeColorSelection>(availablePalettes.Count + 1);
         if (availablePalettes.Count > 1)
         {
             var chips = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
-            var chipViews = new List<Border>(availablePalettes.Count + 1);
+            var selectedChipIndex = -1;
 
             if (currentStyle.TryGetSystemPalettes(out var lightId, out var darkId))
             {
                 var lightDef = Palette.ForPalette(lightId);
                 var darkDef = Palette.ForPalette(darkId);
+                if (currentSelection.IsSystem) selectedChipIndex = chipViews.Count;
                 var systemChip = ThemePaletteChip(
                     L("跟随系统", "System"),
                     selected: currentSelection.IsSystem,
                     BuildSplitPaletteSwatch(lightDef, darkDef),
                     ThemeColorSelection.System);
                 chipViews.Add(systemChip);
+                chipSelections.Add(ThemeColorSelection.System);
                 chips.Children.Add(systemChip);
             }
 
@@ -787,16 +809,31 @@ public sealed partial class SettingsWindow : Window
             {
                 var sample = Palette.ForPalette(paletteId);
                 var selection = ThemeColorSelection.Of(paletteId);
+                var isSelectedChip = currentSelection == selection;
+                if (isSelectedChip) selectedChipIndex = chipViews.Count;
                 var chip = ThemePaletteChip(
                     sample.DisplayName,
-                    selected: currentSelection == selection,
+                    selected: isSelectedChip,
                     BuildSolidPaletteSwatch(sample),
                     selection);
                 chipViews.Add(chip);
+                chipSelections.Add(selection);
                 chips.Children.Add(chip);
             }
 
-            BindResponsiveGrid(chips, chipViews, wideBreakpoint: 440, wideColumns: Math.Min(4, chipViews.Count), narrowColumns: 2);
+            var chipColumns = BindResponsiveGrid(chips, chipViews, wideBreakpoint: 440, wideColumns: Math.Min(4, chipViews.Count), narrowColumns: 2);
+            BindSingleSelectGroup(chipViews, selectedChipIndex, chipColumns, nextIndex =>
+            {
+                var targetSelection = chipSelections[nextIndex];
+                if (_settings.Current.ThemeColorSelection == targetSelection)
+                {
+                    chipViews[nextIndex].Focus(FocusState.Keyboard);
+                    return;
+                }
+                _pendingThemeKeyboardFocus = (IsPaletteChip: true, Style: currentStyle, Selection: targetSelection);
+                SwitchThemePaletteDeferred(targetSelection);
+            });
+
             var paletteGroup = new StackPanel { Spacing = 8 };
             paletteGroup.Children.Add(GroupHeader(L("配色方案", "Color Scheme")));
             paletteGroup.Children.Add(chips);
@@ -872,9 +909,32 @@ public sealed partial class SettingsWindow : Window
             page,
             _settings.Current.PanelBackdrop,
             next => _settings.Update(s => s with { PanelBackdrop = next }));
+
+        if (_pendingThemeKeyboardFocus is { } focusTarget)
+        {
+            _pendingThemeKeyboardFocus = null;
+            if (focusTarget.IsPaletteChip && focusTarget.Style == currentStyle)
+            {
+                var chipIdx = chipSelections.IndexOf(focusTarget.Selection);
+                if (chipIdx >= 0 && chipIdx < chipViews.Count) FocusKeyboardWhenReady(chipViews[chipIdx]);
+            }
+            else if (!focusTarget.IsPaletteChip)
+            {
+                var styleIdx = -1;
+                for (var i = 0; i < Palette.Styles.Count; i++)
+                {
+                    if (Palette.Styles[i].Style == focusTarget.Style)
+                    {
+                        styleIdx = i;
+                        break;
+                    }
+                }
+                if (styleIdx >= 0 && styleIdx < styleCardViews.Count) FocusKeyboardWhenReady(styleCardViews[styleIdx]);
+            }
+        }
     }
 
-    private void BindResponsiveGrid(Grid grid, List<Border> items, double wideBreakpoint, int wideColumns, int narrowColumns)
+    private Func<int> BindResponsiveGrid(Grid grid, IReadOnlyList<FrameworkElement> items, double wideBreakpoint, int wideColumns, int narrowColumns)
     {
         var currentColumns = 0;
         void Layout(double width)
@@ -902,13 +962,37 @@ public sealed partial class SettingsWindow : Window
         var initialWidth = _detail.ActualWidth > 0 ? _detail.ActualWidth - 56 : WindowWidth - SidebarWidth - 56;
         Layout(initialWidth);
         grid.SizeChanged += (_, args) => Layout(args.NewSize.Width);
+        return () => Math.Max(1, currentColumns);
     }
 
     private static string FormatSurfaceOpacity(double opacity) =>
         $"{(int)Math.Round(ThemeSurfaceOpacity.ClampedOpacity(opacity) * 100)}%";
 
-    /// <summary>第一层主题形态卡片：三个色块 + 勾选徽章 + 形态名称/副标题 + 预览条；纯 Border 实现，杜绝默认 Button 闪烁。</summary>
-    private Border ThemeStyleCard(Palette.StyleInfo info, Palette sample, bool selected)
+    private void SwitchThemeStyleDeferred(ThemeStyle targetStyle)
+    {
+        // 延后到下一次消息循环再切形态，避免在 Click / PreviewKeyDown 冒泡期间销毁当前按钮与父容器。
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (_settings.Current.ThemeStyle == targetStyle) return;
+            FlushPendingOpacity();
+            _settings.Update(s => s with { ThemeStyle = targetStyle });
+        });
+    }
+
+    private void SwitchThemePaletteDeferred(ThemeColorSelection selection)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (_settings.Current.ThemeColorSelection == selection) return;
+            FlushPendingOpacity();
+            _settings.Update(s => s.WithThemeColorSelection(selection));
+        });
+    }
+
+    /// <summary>第一层主题形态卡片：三个色块 + 勾选徽章 + 形态名称/副标题 + 预览条；基于真实 SurfaceButton 支持键盘 Tab/方向键与焦点环。</summary>
+    private SurfaceButton ThemeStyleCard(Palette.StyleInfo info, Palette sample, bool selected)
     {
         var swatchCorner = Math.Min(4, sample.ControlCorner);
         var swatches = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
@@ -987,31 +1071,49 @@ public sealed partial class SettingsWindow : Window
             BorderThickness = new Thickness(selected ? sample.SelectionBorderWidth : 1),
             Child = content,
         };
-        if (!selected)
-        {
-            card.PointerEntered += (_, _) => card.BorderBrush = Palette.Brush(sample.Accent, 0.55);
-            card.PointerExited += (_, _) => card.BorderBrush = baseBorder;
-        }
-        ToolTipService.SetToolTip(card, selected
-            ? L("当前主题形态", "Current theme style")
-            : L($"切换到{info.DisplayName}", $"Switch to {info.DisplayName}"));
-        AutomationProperties.SetName(card, info.DisplayName);
-        card.Tapped += (_, _) =>
-        {
-            // 延后到下一次消息循环再切形态，避免在 Tapped 冒泡期间销毁被点击的卡片与父容器。
-            DispatcherQueue.TryEnqueue(() =>
+
+        var transparent = Color.FromArgb(0, 0, 0, 0);
+        SurfaceButton button = null!;
+        button = InteractiveSurfaceButton(
+            _palette,
+            card,
+            () =>
             {
-                if (_closed) return;
                 if (_settings.Current.ThemeStyle == info.Style) return;
-                FlushPendingOpacity();
-                _settings.Update(s => s with { ThemeStyle = info.Style });
+                if (button.FocusState != FocusState.Unfocused)
+                {
+                    _pendingThemeKeyboardFocus = (IsPaletteChip: false, Style: info.Style, Selection: default);
+                }
+                SwitchThemeStyleDeferred(info.Style);
+            },
+            tone: SurfaceButtonTone.Ghost,
+            cornerRadius: sample.CardCorner,
+            padding: new Thickness(0),
+            pressScale: Palette.CapsulePressScale,
+            // 保留 theme-switch-regression.ps1 依赖的精确 UIA 名称（如 ^流光玻璃$|^Liquid Glass$）；选中态通过 UIA SelectionItem / ItemStatus 暴露。
+            automationName: info.DisplayName,
+            tooltip: selected
+                ? L("当前主题形态", "Current theme style")
+                : L($"切换到{info.DisplayName}", $"Switch to {info.DisplayName}"),
+            selected: selected,
+            contentHorizontalAlignment: HorizontalAlignment.Stretch,
+            contentVerticalAlignment: VerticalAlignment.Stretch,
+            customPainter: (_, _, _, _) => (transparent, transparent, 0),
+            stateHook: (_, hover, pressed, isSelected) =>
+            {
+                card.BorderBrush = isSelected
+                    ? Palette.Brush(sample.Accent)
+                    : hover || pressed
+                        ? Palette.Brush(sample.Accent, 0.55)
+                        : baseBorder;
             });
-        };
-        return card;
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.VerticalAlignment = VerticalAlignment.Stretch;
+        return button;
     }
 
-    /// <summary>第二层配色方案胶囊：左侧色块 + 配色名 + 右侧勾选，纯 Border 承接交互避免默认 Button 闪烁。</summary>
-    private Border ThemePaletteChip(string title, bool selected, FrameworkElement swatch, ThemeColorSelection selection)
+    /// <summary>第二层配色方案胶囊：左侧色块 + 配色名 + 右侧勾选，基于真实 SurfaceButton 支持键盘 Tab/方向键与焦点环。</summary>
+    private SurfaceButton ThemePaletteChip(string title, bool selected, FrameworkElement swatch, ThemeColorSelection selection)
     {
         var row = new Grid { ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1034,35 +1136,38 @@ public sealed partial class SettingsWindow : Window
             row.Children.Add(check);
         }
 
-        var hovered = false;
-        var chip = new Border
-        {
-            MinHeight = 36,
-            Padding = new Thickness(10, 7, 10, 7),
-            CornerRadius = new CornerRadius(_palette.ControlCorner),
-            BorderThickness = new Thickness(selected ? _palette.SelectionBorderWidth : 1),
-            Child = row,
-        };
-        void Paint()
-        {
-            chip.Background = Palette.Brush(selected ? _palette.SelectedFill : hovered ? _palette.BgHover : _palette.BgHighlight);
-            chip.BorderBrush = Palette.Brush(selected ? _palette.Accent : hovered ? _palette.Border : _palette.BorderSubtle);
-        }
-        Paint();
-        chip.PointerEntered += (_, _) => { hovered = true; Paint(); };
-        chip.PointerExited += (_, _) => { hovered = false; Paint(); };
-        AutomationProperties.SetName(chip, title);
-        chip.Tapped += (_, _) =>
-        {
-            DispatcherQueue.TryEnqueue(() =>
+        SurfaceButton button = null!;
+        button = InteractiveSurfaceButton(
+            _palette,
+            row,
+            () =>
             {
-                if (_closed) return;
                 if (_settings.Current.ThemeColorSelection == selection) return;
-                FlushPendingOpacity();
-                _settings.Update(s => s.WithThemeColorSelection(selection));
+                if (button.FocusState != FocusState.Unfocused)
+                {
+                    _pendingThemeKeyboardFocus = (IsPaletteChip: true, Style: _settings.Current.ThemeStyle, Selection: selection);
+                }
+                SwitchThemePaletteDeferred(selection);
+            },
+            minHeight: 36,
+            cornerRadius: _palette.ControlCorner,
+            padding: new Thickness(10, 7, 10, 7),
+            pressScale: Palette.CapsulePressScale,
+            // 保留 theme-switch-regression.ps1 依赖的精确 UIA 名称（如 ^晨雾微光$|^Morning Paper$）；选中态通过 UIA SelectionItem / ItemStatus 暴露。
+            automationName: title,
+            selected: selected,
+            contentHorizontalAlignment: HorizontalAlignment.Stretch,
+            customPainter: (palette, hover, pressed, isSelected) => isSelected
+                ? (palette.SelectedFill, palette.Accent, palette.SelectionBorderWidth)
+                : (pressed ? palette.PressedFill : hover ? palette.BgHover : palette.BgHighlight,
+                    hover || pressed ? palette.Border : palette.BorderSubtle, 1),
+            stateHook: (palette, hover, _, isSelected) =>
+            {
+                label.Foreground = Palette.Brush(isSelected || hover ? palette.TextPrimary : palette.TextSecondary);
             });
-        };
-        return chip;
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.VerticalAlignment = VerticalAlignment.Stretch;
+        return button;
     }
 
     private Border BuildSolidPaletteSwatch(Palette sample)

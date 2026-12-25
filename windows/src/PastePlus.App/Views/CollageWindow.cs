@@ -52,6 +52,17 @@ internal sealed partial class CollageWindow : Window
 
     private sealed record SlotImage(BitmapImage Image, Guid? Record);
 
+    private enum InspectorFocusGroup
+    {
+        Template,
+        TemplateStar,
+        StylePreset,
+        StyleReset,
+        BackgroundColor,
+        BorderColor,
+        BackgroundChoose,
+    }
+
     private readonly HistoryService _history;
     private Palette _palette;
     private CaptureChrome _chrome;
@@ -102,6 +113,7 @@ internal sealed partial class CollageWindow : Window
     private bool _closed;
     private bool _backgroundModified;
     private (Point Start, double X, double Y)? _pan;
+    private (InspectorFocusGroup Group, int Key)? _pendingInspectorKeyboardFocus;
 
     public CollageWindow(HistoryService history, Palette palette, Func<byte[], Task> copy, SettingsService settings)
     {
@@ -138,6 +150,7 @@ internal sealed partial class CollageWindow : Window
         {
             _closed = true;
             _pendingPalette = null;
+            _pendingInspectorKeyboardFocus = null;
             _checkerboardBitmap = null;
             _statusTimer.Dispose();
             Persist();
@@ -861,34 +874,88 @@ internal sealed partial class CollageWindow : Window
         for (var column = 0; column < 3; column++) templates.ColumnDefinitions.Add(new ColumnDefinition());
         var favorites = _settings.Current.CollageFavorites.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
         var order = Enumerable.Range(0, CollageLayout.Titles.Length).OrderByDescending(index => favorites.Contains($"{_aspect}:{index}")).ToList();
+        var templateButtons = new List<SurfaceButton>(order.Count);
+        var templateButtonsByLayout = new Dictionary<int, SurfaceButton>(order.Count);
+        var starButtonsByLayout = new Dictionary<int, SurfaceButton>(order.Count);
         for (var position = 0; position < order.Count; position++)
         {
             if (position % 3 == 0) templates.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var tile = TemplateTile(order[position], favorites.Contains($"{_aspect}:{order[position]}"));
-            Grid.SetColumn(tile, position % 3);
-            Grid.SetRow(tile, position / 3);
-            templates.Children.Add(tile);
+            var layoutId = order[position];
+            var (tileHost, tileButton, starButton) = TemplateTile(layoutId, favorites.Contains($"{_aspect}:{layoutId}"));
+            Grid.SetColumn(tileHost, position % 3);
+            Grid.SetRow(tileHost, position / 3);
+            templates.Children.Add(tileHost);
+            templateButtons.Add(tileButton);
+            templateButtonsByLayout[layoutId] = tileButton;
+            starButtonsByLayout[layoutId] = starButton;
         }
+        BindSingleSelectGroup(templateButtons, order.IndexOf(_layout), () => 3, nextPosition =>
+        {
+            var nextLayout = order[nextPosition];
+            _pendingInspectorKeyboardFocus = (InspectorFocusGroup.Template, nextLayout);
+            _layout = nextLayout;
+            Changed();
+        });
         _inspector.Children.Add(Section(L("版式", "Layout"), Label(L($"{slots.Length} 张", $"{slots.Length} slots"), 11, _palette.TextMuted), templates));
 
+        var presetItems = Presets;
         var presets = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 72, ItemHeight = 30 };
-        foreach (var preset in Presets)
+        var presetButtons = new List<SurfaceButton>(presetItems.Length);
+        var selectedPresetIndex = -1;
+        for (var i = 0; i < presetItems.Length; i++)
         {
+            var presetIndex = i;
+            var preset = presetItems[presetIndex];
             var on = preset.Gap == _gap && preset.Padding == _padding && preset.Radius == _radius && preset.CanvasRadius == _canvasRadius && preset.Border == _border && preset.Background == _background;
-            var chip = new Border
+            if (on) selectedPresetIndex = presetIndex;
+            var chipLabel = new TextBlock
             {
-                Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(4, 0, 4, 0), CornerRadius = new CornerRadius(_palette.ControlCorner), BorderThickness = new Thickness(1),
-                Background = Palette.Brush(on ? _palette.SelectedFill : _palette.BgHighlight), BorderBrush = Palette.Brush(on ? Palette.Alpha(_palette.Accent, 0.54) : _palette.BorderSubtle),
-                Child = new TextBlock { Text = preset.Title, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Palette.Brush(on ? _palette.TextPrimary : _palette.TextSecondary), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+                Text = preset.Title,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Palette.Brush(on ? _palette.TextPrimary : _palette.TextSecondary),
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            chip.Tapped += (_, args) =>
-            {
-                args.Handled = true;
-                (_gap, _padding, _radius, _canvasRadius, _border, _background, _borderColor) = (preset.Gap, preset.Padding, preset.Radius, preset.CanvasRadius, preset.Border, preset.Background, preset.BorderColor);
-                Changed();
-            };
+            SurfaceButton chip = null!;
+            chip = InteractiveSurfaceButton(
+                _palette,
+                chipLabel,
+                () =>
+                {
+                    if (chip.FocusState != FocusState.Unfocused)
+                    {
+                        _pendingInspectorKeyboardFocus = (InspectorFocusGroup.StylePreset, presetIndex);
+                    }
+                    ApplyStylePreset(preset);
+                },
+                cornerRadius: _palette.ControlCorner,
+                padding: new Thickness(4, 0, 4, 0),
+                pressScale: Palette.CapsulePressScale,
+                automationName: L($"风格：{preset.Title}", $"Style: {preset.Title}"),
+                tooltip: preset.Title,
+                selected: on,
+                customPainter: (palette, hover, pressed, isSelected) => isSelected
+                    ? (palette.SelectedFill, Palette.Alpha(palette.Accent, hover || pressed ? 0.80 : 0.54), 1)
+                    : (pressed ? SurfaceButton.NeutralPressedFill(palette) : hover ? SurfaceButton.NeutralHoverFill(palette) : palette.BgHighlight,
+                        hover || pressed ? Palette.Alpha(palette.Accent, 0.48) : palette.BorderSubtle, 1),
+                stateHook: (palette, hover, _, isSelected) =>
+                {
+                    chipLabel.Foreground = Palette.Brush(isSelected || hover ? palette.TextPrimary : palette.TextSecondary);
+                });
+            chip.Margin = new Thickness(0, 0, 6, 6);
+            chip.HorizontalAlignment = HorizontalAlignment.Stretch;
+            chip.VerticalAlignment = VerticalAlignment.Stretch;
+            presetButtons.Add(chip);
             presets.Children.Add(chip);
         }
+        BindSingleSelectGroup(presetButtons, selectedPresetIndex, () => 3, nextIndex =>
+        {
+            _pendingInspectorKeyboardFocus = (InspectorFocusGroup.StylePreset, nextIndex);
+            ApplyStylePreset(presetItems[nextIndex]);
+        });
         var style = new StackPanel { Spacing = 12 };
         style.Children.Add(presets);
         style.Children.Add(SliderRow(L("格子间距", "Spacing"), 0, 80, _gap, value => _gap = value));
@@ -896,36 +963,68 @@ internal sealed partial class CollageWindow : Window
         style.Children.Add(SliderRow(L("格子圆角", "Cell Radius"), 0, 80, _radius, value => _radius = value));
         style.Children.Add(SliderRow(L("画布圆角", "Canvas Radius"), 0, 80, _canvasRadius, value => _canvasRadius = value));
         style.Children.Add(SliderRow(L("边框粗细", "Border Width"), 0, 24, _border, value => _border = value));
-        var reset = Label(L("重置", "Reset"), 11, _palette.Accent, FontWeights.SemiBold);
-        reset.Tapped += (_, _) => { (_gap, _padding, _radius, _canvasRadius, _border, _background, _borderColor) = (0, 0, 0, 0, 0, 0, 0xFFFFFFFF); Changed(); };
-        ToolTipService.SetToolTip(reset, L("恢复无缝样式（保留背景图）", "Reset to Seamless style (keeps background image)"));
+        SurfaceButton reset = null!;
+        reset = TextLinkButton(
+            L("重置", "Reset"),
+            _palette.Accent,
+            L("重置风格", "Reset Style"),
+            L("恢复无缝样式（保留背景图）", "Reset to Seamless style (keeps background image)"),
+            () =>
+            {
+                if (reset.FocusState != FocusState.Unfocused)
+                {
+                    _pendingInspectorKeyboardFocus = (InspectorFocusGroup.StyleReset, 0);
+                }
+                (_gap, _padding, _radius, _canvasRadius, _border, _background, _borderColor) = (0, 0, 0, 0, 0, 0, 0xFFFFFFFF);
+                Changed();
+            });
         _inspector.Children.Add(Section(L("风格", "Style"), reset, style));
 
         var colors = new StackPanel { Spacing = 10 };
-        colors.Children.Add(ColorRow(L("背景", "Background"), _background, value => _background = value));
-        var borderRow = ColorRow(L("边框", "Border"), _borderColor, value => _borderColor = value);
+        var (backgroundRow, backgroundSwatches) = ColorRow(L("背景", "Background"), _background, value => _background = value, InspectorFocusGroup.BackgroundColor);
+        colors.Children.Add(backgroundRow);
+        var (borderRow, borderSwatches) = ColorRow(L("边框", "Border"), _borderColor, value => _borderColor = value, InspectorFocusGroup.BorderColor);
         borderRow.Opacity = _border > 0 ? 1 : Palette.DisabledOpacity;
         ToolTipService.SetToolTip(borderRow, _border > 0 ? L("边框颜色", "Border color") : L("先调大边框粗细", "Increase border width first"));
         colors.Children.Add(borderRow);
         _inspector.Children.Add(Section(L("颜色", "Colors"), null, colors));
 
         var background = new StackPanel { Spacing = 8 };
+        SurfaceButton? chooseButton = null;
         if (_backgroundImage is not null)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             row.Children.Add(new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)), BorderBrush = Palette.Brush(_palette.BorderSubtle), BorderThickness = new Thickness(1), Background = new ImageBrush { ImageSource = _backgroundImage, Stretch = Stretch.UniformToFill } });
             var texts = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
             texts.Children.Add(Label(_backgroundName ?? (_backgroundFromClipboard ? L("剪贴板图片", "Clipboard Image") : L("背景图片", "Background Image")), 11, _palette.TextSecondary));
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            var replace = Label(L("更换", "Replace"), 11, _palette.Accent, FontWeights.SemiBold);
-            replace.Tapped += async (_, args) =>
-            {
-                args.Handled = true;
-                try { await ChooseBackgroundAsync(); }
-                catch (Exception error) { Log.Error("更换背景图片失败", error); ShowStatus(L("更换背景图片失败", "Failed to replace background image")); }
-            };
-            var remove = Label(L("移除", "Remove"), 11, _palette.Danger, FontWeights.SemiBold);
-            remove.Tapped += (_, args) => { args.Handled = true; _backgroundModified = true; _backgroundImage = null; _backgroundPath = ""; Changed(); };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var replace = TextLinkButton(
+                L("更换", "Replace"),
+                _palette.Accent,
+                L("更换背景图片", "Replace Background Image"),
+                L("更换背景图片", "Replace background image"),
+                async () =>
+                {
+                    try { await ChooseBackgroundAsync(); }
+                    catch (Exception error) { Log.Error("更换背景图片失败", error); ShowStatus(L("更换背景图片失败", "Failed to replace background image")); }
+                });
+            SurfaceButton remove = null!;
+            remove = TextLinkButton(
+                L("移除", "Remove"),
+                _palette.Danger,
+                L("移除背景图片", "Remove Background Image"),
+                L("移除背景图片", "Remove background image"),
+                () =>
+                {
+                    if (remove.FocusState != FocusState.Unfocused)
+                    {
+                        _pendingInspectorKeyboardFocus = (InspectorFocusGroup.BackgroundChoose, 0);
+                    }
+                    _backgroundModified = true;
+                    _backgroundImage = null;
+                    _backgroundPath = "";
+                    Changed();
+                });
             actions.Children.Add(replace);
             actions.Children.Add(remove);
             texts.Children.Add(actions);
@@ -937,18 +1036,67 @@ internal sealed partial class CollageWindow : Window
             // 与 mac 一样从文件选择；Windows 上另外可以直接用剪贴板里的图片。
             var choose = CommandButton(L("选择图片…", "Choose…"), Icons.Image, L("选一张图片铺在格子后面", "Choose an image behind the collage"), prominent: false, ChooseBackgroundAsync);
             choose.HorizontalAlignment = HorizontalAlignment.Stretch;
+            chooseButton = choose;
             background.Children.Add(choose);
-            var paste = Label(L("或使用剪贴板里的图片", "Or use clipboard image"), 11, _palette.Accent, FontWeights.SemiBold);
+            var paste = TextLinkButton(
+                L("或使用剪贴板里的图片", "Or use clipboard image"),
+                _palette.Accent,
+                L("使用剪贴板里的图片作为背景", "Use Clipboard Image as Background"),
+                tooltip: null,
+                async () =>
+                {
+                    try { await PasteBackgroundAsync(); }
+                    catch (Exception error) { Log.Error("粘贴背景图片失败", error); ShowStatus(L("粘贴背景图片失败", "Failed to paste background image")); }
+                });
             paste.HorizontalAlignment = HorizontalAlignment.Center;
-            paste.Tapped += async (_, args) =>
-            {
-                args.Handled = true;
-                try { await PasteBackgroundAsync(); }
-                catch (Exception error) { Log.Error("粘贴背景图片失败", error); ShowStatus(L("粘贴背景图片失败", "Failed to paste background image")); }
-            };
             background.Children.Add(paste);
         }
         _inspector.Children.Add(Section(L("背景图", "Background Image"), null, background));
+
+        if (_pendingInspectorKeyboardFocus is { } focusTarget)
+        {
+            _pendingInspectorKeyboardFocus = null;
+            Control? targetControl = focusTarget.Group switch
+            {
+                InspectorFocusGroup.Template when templateButtonsByLayout.TryGetValue(focusTarget.Key, out var tileBtn) => tileBtn,
+                InspectorFocusGroup.TemplateStar when starButtonsByLayout.TryGetValue(focusTarget.Key, out var starBtn) => starBtn,
+                InspectorFocusGroup.StylePreset when focusTarget.Key >= 0 && focusTarget.Key < presetButtons.Count => presetButtons[focusTarget.Key],
+                InspectorFocusGroup.StyleReset => reset,
+                InspectorFocusGroup.BackgroundColor when focusTarget.Key >= 0 && focusTarget.Key < backgroundSwatches.Count => backgroundSwatches[focusTarget.Key],
+                InspectorFocusGroup.BorderColor when focusTarget.Key >= 0 && focusTarget.Key < borderSwatches.Count => borderSwatches[focusTarget.Key],
+                InspectorFocusGroup.BackgroundChoose => chooseButton,
+                _ => null,
+            };
+            if (targetControl is not null)
+            {
+                FocusKeyboardWhenReady(targetControl);
+            }
+        }
+    }
+
+    private void ApplyStylePreset((string Title, int Gap, int Padding, int Radius, int CanvasRadius, int Border, uint Background, uint BorderColor) preset)
+    {
+        (_gap, _padding, _radius, _canvasRadius, _border, _background, _borderColor) =
+            (preset.Gap, preset.Padding, preset.Radius, preset.CanvasRadius, preset.Border, preset.Background, preset.BorderColor);
+        Changed();
+    }
+
+    private SurfaceButton TextLinkButton(string text, Color color, string automationName, string? tooltip, Action onClick)
+    {
+        var label = Label(text, 11, color, FontWeights.SemiBold);
+        var transparent = Color.FromArgb(0, 0, 0, 0);
+        return InteractiveSurfaceButton(
+            _palette,
+            label,
+            onClick,
+            tone: SurfaceButtonTone.Ghost,
+            cornerRadius: Math.Min(6, _palette.ControlCorner),
+            padding: new Thickness(4, 2, 4, 2),
+            pressScale: Palette.CapsulePressScale,
+            automationName: automationName,
+            tooltip: tooltip,
+            customPainter: (palette, hover, pressed, _) =>
+                (pressed ? palette.PressedFill : hover ? palette.BgHover : transparent, transparent, 0));
     }
 
     private StackPanel Section(string title, FrameworkElement? accessory, UIElement content)
@@ -963,9 +1111,10 @@ internal sealed partial class CollageWindow : Window
     }
 
     /// <summary>mac CollageTemplateTile：版式缩略图 + 名称，右上角星标收藏（收藏的排在前面）。</summary>
-    private Border TemplateTile(int layout, bool favorite)
+    private (Grid Host, SurfaceButton Tile, SurfaceButton Star) TemplateTile(int layout, bool favorite)
     {
         var selected = layout == _layout;
+        var layoutTitle = CollageLayout.Titles[layout];
         var aspect = CollageLayout.Aspects[_aspect];
         var glyphHeight = 34.0;
         var glyphWidth = Math.Min(52, glyphHeight * aspect.Width / aspect.Height);
@@ -984,29 +1133,85 @@ internal sealed partial class CollageWindow : Window
         }
         var stack = new StackPanel { Spacing = 5, Padding = new Thickness(4, 8, 4, 6) };
         stack.Children.Add(new Border { Height = 36, Child = glyph });
-        var title = Label(CollageLayout.Titles[layout], 10, selected ? _palette.TextPrimary : _palette.TextMuted, FontWeights.SemiBold);
+        var title = Label(layoutTitle, 10, selected ? _palette.TextPrimary : _palette.TextMuted, FontWeights.SemiBold);
         title.HorizontalAlignment = HorizontalAlignment.Center;
         stack.Children.Add(title);
-        var star = new Border
-        {
-            Width = 18, Height = 18, Margin = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(favorite ? "" : "", 10, favorite ? _palette.Warning : _palette.TextMuted),
-            Opacity = favorite ? 1 : 0,
-        };
-        ToolTipService.SetToolTip(star, favorite ? L("取消收藏", "Unstar") : L("收藏这个版式", "Star this layout"));
-        star.Tapped += (_, args) => { args.Handled = true; ToggleFavorite(layout); };
-        var host = new Grid { Children = { stack, star } };
-        var tile = new Border
-        {
-            CornerRadius = new CornerRadius(_palette.ControlCorner), BorderThickness = new Thickness(1), Child = host,
-            Background = Palette.Brush(selected ? _palette.SelectedFill : _palette.BgHighlight),
-            BorderBrush = Palette.Brush(selected ? Palette.Alpha(_palette.Accent, 0.54) : _palette.BorderSubtle),
-        };
-        tile.PointerEntered += (_, _) => star.Opacity = 1;
-        tile.PointerExited += (_, _) => star.Opacity = favorite ? 1 : 0;
-        tile.Tapped += (_, args) => { args.Handled = true; _layout = layout; Changed(); };
-        ToolTipService.SetToolTip(tile, CollageLayout.Titles[layout]);
-        return tile;
+
+        SurfaceButton tile = null!;
+        tile = InteractiveSurfaceButton(
+            _palette,
+            stack,
+            () =>
+            {
+                if (tile.FocusState != FocusState.Unfocused)
+                {
+                    _pendingInspectorKeyboardFocus = (InspectorFocusGroup.Template, layout);
+                }
+                _layout = layout;
+                Changed();
+            },
+            cornerRadius: _palette.ControlCorner,
+            padding: new Thickness(0),
+            pressScale: Palette.CapsulePressScale,
+            automationName: L($"版式：{layoutTitle}", $"Layout: {layoutTitle}"),
+            tooltip: layoutTitle,
+            selected: selected,
+            contentHorizontalAlignment: HorizontalAlignment.Stretch,
+            contentVerticalAlignment: VerticalAlignment.Stretch,
+            customPainter: (palette, hover, pressed, isSelected) => isSelected
+                ? (palette.SelectedFill, Palette.Alpha(palette.Accent, hover || pressed ? 0.80 : 0.54), 1)
+                : (pressed ? SurfaceButton.NeutralPressedFill(palette) : hover ? SurfaceButton.NeutralHoverFill(palette) : palette.BgHighlight,
+                    hover || pressed ? Palette.Alpha(palette.Accent, 0.48) : palette.BorderSubtle, 1),
+            stateHook: (palette, hover, _, isSelected) =>
+            {
+                title.Foreground = Palette.Brush(isSelected || hover ? palette.TextPrimary : palette.TextMuted);
+            });
+        tile.HorizontalAlignment = HorizontalAlignment.Stretch;
+        tile.VerticalAlignment = VerticalAlignment.Stretch;
+
+        var starIcon = Glyph(favorite ? "" : "", 10, favorite ? _palette.Warning : _palette.TextMuted);
+        SurfaceButton star = null!;
+        star = InteractiveSurfaceButton(
+            _palette,
+            starIcon,
+            () =>
+            {
+                if (star.FocusState != FocusState.Unfocused)
+                {
+                    _pendingInspectorKeyboardFocus = (InspectorFocusGroup.TemplateStar, layout);
+                }
+                ToggleFavorite(layout);
+            },
+            tone: SurfaceButtonTone.Ghost,
+            width: 20,
+            height: 20,
+            cornerRadius: Math.Min(6, _palette.ControlCorner),
+            padding: new Thickness(0),
+            pressScale: Palette.IconPressScale,
+            automationName: favorite
+                ? L($"取消收藏版式 {layoutTitle}", $"Unstar layout {layoutTitle}")
+                : L($"收藏版式 {layoutTitle}", $"Star layout {layoutTitle}"),
+            tooltip: favorite ? L("取消收藏", "Unstar") : L("收藏这个版式", "Star this layout"),
+            stateHook: (palette, hover, _, _) =>
+            {
+                starIcon.Foreground = Palette.Brush(favorite ? palette.Warning : hover ? palette.TextPrimary : palette.TextMuted);
+            });
+        star.Margin = new Thickness(2);
+        star.HorizontalAlignment = HorizontalAlignment.Right;
+        star.VerticalAlignment = VerticalAlignment.Top;
+        star.IsTabStop = selected || favorite;
+
+        var host = new Grid { Children = { tile, star } };
+        bool hovered = false, tileFocused = false, starFocused = false;
+        void SyncStarOpacity() => star.Opacity = favorite || hovered || tileFocused || starFocused ? 1 : 0;
+        SyncStarOpacity();
+        host.PointerEntered += (_, _) => { hovered = true; SyncStarOpacity(); };
+        host.PointerExited += (_, _) => { hovered = false; SyncStarOpacity(); };
+        tile.GotFocus += (_, _) => { tileFocused = true; SyncStarOpacity(); };
+        tile.LostFocus += (_, _) => { tileFocused = false; SyncStarOpacity(); };
+        star.GotFocus += (_, _) => { starFocused = true; star.IsTabStop = true; SyncStarOpacity(); };
+        star.LostFocus += (_, _) => { starFocused = false; star.IsTabStop = selected || favorite; SyncStarOpacity(); };
+        return (host, tile, star);
     }
 
     private void ToggleFavorite(int layout)
@@ -1042,16 +1247,23 @@ internal sealed partial class CollageWindow : Window
         return row;
     }
 
-    private StackPanel ColorRow(string title, uint value, Action<uint> changed)
+    private (StackPanel Row, List<SurfaceButton> SwatchButtons) ColorRow(string title, uint value, Action<uint> changed, InspectorFocusGroup focusGroup)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var label = Label(title, 11, _palette.TextMuted);
         label.Width = 30;
         label.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(label);
-        foreach (var (name, argb) in Swatches)
+        var swatchItems = Swatches;
+        var buttons = new List<SurfaceButton>(swatchItems.Length);
+        var selectedSwatchIndex = -1;
+        var transparent = Color.FromArgb(0, 0, 0, 0);
+        for (var i = 0; i < swatchItems.Length; i++)
         {
+            var swatchIndex = i;
+            var (name, argb) = swatchItems[swatchIndex];
             var on = argb == value;
+            if (on) selectedSwatchIndex = swatchIndex;
             var dot = new Grid { Width = 16, Height = 16 };
             if (argb == 0)
             {
@@ -1060,17 +1272,41 @@ internal sealed partial class CollageWindow : Window
             }
             else dot.Children.Add(new Ellipse { Fill = Palette.Brush(Argb(argb)) });
             dot.Children.Add(new Ellipse { Stroke = Palette.Brush(_palette.Border), StrokeThickness = 1 });
-            var ring = new Border
-            {
-                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1.5), Child = dot,
-                BorderBrush = Palette.Brush(on ? _palette.Accent : Color.FromArgb(0, 0, 0, 0)), Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)),
-            };
-            ToolTipService.SetToolTip(ring, name);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ring, title + name);
-            ring.Tapped += (_, args) => { args.Handled = true; changed(argb); Changed(); };
-            row.Children.Add(ring);
+
+            SurfaceButton swatch = null!;
+            swatch = InteractiveSurfaceButton(
+                _palette,
+                dot,
+                () =>
+                {
+                    if (swatch.FocusState != FocusState.Unfocused)
+                    {
+                        _pendingInspectorKeyboardFocus = (focusGroup, swatchIndex);
+                    }
+                    changed(argb);
+                    Changed();
+                },
+                tone: SurfaceButtonTone.Ghost,
+                width: 24,
+                height: 24,
+                cornerRadius: 12,
+                padding: new Thickness(0),
+                pressScale: Palette.IconPressScale,
+                automationName: L($"{title}：{name}", $"{title}: {name}"),
+                tooltip: name,
+                selected: on,
+                customPainter: (palette, hover, pressed, isSelected) =>
+                    (transparent, isSelected ? palette.Accent : hover || pressed ? Palette.Alpha(palette.Accent, 0.48) : transparent, 1.5));
+            buttons.Add(swatch);
+            row.Children.Add(swatch);
         }
-        return row;
+        BindSingleSelectGroup(buttons, selectedSwatchIndex, () => swatchItems.Length, nextIndex =>
+        {
+            _pendingInspectorKeyboardFocus = (focusGroup, nextIndex);
+            changed(swatchItems[nextIndex].Argb);
+            Changed();
+        });
+        return (row, buttons);
     }
 
     private async Task PasteBackgroundAsync()

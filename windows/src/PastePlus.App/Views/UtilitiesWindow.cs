@@ -44,6 +44,8 @@ internal sealed class UtilitiesWindow : Window
     private readonly Grid _body = new();
     private readonly string _qrRoot = Path.Combine(AppPaths.Default.Root, "QRCodes");
     private readonly UiTimer _bannerTimer;
+    private readonly UiTimer _deactivatePollTimer;
+    private readonly UtilitiesDeactivateTracker _deactivateTracker = new();
     private readonly PastePlus.App.Services.LiveObjects.Token _live = PastePlus.App.Services.LiveObjects.Track("待办");
     private bool _qr;
     private string _category = AllCategories;
@@ -83,20 +85,30 @@ internal sealed class UtilitiesWindow : Window
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
         _root.RowDefinitions.Add(new RowDefinition());
+        _bannerTimer = new UiTimer(DispatcherQueue, TimeSpan.FromSeconds(4), () => HideBanner());
+        _deactivatePollTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(35), OnDeactivatePollTick, repeating: true);
         BuildChrome();
         _root.PreviewKeyDown += OnKeyDown;
         _ime.Attach(_root);
-        _root.DragEnter += (_, _) => _dragging = true;
-        _root.DragLeave += (_, _) => _dragging = false;
-        _root.Drop += (_, _) => _dragging = false;
+        // _root 自身必须打开 AllowDrop 并以 handledEventsToo 订阅，否则非输入框区域不会触发拖入，
+        // 且 TextBox 处理 Drop（Handled = true）后普通 += 订阅收不到松手通知，_dragging 会一直卡住。
+        AttachDragTracking(_root);
         Activated += (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) OnDeactivated();
+            else CancelDeferredHide();
         };
         Content = _root;
 
-        _bannerTimer = new UiTimer(DispatcherQueue, TimeSpan.FromSeconds(4), () => HideBanner());
-        this.WhenClosed(() => { _closed = true; _bannerTimer.Dispose(); _bannerExpired?.Invoke(); _bannerExpired = null; });
+        this.WhenClosed(() =>
+        {
+            _closed = true;
+            CancelDeferredHide();
+            _deactivatePollTimer.Dispose();
+            _bannerTimer.Dispose();
+            _bannerExpired?.Invoke();
+            _bannerExpired = null;
+        });
 
         Dock(left, keepSize: false);
         if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
@@ -139,6 +151,7 @@ internal sealed class UtilitiesWindow : Window
     /// <summary>打开到指定页并叫到前台；本来隐藏着就重新贴边。</summary>
     public void ShowPanel(bool qr, bool left)
     {
+        CancelDeferredHide();
         _qr = qr;
         if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
         {
@@ -156,17 +169,114 @@ internal sealed class UtilitiesWindow : Window
     /// <summary>只隐藏不关闭，输入框里的内容和筛选都留着。</summary>
     public void HidePanel()
     {
+        CancelDeferredHide();
         if (_closed) return;
         _editor?.Hide();
         AppWindow.Hide();
     }
 
+    private void AttachDragTracking(UIElement element)
+    {
+        element.AllowDrop = true;
+        element.AddHandler(UIElement.DragEnterEvent, new DragEventHandler(OnDragActive), handledEventsToo: true);
+        element.AddHandler(UIElement.DragOverEvent, new DragEventHandler(OnDragActive), handledEventsToo: true);
+        element.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(OnDragLeave), handledEventsToo: true);
+        element.AddHandler(UIElement.DropEvent, new DragEventHandler(OnDropCompleted), handledEventsToo: true);
+    }
+
+    private void OnDragActive(object sender, DragEventArgs args)
+    {
+        _dragging = true;
+        _deactivateTracker.NoteDragEntered();
+    }
+
+    private void OnDragLeave(object sender, DragEventArgs args)
+    {
+        // 子元素（如二维码输入框）与 _root 之间移动也会冒泡 DragLeave；指针仍在本窗口且左键未松开时保持拖拽态。
+        _dragging = !_closed && AppWindow.IsVisible && WindowHelper.IsLeftMouseButtonDown() && WindowHelper.IsCursorOverWindow(Hwnd);
+    }
+
+    private void OnDropCompleted(object sender, DragEventArgs args)
+    {
+        _dragging = false;
+        _deactivateTracker.NoteDragEntered();
+        // OLE 拖放落入未激活窗口的输入框时系统不会自动切前台；主动激活便于直接回车提交，并恢复后续点击外部自动收起。
+        if (!_closed && IsPanelVisible && WindowHelper.ForegroundWindow() != Hwnd)
+        {
+            Activate();
+        }
+    }
+
+    private bool IsPopupOpen() =>
+        _editor?.IsOpen == true
+        || _root.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is not ToolTip);
+
+    private void CancelDeferredHide()
+    {
+        _deactivateTracker.Cancel();
+        _deactivatePollTimer.Stop();
+        _dragging = false;
+    }
+
     private void OnDeactivated()
     {
         if (_closed || !AppWindow.IsVisible) return;
-        var popupOpen = _editor?.IsOpen == true
-            || _root.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is not ToolTip);
-        if (UtilitiesPanelPolicy.ShouldHideOnDeactivate(_settings.Current.AutoHidePanels, _pinned, popupOpen, _dialogOpen, _dragging)) AppWindow.Hide();
+        var decision = _deactivateTracker.OnDeactivated(
+            _settings.Current.AutoHidePanels,
+            _pinned,
+            IsPopupOpen(),
+            _dialogOpen,
+            _dragging,
+            WindowHelper.IsLeftMouseButtonDown());
+        switch (decision)
+        {
+            case UtilitiesDeactivateDecision.Hide:
+                _deactivatePollTimer.Stop();
+                AppWindow.Hide();
+                break;
+            case UtilitiesDeactivateDecision.WaitForMouseRelease:
+                if (!_deactivatePollTimer.IsRunning) _deactivatePollTimer.Start();
+                break;
+            default:
+                _deactivatePollTimer.Stop();
+                break;
+        }
+    }
+
+    private void OnDeactivatePollTick()
+    {
+        if (_closed)
+        {
+            CancelDeferredHide();
+            return;
+        }
+
+        var visible = IsPanelVisible;
+        var hwnd = visible ? Hwnd : 0;
+        var isActive = visible && WindowHelper.ForegroundWindow() == hwnd;
+        var cursorInside = visible && WindowHelper.IsCursorOverWindow(hwnd);
+        var decision = _deactivateTracker.OnPoll(
+            WindowHelper.IsLeftMouseButtonDown(),
+            cursorInside,
+            _settings.Current.AutoHidePanels,
+            _pinned,
+            IsPopupOpen(),
+            _dialogOpen,
+            _dragging,
+            windowVisible: visible,
+            windowActive: isActive);
+        if (decision == UtilitiesDeactivateDecision.WaitForMouseRelease) return;
+
+        _deactivatePollTimer.Stop();
+        _dragging = false;
+        if (decision == UtilitiesDeactivateDecision.Hide && !_closed && AppWindow.IsVisible)
+        {
+            AppWindow.Hide();
+        }
+        else if (decision == UtilitiesDeactivateDecision.KeepOpen && cursorInside && !_closed && visible && !isActive)
+        {
+            Activate();
+        }
     }
 
     /// <summary>窗口骨架（底色、顶栏、分隔线、内容区）；换主题时整个重建，筛选和选中保留。</summary>
@@ -241,6 +351,7 @@ internal sealed class UtilitiesWindow : Window
     private void TogglePinned()
     {
         _pinned = !_pinned;
+        if (_pinned) CancelDeferredHide();
         if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped) AppWindow.Presenter.As<OverlappedPresenter>().IsAlwaysOnTop = _pinned;
         SurfaceButtonOf(_pinButton)?.SetSelected(_pinned);
         ToolTipService.SetToolTip(_pinButton, _pinned ? L("取消钉住待办面板", "Unpin Todos Panel") : L("钉住待办面板（总在最前）", "Pin Todos Panel (Always on Top)"));
@@ -648,8 +759,9 @@ internal sealed class UtilitiesWindow : Window
             catch (Exception failure) { error.Text = failure.Message; Log.Error("保存待办失败", failure); }
         }
         save.Click += (_, _) => Save();
-        // 弹出框不在窗口根元素下，组词状态要单独挂一次。
+        // 弹出框不在窗口根元素下，组词状态和拖入跟踪要单独挂一次。
         _ime.Attach(panel);
+        AttachDragTracking(panel);
         title.KeyDown += (_, args) => { if (args.Key == VirtualKey.Enter && !_ime.IsComposing(title)) { args.Handled = true; Save(); } };
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);

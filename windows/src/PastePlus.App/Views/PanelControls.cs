@@ -5,6 +5,8 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -54,9 +56,11 @@ internal sealed partial class SurfaceButton : Button
     private double _pressScale;
     private Func<Palette, bool, bool, bool, (Color Fill, Color Border, double BorderWidth)>? _customPainter;
     private Action<Palette, bool, bool, bool>? _stateHook;
+    private readonly Action? _onClick;
     private UIElement? _normalBody;
     private FontIcon? _glyphIcon;
     private bool _selected;
+    private bool _isSelectionItem;
     private bool _hover;
     private bool _pressed;
     private bool _loading;
@@ -84,6 +88,7 @@ internal sealed partial class SurfaceButton : Button
         _tone = tone;
         _pressScale = pressScale;
         _selected = selected;
+        _onClick = onClick;
         _customPainter = customPainter;
         _stateHook = stateHook;
         _normalBody = content;
@@ -209,9 +214,72 @@ internal sealed partial class SurfaceButton : Button
 
     public void SetSelected(bool selected)
     {
-        if (_selected == selected) return;
+        if (_selected == selected)
+        {
+            if (_isSelectionItem) SyncSelectionAutomation(raiseEvent: false, selected, selected);
+            return;
+        }
+        var previous = _selected;
         _selected = selected;
+        if (_isSelectionItem) SyncSelectionAutomation(raiseEvent: true, previous, selected);
         Paint(animateScale: false);
+    }
+
+    /// <summary>将按钮标记为单选分组成员，向读屏器暴露 UIA SelectionItem 选中态、ItemStatus 与序号，不污染 AutomationProperties.Name。</summary>
+    public void ConfigureSelectionItem(bool selected, int positionInSet = 0, int sizeOfSet = 0)
+    {
+        _isSelectionItem = true;
+        var previous = _selected;
+        var changed = previous != selected;
+        _selected = selected;
+        if (positionInSet > 0 && sizeOfSet > 0)
+        {
+            AutomationProperties.SetPositionInSet(this, positionInSet);
+            AutomationProperties.SetSizeOfSet(this, sizeOfSet);
+        }
+        SyncSelectionAutomation(raiseEvent: changed, previous, selected);
+        if (changed) Paint(animateScale: false);
+    }
+
+    private void SyncSelectionAutomation(bool raiseEvent, bool oldValue, bool newValue)
+    {
+        AutomationProperties.SetItemStatus(this, newValue ? L("已选中", "Selected") : "");
+        if (raiseEvent && FrameworkElementAutomationPeer.FromElement(this) is { } peer)
+        {
+            peer.RaisePropertyChangedEvent(SelectionItemPatternIdentifiers.IsSelectedProperty, oldValue, newValue);
+            if (newValue)
+            {
+                peer.RaiseAutomationEvent(AutomationEvents.SelectionItemPatternOnElementSelected);
+            }
+        }
+    }
+
+    private void InvokeFromAutomation()
+    {
+        if (!IsEnabled || _loading) return;
+        _onClick?.Invoke();
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() =>
+        _isSelectionItem ? new SelectableSurfaceButtonAutomationPeer(this) : base.OnCreateAutomationPeer();
+
+    private sealed partial class SelectableSurfaceButtonAutomationPeer(SurfaceButton owner)
+        : ButtonAutomationPeer(owner), ISelectionItemProvider
+    {
+        public bool IsSelected => owner.Selected;
+
+        public IRawElementProviderSimple? SelectionContainer => null;
+
+        public void AddToSelection() => Select();
+
+        public void RemoveFromSelection() { }
+
+        public void Select() => owner.InvokeFromAutomation();
+
+        protected override object GetPatternCore(PatternInterface patternInterface) =>
+            patternInterface == PatternInterface.SelectionItem
+                ? this
+                : base.GetPatternCore(patternInterface);
     }
 
     public void SetPalette(Palette palette, double? cornerRadius = null)
@@ -1678,6 +1746,61 @@ internal static class PanelControls
             var commit = _pendingCommit;
             _pendingCommit = null;
             if (runPendingCommit) commit?.Invoke();
+        }
+    }
+
+    /// <summary>界面重建后把键盘焦点（含双层焦点环）恢复到新生成的目标控件上。</summary>
+    public static void FocusKeyboardWhenReady(Control control)
+    {
+        if (control.IsLoaded)
+        {
+            control.Focus(FocusState.Keyboard);
+            return;
+        }
+        RoutedEventHandler? onLoaded = null;
+        onLoaded = (_, _) =>
+        {
+            control.Loaded -= onLoaded;
+            control.Focus(FocusState.Keyboard);
+        };
+        control.Loaded += onLoaded;
+    }
+
+    /// <summary>
+    /// 为单选分组（主题形态卡、配色芯片、拼图版式、风格标签、色板）挂载 UIA 选中态与方向键（←/→/↑/↓/Home/End）组内移动选择。
+    /// </summary>
+    public static void BindSingleSelectGroup(
+        IReadOnlyList<SurfaceButton> buttons,
+        int selectedIndex,
+        Func<int> columnsProvider,
+        Action<int> selectFromKeyboard)
+    {
+        var count = buttons.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var index = i;
+            var button = buttons[index];
+            button.ConfigureSelectionItem(index == selectedIndex, index + 1, count);
+            button.PreviewKeyDown += (_, e) =>
+            {
+                if (count <= 0) return;
+                var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                if (ctrl || alt) return;
+                var next = e.Key switch
+                {
+                    VirtualKey.Left => SelectionGroupNavigation.Move(index, count, columnsProvider(), -1, 0),
+                    VirtualKey.Right => SelectionGroupNavigation.Move(index, count, columnsProvider(), 1, 0),
+                    VirtualKey.Up => SelectionGroupNavigation.Move(index, count, columnsProvider(), 0, -1),
+                    VirtualKey.Down => SelectionGroupNavigation.Move(index, count, columnsProvider(), 0, 1),
+                    VirtualKey.Home => 0,
+                    VirtualKey.End => count - 1,
+                    _ => -1,
+                };
+                if (next < 0) return;
+                e.Handled = true;
+                selectFromKeyboard(next);
+            };
         }
     }
 
