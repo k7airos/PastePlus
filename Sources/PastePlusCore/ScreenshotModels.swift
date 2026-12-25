@@ -2692,6 +2692,12 @@ public struct ScreenshotRegionMemory: Codable, Equatable, Sendable {
         entries.first { $0.id == id }
     }
 
+    /// 把一条记忆挪到最新位置，下次截图按一次「下一条」就能取回。
+    public mutating func promote(id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        entries.insert(entries.remove(at: index), at: 0)
+    }
+
     public var snapshotFileNames: [String] {
         entries.compactMap { $0.snapshot?.imageFileName }
     }
@@ -3786,5 +3792,59 @@ public enum ScreenshotAgentWorkingBadgePlacement {
         }
 
         return inner
+    }
+}
+
+// MARK: - Esc layers
+
+/// 截图会话按一次 Esc 只退一层；排在前面的状态优先。输入法组词在进入这里之前就放行给系统。
+public enum ScreenshotEscapeStep: Equatable, Sendable {
+    /// Tooltip、AI 快捷气泡等瞬态浮层。
+    case dismissTransient
+    /// 正在拖拽或绘制的这一笔。
+    case cancelStroke
+    case stopAI
+    case closePanel
+    case endTextEditing
+    case deselectAnnotation
+    /// 退出持续工具或吸管，回到指针状态。
+    case leaveTool
+    /// 退出截图会话，是否丢标注见 `ScreenshotExitPolicy`。
+    case exit
+
+    public static func resolve(
+        hasTransient: Bool,
+        isStroking: Bool,
+        isAIRunning: Bool,
+        hasPanel: Bool,
+        isEditingText: Bool,
+        hasSelectedAnnotation: Bool,
+        hasActiveTool: Bool
+    ) -> ScreenshotEscapeStep {
+        if hasTransient { return .dismissTransient }
+        if isStroking { return .cancelStroke }
+        if isAIRunning { return .stopAI }
+        if hasPanel { return .closePanel }
+        if isEditingText { return .endTextEditing }
+        if hasSelectedAnnotation { return .deselectAnnotation }
+        if hasActiveTool { return .leaveTool }
+        return .exit
+    }
+}
+
+/// Esc 退出截图时怎样对待已画的标注：能进截图记忆就暂存后秒退，否则要求再按一次。
+public enum ScreenshotExitPolicy: Equatable, Sendable {
+    case exit
+    case stashAndExit
+    case confirmDiscard
+
+    public static func resolve(
+        hasUnsavedAnnotations: Bool,
+        canStash: Bool,
+        discardConfirmed: Bool
+    ) -> ScreenshotExitPolicy {
+        guard hasUnsavedAnnotations else { return .exit }
+        if canStash { return .stashAndExit }
+        return discardConfirmed ? .exit : .confirmDiscard
     }
 }

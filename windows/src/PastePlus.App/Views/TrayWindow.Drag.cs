@@ -64,7 +64,6 @@ internal sealed partial class TrayWindow
 
     private void AttachDrag(Button button, ClipboardRecord record)
     {
-        button.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromSeconds(0.18) };
         RecordDragSource.Attach(
             button,
             (session, args) => PrepareDragAsync(session, record, button, args),
@@ -104,9 +103,16 @@ internal sealed partial class TrayWindow
             return false;
         }
         _lifted = button;
-        if (button is not null) button.Opacity = 0.35;
+        if (button is not null) Fade(button, 0.35);
         _drag.Activate(isFromPopup);
         return true;
+    }
+
+    /// <summary>每次拎起、放下时实读系统“动画效果”开关。</summary>
+    private static void Fade(Button button, double opacity)
+    {
+        button.OpacityTransition = Motion.AnimationsEnabled ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(Motion.SelectMs) } : null;
+        button.Opacity = opacity;
     }
 
     // ───────────── 复位 ─────────────
@@ -125,7 +131,7 @@ internal sealed partial class TrayWindow
 
     private void PutDown()
     {
-        if (_lifted is { } button) button.Opacity = 1;
+        if (_lifted is { } button) Fade(button, 1);
         _lifted = null;
         _folderGrid?.ResetDragVisuals();
     }

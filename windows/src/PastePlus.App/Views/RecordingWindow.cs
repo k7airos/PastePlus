@@ -45,8 +45,18 @@ internal sealed class RecordingWindow : Window
     private readonly Ellipse _dot;
     private readonly Microsoft.UI.Xaml.Shapes.Path _ring;
     private readonly Grid _ringHost;
-    private readonly Border _stop;
+    private readonly SurfaceButton _stop;
+    private readonly SurfaceButton _cancel;
     private readonly TextBlock _stopText;
+    private readonly TextBlock _shortcutText;
+    private readonly Border _capsule;
+    private readonly Grid _root;
+    private readonly RectInt32 _workArea;
+    private SizeInt32 _size;
+    private Border? _confirm;
+    private TextBlock? _confirmDetail;
+    private SurfaceButton[] _confirmButtons = [];
+    private nint _focusBeforeConfirm;
     private RegionFrame? _frame;
     private CountdownWindow? _countdown;
     private ScreenRecorder? _recorder;
@@ -59,6 +69,9 @@ internal sealed class RecordingWindow : Window
     private bool _closed;
     private bool _allowClose;
     private int _isRecordingActive;
+
+    /// <summary>当前全局生效、按下即停止并保存的快捷键；没有就不在浮条上标注。</summary>
+    public string? StopShortcut { get; set; }
 
     /// <summary>正在准备、录制、导出，或录好了还没保存：退出和更新前要先处理。</summary>
     public bool HasUnsavedWork => _starting || _recorder is not null || _stopping || _recording is not null;
@@ -102,46 +115,60 @@ internal sealed class RecordingWindow : Window
         _label = Label(L("准备中…", "Preparing…"), 12, Color.FromArgb(255, 255, 255, 255), Microsoft.UI.Text.FontWeights.SemiBold);
         _label.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         _label.VerticalAlignment = VerticalAlignment.Center;
+        _label.TextTrimming = TextTrimming.CharacterEllipsis;
+        _shortcutText = Label("", 11, Color.FromArgb(166, 255, 255, 255));
+        _shortcutText.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        _shortcutText.VerticalAlignment = VerticalAlignment.Center;
+        _shortcutText.Margin = new Thickness(10, 0, 0, 0);
+        _shortcutText.Visibility = Visibility.Collapsed;
         _stopText = Label(L("停止", "Stop"), 11, palette.AccentForeground, Microsoft.UI.Text.FontWeights.SemiBold);
-        _stop = new Border
+        _stop = InteractiveSurfaceButton(palette, _stopText, async () =>
         {
-            Padding = new Thickness(10, 5, 10, 5), CornerRadius = new CornerRadius(12), Background = Palette.Brush(palette.Accent),
-            Child = _stopText, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
-        };
-        ToolTipService.SetToolTip(_stop, L("提前结束并保存（空格）", "Finish & Save Early (Space)"));
-        _stop.Tapped += async (_, args) =>
-        {
-            args.Handled = true;
             try { await StopOrRetryAsync(); }
             catch (Exception error) { Log.Error("停止录屏失败", error); }
-        };
-        var cancel = new Border { Padding = new Thickness(6), Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph("\uE711", 10, Color.FromArgb(217, 255, 255, 255)), VerticalAlignment = VerticalAlignment.Center };
-        ToolTipService.SetToolTip(cancel, L("取消并丢弃（Esc）", "Cancel & Discard (Esc)"));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cancel, L("取消录屏", "Cancel Recording"));
-        cancel.Tapped += (_, args) => { args.Handled = true; Discard(); };
+        }, tone: SurfaceButtonTone.Primary, height: 26, cornerRadius: 13, padding: new Thickness(10, 0, 10, 0), automationName: L("停止并保存", "Stop & Save"));
+        _stop.VerticalAlignment = VerticalAlignment.Center;
+        _stop.Margin = new Thickness(10, 0, 0, 0);
+        _stop.Visibility = Visibility.Collapsed;
+        _cancel = HudCloseButton(palette, L("取消录屏", "Cancel Recording"), RequestCancel);
+        _cancel.VerticalAlignment = VerticalAlignment.Center;
+        _cancel.Margin = new Thickness(10, 0, 0, 0);
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        row.Children.Add(_dot);
-        row.Children.Add(_ringHost);
-        row.Children.Add(_label);
-        row.Children.Add(_stop);
-        row.Children.Add(cancel);
+        var indicator = new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { _dot, _ringHost } };
+        _label.Margin = new Thickness(10, 0, 0, 0);
+        var row = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        foreach (var (element, width) in new (FrameworkElement, GridLength)[]
+        {
+            (indicator, GridLength.Auto), (_label, new GridLength(1, GridUnitType.Star)),
+            (_shortcutText, GridLength.Auto), (_stop, GridLength.Auto), (_cancel, GridLength.Auto),
+        })
+        {
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+            Grid.SetColumn(element, row.ColumnDefinitions.Count - 1);
+            row.Children.Add(element);
+        }
         // mac 的浮条是胶囊：窗口透明，胶囊自己画（深色底、白 @0.14 描边）。
-        var capsule = new Border
+        _capsule = new Border
         {
             CornerRadius = new CornerRadius(23), Padding = new Thickness(14, 0, 10, 0), Background = Palette.Brush(HudFill),
             BorderBrush = Palette.Brush(Color.FromArgb(36, 255, 255, 255)), BorderThickness = new Thickness(1), Child = row,
         };
-        var root = new Grid { Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), RequestedTheme = ElementTheme.Dark, Children = { capsule } };
-        root.KeyDown += async (_, args) =>
+        _capsule.Loaded += (_, _) => FitToContent();
+        _root = new Grid { Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), RequestedTheme = ElementTheme.Dark, Children = { _capsule } };
+        _root.KeyDown += async (_, args) =>
         {
-            if (args.Key == VirtualKey.Escape) { args.Handled = true; Discard(); return; }
+            if (_confirm is not null)
+            {
+                HandleConfirmKey(args);
+                return;
+            }
+            if (args.Key == VirtualKey.Escape) { args.Handled = true; RequestCancel(); return; }
             if (args.Key != VirtualKey.Space) return;
             args.Handled = true;
             try { await StopOrRetryAsync(); }
             catch (Exception error) { Log.Error("停止录屏失败", error); }
         };
-        Content = root;
+        Content = _root;
 
         var presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(false, false);
@@ -152,11 +179,12 @@ internal sealed class RecordingWindow : Window
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         FloatingWindow.Prepare(this);
         CaptureExclusion.Exclude(hwnd);
-        var area = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
-        AppWindow.Move(new PointInt32(area.X, area.Y)); // 先挪到目标屏幕再读缩放
+        WindowHelper.PreventActivation(hwnd); // 点浮条也不抢走正在录的应用的焦点
+        _workArea = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
+        AppWindow.Move(new PointInt32(_workArea.X, _workArea.Y)); // 先挪到目标屏幕再读缩放
         var scale = WindowHelper.ScaleFor(hwnd);
-        var size = new SizeInt32((int)(380 * scale), (int)(46 * scale));
-        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - size.Width) / 2, area.Y + (int)(24 * scale), size.Width, size.Height));
+        var size = new SizeInt32((int)(360 * scale), (int)(46 * scale));
+        AppWindow.MoveAndResize(new RectInt32(_workArea.X + (_workArea.Width - size.Width) / 2, _workArea.Y + (int)(24 * scale), size.Width, size.Height));
 
         // 浮条上的时间和进度环 10 次 / 秒刷新就够了；抓帧不在界面线程上，不受它影响。
         _timer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(100), () => UpdateProgress(), repeating: true);
@@ -164,8 +192,8 @@ internal sealed class RecordingWindow : Window
         {
             if (_allowClose || !HasUnsavedWork) return;
             args.Cancel = true;
-            // 不能在 AppWindow.Closing 回调里同步调用 Close()（会触发 WinUI 重入异常），延后到下一轮消息循环关闭。
-            DispatcherQueue.TryEnqueue(Discard);
+            // 不能在 AppWindow.Closing 回调里同步调用 Close()（会触发 WinUI 重入异常），延后到下一轮消息循环处理。
+            DispatcherQueue.TryEnqueue(RequestCancel);
         };
         AppWindow.Closing += closing;
         this.WhenClosed(() =>
@@ -187,6 +215,13 @@ internal sealed class RecordingWindow : Window
             _cancellation.Dispose();
         });
     }
+
+    /// <summary>深色浮条上的 24×24 ✕（录屏、长截图共用）：固定白色，不跟主题取色。</summary>
+    internal static SurfaceButton HudCloseButton(Palette palette, string name, Action action) =>
+        InteractiveSurfaceButton(palette, Glyph("\uE711", 10, Color.FromArgb(217, 255, 255, 255)), action,
+            width: 24, height: 24, cornerRadius: 12, automationName: name, tooltip: name,
+            customPainter: (_, hover, pressed, _) => (Color.FromArgb((byte)(pressed ? 56 : hover ? 31 : 0), 255, 255, 255), Color.FromArgb(0, 0, 0, 0), 0),
+            stateHook: (_, _, _, _) => { });
 
     /// <summary>显示浮条和选区框，倒计时后开始录制。</summary>
     public async Task StartAsync()
@@ -265,6 +300,13 @@ internal sealed class RecordingWindow : Window
                 _dot.Visibility = Visibility.Visible;
             }
             _stop.Visibility = Visibility.Visible;
+            if (StopShortcut is { } shortcut)
+            {
+                _shortcutText.Text = L($"{shortcut} 停止", $"{shortcut} stops");
+                _shortcutText.Visibility = Visibility.Visible;
+                ToolTipService.SetToolTip(_stop, L($"停止并保存（{shortcut}）", $"Stop & Save ({shortcut})"));
+            }
+            else ToolTipService.SetToolTip(_stop, L("停止并保存", "Stop & Save"));
             _timer.Start();
             UpdateProgress();
             foreach (var warning in recorder.Warnings) _notice(warning);
@@ -302,11 +344,15 @@ internal sealed class RecordingWindow : Window
     {
         if (_closed || _stopping || _recorder is not { } recorder) return;
         _stopping = true;
+        DismissConfirm(); // 录到时长上限时，确认框可能还开着
         try
         {
             _timer.Stop();
             _stop.Visibility = Visibility.Collapsed;
+            _shortcutText.Visibility = Visibility.Collapsed;
+            _cancel.IsEnabled = false; // 收尾和导出期间不能取消
             _label.Text = L("正在收尾…", "Finishing…");
+            FitToContent();
             _frame?.Dispose();
             _frame = null;
             _recording = await recorder.StopAsync();
@@ -353,17 +399,20 @@ internal sealed class RecordingWindow : Window
         {
             var token = _cancellation.Token;
             _stop.Visibility = Visibility.Collapsed;
+            _cancel.IsEnabled = false;
             _ringHost.Visibility = Visibility.Collapsed;
             _dot.Width = 16;
             _dot.Height = 16;
             _dot.Visibility = Visibility.Visible;
             _dot.Fill = Palette.Brush(_palette.Accent);
             _label.Text = L("正在保存…", "Saving…");
+            FitToContent();
             var extension = recording.Options.Gif ? "gif" : "mp4";
             string destination;
             var directory = ExportPaths.ResolveRecordingDirectory(_preferences);
             if (_preferences.AskOutputPath)
             {
+                WindowHelper.BringToForeground(Win32Interop.GetWindowFromWindowId(AppWindow.Id)); // 浮条平时不激活，保存框要在最前
                 if (SaveFileDialog.Choose(Win32Interop.GetWindowFromWindowId(AppWindow.Id), extension, L("保存录屏", "Save Recording"), directory) is not { } chosen)
                 {
                     ShowRetry(L("未保存 · 点“保存”重新选择位置", "Not saved · Click Save to choose a location"));
@@ -376,7 +425,7 @@ internal sealed class RecordingWindow : Window
                 destination = Path.Combine(Path.GetFullPath(directory), $"PastePlus-{DateTime.Now:yyyyMMdd-HHmmss}.{extension}");
                 if (File.Exists(destination)) destination = Path.Combine(Path.GetFullPath(directory), $"PastePlus-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.{extension}");
             }
-            var progress = new Progress<double>(value => { if (!_closed && !_exportFailed) _label.Text = L($"正在保存 {value:P0}", $"Saving {value:P0}"); });
+            var progress = new Progress<double>(value => { if (!_closed && !_exportFailed) { _label.Text = L($"正在保存 {value:P0}", $"Saving {value:P0}"); FitToContent(); } });
             await RecordingExporter.ExportAsync(recording, destination, progress, token);
             _recording = null;
             DeleteTemporaryDirectory();
@@ -408,6 +457,139 @@ internal sealed class RecordingWindow : Window
         _dot.Height = 16;
         _dot.Visibility = Visibility.Visible;
         _dot.Fill = Palette.Brush(Preparing);
+        _cancel.IsEnabled = true;
+        ToolTipService.SetToolTip(_stop, null);
+        FitToContent();
+    }
+
+    /// <summary>录屏快捷键再按一次 = 停止并保存；没在录时返回 false。</summary>
+    public bool TryStopFromHotKey()
+    {
+        if (_closed || _stopping || _recorder is null) return false;
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            try { await StopAsync(); }
+            catch (Exception error) { Log.Error("停止录屏失败", error); }
+        });
+        return true;
+    }
+
+    /// <summary>✕、Esc 和关闭窗口：录了 1 秒以上或还没保存时先问，导出中不响应。</summary>
+    private void RequestCancel()
+    {
+        if (_closed || _allowClose || _confirm is not null) return;
+        var phase = _stopping ? RecordingExitPhase.Exporting
+            : _recorder is not null ? RecordingExitPhase.Recording
+            : _recording is not null ? RecordingExitPhase.AwaitingSave
+            : RecordingExitPhase.Countdown;
+        switch (RecordingExitPolicy.CancelAction(phase, _recorder?.Elapsed ?? 0))
+        {
+            case RecordingExitAction.Discard: Discard(); break;
+            case RecordingExitAction.Confirm: ShowConfirm(phase == RecordingExitPhase.AwaitingSave); break;
+        }
+    }
+
+    private void ShowConfirm(bool unsaved)
+    {
+        var title = Label(unsaved ? L("丢弃还没保存的录像？", "Discard the unsaved recording?") : L("结束这次录屏？", "End this recording?"),
+            14, _palette.TextPrimary, Microsoft.UI.Text.FontWeights.SemiBold);
+        title.TextWrapping = TextWrapping.Wrap;
+        _confirmDetail = Label(unsaved ? L("丢弃后无法恢复。", "This can't be undone.") : ConfirmDetail(), 12, _palette.TextSecondary);
+        _confirmDetail.TextWrapping = TextWrapping.Wrap;
+
+        var stay = Choice(unsaved ? L("返回", "Back") : L("继续录制", "Continue"), SurfaceButtonTone.Neutral, _palette.TextPrimary,
+            DismissConfirm);
+        var save = Choice(unsaved ? (_preferences.AskOutputPath ? L("保存…", "Save…") : L("重试", "Retry")) : L("停止并保存", "Stop & Save"),
+            SurfaceButtonTone.Primary, _palette.AccentForeground, async () =>
+            {
+                DismissConfirm();
+                try { await StopOrRetryAsync(); }
+                catch (Exception error) { Log.Error("停止录屏失败", error); }
+            });
+        var discard = Choice(L("丢弃录像", "Discard"), SurfaceButtonTone.Danger, _palette.DangerForeground, Discard);
+        _confirmButtons = [stay, save, discard];
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        foreach (var button in _confirmButtons) buttons.Children.Add(button);
+        var layout = new StackPanel { Spacing = 4, Children = { title, _confirmDetail, buttons } };
+        _confirm = new Border
+        {
+            Width = 360, Padding = new Thickness(16), CornerRadius = new CornerRadius(_palette.PopoverCorner),
+            Background = Palette.Brush(_palette.BgElevated), BorderBrush = Palette.Brush(_palette.Border), BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Child = layout,
+        };
+        ApplySystemControlTheme(_confirm, _palette);
+        // 默认焦点在「继续录制」。
+        _confirm.Loaded += (_, _) => { FitToContent(); stay.Focus(FocusState.Keyboard); };
+        _capsule.Visibility = Visibility.Collapsed;
+        _root.Children.Add(_confirm);
+
+        // 只在确认框打开时拿键盘焦点，关掉就还给原来的应用。
+        var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+        _focusBeforeConfirm = WindowHelper.ForegroundWindow();
+        Activate();
+        WindowHelper.BringToForeground(hwnd);
+        FitToContent();
+    }
+
+    private SurfaceButton Choice(string text, SurfaceButtonTone tone, Color foreground, Action action)
+    {
+        var label = Label(text, 12, foreground, Microsoft.UI.Text.FontWeights.SemiBold);
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        return InteractiveSurfaceButton(_palette, label, action, tone: tone, height: 28, minWidth: 68,
+            cornerRadius: _palette.ControlCorner, padding: new Thickness(12, 0, 12, 0), automationName: text);
+    }
+
+    private string ConfirmDetail()
+    {
+        var clock = RecordingQuality.Clock(_recorder?.Elapsed ?? 0);
+        return L($"已录制 {clock}，录制仍在继续。", $"Recorded {clock}. Still recording.");
+    }
+
+    private void HandleConfirmKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key == VirtualKey.Escape) { args.Handled = true; DismissConfirm(); return; }
+        if (args.Key is not (VirtualKey.Left or VirtualKey.Right)) return;
+        args.Handled = true;
+        var current = Array.FindIndex(_confirmButtons, button => button.FocusState != FocusState.Unfocused);
+        var next = Math.Clamp(current + (args.Key == VirtualKey.Right ? 1 : -1), 0, _confirmButtons.Length - 1);
+        _confirmButtons[next].Focus(FocusState.Keyboard);
+    }
+
+    private void DismissConfirm()
+    {
+        if (_confirm is null) return;
+        _root.Children.Remove(_confirm);
+        _confirm = null;
+        _confirmDetail = null;
+        _confirmButtons = [];
+        _capsule.Visibility = Visibility.Visible;
+        FitToContent();
+        if (_focusBeforeConfirm != 0 && _focusBeforeConfirm != Win32Interop.GetWindowFromWindowId(AppWindow.Id))
+        {
+            WindowHelper.BringToForeground(_focusBeforeConfirm);
+        }
+        _focusBeforeConfirm = 0;
+    }
+
+    /// <summary>浮条随内容伸缩：最窄 360，最宽是工作区宽减 48。</summary>
+    private void FitToContent()
+    {
+        if (_closed) return;
+        var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+        var scale = WindowHelper.ScaleFor(hwnd);
+        FrameworkElement content = _confirm is null ? _capsule : _confirm;
+        content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var desired = content.DesiredSize;
+        content.InvalidateMeasure();
+        var width = Math.Clamp(Math.Ceiling(desired.Width), 360, Math.Max(360, _workArea.Width / scale - 48));
+        var height = _confirm is null ? 46 : Math.Max(46, Math.Ceiling(desired.Height));
+        var size = new SizeInt32((int)(width * scale), (int)(height * scale));
+        if (size.Width == _size.Width && size.Height == _size.Height) return;
+        _size = size;
+        var outer = WindowHelper.OuterRectForClient(hwnd, _workArea.X + (_workArea.Width - size.Width) / 2, _workArea.Y + (int)(24 * scale), size.Width, size.Height);
+        AppWindow.MoveAndResize(new RectInt32(outer.X, outer.Y, outer.Width, outer.Height));
+        FloatingWindow.ClipToClient(this);
     }
 
     /// <summary>取消（mac cancelRecording(discard: true)）：停掉一切、删除临时文件、关闭浮条和选区框。</summary>
@@ -463,6 +645,8 @@ internal sealed class RecordingWindow : Window
         {
             _label.Text = RecordingQuality.Clock(elapsed);
         }
+        if (_confirm is null) FitToContent();
+        else if (_confirmDetail is not null) _confirmDetail.Text = ConfirmDetail();
     }
 }
 

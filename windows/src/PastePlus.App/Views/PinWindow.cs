@@ -89,7 +89,6 @@ internal sealed class PinWindow : Window
     private double _centerX;
     private double _centerY;
     private double _targetZoom = 1;
-    private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
     private readonly PinScrollGestureFilter _scrollFilter = new();
     private bool _isPinchManipulating;
     private (double X, double Y) _pendingZoomAnchor;
@@ -226,7 +225,9 @@ internal sealed class PinWindow : Window
         };
         ToolTipService.SetToolTip(_closeButton, L("关闭钉图（Esc）", "Close Pin (Esc)"));
         AutomationProperties.SetName(_closeButton, L("关闭", "Close"));
-        _closeButton.PointerPressed += (_, args) =>
+        // 按下只拦住拖动，松手（Tapped）才关闭，按错了可以移开指针反悔。
+        _closeButton.PointerPressed += (_, args) => args.Handled = true;
+        _closeButton.Tapped += (_, args) =>
         {
             args.Handled = true;
             Close();
@@ -269,7 +270,7 @@ internal sealed class PinWindow : Window
         });
         _zoomAnimTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), StepZoomAnimation, repeating: true);
         _opacityTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(16), () => ApplyOpacity(_targetOpacity, showHud: true));
-        _hudTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(1200), () => _hudToast.Visibility = Visibility.Collapsed);
+        _hudTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(Motion.PinHudMs), () => _hudToast.Visibility = Visibility.Collapsed);
         // 内容比窗口区域晚一帧更新：移动 / 缩放时区域先取新旧两块的并集，等内容画好再收回到图片与阴影大小。
         _regionTimer = new UiTimer(DispatcherQueue, TimeSpan.FromMilliseconds(80), () =>
         {
@@ -328,7 +329,18 @@ internal sealed class PinWindow : Window
             _centerY = _dragCenter.Y + cursor.Y - start.Y;
             Layout();
         };
-        _contentBox.PointerReleased += (_, args) => { EndDrag(); _contentBox.ReleasePointerCapture(args.Pointer); };
+        _contentBox.PointerReleased += (_, args) =>
+        {
+            // 中键在钉图上松开即关闭。
+            if (!IsPointerBlocked && args.GetCurrentPoint(_contentBox).Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.MiddleButtonReleased)
+            {
+                args.Handled = true;
+                Close();
+                return;
+            }
+            EndDrag();
+            _contentBox.ReleasePointerCapture(args.Pointer);
+        };
         _contentBox.PointerCaptureLost += (_, _) => EndDrag();
         // 仅启用 Scale 手势，避免与单指/鼠标拖拽（PointerPressed/PointerMoved）冲突。
         _contentBox.ManipulationMode = ManipulationModes.Scale;
@@ -967,7 +979,7 @@ internal sealed class PinWindow : Window
         var zoomChanged = Math.Abs(clampedZoom - _zoom) > 5e-4;
         var centerChanged = double.Hypot(targetCenterX - _centerX, targetCenterY - _centerY) > 0.5;
 
-        if (!_animationsEnabled || durationSeconds <= 0.001 || (!zoomChanged && !centerChanged))
+        if (!Motion.AnimationsEnabled || durationSeconds <= 0.001 || (!zoomChanged && !centerChanged))
         {
             _zoom = _targetZoom = clampedZoom;
             _centerX = targetCenterX;
@@ -1107,6 +1119,19 @@ internal sealed class PinWindow : Window
         UpdateMouseInteractivity();
         UpdateInteractionVisuals();
         Layout(exact: true);
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>方向键微调：1px，按住 Shift 10px；和拖动一样夹在屏幕内并记住位置。</summary>
+    private void Nudge(int deltaX, int deltaY)
+    {
+        if (IsPointerBlocked || _dragStart is not null) return;
+        CancelZoomAnimations();
+        _centerX += deltaX;
+        _centerY += deltaY;
+        Layout(exact: true);
+        _centerX = _host.X + _shown.X + _shown.Width / 2.0;
+        _centerY = _host.Y + _shown.Y + _shown.Height / 2.0;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1282,10 +1307,17 @@ internal sealed class PinWindow : Window
             return;
         }
 
-        if (args.Key == VirtualKey.Escape)
+        if (args.Key == VirtualKey.Escape || ctrl && !alt && !shift && !win && args.Key == VirtualKey.W)
         {
             args.Handled = true;
             Close();
+        }
+        else if (!ctrl && !alt && !win && args.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down)
+        {
+            args.Handled = true;
+            var step = shift ? 10 : 1;
+            Nudge(args.Key == VirtualKey.Left ? -step : args.Key == VirtualKey.Right ? step : 0,
+                args.Key == VirtualKey.Up ? -step : args.Key == VirtualKey.Down ? step : 0);
         }
         else if (ctrl && !alt && !shift && !win && args.Key == VirtualKey.C)
         {

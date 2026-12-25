@@ -416,6 +416,9 @@ struct TodoPanelView: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
+        guard !PanelEventRouting.hasMarkedText(in: event.window) else {
+            return false
+        }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers.contains(.command), event.keyCode == 45 {
             selectedTab = .todos

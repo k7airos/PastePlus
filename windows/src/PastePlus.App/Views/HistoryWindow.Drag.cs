@@ -73,7 +73,6 @@ public sealed partial class HistoryWindow : IDeviceBarHost
     private void AttachDrag(HistoryCard card)
     {
         var element = card.Element;
-        if (!_clothesline) element.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromSeconds(0.18) };
         RecordDragSource.Attach(
             element,
             (id, args) =>
@@ -149,6 +148,8 @@ public sealed partial class HistoryWindow : IDeviceBarHost
         }
         else
         {
+            // 每次拎起、放下时实读系统“动画效果”开关。
+            card.Element.OpacityTransition = Motion.AnimationsEnabled ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(Motion.SelectMs) } : null;
             card.Element.Opacity = isLifted ? 0.35 : 1;
         }
         if (isLifted) _liftedCards.Add(card);

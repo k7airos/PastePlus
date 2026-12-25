@@ -687,3 +687,34 @@ public enum ScreenRecordConcurrencyPolicy {
         screenshotActive || recordingPhase != .idle
     }
 }
+
+/// 录屏浮条上的取消（✕ / Esc）该做什么：录满 1 秒后必须先确认，导出中不可取消。
+public enum ScreenRecordExitPolicy {
+    public static let confirmationThresholdSeconds: TimeInterval = 1
+
+    public enum Action: Equatable, Sendable {
+        /// 还没有值得保留的内容，直接结束。
+        case discard
+        /// 弹「继续录制 / 停止并保存 / 丢弃录像」。
+        case confirm
+        /// 正在导出或没有会话，忽略。
+        case ignore
+    }
+
+    /// - Parameter isAwaitingSave: 录像已录完但用户关掉了保存框，文件仍保留着。
+    public static func cancelAction(
+        phase: ScreenRecordOverlayPhase,
+        elapsed: TimeInterval,
+        isAwaitingSave: Bool
+    ) -> Action {
+        if isAwaitingSave { return .confirm }
+        switch phase {
+        case .countdown:
+            return .discard
+        case .recording:
+            return elapsed >= confirmationThresholdSeconds ? .confirm : .discard
+        case .idle, .exporting:
+            return .ignore
+        }
+    }
+}

@@ -35,6 +35,7 @@ struct PastePlusCoreBehaviorTests {
         if CommandLine.arguments.contains("--sync-discovery") { return try await SyncEngineTests.devicesFindEachOtherOnTheLocalNetwork() }
         try await SyncBehaviorTests.runAll()
         if CommandLine.arguments.contains("--sync") { return }
+        captureInteractionPolicies()
         try urlTextIsClassifiedAsLink()
         try plainTextIsClassifiedAsText()
         try filePathsAreStoredAsFileRecords()

@@ -879,6 +879,10 @@ final class PinnedScreenshotWindow: NSPanel {
         container.onRightMouseDown = { [weak self] event in
             self?.showContextMenu(event)
         }
+        container.onMiddleMouseUp = { [weak self] in
+            guard let self, !self.isClickThrough || self.isTemporarilyUnlocked else { return }
+            self.closeClicked()
+        }
         container.onHoverChanged = { [weak self] hovering in
             self?.setHovering(hovering)
         }
@@ -972,16 +976,27 @@ final class PinnedScreenshotWindow: NSPanel {
         hudView.setMessage(message)
         hudView.isHidden = false
         layoutHUDView()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            hudView.animator().alphaValue = 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            hudView.alphaValue = 1
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                hudView.animator().alphaValue = 1
+            }
         }
         guard autoDismiss else { return }
         hudDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_900_000_000)
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
             guard let self, !Task.isCancelled else { return }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.hudView.alphaValue = 0
+                self.hudView.isHidden = true
+                return
+            }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+                ctx.duration = 0.10
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 1, 1)
                 self.hudView.animator().alphaValue = 0
             } completionHandler: { [weak self] in
                 Task { @MainActor in
@@ -1468,6 +1483,12 @@ final class PinnedScreenshotWindow: NSPanel {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command {
             switch event.keyCode {
+            case 8: // ⌘C
+                performCopy(liveRecord: resolveLiveRecord())
+                return true
+            case 13: // ⌘W
+                closeClicked()
+                return true
             case 33: // ⌘[
                 setOpacity(pinOpacity - 0.10)
                 return true
@@ -1495,6 +1516,24 @@ final class PinnedScreenshotWindow: NSPanel {
             return
         }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !flags.contains(.command), !flags.contains(.option), !flags.contains(.control) {
+            let step: CGFloat = flags.contains(.shift) ? 10 : 1
+            var dx: CGFloat = 0
+            var dy: CGFloat = 0
+            switch event.keyCode {
+            case 123: dx = -step
+            case 124: dx = step
+            case 125: dy = -step
+            case 126: dy = step
+            default: break
+            }
+            if dx != 0 || dy != 0 {
+                cancelZoomAnimations()
+                setFrameOrigin(NSPoint(x: frame.origin.x + dx, y: frame.origin.y + dy))
+                scheduleDebouncedPersistence()
+                return
+            }
+        }
         if flags.contains(.shift), !flags.contains(.command) {
             if event.charactersIgnoringModifiers == "+" || event.keyCode == 24 || event.keyCode == 69 {
                 setOpacity(pinOpacity + 0.10)
@@ -2592,7 +2631,9 @@ private final class PinnedBorderView: NSView {
 private final class PinnedScreenshotContentView: NSView {
     var onMouseDown: ((NSEvent) -> Void)?
     var onRightMouseDown: ((NSEvent) -> Void)?
+    var onMiddleMouseUp: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
+    private var middlePressActive = false
     /// Return `true` when the scroll event was consumed (e.g. zoom).
     var onScrollWheel: ((NSEvent) -> Bool)?
     /// Return `true` when the pinch/magnify gesture was consumed.
@@ -2653,6 +2694,28 @@ private final class PinnedScreenshotContentView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         onRightMouseDown?(event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            let local = convert(event.locationInWindow, from: nil)
+            middlePressActive = interactiveBounds.contains(local)
+            return
+        }
+        super.otherMouseDown(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            let wasPressed = middlePressActive
+            middlePressActive = false
+            let local = convert(event.locationInWindow, from: nil)
+            if wasPressed, interactiveBounds.contains(local) {
+                onMiddleMouseUp?()
+            }
+            return
+        }
+        super.otherMouseUp(with: event)
     }
 
     override func scrollWheel(with event: NSEvent) {

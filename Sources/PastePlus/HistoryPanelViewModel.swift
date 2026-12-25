@@ -831,10 +831,11 @@ final class HistoryPanelViewModel: ObservableObject {
         isEscapeBlocked: Bool = false,
         onPinSelected: (() -> Void)? = nil
     ) -> Bool {
+        // Layer 0: 输入法组词期间，Esc、Tab、方向键和回车均先交给输入法处理候选词。
+        guard !PanelEventRouting.hasMarkedText(in: event.window) else { return false }
         if let handled = handleDeleteConfirmationKey(event) { return handled }
         if appState.settings.favoriteHotKey.matches(event),
-           !event.isEditingText || isSearchFocused,
-           !PanelEventRouting.hasMarkedText(in: event.window) {
+           !event.isEditingText || isSearchFocused {
             if !event.isARepeat, let selectedRecord {
                 toggleFavorite(selectedRecord)
             }
@@ -905,8 +906,7 @@ final class HistoryPanelViewModel: ObservableObject {
                 moveSelection(by: 1)
                 return true
             case 36, 76:
-                guard !PanelEventRouting.hasMarkedText(in: event.window),
-                      modifiers.intersection([.command, .option, .control]).isEmpty else {
+                guard modifiers.intersection([.command, .option, .control]).isEmpty else {
                     return false
                 }
                 pasteSelectedRecord(stripFormatting: modifiers.contains(.shift))

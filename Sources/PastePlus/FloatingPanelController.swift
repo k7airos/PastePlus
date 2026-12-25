@@ -12,6 +12,10 @@ final class FloatingPanelController: NSObject {
         CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
     }
 
+    private static var drawerHideTimingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.3, 0, 1, 1)
+    }
+
     enum BackgroundStyle {
         case clear
         case settings
@@ -636,8 +640,8 @@ final class FloatingPanelController: NSObject {
         guard !reduceMotion,
               canSlideDrawer(presentation: presentation, targetFrame: panel.frame) else {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = Self.drawerHideDuration
-                context.timingFunction = Self.drawerTimingFunction
+                context.duration = reduceMotion ? 0.08 : Self.drawerHideDuration
+                context.timingFunction = Self.drawerHideTimingFunction
                 panel.animator().alphaValue = 0
             } completionHandler: { [weak self] in
                 Task { @MainActor in
@@ -650,7 +654,7 @@ final class FloatingPanelController: NSObject {
         let hiddenFrame = hiddenDrawerFrame(for: presentation, targetFrame: panel.frame)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.drawerHideDuration
-            context.timingFunction = Self.drawerTimingFunction
+            context.timingFunction = Self.drawerHideTimingFunction
             panel.animator().setFrame(hiddenFrame, display: false)
         } completionHandler: { [weak self] in
             Task { @MainActor in

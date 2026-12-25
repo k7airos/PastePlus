@@ -2058,6 +2058,13 @@ struct ScreenshotOverlayView: View {
                 agentQuickBubbleState.dismissImmediately()
             }
         }
+        .onChange(of: controller.transientDismissRequestID) { _, _ in
+            tooltipState.dismissImmediately()
+            agentQuickBubbleState.dismissImmediately()
+        }
+        .onChange(of: tooltipState.presentedID) { _, id in
+            controller.isToolbarTooltipVisible = id != nil
+        }
         .onChange(of: controller.showRecordPopover) { _, _ in
             tooltipState.dismissImmediately()
             agentQuickBubbleState.dismissImmediately()

@@ -119,6 +119,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private CollageWindow? _collageWindow;
     private readonly List<UtilitiesWindow> _utilities = [];
     private readonly List<Window> _mediaWindows = [];
+    private bool _recordHotKeyRegistered;
 
     private readonly string? _launchCommand;
     private UiWatchdog? _watchdog;
@@ -222,6 +223,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
         CreateHistoryWindow();
 
+        ScreenshotWindow.RestoreCaptureRequested = () => _ = BeginScreenshotAsync();
         _hotKeys = Track(new HotKeyManager(messageWindow));
         _hotKeys.Pressed += async (_, id) =>
         {
@@ -231,7 +233,12 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 else if (id == ScreenshotHotKeyId) await BeginScreenshotAsync();
                 else if (id == OcrHotKeyId) await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Ocr);
                 else if (id == TranslateHotKeyId) await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Translate);
-                else if (id == RecordHotKeyId) await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Record);
+                else if (id == RecordHotKeyId)
+                {
+                    // 正在录屏时，同一个快捷键是“停止并保存”。
+                    if (!_mediaWindows.OfType<RecordingWindow>().Any(window => window.TryStopFromHotKey()))
+                        await BeginScreenshotAsync(ScreenshotCapturePostSelectionAction.Record);
+                }
                 else if (id == CollageHotKeyId) OpenCollage();
                 else if (id == TodoHotKeyId) HandleTodoHotKey();
                 else if (id == PinClickThroughHotKeyId) TogglePinClickThroughFromHotKey();
@@ -586,7 +593,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         if (previous is null || settings.RecordHotKey != previous.RecordHotKey)
         {
-            if (!_hotKeys.Register(RecordHotKeyId, settings.RecordHotKey))
+            _recordHotKeyRegistered = _hotKeys.Register(RecordHotKeyId, settings.RecordHotKey);
+            if (!_recordHotKeyRegistered)
                 NotifyHotKeyConflict(settings.RecordHotKey, L($"{settings.RecordHotKey} 已被占用，请在设置中更换区域录屏快捷键。", $"{settings.RecordHotKey} is already in use. Change the direct record shortcut in Settings."));
         }
         if (previous is null || settings.CollageHotKey != previous.CollageHotKey)
@@ -1133,6 +1141,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _mediaWindows.Add(media);
         if (media is RecordingWindow recording)
         {
+            if (_recordHotKeyRegistered && _settings.Current.RecordHotKey.IsAssigned)
+                recording.StopShortcut = _settings.Current.RecordHotKey.ToString();
             recording.RecordingStarting += () => _soundFeedback.Play(SoundFeedbackEvent.RecordingStarted);
             recording.RecordingStopped += () => _soundFeedback.Play(SoundFeedbackEvent.RecordingStopped);
             recording.RecordingActiveChanged += active =>

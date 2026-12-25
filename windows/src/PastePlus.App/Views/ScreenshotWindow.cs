@@ -57,7 +57,7 @@ internal sealed partial class ScreenshotWindow
     private UiTimer? _retryTimer;
     /// <summary>延迟大于 0 时的停留计时：指针停够这么久才出更细的元素。</summary>
     private UiTimer? _settleTimer;
-    private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    private bool _animationsEnabled => Motion.AnimationsEnabled;
     private readonly CaptureSnapMorph _snapMorph = new();
     private bool _morphSubscribed;
     private CaptureSnapTarget? _hoverTarget;
@@ -412,6 +412,7 @@ internal sealed partial class ScreenshotWindow
     public void Present(bool focus)
     {
         if (_closing) return;
+        ScreenshotStashToast.Dismiss();
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         // 先隐藏着显示：头几帧还没画出冻结画面（只有底色）、细框也还没挪走，露出来就是一闪（用户反馈）。
         if (!_imageMode) WindowHelper.SetCloaked(hwnd, true);
@@ -436,7 +437,11 @@ internal sealed partial class ScreenshotWindow
             // 先用快照里的窗口 / 子窗口和预热好的元素缓存同步出框，缓存没覆盖到再立即（延迟为 0 时）派发识别。
             UpdateHover(localPoint, animate: false, force: true);
         }
-        if (!_imageMode) RevealWhenRendered(hwnd, focus);
+        if (!_imageMode)
+        {
+            RevealWhenRendered(hwnd, focus);
+            DispatcherQueue.TryEnqueue(async () => await ConsumePendingRestoreAsync());
+        }
         else if (PostSelectionIntent is ScreenshotCapturePostSelectionAction.Ocr or ScreenshotCapturePostSelectionAction.Translate)
         {
             void DispatchOnLoaded(object sender, RoutedEventArgs e)
@@ -633,7 +638,8 @@ internal sealed partial class ScreenshotWindow
             _overlay.CapturePointer(args.Pointer);
             return;
         }
-        if (_locked && _tool != CaptureTool.Select)
+        // 长图 / 钉图编辑，或画面上已有标注时，选区状态只当指针用（点选、拖动），不能重新框选把标注清掉。
+        if (_locked && (_tool != CaptureTool.Select || _imageMode || _document.Annotations.Count > 0))
         {
             if (!_imageMode)
             {
@@ -693,6 +699,7 @@ internal sealed partial class ScreenshotWindow
                 return;
             }
             _selectedId = null;
+            if (_tool == CaptureTool.Select) { Redraw(); return; }
             if (_tool == CaptureTool.Text) { BeginText(local); return; }
             _strokeStart = local;
             _penPoints.Clear(); _penPoints.Add(local);
@@ -2127,23 +2134,30 @@ internal sealed partial class ScreenshotWindow
                 args.Handled = true;
                 return;
             }
+            if (args.Key == VirtualKey.Escape)
+            {
+                // Layer 0：输入法组词中的 Esc 归输入法。
+                if (_text.Visibility == Visibility.Visible && _composing || _agentDock is not null && _agentComposing) return;
+                if (_root.XamlRoot is { } escapeRoot && FocusManager.GetFocusedElement(escapeRoot) is ComboBox { IsDropDownOpen: true }) return;
+                args.Handled = true;
+                if (!args.KeyStatus.WasKeyDown) HandleEscape(); // 长按不连着剥多层
+                return;
+            }
             if (HandleAgentKey(args, ctrl, alt, shift, windows)) return;
             var focused = _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
             if (focused is TextBox focusedText && focusedText != _text || focused is PasswordBox or ComboBox or NumberBox) return;
             if (_text.Visibility == Visibility.Visible)
             {
                 if (_composing) return;
-                if (args.KeyStatus.WasKeyDown && args.Key is VirtualKey.Enter or VirtualKey.Escape) { args.Handled = true; return; }
-                if (args.Key == VirtualKey.Escape) { CancelText(); args.Handled = true; }
-                else if (args.Key == VirtualKey.Enter && !shift) { if (CommitText()) _overlay.Focus(FocusState.Programmatic); args.Handled = true; }
+                if (args.KeyStatus.WasKeyDown && args.Key == VirtualKey.Enter) { args.Handled = true; return; }
+                if (args.Key == VirtualKey.Enter && !shift) { if (CommitText()) _overlay.Focus(FocusState.Programmatic); args.Handled = true; }
                 return;
             }
-            if (args.KeyStatus.WasKeyDown && args.Key is VirtualKey.Enter or VirtualKey.Escape) { args.Handled = true; return; }
-            if (_recordPanel is not null && args.Key is VirtualKey.Escape or VirtualKey.Enter)
+            if (args.KeyStatus.WasKeyDown && args.Key == VirtualKey.Enter) { args.Handled = true; return; }
+            if (_recordPanel is not null && args.Key == VirtualKey.Enter)
             {
                 args.Handled = true;
-                if (args.Key == VirtualKey.Escape) CloseRecordSettings();
-                else await StartRecordingAsync();
+                await StartRecordingAsync();
                 return;
             }
             // 设置里的截图面板快捷键（优先于硬编码标注工具单键），长按重复事件直接忽略防抖。
@@ -2236,7 +2250,6 @@ internal sealed partial class ScreenshotWindow
             }
             switch (args.Key)
             {
-                case VirtualKey.Escape: args.Handled = true; _finish(); break;
                 case VirtualKey.Enter:
                     args.Handled = true;
                     if (!_locked && !_imageMode)
@@ -2277,6 +2290,136 @@ internal sealed partial class ScreenshotWindow
         {
             Log.Error("截图快捷键处理失败", error);
             if (!_closing) _hint.Text = L("操作失败，请重试", "Action failed. Please try again.");
+        }
+    }
+
+    // ───────────── Esc 分层 ─────────────
+
+    /// <summary>每按一次 Esc 只剥最上面的一层（输入法组词在调用前已经放行，菜单和色盘浮层自己处理）。</summary>
+    private void HandleEscape()
+    {
+        var state = new ScreenshotEscapeState(
+            HasTransient: _agentBubble is { IsHitTestVisible: true },
+            IsStroking: IsStroking,
+            IsAIRunning: _agentRun is not null,
+            HasPanel: _recordPanel is not null || _agentDock is not null,
+            IsEditingText: _text.Visibility == Visibility.Visible,
+            HasSelectedAnnotation: _selectedId is { } id && _document.Annotations.Any(annotation => annotation.Id == id),
+            HasActiveTool: _locked && _tool != CaptureTool.Select);
+        switch (state.Step)
+        {
+            case ScreenshotEscapeStep.DismissTransient: HideAgentBubble(); break;
+            case ScreenshotEscapeStep.CancelStroke: CancelStroke(); break;
+            case ScreenshotEscapeStep.StopAI: CancelAgentRun(announce: true); break;
+            case ScreenshotEscapeStep.ClosePanel:
+                if (_recordPanel is not null) CloseRecordSettings();
+                else CloseAgentDock();
+                break;
+            case ScreenshotEscapeStep.EndTextEditing: EndTextByEscape(); break;
+            case ScreenshotEscapeStep.DeselectAnnotation: _selectedId = null; Redraw(); break;
+            case ScreenshotEscapeStep.LeaveTool: SetTool(CaptureTool.Select); Redraw(); break;
+            default: ExitByEscape(); break;
+        }
+    }
+
+    private bool IsStroking => _start is not null || _strokeStart is not null || _moving is not null
+        || _resizeEdges != 0 || _selectionMoveStart is not null || _erasingVector;
+
+    /// <summary>放弃正在拖的这一笔 / 这一次拖动，选区和标注回到按下之前。</summary>
+    private void CancelStroke()
+    {
+        var restore = _selectionMoveStart is not null ? _selectionMoveOrigin : _resizeEdges != 0 ? _resizeOrigin : (CaptureRegion?)null;
+        var framing = _start is not null;
+        if (restore is { } origin)
+        {
+            if (_resizeEdges != 0) _document.Rebase(_region, origin);
+            _region = origin;
+        }
+        _session?.CancelDrag();
+        _sharedSelection = null;
+        _dragStartScreen = null;
+        _resizeEdges = 0;
+        _selectionMoveStart = null;
+        _start = null;
+        _strokeStart = null;
+        _draft = null;
+        _moving = null;
+        _movePreview = null;
+        _erasingVector = false;
+        _erasedIds.Clear();
+        _penPoints.Clear();
+        _overlay.ReleasePointerCaptures();
+        SetToolbarDimmed(false);
+        if (framing) _region = default;
+        if (restore is not null) { BuildScene(); PlaceToolbar(); }
+        if (restore is not null || framing) ShowSelection();
+        Redraw();
+    }
+
+    /// <summary>结束文字编辑：有字就保留成标注。放不下时保留输入，再按一次才丢掉。</summary>
+    private void EndTextByEscape()
+    {
+        var draft = _text.Text;
+        if (CommitText()) _overlay.Focus(FocusState.Programmatic);
+        else if (_discardArmedText == draft) CancelText();
+        else
+        {
+            _discardArmedText = draft;
+            _hint.Text = L("文字超出截图范围，再按一次 Esc 丢掉这段文字", "Text doesn't fit. Press Esc again to discard it");
+        }
+    }
+
+    private string? _discardArmedText;
+    private CaptureAnnotation[]? _discardArmed;
+
+    /// <summary>有标注时先暂存到截图记忆再退出；暂存不了就再按一次确认。</summary>
+    private void ExitByEscape()
+    {
+        var annotations = _document.Annotations.ToArray();
+        var unsaved = annotations.Length > 0 && !(_pinEdit is not null && annotations.SequenceEqual(_pinEdit.Annotations));
+        var canStash = _settings.Current.ScreenshotMemory && !_imageMode && _pinEdit is null && _frame.Pixels.Length > 0 && _region.IsValid;
+        switch (ScreenshotExitPolicy.Resolve(unsaved, canStash, _discardArmed?.SequenceEqual(annotations) == true))
+        {
+            case ScreenshotExitAction.ConfirmDiscard:
+                _discardArmed = annotations;
+                _hint.Text = L($"再按一次 Esc 放弃 {annotations.Length} 处标注", $"Press Esc again to discard {annotations.Length} annotations");
+                break;
+            case ScreenshotExitAction.StashAndExit:
+                var saved = SaveMemoryAsync(_frame, DisplayKey, _region, annotations);
+                ScreenshotStashToast.Show(_palette, _frame, DisplayKey, _settings.Current.NextRegionHotKey, saved);
+                _finish();
+                break;
+            default: _finish(); break;
+        }
+    }
+
+    /// <summary>「恢复编辑」：App 负责开一次新截图；对应屏幕露出来后取回刚暂存的那条记忆。</summary>
+    internal static Action? RestoreCaptureRequested { get; set; }
+
+    private static (string Display, long Deadline)? _pendingRestore;
+
+    internal static void RequestRestore(string display)
+    {
+        _pendingRestore = (display, Environment.TickCount64 + 5000);
+        RestoreCaptureRequested?.Invoke();
+    }
+
+    private async Task ConsumePendingRestoreAsync()
+    {
+        if (_pendingRestore is not { } pending || pending.Display != DisplayKey) return;
+        _pendingRestore = null;
+        if (Environment.TickCount64 > pending.Deadline) return;
+        try
+        {
+            _memoryIndex = -1; // 第一次取的是最新一条，也就是刚暂存的
+            await RestoreMemoryAsync(1);
+            Activate();
+            _overlay.Focus(FocusState.Programmatic);
+        }
+        catch (Exception error)
+        {
+            Log.Error("恢复暂存的标注失败", error);
+            if (!_closing) _hint.Text = L("无法恢复标注，可用截图记忆快捷键再试", "Couldn't restore. Try the capture memory shortcut");
         }
     }
 
@@ -2587,8 +2730,13 @@ internal sealed partial class ScreenshotWindow
 
     private static void QueueMemorySave(ScreenFrame? memoryFrame, string displayKey, CaptureRegion region, CaptureAnnotation[] annotations)
     {
-        if (memoryFrame is null || memoryFrame.Pixels.Length == 0) return;
-        _ = Task.Run(async () =>
+        _ = SaveMemoryAsync(memoryFrame, displayKey, region, annotations);
+    }
+
+    private static Task SaveMemoryAsync(ScreenFrame? memoryFrame, string displayKey, CaptureRegion region, CaptureAnnotation[] annotations)
+    {
+        if (memoryFrame is null || memoryFrame.Pixels.Length == 0) return Task.CompletedTask;
+        return Task.Run(async () =>
         {
             try
             {
@@ -2903,5 +3051,85 @@ internal sealed partial class ScreenshotWindow
             Log.Error("保存截图样式失败", error);
             if (!_closing) _hint.Text = L("无法保存截图样式，本次截图仍可继续", "Could not save screenshot style; you can continue.");
         }
+    }
+}
+
+/// <summary>Esc 暂存标注后的 2.5 秒提示条：不抢焦点，可点「恢复编辑」。</summary>
+internal static class ScreenshotStashToast
+{
+    private static Window? _window;
+    private static UiTimer? _timer;
+
+    public static void Show(Palette palette, ScreenFrame frame, string displayKey, Core.Settings.HotKey restoreKey, Task saved)
+    {
+        Dismiss();
+        var text = PanelControls.Label(
+            restoreKey.IsAssigned
+                ? L($"已暂存标注，下次截图按 {restoreKey} 恢复", $"Annotations kept. Press {restoreKey} in your next screenshot")
+                : L("已暂存标注", "Annotations kept"),
+            12, palette.TextPrimary);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var restore = PanelControls.InteractiveSurfaceButton(
+            palette,
+            PanelControls.Label(L("恢复编辑", "Restore"), 12, palette.AccentForeground, Microsoft.UI.Text.FontWeights.SemiBold),
+            async () =>
+            {
+                Dismiss();
+                try
+                {
+                    await saved;
+                    ScreenshotWindow.RequestRestore(displayKey);
+                }
+                catch (Exception error) { Log.Error("恢复暂存的标注失败", error); }
+            },
+            tone: SurfaceButtonTone.Primary, height: 28, cornerRadius: palette.ControlCorner, padding: new Thickness(12, 0, 12, 0),
+            automationName: L("恢复编辑", "Restore annotations"));
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { text, restore } };
+        var card = new Border
+        {
+            Padding = new Thickness(16, 8, 8, 8), CornerRadius = new CornerRadius(palette.CardCorner), Child = row,
+            Background = Palette.Brush(palette.BgElevated), BorderBrush = Palette.Brush(palette.Border), BorderThickness = new Thickness(1),
+        };
+        var root = new Grid { RequestedTheme = palette.ElementTheme, Background = Palette.Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0)), Children = { card } };
+        var window = _window = new Window { Content = root, Title = L("PastePlus 截图", "PastePlus Screenshot") };
+        var presenter = OverlappedPresenter.Create();
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsAlwaysOnTop = true;
+        presenter.IsResizable = false;
+        window.AppWindow.SetPresenter(presenter);
+        WindowChrome.HideFromSwitchers(window);
+        var hwnd = Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
+        FloatingWindow.Prepare(window);
+        CaptureExclusion.Exclude(hwnd);
+        WindowHelper.PreventActivation(hwnd);
+        var area = DisplayArea.GetFromPoint(new PointInt32(frame.X + frame.Width / 2, frame.Y + frame.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
+        window.AppWindow.Move(new PointInt32(area.X, area.Y)); // 先挪到目标屏幕再读缩放
+        var scale = WindowHelper.ScaleFor(hwnd);
+        void Fit()
+        {
+            card.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var width = (int)Math.Ceiling(card.DesiredSize.Width * scale);
+            var height = (int)Math.Ceiling(card.DesiredSize.Height * scale);
+            card.InvalidateMeasure();
+            if (width <= 0 || height <= 0) return;
+            var outer = WindowHelper.OuterRectForClient(hwnd, area.X + (area.Width - width) / 2, area.Y + area.Height - height - (int)(48 * scale), width, height);
+            window.AppWindow.MoveAndResize(new RectInt32(outer.X, outer.Y, outer.Width, outer.Height));
+            FloatingWindow.ClipToClient(window);
+        }
+        card.Loaded += (_, _) => Fit();
+        window.AppWindow.MoveAndResize(new RectInt32(area.X + area.Width / 2 - (int)(200 * scale), area.Y + area.Height - (int)(92 * scale), (int)(400 * scale), (int)(44 * scale)));
+        window.AppWindow.Show(activateWindow: false);
+        FloatingWindow.ClipToClient(window);
+        _timer = new UiTimer(window.DispatcherQueue, TimeSpan.FromMilliseconds(Motion.CaptureRestoreToastMs), Dismiss);
+        _timer.Start();
+    }
+
+    public static void Dismiss()
+    {
+        _timer?.Dispose();
+        _timer = null;
+        var window = _window;
+        _window = null;
+        window?.Close();
     }
 }
