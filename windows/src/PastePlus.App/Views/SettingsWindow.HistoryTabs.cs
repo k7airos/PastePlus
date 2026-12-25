@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Settings;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
@@ -148,7 +149,7 @@ public sealed partial class SettingsWindow
                     Padding = new Thickness(10, 8, 10, 8),
                     CornerRadius = new CornerRadius(_palette.ControlCorner),
                     Background = Palette.Brush(_palette.Warning, 0.14),
-                    BorderBrush = Palette.Brush(_palette.Warning, 0.42),
+                    BorderBrush = Palette.Brush(_palette.Warning, 0.40),
                     BorderThickness = new Thickness(1),
                     Child = noticeContent,
                 };
@@ -169,7 +170,7 @@ public sealed partial class SettingsWindow
 
                 var footerRow = new Border
                 {
-                    Padding = new Thickness(16, 9, 16, 9),
+                    Padding = new Thickness(16, 10, 16, 10),
                     Child = resetButton,
                 };
                 AddSection(footerRow);
@@ -225,7 +226,7 @@ public sealed partial class SettingsWindow
             titleLabel.VerticalAlignment = VerticalAlignment.Center;
             pillContent.Children.Add(titleLabel);
 
-            var hintLabel = Label(shortcut, 10, isDefault ? _palette.Accent : _palette.TextDim, FontWeights.Medium);
+            var hintLabel = Label(shortcut, 10, isDefault ? _palette.TextPrimary : _palette.TextMuted, FontWeights.Medium);
             hintLabel.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             hintLabel.VerticalAlignment = VerticalAlignment.Center;
             pillContent.Children.Add(hintLabel);
@@ -371,9 +372,9 @@ public sealed partial class SettingsWindow
         var rowGrid = new Grid
         {
             ColumnSpacing = 10,
-            MinHeight = 42,
-            Padding = new Thickness(16, 8, 16, 8),
-            Opacity = isVisible ? 1 : 0.56,
+            MinHeight = SettingsLayout.RowMinHeight,
+            Padding = new Thickness(16, 10, 16, 10),
+            Opacity = isVisible ? 1 : Palette.DisabledOpacity,
         };
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -449,7 +450,7 @@ public sealed partial class SettingsWindow
         var label = Label(
             text,
             10,
-            isDefault ? _palette.Accent : isVisible ? _palette.TextSecondary : _palette.TextDim,
+            isDefault ? _palette.TextPrimary : isVisible ? _palette.TextSecondary : _palette.TextMuted,
             FontWeights.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
 
@@ -469,8 +470,8 @@ public sealed partial class SettingsWindow
     {
         var button = new Button
         {
-            Width = 26,
-            Height = 26,
+            Width = 24,
+            Height = 24,
             Padding = new Thickness(0),
             CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
             BorderThickness = new Thickness(1),
@@ -482,7 +483,7 @@ public sealed partial class SettingsWindow
         button.Resources["ButtonBackground"] = Palette.Brush(_palette.BgHighlight);
         button.Resources["ButtonBackgroundPointerOver"] = Palette.Brush(_palette.BgHover);
         button.Resources["ButtonBackgroundPressed"] = Palette.Brush(_palette.PressedFill);
-        button.Resources["ButtonBackgroundDisabled"] = Palette.Brush(_palette.BgHighlight, 0.42);
+        button.Resources["ButtonBackgroundDisabled"] = Palette.Brush(_palette.BgHighlight, Palette.DisabledOpacity);
         button.Resources["ButtonBorderBrush"] = Palette.Brush(_palette.Border);
         button.Resources["ButtonBorderBrushPointerOver"] = Palette.Brush(_palette.Accent, 0.48);
         button.Resources["ButtonBorderBrushPressed"] = Palette.Brush(_palette.Border);

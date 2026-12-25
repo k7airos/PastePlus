@@ -1610,6 +1610,11 @@ public enum ScreenshotResizeHandle: String, CaseIterable, Equatable, Hashable, S
     case topRight
     case bottomLeft
     case bottomRight
+
+    /// 短边不足 60 时只画四角：中点手柄会和角手柄挤在一起。边线仍可拖。
+    public static func visible(width: Double, height: Double) -> [ScreenshotResizeHandle] {
+        min(width, height) < 60 ? [.topLeft, .topRight, .bottomLeft, .bottomRight] : allCases
+    }
 }
 
 public enum ScreenshotSelectionResize {
@@ -1648,6 +1653,19 @@ public enum ScreenshotSelectionResize {
         }
         if let bestCorner {
             return bestCorner.handle
+        }
+
+        // 中点手柄画出来时，手柄周围 20×20 都算命中（边线其余部分仍按 tolerance）。
+        if min(selection.width, selection.height) >= 60 {
+            let midpoints: [(ScreenshotResizeHandle, Double, Double)] = [
+                (.top, selection.midX, selection.maxY),
+                (.bottom, selection.midX, selection.minY),
+                (.left, selection.minX, selection.midY),
+                (.right, selection.maxX, selection.midY),
+            ]
+            for (handle, midX, midY) in midpoints where abs(x - midX) < 10 && abs(y - midY) < 10 {
+                return handle
+            }
         }
 
         let withinX = x >= selection.minX - leftTol && x <= selection.maxX + rightTol
@@ -2690,6 +2708,12 @@ public struct ScreenshotRegionMemory: Codable, Equatable, Sendable {
 
     public func entry(id: String) -> ScreenshotRegionMemoryEntry? {
         entries.first { $0.id == id }
+    }
+
+    /// 把一条记忆挪到最新位置，下次截图按一次「下一条」就能取回。
+    public mutating func promote(id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        entries.insert(entries.remove(at: index), at: 0)
     }
 
     public var snapshotFileNames: [String] {
@@ -3786,5 +3810,71 @@ public enum ScreenshotAgentWorkingBadgePlacement {
         }
 
         return inner
+    }
+}
+
+// MARK: - Esc layers
+
+/// 截图会话按一次 Esc 只退一层；排在前面的状态优先。输入法组词在进入这里之前就放行给系统。
+public enum ScreenshotEscapeStep: Equatable, Sendable {
+    /// Tooltip、AI 快捷气泡等瞬态浮层。
+    case dismissTransient
+    /// 正在拖拽或绘制的这一笔。
+    case cancelStroke
+    case stopAI
+    case closePanel
+    case endTextEditing
+    case deselectAnnotation
+    /// 退出持续工具或吸管，回到指针状态。
+    case leaveTool
+    /// 退出截图会话，是否丢标注见 `ScreenshotExitPolicy`。
+    case exit
+
+    public static func resolve(
+        hasTransient: Bool,
+        isStroking: Bool,
+        isAIRunning: Bool,
+        hasPanel: Bool,
+        isEditingText: Bool,
+        hasSelectedAnnotation: Bool,
+        hasActiveTool: Bool
+    ) -> ScreenshotEscapeStep {
+        if hasTransient { return .dismissTransient }
+        if isStroking { return .cancelStroke }
+        if isAIRunning { return .stopAI }
+        if hasPanel { return .closePanel }
+        if isEditingText { return .endTextEditing }
+        if hasSelectedAnnotation { return .deselectAnnotation }
+        if hasActiveTool { return .leaveTool }
+        return .exit
+    }
+}
+
+/// Esc 退出截图时怎样对待已画的标注：能进截图记忆就暂存后秒退，否则要求再按一次。
+public enum ScreenshotExitPolicy: Equatable, Sendable {
+    case exit
+    case stashAndExit
+    case confirmDiscard
+
+    public static func resolve(
+        hasUnsavedAnnotations: Bool,
+        canStash: Bool,
+        discardConfirmed: Bool
+    ) -> ScreenshotExitPolicy {
+        guard hasUnsavedAnnotations else { return .exit }
+        if canStash { return .stashAndExit }
+        return discardConfirmed ? .exit : .confirmDiscard
+    }
+}
+
+/// 截图画面底部状态提示停留多久。
+public enum ScreenshotStatusPolicy {
+    public static let successSeconds: TimeInterval = 1.6
+    public static let errorSeconds: TimeInterval = 4
+
+    /// 返回 nil 表示进行中的提示（以省略号结尾），等下一条消息替换。
+    public static func lifetime(message: String, isSuccess: Bool) -> TimeInterval? {
+        if message.hasSuffix("…") || message.hasSuffix("...") { return nil }
+        return isSuccess ? successSeconds : errorSeconds
     }
 }

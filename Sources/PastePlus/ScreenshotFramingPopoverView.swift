@@ -185,11 +185,11 @@ struct ScreenshotFramingPopoverView: View {
                     ? L("默认", "Default")
                     : L("仅本次", "Session")
             )
-            .font(.system(size: 9, weight: .semibold))
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(
                 controller.sessionFramingMatchesSavedDefault
                     ? ScreenshotToolbarChrome.labelMuted
-                    : PanelDesign.accent
+                    : ScreenshotToolbarChrome.label
             )
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -207,11 +207,12 @@ struct ScreenshotFramingPopoverView: View {
             Button(action: onClose) {
                 Image(appSymbol: "xmark", pointSize: 10)
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(ScreenshotPlainButtonStyle())
-            .help(L("关闭（Esc）", "Close (Esc)"))
+            .accessibilityLabel(L("关闭", "Close"))
+            .screenshotTip(L("关闭", "Close"), shortcut: "Esc")
         }
     } }
 
@@ -295,8 +296,10 @@ struct ScreenshotFramingPopoverView: View {
             .frame(height: 28)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(ScreenshotPlainButtonStyle())
-        .help(preset.title)
+        .buttonStyle(FramingCardButtonStyle())
+        .accessibilityLabel(preset.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .screenshotTip(preset.title)
     } }
 
     private var windowChromeSection: some View {
@@ -378,15 +381,17 @@ struct ScreenshotFramingPopoverView: View {
                 )
 
                 Text(shortChromeLabel(chrome))
-                    .font(.system(size: 9, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? PanelDesign.accent : ScreenshotToolbarChrome.labelMuted)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? ScreenshotToolbarChrome.label : ScreenshotToolbarChrome.labelMuted)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(ScreenshotPlainButtonStyle())
-        .help(chrome.title)
+        .buttonStyle(FramingCardButtonStyle())
+        .accessibilityLabel(chrome.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .screenshotTip(chrome.title)
     } }
 
     private func shortChromeLabel(_ chrome: ScreenshotWindowChrome) -> String {
@@ -407,7 +412,7 @@ struct ScreenshotFramingPopoverView: View {
                 Spacer()
                 if controller.liveBackdropPreset == .none {
                     Text(L("选比例自动启背景", "Auto-enables backdrop"))
-                        .font(.system(size: 9))
+                        .font(.system(size: 10))
                         .foregroundStyle(ScreenshotToolbarChrome.labelMuted.opacity(0.8))
                 }
             }
@@ -424,17 +429,22 @@ struct ScreenshotFramingPopoverView: View {
                     } label: {
                         Text(ratio.title)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(
-                                isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
-                            )
+                            .foregroundStyle(ScreenshotToolbarChrome.label)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
+                            .frame(height: 24)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isSelected ? PanelDesign.accent : ScreenshotToolbarChrome.chipFill)
+                                    .fill(isSelected ? PanelDesign.accent.opacity(0.14) : ScreenshotToolbarChrome.chipFill)
                             )
+                            .overlay {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(PanelDesign.accent, lineWidth: 1.5)
+                                }
+                            }
                     }
-                    .buttonStyle(ScreenshotPlainButtonStyle())
+                    .buttonStyle(FramingCardButtonStyle())
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
         }
@@ -544,11 +554,7 @@ struct ScreenshotFramingPopoverView: View {
                     Text(L("还原直出", "Reset"))
                         .font(.system(size: 10, weight: .semibold))
                 }
-                .foregroundStyle(
-                    style.hasAnyVisualStyle
-                        ? ScreenshotToolbarChrome.label
-                        : ScreenshotToolbarChrome.labelMuted.opacity(0.5)
-                )
+                .foregroundStyle(ScreenshotToolbarChrome.label)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(
@@ -558,9 +564,11 @@ struct ScreenshotFramingPopoverView: View {
             }
             .buttonStyle(ScreenshotPlainButtonStyle())
             .disabled(!style.hasAnyVisualStyle)
+            .opacity(style.hasAnyVisualStyle ? 1 : PanelDesign.disabledOpacity)
 
             Spacer(minLength: 4)
 
+            let saveDefaultDisabled = controller.sessionFramingMatchesSavedDefault && !controller.framingDefaultSavedFeedback
             Button {
                 controller.saveSessionFramingAsDefault()
             } label: {
@@ -578,9 +586,9 @@ struct ScreenshotFramingPopoverView: View {
                 }
                 .foregroundStyle(
                     controller.framingDefaultSavedFeedback
-                        ? Color.green
-                        : (controller.sessionFramingMatchesSavedDefault
-                            ? ScreenshotToolbarChrome.labelMuted.opacity(0.55)
+                        ? PanelDesign.success
+                        : (saveDefaultDisabled
+                            ? ScreenshotToolbarChrome.label
                             : PanelDesign.accentForeground)
                 )
                 .padding(.horizontal, 10)
@@ -589,15 +597,16 @@ struct ScreenshotFramingPopoverView: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(
                             controller.framingDefaultSavedFeedback
-                                ? Color.green.opacity(0.16)
-                                : (controller.sessionFramingMatchesSavedDefault
+                                ? PanelDesign.success.opacity(0.16)
+                                : (saveDefaultDisabled
                                     ? ScreenshotToolbarChrome.chipFill
                                     : PanelDesign.accent)
                         )
                 )
             }
             .buttonStyle(ScreenshotPlainButtonStyle())
-            .disabled(controller.sessionFramingMatchesSavedDefault && !controller.framingDefaultSavedFeedback)
+            .disabled(saveDefaultDisabled)
+            .opacity(saveDefaultDisabled ? PanelDesign.disabledOpacity : 1)
         }
         .padding(.top, 2)
     } }
@@ -713,5 +722,34 @@ struct ScreenshotStyleMiniPreview: View {
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .frame(height: 142)
+    }
+}
+
+/// 套壳弹窗里的色卡和样式卡：悬停叠一层淡色并描边，按下略暗。
+private struct FramingCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        FramingCardBody(configuration: configuration)
+    }
+}
+
+private struct FramingCardBody: View {
+    let configuration: ButtonStyleConfiguration
+    @State private var isHovering = false
+
+    var body: some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .overlay {
+                if isHovering {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(ScreenshotToolbarChrome.label.opacity(0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(PanelDesign.accent.opacity(0.48), lineWidth: 1)
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .onHover { isHovering = $0 }
     }
 }

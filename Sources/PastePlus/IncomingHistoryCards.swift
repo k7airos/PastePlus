@@ -40,14 +40,14 @@ struct IncomingCardContent: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(transfer.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(PanelDesign.textMuted)
+                    .font(PanelDesign.labelFont)
+                    .foregroundStyle(PanelDesign.textSecondary)
                     .fixedSize()
                 Text(transfer.item.startedAt.panelRelativeAge)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(PanelDesign.textDim)
+                    .foregroundStyle(PanelDesign.textMuted)
                 Spacer(minLength: 4)
-                AppIcon(systemName: "lock.fill", size: .xs, style: .plain, foregroundColor: PanelDesign.textMuted)
+                AppIcon(systemName: "lock.fill", size: .xs, style: .plain, foregroundColor: PanelDesign.textSecondary)
             }
             .lineLimit(1)
             .padding(.top, 10)
@@ -66,14 +66,13 @@ struct IncomingCardContent: View {
                 }
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(PanelDesign.textMuted)
-                .minimumScaleFactor(0.8)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             SourceApplicationBadge(source: transfer.item.source)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(PanelDesign.textDim)
+                .foregroundStyle(PanelDesign.textMuted)
                 .padding(.top, 4)
                 .padding(.bottom, 10)
         }
@@ -89,8 +88,8 @@ struct IncomingHistoryRow: View {
         HStack(spacing: 8) {
             AppIcon(systemName: transfer.item.kind.panelFooterIcon, size: .xs, style: .badge(PanelDesign.textDim))
             Text(transfer.item.title)
-                .font(PanelDesign.labelFont)
-                .foregroundStyle(PanelDesign.textMuted)
+                .font(PanelDesign.bodyFont)
+                .foregroundStyle(PanelDesign.textSecondary)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(transfer.title) \(transfer.percent)")
@@ -99,7 +98,7 @@ struct IncomingHistoryRow: View {
                 .foregroundStyle(PanelDesign.textMuted)
                 .fixedSize()
             Image(appSymbol: "lock.fill", pointSize: 10)
-                .foregroundStyle(PanelDesign.textDim)
+                .foregroundStyle(PanelDesign.textMuted)
         }
         .lineLimit(1)
         .padding(.horizontal, 10)
@@ -117,17 +116,17 @@ struct IncomingHistoryTile: View {
     @ObservedObject var transfer: IncomingTransfer
 
     var body: some View {
-        let shape = PanelChromeShape(role: .card, corner: 8)
+        let shape = PanelChromeShape(role: .card, corner: PanelDesign.tileCorner)
         shape
             .fill(PanelDesign.bgHighlight)
             .aspectRatio(1, contentMode: .fit)
             .overlay { IncomingProgressRing(transfer: transfer, side: 44) }
             .overlay(alignment: .topTrailing) {
                 Image(appSymbol: "lock.fill", pointSize: 10)
-                    .foregroundStyle(PanelDesign.textDim)
+                    .foregroundStyle(PanelDesign.textMuted)
                     .padding(7)
             }
-            .overlay { PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.hairline, corner: 8) }
+            .overlay { PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.hairline, corner: PanelDesign.tileCorner) }
             .incomingHelp(transfer)
     }
 }
@@ -145,7 +144,7 @@ private struct IncomingProgressRing: View {
                 .stroke(PanelDesign.accent.opacity(transfer.status.phase == .waiting ? 0.4 : 1), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Text(transfer.percent)
-                .font(.system(size: side * 0.26, weight: .semibold))
+                .font(.system(size: (side * 0.26).rounded(), weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(PanelDesign.textPrimary)
         }
@@ -160,12 +159,13 @@ struct SyncProgressBarStyle: ProgressViewStyle {
     var tint: Color?
 
     func makeBody(configuration: Configuration) -> some View {
-        Capsule()
+        let shape = PanelChromeShape(role: .capsule)
+        shape
             .fill(PanelDesign.textMuted.opacity(0.2))
             .frame(height: height)
             .overlay {
                 GeometryReader { proxy in
-                    Capsule()
+                    shape
                         .fill(tint ?? PanelDesign.accent)
                         .frame(width: max(height, proxy.size.width * (configuration.fractionCompleted ?? 0)))
                 }

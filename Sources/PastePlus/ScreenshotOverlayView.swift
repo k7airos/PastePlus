@@ -496,8 +496,22 @@ private struct ScreenshotSelectionChromeView: View {
                     .frame(width: max(local.width, 1), height: max(local.height, 1))
                     .position(x: local.midX, y: local.midY)
 
+                // 强调色线外侧依次是 1pt 白、1pt 黑护边，深浅背景上都分得清。
+                ForEach([(inset: CGFloat(1), color: Color.white.opacity(0.75)), (inset: CGFloat(2), color: Color.black.opacity(0.55))], id: \.inset) { guardLine in
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: chromeH > 0.5 ? 0 : radius + guardLine.inset,
+                        bottomLeadingRadius: radius + guardLine.inset,
+                        bottomTrailingRadius: radius + guardLine.inset,
+                        topTrailingRadius: chromeH > 0.5 ? 0 : radius + guardLine.inset,
+                        style: .continuous
+                    )
+                    .strokeBorder(guardLine.color, lineWidth: 1)
+                    .frame(width: local.width + guardLine.inset * 2, height: local.height + guardLine.inset * 2)
+                    .position(x: local.midX, y: local.midY)
+                }
+
                 if phase == .annotating, !isLongImageSession, !isEditingPin {
-                    ForEach(ScreenshotResizeHandle.allCases, id: \.self) { handle in
+                    ForEach(ScreenshotResizeHandle.visible(width: Double(local.width), height: Double(local.height)), id: \.self) { handle in
                         resizeHandle(handle, selection: local)
                     }
                 }
@@ -596,6 +610,7 @@ private struct ScreenshotSelectionChromeView: View {
         return Circle()
             .fill(isActive ? PanelDesign.accent : Color.white)
             .overlay(Circle().strokeBorder(PanelDesign.accent, lineWidth: 1.5))
+            .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 1).padding(-0.5))
             .frame(width: isActive ? 9 : 7, height: isActive ? 9 : 7)
             .position(point)
     }
@@ -674,7 +689,7 @@ private struct ScreenshotColorPickHUDView: View {
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ScreenshotToolbarChrome.label)
                 Text(L("单击复制 · ⇧ 切换格式 · Esc 取消", "Click to copy · ⇧ Switch format · Esc Cancel"))
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
             }
         }
@@ -1670,6 +1685,32 @@ struct ScreenshotOverlayView: View {
         )
     }
 
+    private func translationConsentDialog(
+        _ consent: ScreenshotCaptureController.RemoteTranslationConsent
+    ) -> some View {
+        ZStack {
+            // 挡住下面的工具栏和画布，只能在确认框里选。
+            Color.black.opacity(0.35)
+                .contentShape(Rectangle())
+                .onTapGesture {}
+            PanelConfirmationDialog(
+                config: PanelConfirmationConfig(
+                    systemImage: "lock.shield",
+                    title: L("首次使用远程模型翻译隐私提示", "Remote Model Translation Privacy Notice"),
+                    message: L(
+                        "即将把截图识别到的文字发送到你配置的远程模型「\(consent.endpointName)」（\(consent.host)）进行翻译。你可以在「设置 → 截图」切换为系统离线翻译或本机 Ollama。",
+                        "OCR text from this capture will be sent to your configured remote endpoint \"\(consent.endpointName)\" (\(consent.host)) for translation. You can switch to System Translation or local Ollama in Settings → Screenshot."
+                    ),
+                    confirmTitle: L("了解并继续", "Continue"),
+                    isDestructive: false
+                ),
+                externalFocus: $controller.translationConsentFocus,
+                onCancel: { controller.resolveTranslationConsent(accepted: false) },
+                onConfirm: { controller.resolveTranslationConsent(accepted: true) }
+            )
+        }
+    }
+
     var body: some View {
         let _ = themeController.revision
         let _ = controller.displaySnapshotRevision
@@ -1802,7 +1843,7 @@ struct ScreenshotOverlayView: View {
                         },
                         onStop: {
                             controller.agentSession.cancel(controller: controller, appendMessage: true)
-                            controller.statusMessage = L("已停止 AI 处理。", "Stopped AI processing.")
+                            controller.showSuccessStatus(L("已停止 AI 处理。", "Stopped AI processing."))
                         },
                         onBadgeLocalFrameChanged: { badgeLocal in
                             controller.agentWorkingBadgeFrame = appKitScreenRect(
@@ -1843,30 +1884,6 @@ struct ScreenshotOverlayView: View {
                             origin: origin,
                             screenHeight: screenHeight
                         )
-                        if let tooltipID = tooltipState.presentedID,
-                           let buttonFrame = tooltipState.buttonFrames[tooltipID] {
-                            ScreenshotToolbarTooltipView(
-                                content: ScreenshotToolbarTooltipContent.content(
-                                    for: tooltipID,
-                                    isPickingColor: controller.isPickingColor,
-                                    isOCRPresented: controller.isOCRPresented,
-                                    isTranslationAvailable: controller.isTranslationAvailable,
-                                    hotKeys: ScreenshotToolbarHotKeys(
-                                        pin: controller.pinHotKeyDisplay,
-                                        copy: controller.copyHotKeyDisplay,
-                                        save: controller.saveHotKeyDisplay,
-                                        longScreenshot: controller.longCaptureHotKeyDisplay,
-                                        ocr: controller.ocrHotKeyDisplay,
-                                        translate: controller.translateHotKeyDisplay,
-                                        record: controller.recordHotKeyDisplay,
-                                        colorPicker: controller.colorPickerHotKeyDisplay
-                                    )
-                                ),
-                                buttonFrame: buttonFrame,
-                                toolbarFrame: tooltipState.toolbarFrame,
-                                canvasSize: geo.size
-                            )
-                        }
                         if agentQuickBubbleState.isMounted,
                            !controller.isAgentDockPresented,
                            !controller.isLongImageSession,
@@ -2021,7 +2038,40 @@ struct ScreenshotOverlayView: View {
                         .background(Color.black.opacity(0.72), in: Capsule())
                         .position(x: geo.size.width / 2, y: geo.size.height - 40)
                 }
+
+                if let tooltipID = tooltipState.presentedID,
+                   let buttonFrame = tooltipState.buttonFrames[tooltipID] {
+                    ScreenshotToolbarTooltipView(
+                        content: ScreenshotToolbarTooltipContent.content(
+                            for: tooltipID,
+                            isPickingColor: controller.isPickingColor,
+                            isOCRPresented: controller.isOCRPresented,
+                            isTranslationAvailable: controller.isTranslationAvailable,
+                            hotKeys: ScreenshotToolbarHotKeys(
+                                pin: controller.pinHotKeyDisplay,
+                                copy: controller.copyHotKeyDisplay,
+                                save: controller.saveHotKeyDisplay,
+                                longScreenshot: controller.longCaptureHotKeyDisplay,
+                                ocr: controller.ocrHotKeyDisplay,
+                                translate: controller.translateHotKeyDisplay,
+                                record: controller.recordHotKeyDisplay,
+                                colorPicker: controller.colorPickerHotKeyDisplay
+                            )
+                        ),
+                        buttonFrame: buttonFrame,
+                        toolbarFrame: tooltipState.toolbarFrame,
+                        canvasSize: geo.size
+                    )
+                }
+
+                if let consent = controller.translationConsent,
+                   controller.shouldRenderToolbar(on: displayID) {
+                    translationConsentDialog(consent)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .zIndex(200)
+                }
             }
+            .environment(\.screenshotTooltipState, tooltipState)
             .frame(width: geo.size.width, height: geo.size.height)
             .coordinateSpace(name: "screenshotOverlay")
             .contentShape(Rectangle())
@@ -2057,6 +2107,13 @@ struct ScreenshotOverlayView: View {
                 tooltipState.dismissImmediately()
                 agentQuickBubbleState.dismissImmediately()
             }
+        }
+        .onChange(of: controller.transientDismissRequestID) { _, _ in
+            tooltipState.dismissImmediately()
+            agentQuickBubbleState.dismissImmediately()
+        }
+        .onChange(of: tooltipState.presentedID) { _, id in
+            controller.isToolbarTooltipVisible = id != nil
         }
         .onChange(of: controller.showRecordPopover) { _, _ in
             tooltipState.dismissImmediately()
@@ -2321,7 +2378,7 @@ struct ScreenshotOverlayView: View {
         .foregroundStyle(ScreenshotToolbarChrome.labelMuted.opacity(0.75))
         .frame(width: 14, height: 52)
         .contentShape(Rectangle())
-        .help(L("拖动移动工具栏 · 双击复位", "Drag to move toolbar · Double-click to reset"))
+        .screenshotTip(L("拖动移动工具栏 · 双击复位", "Drag to move toolbar · Double-click to reset"))
     } }
 
     private func toolbar(
@@ -2368,175 +2425,19 @@ struct ScreenshotOverlayView: View {
                         detail: "\(Int(selection.width.rounded())) × \(Int(selection.height.rounded()))"
                     )
 
-                    HStack(alignment: .center, spacing: 5) {
-                        toolButton(.line, icon: .line, title: L("直线标注", "Line"), tooltipID: .line)
-                        toolButton(.pen, icon: .pen, title: L("画笔", "Pen"), tooltipID: .pen)
-                        toolButton(.rectangle, icon: .rectangle, title: L("矩形标注", "Rectangle"), tooltipID: .rectangle)
-                        toolButton(.ellipse, icon: .ellipse, title: L("椭圆标注", "Ellipse"), tooltipID: .ellipse)
-                        toolButton(.arrow, icon: .arrow, title: L("箭头标注", "Arrow"), tooltipID: .arrow)
-                        toolButton(.highlighter, icon: .highlighter, title: L("荧光笔", "Highlighter"), tooltipID: .highlighter)
-                        toolButton(.mosaic, icon: .mosaic, title: L("马赛克", "Mosaic"), tooltipID: .mosaic)
-                        toolButton(.text, icon: .text, title: L("文字", "Text"), tooltipID: .text)
-                        toolButton(.stepStamp, icon: .stepStamp, title: L("步骤序号", "Step Stamp"), tooltipID: .stepStamp)
-                        toolButton(.eraser, icon: .eraser, title: L("橡皮擦", "Eraser"), tooltipID: .eraser)
-
-                        toolbarDivider
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.toggleColorPicker()
-                        } label: {
-                            toolbarIcon(.eyedropper, title: L("取色", "Color Picker"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isPickingColor))
-                        .help(colorPickerHelpText)
-                        .screenshotToolbarTooltip(.colorPicker, state: tooltipState)
-
-                        toolbarDivider
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.undo()
-                        } label: {
-                            toolbarIcon(.undo, title: L("撤销", "Undo"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                        .disabled(!controller.canUndo)
-                        .opacity(controller.canUndo ? 1 : 0.45)
-                        .help(L("撤销（⌘Z）", "Undo (⌘Z)"))
-                        .screenshotToolbarTooltip(.undo, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.redo()
-                        } label: {
-                            toolbarIcon(.redo, title: L("重做", "Redo"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                        .disabled(!controller.canRedo)
-                        .opacity(controller.canRedo ? 1 : 0.45)
-                        .help(L("取消撤销（⇧⌘Z）", "Redo (⇧⌘Z)"))
-                        .screenshotToolbarTooltip(.redo, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.download()
-                        } label: {
-                            toolbarIcon(.download, title: L("下载", "Save"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                        .help(saveHelpText)
-                        .screenshotToolbarTooltip(.save, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.openRecordPopover()
-                        } label: {
-                            toolbarIcon(.record, title: L("录屏", "Record"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.showRecordPopover))
-                        .help(recordHelpText)
-                        .disabled(controller.isLongImageSession || controller.isEditingPin || controller.isRecordingActive)
-                        .opacity((controller.isLongImageSession || controller.isEditingPin || controller.isRecordingActive) ? 0.45 : 1)
-                        .screenshotToolbarTooltip(.record, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.beginScrollingCapture()
-                        } label: {
-                            toolbarIcon(.longScreenshot, title: L("长截图", "Long Screenshot"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                        .help(longScreenshotHelpText)
-                        .disabled(controller.isLongImageSession || controller.isEditingPin)
-                        .opacity((controller.isLongImageSession || controller.isEditingPin) ? 0.45 : 1)
-                        .screenshotToolbarTooltip(.longScreenshot, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.toggleOCR()
-                        } label: {
-                            toolbarIcon(.ocr, title: L("OCR 文本", "OCR Text"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isOCRPresented))
-                        .help(ocrHelpText)
-                        .screenshotToolbarTooltip(.ocr, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.triggerDirectTranslate()
-                        } label: {
-                            toolbarIcon(.translate, title: L("翻译", "Translate"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isTranslateSessionActive))
-                        .help(translateHelpText)
-                        .disabled(!controller.isTranslationAvailable)
-                        .opacity(controller.isTranslationAvailable ? 1 : 0.45)
-                        .screenshotToolbarTooltip(.translate, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            agentQuickBubbleState.dismissImmediately()
-                            controller.toggleAgentDock()
-                        } label: {
-                            toolbarIcon(.aiAssistant, title: L("AI 助手", "AI"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isAgentDockPresented))
-                        .help(L("AI 助手（⌘K）", "AI Assistant (⌘K)"))
-                        .disabled(controller.isLongImageSession)
-                        .opacity(controller.isLongImageSession ? 0.45 : 1)
-                        .onGeometryChange(for: CGRect.self) { geometry in
-                            geometry.frame(in: .named("screenshotOverlay"))
-                        } action: { frame in
-                            agentQuickBubbleState.updateButtonFrame(frame)
-                        }
-                        .onHover { hovering in
-                            if hovering {
-                                tooltipState.dismissImmediately()
-                                if let appState = controller.appState {
-                                    controller.agentSession.refreshInstalledCLIs(appState: appState)
-                                }
-                            }
-                            let canPresent = !controller.isLongImageSession
-                                && !controller.isAgentDockPresented
-                                && !controller.isOCRPresented
-                                && !controller.isPickingColor
-                                && !controller.isDragging
-                            agentQuickBubbleState.iconHoverChanged(hovering, canPresent: canPresent)
-                        }
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.pinToScreen()
-                        } label: {
-                            toolbarIcon(
-                                .pin,
-                                title: controller.isEditingPin ? L("更新贴图", "Update Pin") : L("贴图", "Pin")
-                            )
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isEditingPin))
-                        .help(pinHelpText)
-                        .screenshotToolbarTooltip(.pin, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.copyAndClose()
-                        } label: {
-                            toolbarIcon(.copy, title: L("复制", "Copy"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: !controller.isEditingPin))
-                        .help(copyHelpText)
-                        .screenshotToolbarTooltip(.copy, state: tooltipState)
-
-                        Button {
-                            tooltipState.dismissImmediately()
-                            controller.cancel()
-                        } label: {
-                            toolbarIcon(.cancel, title: L("取消", "Cancel"))
-                        }
-                        .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                        .help(L("取消（Esc / 右键）", "Cancel (Esc / Right-click)"))
-                        .screenshotToolbarTooltip(.cancel, state: tooltipState)
+                    // 6 组 5 条分隔线：组内 2，组间 8 + 线 + 8。
+                    HStack(alignment: .center, spacing: 2) {
+                        toolbarAnnotationGroup
+                        toolbarGroupDivider
+                        toolbarHistoryGroup
+                        toolbarGroupDivider
+                        toolbarRecognitionGroup
+                        toolbarGroupDivider
+                        toolbarCaptureGroup
+                        toolbarGroupDivider
+                        toolbarOutputGroup
+                        toolbarGroupDivider
+                        toolbarCancelButton
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .onGeometryChange(for: CGFloat.self) { geometry in
@@ -2547,20 +2448,16 @@ struct ScreenshotOverlayView: View {
                         }
                     }
 
-                    HStack(alignment: .center, spacing: 5) {
+                    if showsToolOptionsRow {
                         toolSpecificOptions
-
-                        toolbarDivider
-
-                        framingTriggerChip
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .onGeometryChange(for: CGFloat.self) { geometry in
-                        geometry.size.width
-                    } action: { width in
-                        if abs(measuredOptionsRowWidth - width) > 0.5 {
-                            measuredOptionsRowWidth = width
-                        }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                geometry.size.width
+                            } action: { width in
+                                if abs(measuredOptionsRowWidth - width) > 0.5 {
+                                    measuredOptionsRowWidth = width
+                                }
+                            }
                     }
                 }
             }
@@ -2615,6 +2512,177 @@ struct ScreenshotOverlayView: View {
             x: placement.centerX,
             y: placement.centerY
         ))
+    }
+
+    /// 第二行只放当前工具的属性：录屏、文字识别、取色时没有可调的东西，整行收起。
+    private var showsToolOptionsRow: Bool {
+        !controller.showRecordPopover && !controller.isOCRPresented && !controller.isPickingColor
+    }
+
+    private var toolbarGroupDivider: some View {
+        toolbarDivider.padding(.horizontal, 6)
+    }
+
+    private dynamic var toolbarAnnotationGroup: ViewPart<some View> { ViewPart {
+        HStack(spacing: 2) {
+            toolButton(.line, icon: .line, title: L("直线标注", "Line"), tooltipID: .line)
+            toolButton(.pen, icon: .pen, title: L("画笔", "Pen"), tooltipID: .pen)
+            toolButton(.rectangle, icon: .rectangle, title: L("矩形标注", "Rectangle"), tooltipID: .rectangle)
+            toolButton(.ellipse, icon: .ellipse, title: L("椭圆标注", "Ellipse"), tooltipID: .ellipse)
+            toolButton(.arrow, icon: .arrow, title: L("箭头标注", "Arrow"), tooltipID: .arrow)
+            toolButton(.highlighter, icon: .highlighter, title: L("荧光笔", "Highlighter"), tooltipID: .highlighter)
+            toolButton(.mosaic, icon: .mosaic, title: L("马赛克", "Mosaic"), tooltipID: .mosaic)
+            toolButton(.text, icon: .text, title: L("文字", "Text"), tooltipID: .text)
+            toolButton(.stepStamp, icon: .stepStamp, title: L("步骤序号", "Step Stamp"), tooltipID: .stepStamp)
+            toolButton(.eraser, icon: .eraser, title: L("橡皮擦", "Eraser"), tooltipID: .eraser)
+            toolbarButton(.eyedropper, title: L("取色", "Color Picker"), tooltipID: .colorPicker, isSelected: controller.isPickingColor) {
+                controller.toggleColorPicker()
+            }
+        }
+    } }
+
+    private dynamic var toolbarHistoryGroup: ViewPart<some View> { ViewPart {
+        HStack(spacing: 2) {
+            toolbarButton(.undo, title: L("撤销", "Undo"), tooltipID: .undo) {
+                controller.undo()
+            }
+            .disabled(!controller.canUndo)
+            toolbarButton(.redo, title: L("重做", "Redo"), tooltipID: .redo) {
+                controller.redo()
+            }
+            .disabled(!controller.canRedo)
+        }
+    } }
+
+    private dynamic var toolbarRecognitionGroup: ViewPart<some View> { ViewPart {
+        HStack(spacing: 2) {
+            toolbarButton(.ocr, title: L("OCR 文本", "OCR Text"), tooltipID: .ocr, isSelected: controller.isOCRPresented) {
+                controller.toggleOCR()
+            }
+            toolbarButton(.translate, title: L("翻译", "Translate"), tooltipID: .translate, isSelected: controller.isTranslateSessionActive) {
+                controller.triggerDirectTranslate()
+            }
+            .disabled(!controller.isTranslationAvailable)
+            toolbarAgentButton
+        }
+    } }
+
+    private dynamic var toolbarAgentButton: ViewPart<some View> { ViewPart {
+        Button {
+            tooltipState.dismissImmediately()
+            agentQuickBubbleState.dismissImmediately()
+            controller.toggleAgentDock()
+        } label: {
+            toolbarIcon(.aiAssistant, title: L("AI 助手", "AI"))
+        }
+        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isAgentDockPresented))
+        .panelControlFocusRing(role: .capsule, corner: 6)
+        .accessibilityHint(L("AI 助手（⌘K）", "AI Assistant (⌘K)"))
+        .disabled(controller.isLongImageSession)
+        .onGeometryChange(for: CGRect.self) { geometry in
+            geometry.frame(in: .named("screenshotOverlay"))
+        } action: { frame in
+            agentQuickBubbleState.updateButtonFrame(frame)
+        }
+        .onHover { hovering in
+            if hovering {
+                tooltipState.dismissImmediately()
+                if let appState = controller.appState {
+                    controller.agentSession.refreshInstalledCLIs(appState: appState)
+                }
+            }
+            let canPresent = !controller.isLongImageSession
+                && !controller.isAgentDockPresented
+                && !controller.isOCRPresented
+                && !controller.isPickingColor
+                && !controller.isDragging
+            agentQuickBubbleState.iconHoverChanged(hovering, canPresent: canPresent)
+        }
+    } }
+
+    private dynamic var toolbarCaptureGroup: ViewPart<some View> { ViewPart {
+        HStack(spacing: 2) {
+            toolbarButton(.longScreenshot, title: L("长截图", "Long Screenshot"), tooltipID: .longScreenshot) {
+                controller.beginScrollingCapture()
+            }
+            .disabled(controller.isLongImageSession || controller.isEditingPin)
+            toolbarButton(.record, title: L("录屏", "Record"), tooltipID: .record, isSelected: controller.showRecordPopover) {
+                controller.openRecordPopover()
+            }
+            .disabled(controller.isLongImageSession || controller.isEditingPin || controller.isRecordingActive)
+        }
+    } }
+
+    private dynamic var toolbarOutputGroup: ViewPart<some View> { ViewPart {
+        HStack(spacing: 2) {
+            appearanceButton
+            toolbarButton(.download, title: L("下载", "Save"), tooltipID: .save) {
+                controller.download()
+            }
+            toolbarButton(
+                .pin,
+                title: controller.isEditingPin ? L("更新贴图", "Update Pin") : L("贴图", "Pin"),
+                tooltipID: .pin,
+                isPrimary: controller.isEditingPin
+            ) {
+                controller.pinToScreen()
+            }
+            // 同一时间只有一颗实底主按钮：编辑贴图时是「更新贴图」，其余是「复制」。
+            toolbarButton(.copy, title: L("复制", "Copy"), tooltipID: .copy, isPrimary: !controller.isEditingPin) {
+                controller.copyAndClose()
+            }
+        }
+    } }
+
+    private dynamic var toolbarCancelButton: ViewPart<some View> { ViewPart {
+        toolbarButton(.cancel, title: L("取消", "Cancel"), tooltipID: .cancel) {
+            controller.exitByEscape()
+        }
+    } }
+
+    /// 外观与边框：打开实时预览弹窗；已经调过时右上角留一个小点。
+    private dynamic var appearanceButton: ViewPart<some View> { ViewPart {
+        Button {
+            tooltipState.dismissImmediately()
+            controller.toggleFramingPopover()
+        } label: {
+            Image(appSymbol: "paintpalette", pointSize: 14)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if controller.exportStyle.hasAnyVisualStyle {
+                        Circle()
+                            .fill(PanelDesign.accent)
+                            .frame(width: 6, height: 6)
+                            .padding(3)
+                    }
+                }
+                .accessibilityLabel(L("外观与边框", "Frame & Style"))
+        }
+        .buttonStyle(ScreenshotToolButtonStyle(isSelected: controller.isFramingPopoverPresented))
+        .panelControlFocusRing(role: .capsule, corner: 6)
+        .accessibilityValue(controller.exportStyle.hasAnyVisualStyle ? L("已调整", "Adjusted") : L("默认", "Default"))
+        .screenshotToolbarTooltip(.appearance, state: tooltipState)
+    } }
+
+    private func toolbarButton(
+        _ icon: ScreenshotToolbarIcon,
+        title: String,
+        tooltipID: ScreenshotToolbarTooltipID,
+        isSelected: Bool = false,
+        isPrimary: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            tooltipState.dismissImmediately()
+            action()
+        } label: {
+            toolbarIcon(icon, title: title)
+        }
+        .buttonStyle(ScreenshotToolButtonStyle(isSelected: isSelected, isPrimary: isPrimary))
+        .panelControlFocusRing(role: .capsule, corner: 6)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .screenshotToolbarTooltip(tooltipID, state: tooltipState)
     }
 
     @ViewBuilder
@@ -2743,104 +2811,14 @@ struct ScreenshotOverlayView: View {
                                 width: 42
                             )
                         }
-                        .help(L("矩形圆角", "Rectangle corner radius"))
+                        .screenshotTip(L("矩形圆角", "Rectangle corner radius"))
                     }
                     colorPickerChip
                 }
             }
         }
-        .frame(height: 24, alignment: .leading)
+        .frame(height: 28, alignment: .leading)
         .animation(reduceMotion ? nil : PanelDesign.panelAnimation, value: controller.annotationTool)
-    } }
-
-    private dynamic var framingTriggerChip: ViewPart<some View> { ViewPart {
-        let style = controller.exportStyle
-        let isActive = style.hasAnyVisualStyle
-        let summaryLabel: String = {
-            if style.backdropPreset != .none {
-                var parts = [style.backdropPreset.title]
-                if style.windowChrome != .none {
-                    parts.append(L("顶栏", "Bar"))
-                }
-                if style.backdropAspectRatio != .adaptive {
-                    parts.append(style.backdropAspectRatio.title)
-                }
-                return parts.joined(separator: " · ")
-            }
-            if style.windowChrome != .none {
-                return style.windowChrome.title
-            }
-            if style.cornerRadius > 0.5 || style.shadowEnabled || style.contentPadding > 0.5 || style.cardBorderEnabled {
-                return L("外观已调", "Styled")
-            }
-            return L("外观", "Style")
-        }()
-
-        return HStack(spacing: 4) {
-            Button {
-                controller.toggleFramingPopover()
-            } label: {
-                HStack(spacing: 5) {
-                    if style.backdropPreset != .none {
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(
-                                ScreenshotBackdropVisuals.linearGradient(
-                                    for: style.backdropPreset,
-                                    autoStops: controller.liveAutoBackdropStops
-                                )
-                            )
-                            .frame(width: 11, height: 11)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6)
-                            )
-                    } else {
-                        Image(appSymbol: "paintpalette", pointSize: 10)
-                    }
-                    Text(summaryLabel)
-                        .font(.system(size: 9, weight: .semibold))
-                        .lineLimit(1)
-                    Image(
-                        appSymbol: controller.isFramingPopoverPresented ? "chevron.down" : "chevron.up",
-                        pointSize: 7
-                    )
-                    .opacity(0.75)
-                }
-                .foregroundStyle(
-                    (controller.isFramingPopoverPresented || isActive)
-                        ? PanelDesign.accent
-                        : ScreenshotToolbarChrome.label
-                )
-                .fixedSize()
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    PanelChromeShape(role: .capsule, corner: 5)
-                        .fill(
-                            controller.isFramingPopoverPresented
-                                ? PanelDesign.accent.opacity(0.18)
-                                : Color.clear
-                        )
-                )
-                .screenshotChipSurface()
-            }
-            .buttonStyle(ScreenshotPlainButtonStyle())
-            .help(L("外观与边框：实时预览背景、窗口顶栏、比例、圆角、间距、阴影与描边", "Frame & Style: live preview backdrop, window chrome, ratio, radius, padding, shadow & border"))
-
-            if isActive {
-                Button {
-                    controller.resetSessionFraming()
-                } label: {
-                    Image(appSymbol: "xmark", pointSize: 8)
-                        .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                        .frame(width: 18, height: 18)
-                        .screenshotChipSurface()
-                }
-                .buttonStyle(ScreenshotPlainButtonStyle())
-                .help(L("一键还原为直出截图", "Reset to raw screenshot"))
-            }
-        }
-        .fixedSize()
     } }
 
     private dynamic func framingPopover(
@@ -2898,7 +2876,7 @@ struct ScreenshotOverlayView: View {
     private dynamic var highlighterStyleChip: ViewPart<some View> { ViewPart {
         HStack(spacing: 3) {
             Text(L("模式", "Mode"))
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
             ForEach(ScreenshotHighlighterStyle.allCases) { style in
@@ -2907,31 +2885,26 @@ struct ScreenshotOverlayView: View {
                     controller.updateHighlighterStyle(style)
                 } label: {
                     Text(style.title)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(
-                            isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
-                        )
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ScreenshotToolbarChrome.label)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            PanelChromeShape(role: .capsule, corner: 4)
-                                .fill(isSelected ? PanelDesign.accent : Color.clear)
-                        )
+                        .screenshotOptionSegment(isSelected: isSelected)
                 }
                 .buttonStyle(ScreenshotPlainButtonStyle())
-                .help(style.title)
+                .panelControlFocusRing(role: .capsule, corner: 4)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
     } }
 
     private dynamic var eraserModeChip: ViewPart<some View> { ViewPart {
         HStack(spacing: 3) {
             Text(L("模式", "Mode"))
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
             ForEach(ScreenshotEraserMode.allCases) { mode in
@@ -2940,19 +2913,15 @@ struct ScreenshotOverlayView: View {
                     controller.updateEraserMode(mode)
                 } label: {
                     Text(mode.title)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(
-                            isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
-                        )
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ScreenshotToolbarChrome.label)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            PanelChromeShape(role: .capsule, corner: 4)
-                                .fill(isSelected ? PanelDesign.accent : Color.clear)
-                        )
+                        .screenshotOptionSegment(isSelected: isSelected)
                 }
                 .buttonStyle(ScreenshotPlainButtonStyle())
-                .help(
+                .panelControlFocusRing(role: .capsule, corner: 4)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .screenshotTip(
                     mode == .vector
                         ? L("点击或划过整条擦除标注", "Click or sweep to erase annotations")
                         : L("涂抹还原选区原始未标注画面", "Brush to restore original unannotated pixels")
@@ -2961,7 +2930,7 @@ struct ScreenshotOverlayView: View {
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
     } }
 
@@ -2972,7 +2941,7 @@ struct ScreenshotOverlayView: View {
                     controller.arrowCurved ? PanelDesign.accent : ScreenshotToolbarChrome.label
                 )
             Text(L("弧度", "Curve"))
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
             ScreenshotCompactToggle(
@@ -2985,16 +2954,16 @@ struct ScreenshotOverlayView: View {
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
-        .help(L("弧形箭头", "Curved arrow"))
+        .screenshotTip(L("弧形箭头", "Curved arrow"))
     } }
 
     /// 直线与画笔共用的线型选项。
     private dynamic var lineStyleChip: ViewPart<some View> { ViewPart {
         HStack(spacing: 3) {
             Text(L("线型", "Style"))
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
             ForEach(ScreenshotLineStyle.allCases) { style in
@@ -3003,27 +2972,22 @@ struct ScreenshotOverlayView: View {
                     controller.updateLineStyle(style)
                 } label: {
                     ScreenshotStrokeSample(kind: .line(style))
-                        .foregroundStyle(
-                            isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
-                        )
-                        .frame(width: 24, height: 14)
-                        .background(
-                            PanelChromeShape(role: .capsule, corner: 4)
-                                .fill(isSelected ? PanelDesign.accent : Color.clear)
-                        )
-                        .contentShape(Rectangle())
+                        .foregroundStyle(isSelected ? PanelDesign.accent : ScreenshotToolbarChrome.label)
+                        .frame(width: 24)
+                        .screenshotOptionSegment(isSelected: isSelected)
                 }
                 .buttonStyle(ScreenshotPlainButtonStyle())
-                .help(style.title)
+                .panelControlFocusRing(role: .capsule, corner: 4)
+                .screenshotTip(style.title)
                 .accessibilityLabel(style.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
-        .help(controller.annotationTool == .pen ? L("画笔线型", "Pen stroke style") : L("直线线型（按住 ⇧ 画水平或竖直线）", "Line style (hold ⇧ for horizontal/vertical)"))
+        .screenshotTip(controller.annotationTool == .pen ? L("画笔线型", "Pen stroke style") : L("直线线型（按住 ⇧ 画水平或竖直线）", "Line style (hold ⇧ for horizontal/vertical)"))
     } }
 
     private dynamic var numberedTextChip: ViewPart<some View> { ViewPart {
@@ -3049,43 +3013,49 @@ struct ScreenshotOverlayView: View {
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
-        .help(L("标注序号：文字、矩形、直线、箭头共用一串序号，换工具后接着往下排", "Sequence numbers: shared across Text, Rectangle, Line, and Arrow tools"))
+        .screenshotTip(L("标注序号：文字、矩形、直线、箭头共用一串序号", "Sequence numbers shared by Text, Rectangle, Line and Arrow"))
     } }
 
     /// 色板：6 个预设色 + 最近一次在色盘里选的颜色（只留一个），最后是色盘按钮，可以继续选。
     private dynamic var colorPickerChip: ViewPart<some View> { ViewPart {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Text(L("颜色", "Color"))
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
             ForEach(controller.annotationColorSwatches) { color in
+                let isSelected = controller.annotationColor == color
                 Button {
                     controller.updateAnnotationColor(color)
                 } label: {
                     Circle()
                         .fill(color.swiftUIColor)
-                        .frame(width: 9, height: 9)
+                        .frame(width: 14, height: 14)
                         .overlay(
                             Circle()
                                 .stroke(
-                                    controller.annotationColor == color
+                                    isSelected
                                         ? ScreenshotToolbarChrome.swatchRingSelected
                                         : ScreenshotToolbarChrome.swatchRing,
-                                    lineWidth: controller.annotationColor == color ? 1 : 0.5
+                                    lineWidth: isSelected ? 2 : 1
                                 )
                         )
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(color.title)
+                .panelControlFocusRing(role: .capsule, corner: 6)
+                .accessibilityLabel(color.title)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .screenshotTip(color.title)
             }
             ScreenshotColorWheelButton(controller: controller)
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
     } }
 
@@ -3177,11 +3147,11 @@ struct ScreenshotOverlayView: View {
                     ProgressView()
                         .controlSize(.small)
                     Text(status)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(status)
+                        .screenshotTip(status)
                     Spacer(minLength: 4)
                     Text(LocalAgentTiming.liveRecognitionSummary(elapsedSeconds: elapsed))
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
@@ -3195,7 +3165,7 @@ struct ScreenshotOverlayView: View {
                 ProgressView()
                     .controlSize(.small)
                 Text(L("\(providerName) 正在翻译\(scope.displayName)…", "\(providerName) translating \(scope.displayName)…"))
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -3246,7 +3216,7 @@ struct ScreenshotOverlayView: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(PanelDesign.accent)
-                        .help(L("复制译文", "Copy translation"))
+                        .screenshotTip(L("复制译文", "Copy translation"))
                     }
                     if let timing = result.timing {
                         let prefix = result.providerName.isEmpty ? "" : "\(result.providerName) · "
@@ -3256,7 +3226,7 @@ struct ScreenshotOverlayView: View {
                             .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .help(summary)
+                            .screenshotTip(summary)
                     }
                 }
                 if controller.translationDisplayMode == .inPlaceImage {
@@ -3327,7 +3297,7 @@ struct ScreenshotOverlayView: View {
                 Label(L("复制全文", "Copy All"), appSymbol: "doc.on.doc")
             }
             .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-            .help(L("复制全文", "Copy All"))
+            .screenshotTip(L("复制全文", "Copy All"))
 
             Button {
                 controller.requestFullTranslation()
@@ -3336,8 +3306,8 @@ struct ScreenshotOverlayView: View {
             }
             .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
             .disabled(!controller.isTranslationAvailable || translating)
-            .opacity(controller.isTranslationAvailable && !translating ? 1 : 0.45)
-            .help(
+            .opacity(controller.isTranslationAvailable && !translating ? 1 : PanelDesign.disabledOpacity)
+            .screenshotTip(
                 controller.isTranslationAvailable
                     ? L("将 OCR 全文翻译为简体中文", "將 OCR 全文翻譯為繁體中文", "Translate OCR text to English")
                     : L("系统翻译需要 macOS 15+，或在「设置 → 截图」选择模型端点", "Requires macOS 15+ or a model endpoint in Settings → Screenshot")
@@ -3363,7 +3333,7 @@ struct ScreenshotOverlayView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(L("按 Markdown/TSV 表格或去行号代码格式复制", "Copy structured Markdown/TSV table or clean code"))
+            .screenshotTip(L("按 Markdown/TSV 表格或去行号代码格式复制", "Copy structured Markdown/TSV table or clean code"))
 
             if controller.canRenderTranslatedOverlay {
                 Button {
@@ -3372,7 +3342,7 @@ struct ScreenshotOverlayView: View {
                     Label(L("复制译文图", "Copy Image"), appSymbol: "photo")
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                .help(L("复制原位译文图片", "Copy translated image overlay"))
+                .screenshotTip(L("复制原位译文图片", "Copy translated image overlay"))
             }
 
             Spacer(minLength: 0)
@@ -3441,17 +3411,17 @@ struct ScreenshotOverlayView: View {
                     .fill(PanelDesign.accent)
                     .frame(width: 4, height: 12)
                 Text(title)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced).italic())
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(PanelDesign.accent)
                 Rectangle()
                     .fill(PanelDesign.accentSecondary.opacity(0.55))
                     .frame(maxWidth: .infinity)
                     .frame(height: 1)
                 Text(detail)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(PanelDesign.textSecondary)
                 Text("EDIT")
-                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
                     .foregroundStyle(PanelDesign.accentForeground)
                     .padding(.horizontal, 5)
                     .frame(height: 14)
@@ -3459,6 +3429,7 @@ struct ScreenshotOverlayView: View {
                     .clipShape(PanelChromeShape(role: .control, corner: 3))
             }
             .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         } else if ScreenshotToolbarChrome.isPixel {
             HStack(spacing: 6) {
                 HStack(spacing: 2) {
@@ -3470,17 +3441,17 @@ struct ScreenshotOverlayView: View {
                         .frame(width: 4, height: 4)
                 }
                 Text(title)
-                    .font(.system(size: 9, weight: .black, design: .monospaced))
+                    .font(.system(size: 10, weight: .black, design: .monospaced))
                     .foregroundStyle(PanelDesign.accent)
                 Rectangle()
                     .fill(PanelDesign.borderSubtle)
                     .frame(maxWidth: .infinity)
                     .frame(height: 2)
                 Text(detail)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(PanelDesign.textSecondary)
                 Text("SLOT")
-                    .font(.system(size: 8, weight: .black, design: .monospaced))
+                    .font(.system(size: 10, weight: .black, design: .monospaced))
                     .foregroundStyle(PanelDesign.accentForeground)
                     .padding(.horizontal, 5)
                     .frame(height: 14)
@@ -3488,26 +3459,28 @@ struct ScreenshotOverlayView: View {
                     .clipShape(PanelChromeShape(role: .control, corner: 3))
             }
             .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         } else if ScreenshotToolbarChrome.isBrutal {
             HStack(spacing: 7) {
                 Text(title)
-                    .font(.custom("Impact", size: 12))
+                    .font(.system(size: 12, weight: .black))
                     .foregroundStyle(PanelDesign.accent)
                 Rectangle()
                     .fill(PanelDesign.textPrimary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 2)
                 Text(detail)
-                    .font(.custom("Menlo-Bold", size: 9))
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(PanelDesign.textPrimary)
                 Text("RAW")
-                    .font(.custom("Menlo-Bold", size: 8))
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(PanelDesign.textPrimary)
                     .padding(.horizontal, 6)
                     .frame(height: 16)
                     .background(PanelDesign.accentSecondary)
             }
             .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         }
     } }
 
@@ -3526,21 +3499,23 @@ struct ScreenshotOverlayView: View {
         HStack(spacing: 4) {
             toolbarChipIcon(icon, title: title)
             Text(title)
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
             if let value {
-                // 固定宽度，拖动时数值位数变化不会让滑块跟着跳。
+                // 固定宽度容得下 100%，拖动时数值位数变化不会让滑块跟着跳。
                 Text(value)
-                    .font(.system(size: 8, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(PanelDesign.accent)
-                    .frame(width: 11, alignment: .trailing)
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
+                    .frame(width: 34, alignment: .trailing)
             }
             content()
+                .accessibilityLabel(title)
+                .accessibilityValue(value ?? "")
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .frame(height: 28)
         .screenshotChipSurface()
     }
 
@@ -3582,7 +3557,8 @@ struct ScreenshotOverlayView: View {
                 isSelected: controller.annotationTool == kind && !controller.isOCRPresented
             )
         )
-        .help(title)
+        .panelControlFocusRing(role: .capsule, corner: 6)
+        .accessibilityAddTraits(controller.annotationTool == kind && !controller.isOCRPresented ? .isSelected : [])
         .screenshotToolbarTooltip(tooltipID, state: tooltipState)
     } }
 
@@ -3615,7 +3591,7 @@ struct ScreenshotOverlayView: View {
                     Image(appSymbol: "xmark", pointSize: 10)
                 }
                 .buttonStyle(ScreenshotToolButtonStyle(isSelected: false))
-                .help(L("关闭 OCR 文本（Esc）", "Close OCR Text (Esc)"))
+                .screenshotTip(L("关闭 OCR 文本（Esc）", "Close OCR Text (Esc)"))
                 .accessibilityLabel(L("关闭 OCR 文本", "Close OCR Text"))
             }
 
@@ -3869,7 +3845,7 @@ struct RecordSettingsPanelView: View {
                 Text(L("时长", "Length"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 RecordDurationSecondsField(
                     durationSeconds: durationBinding,
                     isUnlimited: isUnlimited,
@@ -3909,7 +3885,7 @@ struct RecordSettingsPanelView: View {
                 Text(L("帧率", "FPS"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 ForEach(ScreenRecordSettings.allowedFrameRates, id: \.self) { fps in
                     let selected = controller.recordDraft.framesPerSecond == fps
                     Button("\(fps)") {
@@ -3925,7 +3901,7 @@ struct RecordSettingsPanelView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                     .lineLimit(1)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 ForEach(ScreenRecordFileFormat.allCases, id: \.self) { format in
                     let selected = controller.recordDraft.exportFormat == format
                     Button(format.displayName) {
@@ -3967,12 +3943,44 @@ struct RecordSettingsPanelView: View {
             HStack(spacing: 14) {
                 recordToggle(L("按键显示", "Key HUD"), isOn: Binding(
                     get: { controller.recordDraft.showKeyHUD },
-                    set: { controller.recordDraft.showKeyHUD = $0 }
+                    set: { controller.setRecordShowKeyHUD($0) }
                 ))
-                recordToggle(L("倒计时 3-2-1", "3-2-1"), isOn: Binding(
+                recordToggle(L("倒计时 3 秒", "3s Countdown"), isOn: Binding(
                     get: { controller.recordDraft.countdownEnabled },
                     set: { controller.recordDraft.countdownEnabled = $0 }
                 ))
+            }
+
+            if controller.recordDraft.showKeyHUD && !ScreenRecordInputOverlay.hasKeyCapturePermission {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(appSymbol: "exclamationmark.triangle.fill", pointSize: 11)
+                        .foregroundStyle(PanelDesign.warning)
+                    Text(L("需要输入监控或辅助功能权限才能显示其他应用按键", "Grant Input Monitoring or Accessibility to show keys from other apps"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(PanelDesign.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(L("去授权", "Open Settings")) {
+                        controller.openInputMonitoringSettings()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(ScreenshotChoiceButtonStyle(isSelected: false, horizontalPadding: 8))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    PanelChromeShape(role: .control, corner: 7)
+                        .fill(PanelDesign.warning.opacity(0.10))
+                )
+                .overlay(
+                    PanelChromeBorder(
+                        role: .control,
+                        color: PanelDesign.warning.opacity(0.32),
+                        calibrationColor: PanelDesign.warning,
+                        corner: 7
+                    )
+                    .allowsHitTesting(false)
+                )
             }
 
             let soundAvailable = controller.recordDraft.exportFormat == .mp4
@@ -3987,9 +3995,9 @@ struct RecordSettingsPanelView: View {
                     set: { controller.setRecordMicrophone($0) }
                 ))
             }
-            .opacity(soundAvailable ? 1 : 0.45)
+            .opacity(soundAvailable ? 1 : PanelDesign.disabledOpacity)
             .disabled(!soundAvailable)
-            .help(soundAvailable ? L("把电脑播放的声音和麦克风录进视频", "Record system audio and microphone into the video") : L("GIF 没有声音，选择 MP4 才能录制", "GIF has no audio. Select MP4 to record sound."))
+            .accessibilityHint(soundAvailable ? L("把电脑播放的声音和麦克风录进视频", "Record system audio and microphone into the video") : L("GIF 没有声音，选择 MP4 才能录制", "GIF has no audio. Select MP4 to record sound."))
 
             let autoZoomAvailable = controller.recordDraft.exportFormat == .mp4
 
@@ -4006,7 +4014,7 @@ struct RecordSettingsPanelView: View {
                 Text(L("镜头", "Zoom"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 ForEach(ScreenRecordAutoZoomIntensity.allCases, id: \.self) { intensity in
                     let selected = controller.recordDraft.autoZoomIntensity == intensity
                     Button(intensity.displayName) {
@@ -4016,14 +4024,14 @@ struct RecordSettingsPanelView: View {
                     .buttonStyle(ScreenshotChoiceButtonStyle(isSelected: selected))
                 }
             }
-            .opacity(controller.recordDraft.autoZoomEnabled && autoZoomAvailable ? 1 : 0.45)
+            .opacity(controller.recordDraft.autoZoomEnabled && autoZoomAvailable ? 1 : PanelDesign.disabledOpacity)
             .disabled(!controller.recordDraft.autoZoomEnabled || !autoZoomAvailable)
 
             HStack(spacing: 6) {
-                Text(L("灵敏度", "Sens."))
+                Text(L("灵敏度", "Sensitivity"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: labelWidth, alignment: .leading)
                 ForEach(ScreenRecordAutoZoomSensitivity.allCases, id: \.self) { sensitivity in
                     let selected = controller.recordDraft.autoZoomSensitivity == sensitivity
                     Button(sensitivity.displayName) {
@@ -4033,7 +4041,7 @@ struct RecordSettingsPanelView: View {
                     .buttonStyle(ScreenshotChoiceButtonStyle(isSelected: selected))
                 }
             }
-            .opacity(controller.recordDraft.autoZoomEnabled && autoZoomAvailable ? 1 : 0.45)
+            .opacity(controller.recordDraft.autoZoomEnabled && autoZoomAvailable ? 1 : PanelDesign.disabledOpacity)
             .disabled(!controller.recordDraft.autoZoomEnabled || !autoZoomAvailable)
 
             if controller.showsAutoZoomTip {
@@ -4055,7 +4063,7 @@ struct RecordSettingsPanelView: View {
                 } label: {
                     Label(L("开始录制", "Record"), appSymbol: "record.circle.fill")
                 }
-                .buttonStyle(ScreenshotToolButtonStyle(isSelected: true, isSquare: false))
+                .buttonStyle(ScreenshotToolButtonStyle(isSelected: false, isSquare: false, isPrimary: true))
             }
         }
         .padding(12)
@@ -4063,40 +4071,54 @@ struct RecordSettingsPanelView: View {
         .background(
             ZStack {
                 RecordHUDWindowDragView()
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(recordSettingsFill)
-                    .allowsHitTesting(false)
+                // 玻璃主题的浮起面是半透明的，先垫一层实底，亮背景上字才看得清。
+                ZStack {
+                    shell.fill(PanelDesign.bgBase)
+                    shell.fill(PanelDesign.bgElevated)
+                }
+                .allowsHitTesting(false)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(shell)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ScreenshotToolbarChrome.panelStroke, lineWidth: 1)
-                .allowsHitTesting(false)
+            PanelChromeBorder(
+                role: .panel,
+                color: ScreenshotToolbarChrome.panelStroke,
+                calibrationColor: PanelDesign.accent,
+                corner: PanelDesign.popoverCorner
+            )
+            .allowsHitTesting(false)
         )
         .colorScheme(PanelTheme.preferredColorScheme)
         .tint(PanelDesign.accent)
     }
 
     private dynamic func recordToggle(_ title: String, isOn: Binding<Bool>) -> ViewPart<some View> { ViewPart {
-        Toggle(isOn: isOn) {
+        // 文字靠左、开关靠右，两列开关右边缘对齐。
+        HStack(spacing: 6) {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .accessibilityHidden(true)
+            Spacer(minLength: 4)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .panelToggleStyle()
+                .controlSize(.mini)
+                .tint(PanelDesign.accent)
         }
-        .panelToggleStyle()
-        .controlSize(.mini)
-        .tint(PanelDesign.accent)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
     } }
 
-    private var recordSettingsFill: Color {
-        if ScreenshotToolbarChrome.isLight {
-            return PanelDesign.bgElevated
-        }
-        return Color(red: 0.14, green: 0.15, blue: 0.18)
+    /// 外框跟随主题的圆角与切角。
+    private var shell: PanelChromeShape {
+        PanelChromeShape(role: .panel, corner: PanelDesign.popoverCorner)
+    }
+
+    /// 英文标签写全称，列宽跟着放开。
+    private var labelWidth: CGFloat {
+        AppLocalization.current == .en ? 66 : 48
     }
 
     private var durationBinding: Binding<Double> {
@@ -4156,9 +4178,12 @@ private struct RecordAutoZoomTipView: View {
             } label: {
                 Image(appSymbol: "xmark", pointSize: 9)
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L("不再提示", "Don't show again"))
+            .accessibilityLabel(L("关闭提示", "Dismiss tip"))
+            .accessibilityHint(L("不再提示", "Don't show again"))
         }
         .padding(8)
         .background(
@@ -4179,7 +4204,12 @@ private struct RecordDurationSecondsField: View {
     var body: some View {
         let _ = themeController.revision
         HStack(spacing: 4) {
-            TextField(L("秒", "sec"), text: $draft)
+            // 系统占位色在深色浮层上太淡，跟次要标签同色。
+            TextField(
+                L("秒", "sec"),
+                text: $draft,
+                prompt: Text(L("秒", "sec")).foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+            )
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                 .foregroundStyle(ScreenshotToolbarChrome.label)
@@ -4256,13 +4286,14 @@ private struct RecordDurationSecondsField: View {
 
 private struct ScreenshotToolbarInteractionChrome<Content: View>: View {
     @ObservedObject var interactionState: ScreenshotAnnotationInteractionState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
             .opacity(interactionState.isToolbarDimmedForInteraction ? 0.15 : 1.0)
             .allowsHitTesting(!interactionState.isToolbarDimmedForInteraction)
-            .animation(.easeOut(duration: 0.12), value: interactionState.isToolbarDimmedForInteraction)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: interactionState.isToolbarDimmedForInteraction)
     }
 }
 
@@ -4474,7 +4505,7 @@ private struct ScreenshotColorWheelButton: View {
                 .overlay(Circle().stroke(ScreenshotToolbarChrome.swatchRing, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
-        .help(L("色盘：自由选择颜色", "Color wheel: pick any color"))
+        .screenshotTip(L("色盘：自由选择颜色", "Color wheel: pick any color"))
         .accessibilityLabel(L("色盘", "Color Wheel"))
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             ScreenshotColorWheel(initial: controller.annotationColor) { color in
@@ -4584,6 +4615,7 @@ private struct ScreenshotCompactSlider: View {
     var width: CGFloat
 
     @ObservedObject private var themeController = PanelThemeController.shared
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let _ = themeController.revision
@@ -4594,15 +4626,16 @@ private struct ScreenshotCompactSlider: View {
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(ScreenshotToolbarChrome.trackIdle)
-                    .frame(height: 2)
+                    .frame(height: 3)
                 Capsule()
                     .fill(PanelDesign.accent)
-                    .frame(width: max(2, geo.size.width * clamped), height: 2)
+                    .frame(width: max(3, geo.size.width * clamped), height: 3)
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 8, height: 8)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5))
+                    .frame(width: 12, height: 12)
                     .shadow(color: .black.opacity(0.22), radius: 0.8, y: 0.4)
-                    .offset(x: geo.size.width * clamped - 4)
+                    .offset(x: geo.size.width * clamped - 6)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
@@ -4614,7 +4647,24 @@ private struct ScreenshotCompactSlider: View {
                 }
             )
         }
-        .frame(width: width, height: 14)
+        .frame(width: width, height: 24)
+        .focusable()
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .panelFocusRing(isFocused: isFocused, role: .capsule, corner: 6)
+        .onKeyPress(.leftArrow) { step(-1) }
+        .onKeyPress(.rightArrow) { step(1) }
+        .accessibilityElement()
+        .accessibilityAdjustableAction { direction in
+            _ = step(direction == .increment ? 1 : -1)
+        }
+    }
+
+    /// 方向键与读屏调节：每次走全程的 1/20。
+    private func step(_ direction: Double) -> KeyPress.Result {
+        let next = value + (range.upperBound - range.lowerBound) / 20 * direction
+        value = min(max(next, range.lowerBound), range.upperBound)
+        return .handled
     }
 }
 
@@ -4705,9 +4755,9 @@ private struct ScreenshotCompactToggle: View {
     @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let width: CGFloat = 20
-    private let height: CGFloat = 12
-    private let knob: CGFloat = 8
+    private let width: CGFloat = 28
+    private let height: CGFloat = 16
+    private let knob: CGFloat = 12
 
     var body: some View {
         let _ = themeController.revision
@@ -4719,16 +4769,17 @@ private struct ScreenshotCompactToggle: View {
                     .fill(isOn ? PanelDesign.accent : ScreenshotToolbarChrome.trackIdle)
                     .frame(width: width, height: height)
                 Circle()
-                    .fill(Color.white)
+                    .fill(isOn ? PanelDesign.accentForeground : Color.white)
                     .frame(width: knob, height: knob)
                     .padding(.horizontal, 2)
             }
             .frame(width: width, height: height)
             .clipShape(Capsule())
-            .contentShape(Capsule())
+            .frame(height: 24)
+            .contentShape(Rectangle())
         }
         .buttonStyle(ScreenshotPlainButtonStyle())
-        .frame(width: width, height: height)
+        .panelControlFocusRing(role: .capsule, corner: 8)
         .fixedSize()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isOn)
         .accessibilityLabel(accessibilityTitle.isEmpty ? L("阴影", "Shadow") : accessibilityTitle)
@@ -4743,15 +4794,18 @@ struct ScreenshotPlainButtonStyle: ButtonStyle {
     }
 }
 
-private struct ScreenshotToolButtonStyle: ButtonStyle {
+struct ScreenshotToolButtonStyle: ButtonStyle {
     var isSelected: Bool
     var isSquare = true
+    /// 实底主按钮，一个浮层里最多一颗。
+    var isPrimary = false
 
     func makeBody(configuration: Configuration) -> some View {
         ScreenshotToolButtonBody(
             configuration: configuration,
             isSelected: isSelected,
-            isSquare: isSquare
+            isSquare: isSquare,
+            isPrimary: isPrimary
         )
     }
 }
@@ -4761,34 +4815,46 @@ private struct ScreenshotToolButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let isSelected: Bool
     let isSquare: Bool
+    let isPrimary: Bool
 
     @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
 
     var body: some View {
         let _ = themeController.revision
+        let hovering = isHovering && isEnabled
+        let pressed = configuration.isPressed && isEnabled
         configuration.label
             .lineLimit(1)
             .fixedSize(horizontal: !isSquare, vertical: false)
-            .foregroundStyle(isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label)
+            .foregroundStyle(foreground)
             .padding(.horizontal, isSquare ? 0 : 8)
             .frame(width: isSquare ? 28 : nil, height: 28, alignment: .center)
             .background(
                 ZStack {
                     PanelChromeShape(role: .capsule, corner: 6)
-                        .fill(
-                            isSelected
-                                ? PanelDesign.accent
-                                : (configuration.isPressed
-                                    ? ScreenshotToolbarChrome.buttonFillPressed
-                                    : ScreenshotToolbarChrome.buttonFill)
-                        )
-                    if isSelected, ScreenshotToolbarChrome.isTechnical {
+                        .fill(fill(pressed: pressed))
+                    if isPrimary, ScreenshotToolbarChrome.isTechnical {
                         PanelChromeShape(role: .capsule, corner: 6)
                             .fill(PanelDesign.technicalAccentGradient)
                     }
-                    if isSelected, ScreenshotToolbarChrome.isPixel {
+                    if isPrimary, ScreenshotToolbarChrome.isPixel {
                         PanelChromeShape(role: .capsule, corner: 6)
                             .fill(PanelDesign.pixelAccentGradient)
+                    }
+                    if isPrimary {
+                        if hovering || pressed {
+                            // 实底按钮叠前景的反色，悬停与按下时文字对比度只升不降。
+                            PanelChromeShape(role: .capsule, corner: 6)
+                                .fill(PanelDesign.solidButtonOverlay(
+                                    on: PanelDesign.accentForeground,
+                                    isPressed: pressed
+                                ))
+                        }
+                    } else if hovering, !pressed {
+                        PanelChromeShape(role: .capsule, corner: 6)
+                            .fill(ScreenshotToolbarChrome.label.opacity(0.08))
                     }
                 }
             )
@@ -4796,12 +4862,37 @@ private struct ScreenshotToolButtonBody: View {
                 PanelChromeBorder(
                     role: .capsule,
                     color: ScreenshotToolbarChrome.usesStructuredChrome
-                        ? ScreenshotToolbarChrome.buttonStroke(isSelected: isSelected)
+                        ? ScreenshotToolbarChrome.buttonStroke(isSelected: isSelected || isPrimary)
                         : Color.clear,
-                    calibrationColor: isSelected ? PanelDesign.accentSecondary : PanelDesign.danger,
+                    calibrationColor: isSelected || isPrimary ? PanelDesign.accentSecondary : PanelDesign.danger,
                     corner: 6
                 )
             )
+            .overlay {
+                if isSelected {
+                    PanelChromeShape(role: .capsule, corner: 6)
+                        .stroke(PanelDesign.accent, lineWidth: 1.5)
+                        .padding(0.75)
+                } else if hovering, !isPrimary {
+                    PanelChromeShape(role: .capsule, corner: 6)
+                        .stroke(PanelDesign.accent.opacity(0.48), lineWidth: 1)
+                        .padding(0.5)
+                }
+            }
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+            .onHover { isHovering = $0 }
+    }
+
+    private var foreground: Color {
+        if isPrimary { return PanelDesign.accentForeground }
+        if isSelected { return isSquare ? PanelDesign.accent : ScreenshotToolbarChrome.label }
+        return ScreenshotToolbarChrome.label
+    }
+
+    private func fill(pressed: Bool) -> Color {
+        if isPrimary { return PanelDesign.accent }
+        if isSelected { return PanelDesign.accent.opacity(pressed ? 0.24 : 0.14) }
+        return pressed ? ScreenshotToolbarChrome.buttonFillPressed : ScreenshotToolbarChrome.buttonFill
     }
 }
 
@@ -4824,6 +4915,7 @@ private struct ScreenshotChoiceButtonBody: View {
     let horizontalPadding: CGFloat
 
     @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHovering = false
 
     var body: some View {
         let _ = themeController.revision
@@ -4832,31 +4924,27 @@ private struct ScreenshotChoiceButtonBody: View {
             .fixedSize(horizontal: true, vertical: false)
             .font(
                 .system(
-                    size: 10,
+                    size: 11,
                     weight: .semibold,
                     design: ScreenshotToolbarChrome.usesMonospacedTypography ? .monospaced : .default
                 )
             )
-            .foregroundStyle(isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.labelMuted)
+            .foregroundStyle(isSelected ? ScreenshotToolbarChrome.label : ScreenshotToolbarChrome.labelMuted)
             .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, 4)
+            .frame(height: 24)
             .background(
                 ZStack {
                     PanelChromeShape(role: .capsule, corner: 6)
                         .fill(
                             isSelected
-                                ? PanelDesign.accent
+                                ? PanelDesign.accent.opacity(0.14)
                                 : (configuration.isPressed
                                     ? ScreenshotToolbarChrome.buttonFillPressed
                                     : ScreenshotToolbarChrome.buttonFill)
                         )
-                    if isSelected, ScreenshotToolbarChrome.isTechnical {
+                    if isHovering {
                         PanelChromeShape(role: .capsule, corner: 6)
-                            .fill(PanelDesign.technicalAccentGradient)
-                    }
-                    if isSelected, ScreenshotToolbarChrome.isPixel {
-                        PanelChromeShape(role: .capsule, corner: 6)
-                            .fill(PanelDesign.pixelAccentGradient)
+                            .fill(ScreenshotToolbarChrome.label.opacity(0.08))
                     }
                 }
             )
@@ -4870,6 +4958,14 @@ private struct ScreenshotChoiceButtonBody: View {
                     corner: 6
                 )
             )
+            .overlay {
+                if isSelected {
+                    PanelChromeShape(role: .capsule, corner: 6)
+                        .stroke(PanelDesign.accent, lineWidth: 1.5)
+                        .padding(0.75)
+                }
+            }
+            .onHover { isHovering = $0 }
     }
 }
 
@@ -4901,6 +4997,23 @@ private struct ScreenshotChipSurface: ViewModifier {
 }
 
 private extension View {
+    /// 第二行里的分段选项：高 22，选中用淡底加实色描边。
+    func screenshotOptionSegment(isSelected: Bool) -> some View {
+        frame(height: 22)
+            .background(
+                PanelChromeShape(role: .capsule, corner: 4)
+                    .fill(isSelected ? PanelDesign.accent.opacity(0.14) : Color.clear)
+            )
+            .overlay {
+                if isSelected {
+                    PanelChromeShape(role: .capsule, corner: 4)
+                        .stroke(PanelDesign.accent, lineWidth: 1.5)
+                        .padding(0.75)
+                }
+            }
+            .contentShape(Rectangle())
+    }
+
     func screenshotChipSurface(
         role: PanelShapeRole = .capsule,
         corner: CGFloat = 6

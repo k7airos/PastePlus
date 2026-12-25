@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Audio;
 using PastePlus.Native.Windowing;
@@ -75,7 +76,6 @@ public sealed partial class SettingsWindow
             StepFrequency = 5,
             SmallChange = 5,
             LargeChange = 20,
-            Width = 150,
             Value = Math.Round(_soundVolumeDraft * 100.0),
             IsThumbToolTipEnabled = false,
             VerticalAlignment = VerticalAlignment.Center,
@@ -95,22 +95,12 @@ public sealed partial class SettingsWindow
 
         var updatingVolumeSlider = false;
         Action resetVolumeAction = null!;
-        var volumeResetButton = IconButton(
-            _palette,
-            Icons.Refresh,
+        var volumeResetButton = SliderResetButton(
             L("恢复默认音量（50%）", "Reset to default volume (50%)"),
             () => resetVolumeAction());
         AutomationProperties.SetName(volumeResetButton, L("恢复默认音量", "Reset Volume"));
 
-        var volumeControls = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        volumeControls.Children.Add(volumeSlider);
-        volumeControls.Children.Add(volumeValueLabel);
-        volumeControls.Children.Add(volumeResetButton);
+        var volumeControls = SliderSlot(volumeSlider, volumeValueLabel, volumeResetButton);
 
         var volumeRow = Row(L("音量", "Volume"), null, volumeControls);
 
@@ -130,7 +120,7 @@ public sealed partial class SettingsWindow
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = initial.HasCustomEventSounds ? Visibility.Visible : Visibility.Collapsed,
-            Child = Label(L("已自定义", "Customized"), 10, _palette.Accent, FontWeights.SemiBold),
+            Child = Label(L("已自定义", "Customized"), 10, _palette.TextPrimary, FontWeights.SemiBold),
         };
 
         var disclosureContent = new StackPanel
@@ -148,6 +138,7 @@ public sealed partial class SettingsWindow
             Content = disclosureContent,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
+            MinHeight = SettingsLayout.RowMinHeight,
             Padding = new Thickness(16, 10, 16, 10),
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(0),
@@ -175,8 +166,7 @@ public sealed partial class SettingsWindow
         {
             var clamped = latest.Clamped();
             var isCustomVolume = Math.Abs(_soundVolumeDraft - SoundFeedbackSettings.DefaultVolume) > 0.005;
-            volumeResetButton.Opacity = isCustomVolume ? 1.0 : 0.42;
-            volumeResetButton.IsHitTestVisible = isCustomVolume;
+            SetResetButtonEnabled(volumeResetButton, isCustomVolume);
             volumeValueLabel.Text = FormatSoundVolumePercent(_soundVolumeDraft);
 
             var hasCustomEvents = clamped.HasCustomEventSounds;
@@ -288,10 +278,10 @@ public sealed partial class SettingsWindow
 
                 SetButtonText(pickerButton, FormatSoundChoiceLabel(choice, systemSounds));
                 pickerButton.IsEnabled = isOn;
-                pickerButton.Opacity = isOn ? 1.0 : 0.42;
+                pickerButton.Opacity = isOn ? 1.0 : Palette.DisabledOpacity;
 
                 var canPreview = isOn && _soundVolumeDraft > SoundFeedbackSettings.MinPlayableVolume;
-                previewButton.Opacity = canPreview ? 1.0 : 0.42;
+                previewButton.Opacity = canPreview ? 1.0 : Palette.DisabledOpacity;
                 previewButton.IsHitTestVisible = canPreview;
             });
 
@@ -332,7 +322,7 @@ public sealed partial class SettingsWindow
         var bottomRow = new Grid
         {
             ColumnSpacing = 12,
-            Padding = new Thickness(16, 9, 16, 9),
+            Padding = new Thickness(16, 10, 16, 10),
         };
         bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -418,8 +408,7 @@ public sealed partial class SettingsWindow
         Action<SoundChoice> onSelected)
     {
         var button = ActionButton(FormatSoundChoiceLabel(initialChoice, systemSounds), accent: false, () => { });
-        button.MinWidth = 148;
-        button.MaxWidth = 176;
+        button.Width = SettingsLayout.PreviewPickerWidth;
         AutomationProperties.SetName(button, L($"{ev.DisplayTitle()}音色", $"{ev.DisplayTitle()} Sound"));
 
         var menu = new MenuFlyout();
@@ -521,10 +510,7 @@ public sealed partial class SettingsWindow
             {
                 if (!_closed)
                 {
-                    MessageBoxes.Warn(
-                        ownerHwnd,
-                        L("无法使用该音频文件", "Cannot Use Audio File"),
-                        L("请选择 10 MB 以内的有效 .wav 音频文件。", "Please choose a valid .wav audio file smaller than 10 MB."));
+                    ShowWarning(L("无法使用该音频文件：请选择 10 MB 以内的有效 .wav 音频文件。", "Cannot use this audio file. Choose a valid .wav file smaller than 10 MB."));
                 }
                 return null;
             }
@@ -536,10 +522,7 @@ public sealed partial class SettingsWindow
             Log.Error("选择自定义音效文件失败", error);
             if (!_closed)
             {
-                MessageBoxes.Error(
-                    ownerHwnd,
-                    "PastePlus",
-                    L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"));
+                ShowError(L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"));
             }
             return null;
         }

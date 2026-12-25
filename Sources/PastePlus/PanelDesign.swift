@@ -40,7 +40,10 @@ struct ThemePalette {
     let accentSecondary: Color
     let accentForeground: Color
     let danger: Color
+    let dangerFill: Color
+    let dangerForeground: Color
     let success: Color
+    let successForeground: Color
     let warning: Color
     let kindText: Color
     let kindLink: Color
@@ -125,8 +128,15 @@ enum ThemeClotheslineFastenerStyle: Equatable {
 
 struct ThemeMetrics {
     let panelCorner: CGFloat
+    let popoverCorner: CGFloat
     let cardCorner: CGFloat
+    let hangingCardCorner: CGFloat
+    let tileCorner: CGFloat
     let controlCorner: CGFloat
+    let segmentedThumbCorner: CGFloat
+    let themePreviewCorner: CGFloat
+    let mediaCorner: CGFloat
+    let selectionBorderWidth: CGFloat
     let toolbarIconSize: CGFloat
 }
 
@@ -220,9 +230,16 @@ enum ThemeCatalog {
         typography: .rounded,
         motion: .fluid,
         metrics: ThemeMetrics(
-            panelCorner: 18,
+            panelCorner: 20,
+            popoverCorner: 16,
             cardCorner: 12,
-            controlCorner: 9,
+            hangingCardCorner: 12,
+            tileCorner: 8,
+            controlCorner: 8,
+            segmentedThumbCorner: 6,
+            themePreviewCorner: 4,
+            mediaCorner: 6,
+            selectionBorderWidth: 1.5,
             toolbarIconSize: 30
         ),
         clotheslineRail: .brushedMetal,
@@ -237,9 +254,16 @@ enum ThemeCatalog {
         typography: .system,
         motion: .fluid,
         metrics: ThemeMetrics(
-            panelCorner: 22,
-            cardCorner: 16,
-            controlCorner: 12,
+            panelCorner: 24,
+            popoverCorner: 20,
+            cardCorner: 14,
+            hangingCardCorner: 14,
+            tileCorner: 10,
+            controlCorner: 10,
+            segmentedThumbCorner: 8,
+            themePreviewCorner: 6,
+            mediaCorner: 6,
+            selectionBorderWidth: 1.5,
             toolbarIconSize: 30
         ),
         clotheslineRail: .glassTube,
@@ -254,9 +278,16 @@ enum ThemeCatalog {
         typography: .technical,
         motion: .precise,
         metrics: ThemeMetrics(
-            panelCorner: 16,
-            cardCorner: 10,
-            controlCorner: 7,
+            panelCorner: 14,
+            popoverCorner: 12,
+            cardCorner: 8,
+            hangingCardCorner: 8,
+            tileCorner: 6,
+            controlCorner: 6,
+            segmentedThumbCorner: 4,
+            themePreviewCorner: 2,
+            mediaCorner: 4,
+            selectionBorderWidth: 1.5,
             toolbarIconSize: 30
         ),
         clotheslineRail: .cyberTrack,
@@ -272,9 +303,16 @@ enum ThemeCatalog {
         motion: .stepped,
         metrics: ThemeMetrics(
             panelCorner: 0,
+            popoverCorner: 0,
             cardCorner: 0,
+            hangingCardCorner: 0,
+            tileCorner: 0,
             controlCorner: 0,
-            toolbarIconSize: 32
+            segmentedThumbCorner: 0,
+            themePreviewCorner: 0,
+            mediaCorner: 0,
+            selectionBorderWidth: 2.0,
+            toolbarIconSize: 30
         ),
         clotheslineRail: .pixelChain,
         clotheslineFastener: .pixelHook
@@ -289,9 +327,16 @@ enum ThemeCatalog {
         motion: .brutal,
         metrics: ThemeMetrics(
             panelCorner: 0,
+            popoverCorner: 0,
             cardCorner: 0,
+            hangingCardCorner: 0,
+            tileCorner: 0,
             controlCorner: 0,
-            toolbarIconSize: 32
+            segmentedThumbCorner: 0,
+            themePreviewCorner: 0,
+            mediaCorner: 0,
+            selectionBorderWidth: 2.0,
+            toolbarIconSize: 30
         ),
         clotheslineRail: .brutalBeam,
         clotheslineFastener: .brutalTack
@@ -349,21 +394,24 @@ enum ThemeCatalog {
         appearance: .dark,
         palette: ThemePalette(
             bgBase: Color(hex: 0x0B0E14),
-            bgElevated: Color(hex: 0x121722),
-            bgHighlight: Color(hex: 0x1A2230),
+            bgElevated: Color(hex: 0x131924),
+            bgHighlight: Color(hex: 0x1C2434),
             bgHover: Color(hex: 0x253044),
             bgSidebar: Color(hex: 0x0F131C),
             textPrimary: Color(hex: 0xEEF2F8),
             textSecondary: Color(hex: 0xC7D0DF),
-            textMuted: Color(hex: 0x8390A3),
-            textDim: Color(hex: 0x5F6B7C),
+            textMuted: Color(hex: 0x94A3B8),
+            textDim: Color(hex: 0x738096),
             border: Color(hex: 0x2D394D),
             borderSubtle: Color.white.opacity(0.075),
             accent: Color(hex: 0xBB9AF7),
             accentSecondary: Color(hex: 0x7AA2F7),
             accentForeground: Color(hex: 0x101624),
             danger: Color(hex: 0xFF7A90),
+            dangerFill: Color(hex: 0xD6304F),
+            dangerForeground: Color.white,
             success: Color(hex: 0x73D5A2),
+            successForeground: Color(hex: 0x0A1C14),
             warning: Color(hex: 0xF5C76A),
             kindText: Color(hex: 0x78A9FF),
             kindLink: Color(hex: 0xA995FF),
@@ -385,23 +433,26 @@ enum ThemeCatalog {
         nameEn: "Morning Paper",
         appearance: .light,
         palette: ThemePalette(
-            bgBase: Color(hex: 0xF2F4F8),
+            bgBase: Color(hex: 0xF0F3F7),
             bgElevated: Color(hex: 0xFFFFFF),
-            bgHighlight: Color(hex: 0xE9EDF4),
-            bgHover: Color(hex: 0xDDE4EE),
+            bgHighlight: Color(hex: 0xE8EDF4),
+            bgHover: Color(hex: 0xDCE3EE),
             bgSidebar: Color(hex: 0xECEFF5),
             textPrimary: Color(hex: 0x1B2430),
             textSecondary: Color(hex: 0x3A4656),
-            textMuted: Color(hex: 0x6F7D90),
-            textDim: Color(hex: 0x9BA6B4),
+            textMuted: Color(hex: 0x546275),
+            textDim: Color(hex: 0x768396),
             border: Color(hex: 0xC9D2DE),
             borderSubtle: Color.black.opacity(0.07),
-            accent: Color(hex: 0x586FD6),
+            accent: Color(hex: 0x4C62CC),
             accentSecondary: Color(hex: 0x2B858A),
             accentForeground: Color.white,
-            danger: Color(hex: 0xC94B67),
-            success: Color(hex: 0x27865E),
-            warning: Color(hex: 0xA56B00),
+            danger: Color(hex: 0xBF3956),
+            dangerFill: Color(hex: 0xBF3956),
+            dangerForeground: Color.white,
+            success: Color(hex: 0x1F7A54),
+            successForeground: Color.white,
+            warning: Color(hex: 0x965E08),
             kindText: Color(hex: 0x386FC5),
             kindLink: Color(hex: 0x7556B8),
             kindImage: Color(hex: 0x267F78),
@@ -411,44 +462,47 @@ enum ThemeCatalog {
             cardShadowSelectedOpacity: 0.11,
             cardShadowNormalOpacity: 0.045,
             elevatedShadowOpacity: 0.11,
-            nsBgBase: NSColor(srgbRed: 0xF2 / 255, green: 0xF4 / 255, blue: 0xF8 / 255, alpha: 1)
+            nsBgBase: NSColor(srgbRed: 0xF0 / 255, green: 0xF3 / 255, blue: 0xF7 / 255, alpha: 1)
         )
     )
 
     static let sakuraPalette = ThemePaletteDefinition(
         id: .sakura,
         style: .standard,
-        nameZh: "绯樱粉",
-        nameEn: "Sakura Pink",
+        nameZh: "绯樱和纸",
+        nameEn: "Sakura Paper",
         appearance: .light,
         palette: ThemePalette(
-            bgBase: Color(hex: 0xFFF7FA),
+            bgBase: Color(hex: 0xFDF2F6),
             bgElevated: Color(hex: 0xFFFFFF),
-            bgHighlight: Color(hex: 0xFFEBF2),
-            bgHover: Color(hex: 0xFFE0EC),
+            bgHighlight: Color(hex: 0xFBE6EE),
+            bgHover: Color(hex: 0xF5D8E4),
             bgSidebar: Color(hex: 0xFFF2F7),
             textPrimary: Color(hex: 0x2E2429),
-            textSecondary: Color(hex: 0x5C4D55),
-            textMuted: Color(hex: 0x877680),
-            textDim: Color(hex: 0xB3A2AC),
-            border: Color(hex: 0xFAD3E1),
-            borderSubtle: Color(hex: 0xEE5E8F, opacity: 0.12),
-            accent: Color(hex: 0xEE5E8F),
-            accentSecondary: Color(hex: 0xE66E85),
+            textSecondary: Color(hex: 0x56474F),
+            textMuted: Color(hex: 0x66565F),
+            textDim: Color(hex: 0x8A7882),
+            border: Color(hex: 0xF7C7D8),
+            borderSubtle: Color(hex: 0xC73A6D, opacity: 0.14),
+            accent: Color(hex: 0xC73A6D),
+            accentSecondary: Color(hex: 0xBA3D56),
             accentForeground: Color.white,
-            danger: Color(hex: 0xDF465B),
-            success: Color(hex: 0x2FA075),
-            warning: Color(hex: 0xC47E19),
-            kindText: Color(hex: 0x4B84CE),
-            kindLink: Color(hex: 0x8D6CD8),
-            kindImage: Color(hex: 0x2F9E8F),
-            qrTint: Color(hex: 0xE35D8D),
+            danger: Color(hex: 0xC42F47),
+            dangerFill: Color(hex: 0xC42F47),
+            dangerForeground: Color.white,
+            success: Color(hex: 0x1C7B58),
+            successForeground: Color.white,
+            warning: Color(hex: 0x965E08),
+            kindText: Color(hex: 0x2F66B0),
+            kindLink: Color(hex: 0x6A4CB8),
+            kindImage: Color(hex: 0x1B7B6F),
+            qrTint: Color(hex: 0xC73A6D),
             trayShadowOpacity: 0.09,
             trayShadowRadius: 24,
             cardShadowSelectedOpacity: 0.09,
             cardShadowNormalOpacity: 0.035,
             elevatedShadowOpacity: 0.08,
-            nsBgBase: NSColor(srgbRed: 0xFF / 255, green: 0xF7 / 255, blue: 0xFA / 255, alpha: 1)
+            nsBgBase: NSColor(srgbRed: 0xFD / 255, green: 0xF2 / 255, blue: 0xF6 / 255, alpha: 1)
         )
     )
 
@@ -459,23 +513,26 @@ enum ThemeCatalog {
         nameEn: "Frosted Ice",
         appearance: .light,
         palette: ThemePalette(
-            bgBase: Color(hex: 0xF7F8FA),
-            bgElevated: Color.white.opacity(0.90),
-            bgHighlight: Color(hex: 0xF0F2F5, opacity: 0.74),
-            bgHover: Color(hex: 0xE7EAF0, opacity: 0.84),
-            bgSidebar: Color(hex: 0xF2F4F7, opacity: 0.72),
+            bgBase: Color(hex: 0xF3F6FA),
+            bgElevated: Color.white.opacity(0.88),
+            bgHighlight: Color(hex: 0xE8EEF5, opacity: 0.76),
+            bgHover: Color(hex: 0xDCE4F0, opacity: 0.88),
+            bgSidebar: Color(hex: 0xEFF3F8, opacity: 0.74),
             textPrimary: Color(hex: 0x111A26),
             textSecondary: Color(hex: 0x344152),
-            textMuted: Color(hex: 0x647182),
-            textDim: Color(hex: 0x8B96A6),
+            textMuted: Color(hex: 0x515F71),
+            textDim: Color(hex: 0x738092),
             border: Color(hex: 0x1D2430, opacity: 0.12),
             borderSubtle: Color(hex: 0x1D2430, opacity: 0.08),
-            accent: Color(hex: 0x0A84FF),
+            accent: Color(hex: 0x006AD6),
             accentSecondary: Color(hex: 0x6E5CF6),
             accentForeground: Color.white,
-            danger: Color(hex: 0xD92D55),
-            success: Color(hex: 0x16845B),
-            warning: Color(hex: 0xA96700),
+            danger: Color(hex: 0xC9264B),
+            dangerFill: Color(hex: 0xC9264B),
+            dangerForeground: Color.white,
+            success: Color(hex: 0x147A54),
+            successForeground: Color.white,
+            warning: Color(hex: 0x9A5E00),
             kindText: Color(hex: 0x0A72D8),
             kindLink: Color(hex: 0x6750C9),
             kindImage: Color(hex: 0x148072),
@@ -485,7 +542,7 @@ enum ThemeCatalog {
             cardShadowSelectedOpacity: 0.12,
             cardShadowNormalOpacity: 0.05,
             elevatedShadowOpacity: 0.12,
-            nsBgBase: NSColor(srgbRed: 0xF7 / 255, green: 0xF8 / 255, blue: 0xFA / 255, alpha: 1)
+            nsBgBase: NSColor(srgbRed: 0xF3 / 255, green: 0xF6 / 255, blue: 0xFA / 255, alpha: 1)
         )
     )
 
@@ -496,22 +553,25 @@ enum ThemeCatalog {
         nameEn: "Obsidian Glass",
         appearance: .dark,
         palette: ThemePalette(
-            bgBase: Color(hex: 0x0F1218),
-            bgElevated: Color(hex: 0x1A1F29, opacity: 0.78),
-            bgHighlight: Color(hex: 0x252C38, opacity: 0.68),
-            bgHover: Color(hex: 0x303948, opacity: 0.80),
+            bgBase: Color(hex: 0x0E1218),
+            bgElevated: Color(hex: 0x1A202B, opacity: 0.78),
+            bgHighlight: Color(hex: 0x242C3A, opacity: 0.72),
+            bgHover: Color(hex: 0x2E3747, opacity: 0.80),
             bgSidebar: Color(hex: 0x0B0E13, opacity: 0.72),
             textPrimary: Color(hex: 0xEEF3FA),
             textSecondary: Color(hex: 0xC3CCD9),
-            textMuted: Color(hex: 0x8893A4),
-            textDim: Color(hex: 0x5E6878),
+            textMuted: Color(hex: 0x9AA6B8),
+            textDim: Color(hex: 0x748094),
             border: Color(hex: 0xDCE8FF, opacity: 0.14),
             borderSubtle: Color(hex: 0xDCE8FF, opacity: 0.095),
-            accent: Color(hex: 0x38A3FF),
+            accent: Color(hex: 0x3EA6FF),
             accentSecondary: Color(hex: 0x8F7BFF),
-            accentForeground: Color.white,
+            accentForeground: Color(hex: 0x081320),
             danger: Color(hex: 0xFF6B8B),
+            dangerFill: Color(hex: 0xD6304F),
+            dangerForeground: Color.white,
             success: Color(hex: 0x4ADE9B),
+            successForeground: Color(hex: 0x081D14),
             warning: Color(hex: 0xFBBF49),
             kindText: Color(hex: 0x60B2FF),
             kindLink: Color(hex: 0xA896FF),
@@ -522,7 +582,7 @@ enum ThemeCatalog {
             cardShadowSelectedOpacity: 0.24,
             cardShadowNormalOpacity: 0.12,
             elevatedShadowOpacity: 0.34,
-            nsBgBase: NSColor(srgbRed: 0x0F / 255, green: 0x12 / 255, blue: 0x18 / 255, alpha: 1)
+            nsBgBase: NSColor(srgbRed: 0x0E / 255, green: 0x12 / 255, blue: 0x18 / 255, alpha: 1)
         )
     )
 
@@ -540,20 +600,23 @@ enum ThemeCatalog {
             bgSidebar: Color(hex: 0x0D1014),
             textPrimary: Color(hex: 0xEAFBFF),
             textSecondary: Color(hex: 0xC3D4D9),
-            textMuted: Color(hex: 0x82949B),
-            textDim: Color(hex: 0x536168),
+            textMuted: Color(hex: 0x93A6AE),
+            textDim: Color(hex: 0x6D7E86),
             border: Color(hex: 0x168D99),
             borderSubtle: Color(hex: 0x00F0FF).opacity(0.24),
             accent: Color(hex: 0xFCEE0A),
             accentSecondary: Color(hex: 0x00F0FF),
             accentForeground: Color(hex: 0x08090B),
-            danger: Color(hex: 0xFF2A4F),
+            danger: Color(hex: 0xFF4769),
+            dangerFill: Color(hex: 0xD62848),
+            dangerForeground: Color.white,
             success: Color(hex: 0x34F5A4),
+            successForeground: Color(hex: 0x061912),
             warning: Color(hex: 0xFCEE0A),
             kindText: Color(hex: 0x00F0FF),
             kindLink: Color(hex: 0xB892FF),
             kindImage: Color(hex: 0x34F5A4),
-            qrTint: Color(hex: 0xFF2A4F),
+            qrTint: Color(hex: 0xFF4769),
             trayShadowOpacity: 0.46,
             trayShadowRadius: 24,
             cardShadowSelectedOpacity: 0.24,
@@ -573,19 +636,22 @@ enum ThemeCatalog {
             bgBase: Color(hex: 0x17182B),
             bgElevated: Color(hex: 0x262A43),
             bgHighlight: Color(hex: 0x343B5A),
-            bgHover: Color(hex: 0x465273),
+            bgHover: Color(hex: 0x424E70),
             bgSidebar: Color(hex: 0x111322),
             textPrimary: Color(hex: 0xFFF3C4),
-            textSecondary: Color(hex: 0xCAD1C5),
-            textMuted: Color(hex: 0x8B9BB4),
-            textDim: Color(hex: 0x596681),
+            textSecondary: Color(hex: 0xD2D8CE),
+            textMuted: Color(hex: 0xB4C2DA),
+            textDim: Color(hex: 0x7C8CA8),
             border: Color(hex: 0x0B0D18),
             borderSubtle: Color(hex: 0x596681),
             accent: Color(hex: 0xFFD35A),
             accentSecondary: Color(hex: 0x55C4D3),
             accentForeground: Color(hex: 0x17182B),
-            danger: Color(hex: 0xE05263),
+            danger: Color(hex: 0xF47A88),
+            dangerFill: Color(hex: 0xDA3351),
+            dangerForeground: Color.white,
             success: Color(hex: 0x64C260),
+            successForeground: Color(hex: 0x101F12),
             warning: Color(hex: 0xF29B42),
             kindText: Color(hex: 0x55C4D3),
             kindLink: Color(hex: 0xA98AD4),
@@ -608,21 +674,24 @@ enum ThemeCatalog {
         appearance: .dark,
         palette: ThemePalette(
             bgBase: Color(hex: 0x0A0A0A),
-            bgElevated: Color(hex: 0x0A0A0A),
-            bgHighlight: Color(hex: 0x171717),
-            bgHover: Color(hex: 0x242424),
+            bgElevated: Color(hex: 0x121212),
+            bgHighlight: Color(hex: 0x1A1A1A),
+            bgHover: Color(hex: 0x262626),
             bgSidebar: Color(hex: 0x0A0A0A),
             textPrimary: Color.white,
-            textSecondary: Color.white,
-            textMuted: Color.white.opacity(0.72),
-            textDim: Color.white.opacity(0.46),
+            textSecondary: Color(hex: 0xEDEDED),
+            textMuted: Color(hex: 0xB8B8B8),
+            textDim: Color(hex: 0x8F8F8F),
             border: Color.white.opacity(0.42),
             borderSubtle: Color.white.opacity(0.25),
             accent: Color(hex: 0xF25C2A),
             accentSecondary: Color(hex: 0x38D9E8),
             accentForeground: Color(hex: 0x0A0A0A),
-            danger: Color(hex: 0xFF3B5C),
+            danger: Color(hex: 0xFF4D6A),
+            dangerFill: Color(hex: 0xD6304F),
+            dangerForeground: Color.white,
             success: Color(hex: 0x2CE59B),
+            successForeground: Color(hex: 0x061A12),
             warning: Color(hex: 0xF5A623),
             kindText: Color(hex: 0x38D9E8),
             kindLink: Color(hex: 0xFF6B8B),
@@ -651,16 +720,19 @@ enum ThemeCatalog {
             bgSidebar: Color(hex: 0xEFECE3),
             textPrimary: Color(hex: 0x0A0A0A),
             textSecondary: Color(hex: 0x1F1F1F),
-            textMuted: Color(hex: 0x525252),
-            textDim: Color(hex: 0x7A7A7A),
+            textMuted: Color(hex: 0x4F4F4F),
+            textDim: Color(hex: 0x707070),
             border: Color(hex: 0x0A0A0A),
             borderSubtle: Color(hex: 0x0A0A0A, opacity: 0.45),
-            accent: Color(hex: 0xD9381E),
+            accent: Color(hex: 0xC93218),
             accentSecondary: Color(hex: 0x1D4ED8),
             accentForeground: Color(hex: 0xFFFFFF),
-            danger: Color(hex: 0xC81E3A),
+            danger: Color(hex: 0xC01C37),
+            dangerFill: Color(hex: 0xC01C37),
+            dangerForeground: Color.white,
             success: Color(hex: 0x0F7A53),
-            warning: Color(hex: 0xB85D00),
+            successForeground: Color.white,
+            warning: Color(hex: 0xA95600),
             kindText: Color(hex: 0x1D4ED8),
             kindLink: Color(hex: 0xB8255F),
             kindImage: Color(hex: 0x0F7A53),
@@ -968,6 +1040,57 @@ final class PanelThemeController: ObservableObject {
         self.style = style
         self.paletteID = resolvedPalette
         revision &+= 1
+        scheduleFieldEditorCursorSync()
+    }
+
+    /// 切换主题后 SwiftUI 的 `_SystemTextFieldFieldEditor` 不会刷新已有插入点颜色，
+    /// 这里把所有活动文本域编辑器与 macOS 14+ 插入点指示器同步到当前主题 `accent`。
+    func scheduleFieldEditorCursorSync() {
+        syncFieldEditorInsertionPointColors()
+        DispatchQueue.main.async { [weak self] in
+            self?.syncFieldEditorInsertionPointColors()
+        }
+    }
+
+    func syncFieldEditorInsertionPointColors() {
+        guard let app = NSApp else { return }
+        let accent = PanelDesign.nsAccent.usingColorSpace(.sRGB) ?? PanelDesign.nsAccent
+
+        func updateFieldEditor(_ textView: NSTextView) {
+            guard textView.isFieldEditor else { return }
+            textView.insertionPointColor = accent
+            if #available(macOS 14.0, *) {
+                for subview in textView.subviews {
+                    if let indicator = subview as? NSTextInsertionIndicator {
+                        indicator.color = accent
+                        indicator.needsDisplay = true
+                    }
+                }
+            }
+            textView.updateInsertionPointStateAndRestartTimer(true)
+            textView.needsDisplay = true
+        }
+
+        func walk(_ view: NSView) {
+            if let textView = view as? NSTextView, textView.isFieldEditor {
+                updateFieldEditor(textView)
+            }
+            for subview in view.subviews {
+                walk(subview)
+            }
+        }
+
+        for window in app.windows {
+            if let textView = window.firstResponder as? NSTextView, textView.isFieldEditor {
+                updateFieldEditor(textView)
+            }
+            if let sharedEditor = window.fieldEditor(false, for: nil) as? NSTextView {
+                sharedEditor.insertionPointColor = accent
+            }
+            if let contentView = window.contentView {
+                walk(contentView)
+            }
+        }
     }
 
     /// 兼容旧接口：按一维 `AppTheme` 应用主题。
@@ -1276,11 +1399,7 @@ enum PanelDesign {
         }
 
         static var cardCorner: CGFloat {
-            switch recipe.shape {
-            case .square: 0
-            case .chamfered: min(cardRadius, 10)
-            case .rounded: min(cardRadius, 14)
-            }
+            hangingCardCorner
         }
 
         static func cardShadowColor(isRaised: Bool) -> Color {
@@ -1322,7 +1441,10 @@ enum PanelDesign {
     static var accentSecondary: Color { PanelTheme.current.palette.accentSecondary }
     static var accentForeground: Color { PanelTheme.current.palette.accentForeground }
     static var danger: Color { PanelTheme.current.palette.danger }
+    static var dangerFill: Color { PanelTheme.current.palette.dangerFill }
+    static var dangerForeground: Color { PanelTheme.current.palette.dangerForeground }
     static var success: Color { PanelTheme.current.palette.success }
+    static var successForeground: Color { PanelTheme.current.palette.successForeground }
     static var warning: Color { PanelTheme.current.palette.warning }
     static var kindText: Color { PanelTheme.current.palette.kindText }
     static var kindLink: Color { PanelTheme.current.palette.kindLink }
@@ -1359,6 +1481,14 @@ enum PanelDesign {
         return accent.opacity(0.20)
     }
     static var selectedFill: Color { accentSoft }
+    /// 实底按钮 Hover / Pressed 叠层：取前景反色（浅色字叠黑、深色字叠白），交互时文字对比度只升不降。
+    static func solidButtonOverlay(on foreground: Color, isPressed: Bool) -> Color {
+        let ns = NSColor(foreground).usingColorSpace(.sRGB)
+        let isLightForeground = ns.map {
+            0.2126 * $0.redComponent + 0.7152 * $0.greenComponent + 0.0722 * $0.blueComponent > 0.5
+        } ?? true
+        return (isLightForeground ? Color.black : Color.white).opacity(isPressed ? 0.14 : 0.08)
+    }
     /// 分段选择器中被选中的抬升滑块底色：在暗色主题与流光玻璃凹槽轨道上始终高于轨道亮度。
     static var segmentedThumbFill: Color {
         if PanelTheme.current.style == .glass {
@@ -1454,26 +1584,69 @@ enum PanelDesign {
     // MARK: - Geometry
 
     static var radius: CGFloat { recipe.metrics.controlCorner }
+    static var controlCorner: CGFloat { recipe.metrics.controlCorner }
     static var trayRadius: CGFloat { recipe.metrics.panelCorner }
+    static var panelCorner: CGFloat { recipe.metrics.panelCorner }
+    static var popoverCorner: CGFloat { recipe.metrics.popoverCorner }
     static var cardRadius: CGFloat { recipe.metrics.cardCorner }
+    static var cardCorner: CGFloat { recipe.metrics.cardCorner }
+    static var hangingCardCorner: CGFloat { recipe.metrics.hangingCardCorner }
+    static var tileCorner: CGFloat { recipe.metrics.tileCorner }
+    static var segmentedThumbCorner: CGFloat { recipe.metrics.segmentedThumbCorner }
+    static var themePreviewCorner: CGFloat { recipe.metrics.themePreviewCorner }
+    static var mediaCorner: CGFloat { recipe.metrics.mediaCorner }
     static var toolbarIconSize: CGFloat { recipe.metrics.toolbarIconSize }
+
+    static let hitTargetMicro: CGFloat = 24
+    static let controlHeightCompact: CGFloat = 28
+    static let controlHeightStandard: CGFloat = 30
+    static let controlHeightProminent: CGFloat = 32
+    static let slotCompactWidth: CGFloat = 124
+    static let slotStandardWidth: CGFloat = 168
+    static let slotWideWidth: CGFloat = 220
+
     static let spacingXS: CGFloat = 4
     static let spacingS: CGFloat = 8
     static let spacingM: CGFloat = 12
     static let spacingL: CGFloat = 16
-    static let spacingXL: CGFloat = 24
+    static let spacingXL: CGFloat = 20
+    static let spacing2XL: CGFloat = 24
+
+    static let disabledOpacity: Double = 0.40
+    static let cardSelectedBorderOpacity: Double = 0.80
+    static let controlSelectedBorderOpacity: Double = 1.0
+    static let iconPressScale: CGFloat = 0.94
+    static let capsulePressScale: CGFloat = 0.98
+
     static var selectionBorderWidth: CGFloat {
-        2
+        recipe.metrics.selectionBorderWidth
+    }
+    /// Tier B（带左侧 3px 强调轨的大卡片）：Accent@0.80，9 配色全部 ≥ 3.35:1。
+    static var cardSelectedBorderColor: Color {
+        accent.opacity(cardSelectedBorderOpacity)
+    }
+    /// Tier A（小控件、单选主题卡、无左轨晾衣架挂卡）：Accent@1.0 实色全框。
+    static var controlSelectedBorderColor: Color {
+        accent
     }
     static var accentBarWidth: CGFloat {
         isBrutal ? 6 : (isPixel ? 4 : 3)
+    }
+
+    static func defaultCorner(for role: PanelShapeRole, definition: ThemeDefinition = PanelTheme.current) -> CGFloat {
+        let metrics = definition.recipe.metrics
+        switch role {
+        case .panel: return metrics.panelCorner
+        case .card: return metrics.cardCorner
+        case .control, .capsule: return metrics.controlCorner
+        }
     }
 
     // MARK: - Motion
 
     static var pressAnimation: Animation {
         switch recipe.motion {
-        case .fluid: .easeOut(duration: 0.10)
+        case .fluid: .easeOut(duration: 0.08)
         case .precise: .easeOut(duration: 0.08)
         case .stepped: .linear(duration: 0.04)
         case .brutal: .linear(duration: 0.08)
@@ -1483,7 +1656,7 @@ enum PanelDesign {
     static var quickAnimation: Animation {
         switch recipe.motion {
         case .fluid: .easeOut(duration: 0.12)
-        case .precise: .easeOut(duration: 0.10)
+        case .precise: .easeOut(duration: 0.12)
         case .stepped: .linear(duration: 0.06)
         case .brutal: .linear(duration: 0.10)
         }
@@ -1491,7 +1664,7 @@ enum PanelDesign {
 
     static var selectionAnimation: Animation {
         switch recipe.motion {
-        case .fluid: .snappy(duration: 0.18, extraBounce: 0.04)
+        case .fluid: .timingCurve(0.2, 0, 0, 1, duration: 0.18)
         case .precise: .easeOut(duration: 0.14)
         case .stepped: .linear(duration: 0.08)
         case .brutal: .linear(duration: 0.10)
@@ -1500,14 +1673,37 @@ enum PanelDesign {
 
     static var panelAnimation: Animation {
         switch recipe.motion {
-        case .fluid: .smooth(duration: 0.24)
-        case .precise: .easeInOut(duration: 0.18)
+        case .fluid: .timingCurve(0.32, 0.72, 0, 1, duration: 0.16)
+        case .precise: .easeOut(duration: 0.16)
         case .stepped: .linear(duration: 0.10)
-        case .brutal: .linear(duration: 0.14)
+        case .brutal: .linear(duration: 0.12)
+        }
+    }
+
+    static var panelOutAnimation: Animation {
+        switch recipe.motion {
+        case .stepped: .linear(duration: 0.08)
+        default: .timingCurve(0.3, 0, 1, 1, duration: 0.125)
+        }
+    }
+
+    static var popoverInAnimation: Animation {
+        switch recipe.motion {
+        case .stepped: .linear(duration: 0.08)
+        default: .easeOut(duration: 0.16)
+        }
+    }
+
+    static var popoverOutAnimation: Animation {
+        switch recipe.motion {
+        case .stepped: .linear(duration: 0.06)
+        default: .timingCurve(0.3, 0, 1, 1, duration: 0.10)
         }
     }
 
     // MARK: - Typography
+
+    static let bodyLineSpacing: CGFloat = 2.5
 
     private static var titleFontDesign: Font.Design {
         switch recipe.typography {
@@ -1524,63 +1720,59 @@ enum PanelDesign {
         }
     }
 
+    private static var bodyFontDesign: Font.Design {
+        recipe.typography == .pixel ? .monospaced : .default
+    }
+
+    /// 22pt 一级页面标题（Brutalism 改用系统 .black，废除缺失中文字形的 Impact；Cyberpunk 不斜体）。
     static var pageTitleFont: Font {
-        if isBrutal {
-            return Font.custom("Impact", size: 24)
-        }
-        let font = Font.system(
-            size: 22,
-            weight: recipe.typography == .pixel ? .black : .semibold,
-            design: titleFontDesign
-        )
-        return recipe.typography == .technical ? font.italic() : font
+        let weight: Font.Weight = (isBrutal || recipe.typography == .pixel) ? .black : .semibold
+        return Font.system(size: 22, weight: weight, design: titleFontDesign)
     }
 
+    /// 14pt 区块与确认框标题（14pt 中文避免 .black 过粗发糊，Brutal/Pixel 统一用 .bold）。
     static var sectionTitleFont: Font {
-        if isBrutal {
-            return Font.custom("Impact", size: 16)
-        }
-        return Font.system(
-            size: 14,
-            weight: recipe.typography == .pixel ? .bold : .semibold,
-            design: titleFontDesign
-        )
+        let weight: Font.Weight = (isBrutal || recipe.typography == .pixel) ? .bold : .semibold
+        return Font.system(size: 14, weight: weight, design: titleFontDesign)
     }
 
+    /// 13pt 正文与列表主文本。
     static var bodyFont: Font {
-        if isBrutal {
-            return Font.custom("Menlo", size: 13)
-        }
-        return Font.system(
-            size: 13,
-            weight: .regular,
-            design: recipe.typography == .pixel ? .monospaced : .default
-        )
+        Font.system(size: 13, weight: .regular, design: bodyFontDesign)
     }
+
+    /// 13pt Medium 设置行主标题。
+    static var bodyMediumFont: Font {
+        Font.system(size: 13, weight: isBrutal ? .semibold : .medium, design: bodyFontDesign)
+    }
+
+    /// 12pt SemiBold 按钮、胶囊、分组头与卡片类型头。
     static var labelFont: Font {
-        if isBrutal {
-            return Font.custom("Menlo-Bold", size: 12)
-        }
-        return Font.system(
-            size: 12,
-            weight: recipe.typography == .pixel ? .bold : .semibold,
-            design: recipe.typography == .technical || recipe.typography == .pixel ? .monospaced : .default
-        )
+        let weight: Font.Weight = (isBrutal || recipe.typography == .pixel) ? .bold : .semibold
+        let design: Font.Design = (recipe.typography == .technical || recipe.typography == .pixel) ? .monospaced : .default
+        return Font.system(size: 12, weight: weight, design: design)
     }
+
+    /// 12pt Regular 设置行说明（detail）与分组脚注（Footnote）。
+    static var detailFont: Font {
+        Font.system(size: 12, weight: .regular, design: bodyFontDesign)
+    }
+
+    /// 11pt 紧凑元信息与辅助标签。
     static var captionFont: Font {
-        if isBrutal {
-            return Font.custom("Menlo", size: 11)
-        }
-        return Font.system(
-            size: 11,
-            weight: .medium,
-            design: recipe.typography == .pixel ? .monospaced : .default
-        )
+        Font.system(size: 11, weight: .medium, design: bodyFontDesign)
     }
+
+    /// 11pt 等宽字体：快捷键、版本号、滑块读数与计时。
     static var utilityFont: Font {
-        isBrutal
-            ? Font.custom("Menlo-Bold", size: 11)
-            : Font.system(size: 11, weight: .medium, design: .monospaced)
+        Font.system(size: 11, weight: .medium, design: .monospaced)
+    }
+
+    static var monoFont: Font { utilityFont }
+
+    /// 10pt 全局绝对下限微徽标与时间戳（必须搭配 textMuted 或更高对比度，严禁 textDim）。
+    static var microFont: Font {
+        Font.system(size: 10, weight: isBrutal ? .bold : .medium, design: bodyFontDesign)
     }
 
     // MARK: - AppKit bridges
@@ -2582,7 +2774,8 @@ final class PanelVibrancyContainerView: NSView {
     private let vibrancyView: PanelVibrancyNSView
     private var nativeGlassView: NSView?
     private let hostingView: NSView
-    private let cornerOverride: CGFloat?
+    /// 圆角随主题变化的面板在换主题时改这个值，再调 `applyTheme()`。
+    var cornerOverride: CGFloat?
     /// 为 true 时仅在 macOS 26+ 原生液态玻璃下启用玻璃容器，其余主题保持窗口原有不透明行为（如设置/拼图窗口）。
     private let nativeGlassOnly: Bool
 
@@ -2805,6 +2998,8 @@ struct PremiumPanelBackground: ViewModifier {
 struct PasteCardSurface: ViewModifier {
     var isAttention = false
     var isSelected = false
+    /// Tier B（带 3px 左轨的大卡）默认用 `Accent@0.80`；无左轨的卡片可传 `true` 升级为 `Accent@1.0` 全框。
+    var usesFullSelectionBorder = false
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
@@ -2816,11 +3011,17 @@ struct PasteCardSurface: ViewModifier {
         content
             .clipShape(PanelChromeShape(role: .card))
             .background(
-                PanelSurfaceFill(
-                    role: .card,
-                    color: PanelDesign.cardFill,
-                    glassLayer: .content
-                )
+                ZStack {
+                    PanelSurfaceFill(
+                        role: .card,
+                        color: PanelDesign.cardFill,
+                        glassLayer: .content
+                    )
+                    if isSelected && !PanelDesign.isBrutal && !PanelDesign.usesHardShadow {
+                        PanelChromeShape(role: .card)
+                            .fill(PanelDesign.accent.opacity(0.05))
+                    }
+                }
                 .clipShape(PanelChromeShape(role: .card))
                 .shadow(
                     color: PanelDesign.cardShadow(isSelected: isSelected),
@@ -2842,12 +3043,64 @@ struct PasteCardSurface: ViewModifier {
 
     private var borderColor: Color {
         if isAttention {
-            return PanelDesign.danger.opacity(0.75)
+            return PanelDesign.danger
         }
         if isSelected {
-            return PanelDesign.accent
+            return usesFullSelectionBorder
+                ? PanelDesign.controlSelectedBorderColor
+                : PanelDesign.cardSelectedBorderColor
         }
         return PanelDesign.hairline
+    }
+}
+
+/// 统一键盘双层焦点环：1px BgBase 隔离缝 + 2px Accent@1.0 外环，跟随五套主题几何外形。
+struct PanelFocusRing: ViewModifier {
+    var isFocused: Bool
+    var role: PanelShapeRole = .control
+    var corner: CGFloat? = nil
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let _ = themeController.revision
+        let baseCorner = corner ?? PanelDesign.defaultCorner(for: role)
+        let gapCorner = baseCorner > 0 ? baseCorner + 1 : 0
+        let ringCorner = baseCorner > 0 ? baseCorner + 3 : 0
+        content
+            .overlay {
+                if isFocused {
+                    ZStack {
+                        PanelChromeShape(role: role, corner: gapCorner)
+                            .stroke(PanelDesign.bgBase, lineWidth: 1)
+                            .padding(-1)
+                        PanelChromeShape(role: role, corner: ringCorner)
+                            .stroke(PanelDesign.accent, lineWidth: 2)
+                            .padding(-3)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isFocused)
+    }
+}
+
+/// 把双层焦点环绑定到单个按钮或菜单本身。
+/// `\.isFocused` 环境值只向下传递：写在 `Button` 外层的视图读不到这个按钮的焦点，
+/// 那样焦点环永远不显示，再叠加 `focusEffectDisabled()` 就连系统焦点框也没了。
+private struct PanelControlFocusRing: ViewModifier {
+    let role: PanelShapeRole
+    let corner: CGFloat?
+
+    @FocusState private var isFocused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .focusEffectDisabled()
+            .panelFocusRing(isFocused: isFocused && isEnabled, role: role, corner: corner)
     }
 }
 
@@ -2866,22 +3119,39 @@ private struct CapsuleActionButtonBody: View {
     let isProminent: Bool
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.panelCompactToolbar) private var isCompactToolbar
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHovering = false
 
     var body: some View {
         let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
+        let effectivePressed = isEnabled && configuration.isPressed
+        let minHeight = isCompactToolbar
+            ? PanelDesign.controlHeightCompact
+            : PanelDesign.controlHeightProminent
+
         configuration.label
             .font(PanelDesign.labelFont)
             .lineLimit(1)
             .padding(.horizontal, 12)
-            .frame(minHeight: 32)
+            .frame(minHeight: minHeight)
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(isProminent ? PanelDesign.accentForeground : PanelDesign.textPrimary)
             .background(
                 ZStack {
+                    if PanelDesign.isPixel, isEnabled, !effectivePressed {
+                        PanelChromeShape(role: .control)
+                            .fill(PanelDesign.border)
+                            .offset(x: 2, y: 2)
+                    }
                     PanelSurfaceFill(
                         role: .control,
-                        color: isProminent ? PanelDesign.accent : PanelDesign.bgHighlight,
+                        color: isProminent
+                            ? PanelDesign.accent
+                            : (effectivePressed ? PanelDesign.pressedFill : PanelDesign.bgHighlight),
                         glassLayer: .control,
                         interactiveGlass: true,
                         isProminentTint: isProminent
@@ -2894,29 +3164,59 @@ private struct CapsuleActionButtonBody: View {
                         PanelChromeShape(role: .control)
                             .fill(PanelDesign.pixelAccentGradient)
                     }
+                    if isProminent {
+                        if effectivePressed || effectiveHover {
+                            PanelChromeShape(role: .control)
+                                .fill(PanelDesign.solidButtonOverlay(
+                                    on: PanelDesign.accentForeground,
+                                    isPressed: effectivePressed
+                                ))
+                        }
+                    } else if effectiveHover && !effectivePressed {
+                        PanelChromeShape(role: .control)
+                            .fill(PanelDesign.textPrimary.opacity(0.08))
+                    }
                 }
             )
             .overlay(
                 PanelChromeBorder(
                     role: .control,
-                    color: PanelDesign.isBrutal
-                        ? PanelDesign.textPrimary
-                        : (isProminent ? PanelDesign.accent.opacity(0.72) : PanelDesign.hairline),
+                    color: borderColor(effectiveHover: effectiveHover, effectivePressed: effectivePressed),
                     calibrationColor: isProminent ? PanelDesign.accentForeground : PanelDesign.accent
                 )
             )
-            .opacity(
-                !isEnabled
-                    ? 0.42
-                    : (PanelDesign.usesHardShadow ? 1 : (configuration.isPressed ? 0.82 : 1))
-            )
+            .contentShape(PanelChromeShape(role: .control))
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
             .modifier(
                 ThemeButtonInteraction(
-                    isPressed: configuration.isPressed,
+                    isPressed: effectivePressed,
                     isEnabled: isEnabled,
-                    pressedScale: 0.975
+                    pressedScale: PanelDesign.capsulePressScale
                 )
             )
+            .panelFocusRing(isFocused: isFocused && isEnabled, role: .control)
+            .focusEffectDisabled()
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: effectiveHover)
+            .onHover { isHovering = isEnabled ? $0 : false }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { isHovering = false }
+            }
+    }
+
+    private func borderColor(effectiveHover: Bool, effectivePressed: Bool) -> Color {
+        if PanelDesign.isBrutal {
+            return PanelDesign.textPrimary
+        }
+        if isProminent {
+            return PanelDesign.accent.opacity(0.72)
+        }
+        if effectivePressed {
+            return PanelDesign.accent.opacity(0.64)
+        }
+        if effectiveHover {
+            return PanelDesign.accent.opacity(0.48)
+        }
+        return PanelDesign.hairline
     }
 }
 
@@ -2933,36 +3233,16 @@ private struct ThemeButtonInteraction: ViewModifier {
         return content
             .scaleEffect(scale)
             .offset(x: offset.width, y: offset.height)
-            .shadow(
-                color: shadowColor,
-                radius: 0,
-                x: shadowOffset.width,
-                y: shadowOffset.height
-            )
             .animation(reduceMotion ? nil : PanelDesign.pressAnimation, value: isPressed)
     }
 
     private var scale: CGFloat {
-        PanelDesign.usesHardShadow ? 1 : (isPressed ? pressedScale : 1)
+        (PanelDesign.usesHardShadow || PanelDesign.isBrutal) ? 1 : (isPressed ? pressedScale : 1)
     }
 
     private var offset: CGSize {
         if PanelDesign.isPixel, isPressed {
             return CGSize(width: 0, height: 2)
-        }
-        return .zero
-    }
-
-    private var shadowColor: Color {
-        if PanelDesign.isPixel, isEnabled, !isPressed {
-            return PanelDesign.border
-        }
-        return .clear
-    }
-
-    private var shadowOffset: CGSize {
-        if PanelDesign.isPixel, !isPressed {
-            return CGSize(width: 2, height: 2)
         }
         return .zero
     }
@@ -2978,6 +3258,8 @@ private struct IconOnlyButtonBody: View {
     let configuration: ButtonStyleConfiguration
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.panelCompactToolbar) private var isCompactToolbar
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
@@ -2987,66 +3269,205 @@ private struct IconOnlyButtonBody: View {
 
     var body: some View {
         let _ = themeRevision
+        let effectiveHover = isEnabled && isHovering
+        let effectivePressed = isEnabled && configuration.isPressed
+        let side = isCompactToolbar
+            ? PanelDesign.controlHeightCompact
+            : PanelDesign.toolbarIconSize
+
         configuration.label
-            .frame(width: PanelDesign.toolbarIconSize, height: PanelDesign.toolbarIconSize)
+            .frame(width: side, height: side)
             .background(
-                PanelSurfaceFill(
-                    role: .control,
-                    color: configuration.isPressed
-                        ? PanelDesign.pressedFill
-                        : (isHovering ? PanelDesign.bgHover : PanelDesign.bgHighlight),
-                    glassLayer: .control,
-                    interactiveGlass: true
-                )
+                ZStack {
+                    if PanelDesign.isPixel, isEnabled, !effectivePressed {
+                        PanelChromeShape(role: .control)
+                            .fill(PanelDesign.border)
+                            .offset(x: 2, y: 2)
+                    }
+                    PanelSurfaceFill(
+                        role: .control,
+                        color: effectivePressed
+                            ? PanelDesign.pressedFill
+                            : (effectiveHover ? PanelDesign.bgHover : PanelDesign.bgHighlight),
+                        glassLayer: .control,
+                        interactiveGlass: true
+                    )
+                }
             )
             .overlay(
                 PanelChromeBorder(
                     role: .control,
-                    color: isHovering ? PanelDesign.accent.opacity(0.48) : PanelDesign.hairline,
+                    color: effectivePressed
+                        ? PanelDesign.accent.opacity(0.64)
+                        : (effectiveHover ? PanelDesign.accent.opacity(0.48) : PanelDesign.hairline),
                     calibrationColor: PanelDesign.accentSecondary
                 )
             )
-            .opacity(isEnabled ? 1 : 0.42)
+            .contentShape(PanelChromeShape(role: .control))
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
             .modifier(
                 ThemeButtonInteraction(
-                    isPressed: configuration.isPressed,
+                    isPressed: effectivePressed,
                     isEnabled: isEnabled,
-                    pressedScale: 0.92
+                    pressedScale: PanelDesign.iconPressScale
                 )
             )
-            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isHovering)
-            .onHover { isHovering = $0 }
+            .panelFocusRing(isFocused: isFocused && isEnabled, role: .control)
+            .focusEffectDisabled()
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: effectiveHover)
+            .onHover { isHovering = isEnabled ? $0 : false }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { isHovering = false }
+            }
+    }
+}
+
+/// 面板顶栏无框幽灵图标按钮（28×28）：常态透明无框、Hover 显 bgHover、
+/// Active 显 Accent@0.14 + 实色描边、支持键盘双层焦点环与禁用态屏蔽。
+struct ToolbarGhostIconButtonStyle: ButtonStyle {
+    var isActive: Bool = false
+    var isDestructive: Bool = false
+    /// 顶栏为 28；气泡标题行这类小图标传 24。
+    var side: CGFloat = PanelDesign.controlHeightCompact
+
+    func makeBody(configuration: Configuration) -> some View {
+        ToolbarGhostIconButtonBody(
+            configuration: configuration,
+            isActive: isActive,
+            isDestructive: isDestructive,
+            side: side
+        )
+    }
+}
+
+private struct ToolbarGhostIconButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isActive: Bool
+    let isDestructive: Bool
+    let side: CGFloat
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHovering = false
+
+    var body: some View {
+        let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
+        let effectivePressed = isEnabled && configuration.isPressed
+
+        configuration.label
+            .foregroundStyle(foregroundColor(effectiveHover: effectiveHover, effectivePressed: effectivePressed))
+            .frame(width: side, height: side)
+            .background {
+                if let fill = backgroundFill(effectiveHover: effectiveHover, effectivePressed: effectivePressed) {
+                    PanelChromeShape(role: .control)
+                        .fill(fill)
+                }
+            }
+            .overlay {
+                if isActive {
+                    PanelChromeBorder(
+                        role: .control,
+                        color: isDestructive ? PanelDesign.danger : PanelDesign.controlSelectedBorderColor,
+                        calibrationColor: PanelDesign.accentSecondary,
+                        lineWidth: PanelDesign.selectionBorderWidth
+                    )
+                } else if PanelDesign.isBrutal && (effectiveHover || effectivePressed) {
+                    PanelChromeBorder(
+                        role: .control,
+                        color: PanelDesign.textPrimary,
+                        lineWidth: 1
+                    )
+                }
+            }
+            .contentShape(PanelChromeShape(role: .control))
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+            .modifier(
+                ThemeButtonInteraction(
+                    isPressed: effectivePressed,
+                    isEnabled: isEnabled,
+                    pressedScale: PanelDesign.iconPressScale
+                )
+            )
+            .panelFocusRing(isFocused: isFocused && isEnabled, role: .control)
+            .focusEffectDisabled()
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: effectiveHover)
+            .animation(reduceMotion ? nil : PanelDesign.selectionAnimation, value: isActive)
+            .onHover { isHovering = isEnabled ? $0 : false }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { isHovering = false }
+            }
+    }
+
+    private func foregroundColor(effectiveHover: Bool, effectivePressed: Bool) -> Color {
+        if isDestructive {
+            return PanelDesign.danger
+        }
+        if isActive {
+            return PanelDesign.accent
+        }
+        if effectiveHover || effectivePressed {
+            return PanelDesign.textPrimary
+        }
+        return PanelDesign.textSecondary
+    }
+
+    private func backgroundFill(effectiveHover: Bool, effectivePressed: Bool) -> Color? {
+        if effectivePressed {
+            return isDestructive ? PanelDesign.danger.opacity(0.20) : PanelDesign.pressedFill
+        }
+        if isActive {
+            if effectiveHover {
+                return isDestructive
+                    ? PanelDesign.danger.opacity(0.22)
+                    : PanelDesign.accent.opacity(0.22)
+            }
+            return isDestructive
+                ? PanelDesign.danger.opacity(0.14)
+                : PanelDesign.accent.opacity(0.14)
+        }
+        if effectiveHover {
+            return isDestructive ? PanelDesign.danger.opacity(0.12) : PanelDesign.bgHover
+        }
+        return nil
     }
 }
 
 private struct PanelHoverSurface: ViewModifier {
     var cornerRadius: CGFloat
 
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var themeController = PanelThemeController.shared
     @State private var isHovering = false
 
     func body(content: Content) -> some View {
         let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
         return content
             .background {
-                if isHovering {
+                if effectiveHover {
                     PanelChromeShape(role: .control, corner: cornerRadius)
-                        .fill(PanelDesign.bgHighlight)
+                        .fill(PanelDesign.bgHover)
                 }
             }
             .overlay {
-                if isHovering {
+                if effectiveHover {
                     PanelChromeBorder(
                         role: .control,
-                        color: PanelDesign.accent.opacity(0.28),
+                        color: PanelDesign.accent.opacity(0.32),
                         calibrationColor: PanelDesign.accentSecondary,
                         corner: cornerRadius
                     )
                 }
             }
-            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isHovering)
-            .onHover { isHovering = $0 }
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: effectiveHover)
+            .onHover { isHovering = isEnabled ? $0 : false }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { isHovering = false }
+            }
     }
 }
 
@@ -3055,8 +3476,34 @@ extension View {
         modifier(PremiumPanelBackground())
     }
 
-    func pasteCardSurface(isAttention: Bool = false, isSelected: Bool = false) -> some View {
-        modifier(PasteCardSurface(isAttention: isAttention, isSelected: isSelected))
+    func pasteCardSurface(
+        isAttention: Bool = false,
+        isSelected: Bool = false,
+        usesFullSelectionBorder: Bool = false
+    ) -> some View {
+        modifier(
+            PasteCardSurface(
+                isAttention: isAttention,
+                isSelected: isSelected,
+                usesFullSelectionBorder: usesFullSelectionBorder
+            )
+        )
+    }
+
+    func panelFocusRing(
+        isFocused: Bool,
+        role: PanelShapeRole = .control,
+        corner: CGFloat? = nil
+    ) -> some View {
+        modifier(PanelFocusRing(isFocused: isFocused, role: role, corner: corner))
+    }
+
+    /// 加在 `Button` / `Menu` 本身上（不要加在 label 里）。
+    func panelControlFocusRing(
+        role: PanelShapeRole = .control,
+        corner: CGFloat? = nil
+    ) -> some View {
+        modifier(PanelControlFocusRing(role: role, corner: corner))
     }
 
     func panelHoverSurface(cornerRadius: CGFloat = PanelDesign.radius) -> some View {
@@ -3077,6 +3524,9 @@ private struct AppColorSchemeModifier: ViewModifier {
         content
             .preferredColorScheme(theme.preferredColorScheme)
             .tint(PanelDesign.accent)
+            .onChange(of: theme.revision) { _, _ in
+                theme.scheduleFieldEditorCursorSync()
+            }
     }
 }
 

@@ -114,6 +114,7 @@ struct ShortcutRecorderView: NSViewRepresentable {
         var allowsSingleKey = false
         private var isRecording = false
         private var isHovering = false
+        private var focusedViaMouse = false
         private var appliedThemeRevision: UInt = .max
         private var trackingAreaRef: NSTrackingArea?
         var isActivelyRecording: Bool { isRecording }
@@ -177,6 +178,19 @@ struct ShortcutRecorderView: NSViewRepresentable {
             }
         }
 
+        override func mouseDown(with event: NSEvent) {
+            focusedViaMouse = true
+            super.mouseDown(with: event)
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let didBecome = super.becomeFirstResponder()
+            if didBecome {
+                needsDisplay = true
+            }
+            return didBecome
+        }
+
         @objc private func startRecording() {
             isRecording = true
             ShortcutRecordingState.shared.setRecording(true)
@@ -187,6 +201,11 @@ struct ShortcutRecorderView: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             guard isRecording else {
+                if isEnabled, event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 {
+                    focusedViaMouse = false
+                    startRecording()
+                    return
+                }
                 super.keyDown(with: event)
                 return
             }
@@ -231,8 +250,14 @@ struct ShortcutRecorderView: NSViewRepresentable {
             let boundsRect = bounds
             guard boundsRect.width > 2, boundsRect.height > 2 else { return }
 
+            let showsKeyboardFocusRing = !isRecording
+                && isEnabled
+                && !focusedViaMouse
+                && window?.firstResponder === self
+            // 焦点环和隔离缝画在控件尺寸以内（聚焦时本体收进 3pt），避免被宿主裁掉。
+            let focusInset: CGFloat = showsKeyboardFocusRing ? 3 : 0
             let lineWidth: CGFloat = isRecording ? 1.5 : (PanelDesign.isBrutal ? 1.5 : 1.0)
-            let rect = boundsRect.insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5)
+            let rect = boundsRect.insetBy(dx: focusInset + lineWidth * 0.5, dy: focusInset + lineWidth * 0.5)
             let shapePath = bezelPath(in: rect)
 
             let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
@@ -265,6 +290,18 @@ struct ShortcutRecorderView: NSViewRepresentable {
             NSColor(strokeSwiftUI).setStroke()
             shapePath.stroke()
 
+            if showsKeyboardFocusRing {
+                let gapPath = bezelPath(in: boundsRect.insetBy(dx: 2.5, dy: 2.5))
+                gapPath.lineWidth = 1.0
+                NSColor(PanelDesign.bgBase).setStroke()
+                gapPath.stroke()
+
+                let ringPath = bezelPath(in: boundsRect.insetBy(dx: 1, dy: 1))
+                ringPath.lineWidth = 2.0
+                NSColor(PanelDesign.accent).setStroke()
+                ringPath.stroke()
+            }
+
             let labelText = isRecording ? L("按下快捷键", "Press Shortcut") : hotKey.displayString
             let textSwiftUI: Color = if isRecording {
                 PanelDesign.accent
@@ -274,9 +311,9 @@ struct ShortcutRecorderView: NSViewRepresentable {
                 PanelDesign.textMuted
             }
             let font: NSFont = if PanelDesign.isBrutal {
-                NSFont(name: "Menlo-Bold", size: 11.5) ?? .monospacedSystemFont(ofSize: 11.5, weight: .bold)
+                .monospacedSystemFont(ofSize: 11, weight: .bold)
             } else if PanelDesign.isPixel || PanelDesign.recipe.typography == .technical {
-                .monospacedSystemFont(ofSize: 11.5, weight: hotKey.isAssigned || isRecording ? .semibold : .regular)
+                .monospacedSystemFont(ofSize: 11, weight: hotKey.isAssigned || isRecording ? .semibold : .regular)
             } else {
                 .systemFont(ofSize: 12, weight: hotKey.isAssigned || isRecording ? .semibold : .regular)
             }
@@ -286,7 +323,7 @@ struct ShortcutRecorderView: NSViewRepresentable {
 
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: NSColor(textSwiftUI).withAlphaComponent(isEnabled ? 1.0 : 0.45),
+                .foregroundColor: NSColor(textSwiftUI).withAlphaComponent(isEnabled ? 1.0 : 0.40),
                 .paragraphStyle: paragraph
             ]
             let attrString = NSAttributedString(string: labelText, attributes: attrs)
@@ -325,10 +362,15 @@ struct ShortcutRecorderView: NSViewRepresentable {
 
         override func resignFirstResponder() -> Bool {
             let didResign = super.resignFirstResponder()
-            if didResign, isRecording {
-                isRecording = false
-                ShortcutRecordingState.shared.setRecording(false)
-                updateTitle()
+            if didResign {
+                focusedViaMouse = false
+                if isRecording {
+                    isRecording = false
+                    ShortcutRecordingState.shared.setRecording(false)
+                    updateTitle()
+                } else {
+                    needsDisplay = true
+                }
             }
             return didResign
         }

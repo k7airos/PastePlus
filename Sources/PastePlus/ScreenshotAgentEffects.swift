@@ -19,6 +19,9 @@ final class ScreenshotAgentQuickBubbleState: ObservableObject {
     private static let iconExitGraceNanoseconds: UInt64 = 190_000_000
     private static let bubbleExitGraceNanoseconds: UInt64 = 130_000_000
     private static let exitAnimationDurationNanoseconds: UInt64 = 170_000_000
+    /// 指针要在 AI 图标上停住这么久才弹，横向扫过去「复制」「保存」时不会挡住选区。
+    private static let dwellNanoseconds: UInt64 = 250_000_000
+    private var presentTask: Task<Void, Never>?
 
     func updateButtonFrame(_ frame: CGRect) {
         if buttonFrame != frame {
@@ -28,9 +31,19 @@ final class ScreenshotAgentQuickBubbleState: ObservableObject {
 
     func iconHoverChanged(_ hovering: Bool, canPresent: Bool) {
         isHoveringIcon = hovering
+        presentTask?.cancel()
+        presentTask = nil
         if hovering {
             guard canPresent else { return }
-            presentNow()
+            if isMounted {
+                presentNow()
+                return
+            }
+            presentTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: Self.dwellNanoseconds)
+                guard !Task.isCancelled, let self, self.isHoveringIcon else { return }
+                self.presentNow()
+            }
         } else {
             scheduleDismiss(after: Self.iconExitGraceNanoseconds)
         }
@@ -52,6 +65,8 @@ final class ScreenshotAgentQuickBubbleState: ObservableObject {
     }
 
     func dismissImmediately() {
+        presentTask?.cancel()
+        presentTask = nil
         dismissTask?.cancel()
         dismissTask = nil
         unmountTask?.cancel()
@@ -166,8 +181,8 @@ struct ScreenshotAgentQuickBubbleView: View {
         }()
         let scaleAnchor: UnitPoint = resolved.edge == .below ? .top : .bottom
         let transitionAnimation: Animation = state.isVisible
-            ? (reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.22, dampingFraction: 0.88))
-            : .easeOut(duration: 0.14)
+            ? (reduceMotion ? .linear(duration: 0.08) : .spring(response: 0.22, dampingFraction: 0.88))
+            : (reduceMotion ? .linear(duration: 0.08) : .timingCurve(0.3, 0, 1, 1, duration: 0.10))
 
         HStack(spacing: 4) {
             // 第一个默认按钮：对话
@@ -199,7 +214,7 @@ struct ScreenshotAgentQuickBubbleView: View {
                     onRunQuickAction(action)
                 }
                 .disabled(session.isRunning)
-                .opacity(session.isRunning ? 0.5 : 1)
+                .opacity(session.isRunning ? PanelDesign.disabledOpacity : 1)
             }
         }
         .fixedSize()
@@ -286,14 +301,14 @@ struct ScreenshotAgentQuickBubbleView: View {
 
         return Button(action: action) {
             HStack(spacing: 4) {
-                Image(appSymbol: symbol, pointSize: 10.5)
+                Image(appSymbol: symbol, pointSize: 11)
                 Text(title)
                     .font(.system(size: 11, weight: isPrimary ? .semibold : .medium))
                     .lineLimit(1)
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, 8)
-            .padding(.vertical, 4.5)
+            .padding(.vertical, 5)
             .background(fill)
             .clipShape(PanelChromeShape(role: .control, corner: 7))
             .overlay(
@@ -307,7 +322,7 @@ struct ScreenshotAgentQuickBubbleView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .screenshotTip(helpText)
         .onHover { hovering in
             if hovering {
                 hoveredItemID = id
@@ -374,7 +389,9 @@ struct ScreenshotAgentWorkingGlowView: View {
                 .opacity(glowOpacity)
                 .transaction { tx in
                     tx.disablesAnimations = false
-                    tx.animation = .easeInOut(duration: isRunning ? 0.26 : 0.30)
+                    tx.animation = reduceMotion
+                        ? .linear(duration: 0.08)
+                        : .easeInOut(duration: isRunning ? 0.26 : 0.30)
                 }
             }
         }
@@ -520,23 +537,25 @@ struct ScreenshotAgentWorkingBadgeView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L("点击查看 AI 助手详情", "Click to open AI Assistant"))
+            .screenshotTip(L("点击查看 AI 助手详情", "Click to open AI Assistant"))
 
             Button(action: onStop) {
-                Image(appSymbol: "xmark", pointSize: 8.5)
+                Image(appSymbol: "xmark", pointSize: 10)
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .frame(width: 15, height: 15)
+                    .frame(width: 16, height: 16)
                     .background(ScreenshotToolbarChrome.chipFill.opacity(0.8))
                     .clipShape(Circle())
+                    .frame(width: 24, height: 24)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(L("停止 AI 处理（Esc）", "Stop AI processing (Esc)"))
+            .accessibilityLabel(L("停止 AI 处理", "Stop AI processing"))
+            .screenshotTip(L("停止 AI 处理", "Stop AI processing"), shortcut: "Esc")
         }
         .fixedSize()
         .padding(.leading, 8)
         .padding(.trailing, 5)
-        .padding(.vertical, 3.5)
+        .padding(.vertical, 2)
         .background(
             ScreenshotChromeBackground(
                 shape: PanelChromeShape(role: .capsule, corner: 12),
@@ -565,7 +584,7 @@ struct ScreenshotAgentWorkingBadgeView: View {
         .scaleEffect(reduceMotion ? 1 : (isAppeared ? 1 : 0.94), anchor: .leading)
         .transaction { tx in
             tx.disablesAnimations = false
-            tx.animation = reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.24, dampingFraction: 0.88)
+            tx.animation = reduceMotion ? .linear(duration: 0.08) : .spring(response: 0.24, dampingFraction: 0.88)
         }
         .onGeometryChange(for: CGSize.self) { geometry in
             geometry.size

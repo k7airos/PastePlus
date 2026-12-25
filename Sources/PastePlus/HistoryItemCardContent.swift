@@ -86,9 +86,10 @@ struct TodoCardContent: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(todo.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(todo.isCompleted ? PanelDesign.textDim : PanelDesign.textPrimary)
-                    .strikethrough(todo.isCompleted, color: PanelDesign.textDim)
+                    .font(PanelDesign.bodyMediumFont)
+                    .lineSpacing(PanelDesign.bodyLineSpacing)
+                    .foregroundStyle(todo.isCompleted ? PanelDesign.textMuted : PanelDesign.textPrimary)
+                    .strikethrough(todo.isCompleted, color: PanelDesign.textMuted)
                     .lineLimit(3)
                 if !detail.isEmpty {
                     Text(detail)
@@ -105,7 +106,6 @@ struct TodoCardContent: View {
                 .padding(.top, 8)
                 .padding(.bottom, 10)
         }
-        .opacity(todo.isCompleted ? 0.62 : 1)
     }
 
     private var detail: String {
@@ -123,7 +123,7 @@ struct TodoCardContent: View {
                 .lineLimit(1)
             Spacer(minLength: 4)
             Image(appSymbol: todo.isCompleted ? "checkmark.circle.fill" : "circle", pointSize: 12)
-                .foregroundStyle(todo.isCompleted ? PanelDesign.success : PanelDesign.textDim)
+                .foregroundStyle(todo.isCompleted ? PanelDesign.success : PanelDesign.textMuted)
         }
     }
 
@@ -222,7 +222,7 @@ struct QRCodeCardContent: View {
                         .scaledToFit()
                         .padding(6)
                         .background(Color.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
                 } else {
                     Label(
                         didLoad ? L("二维码图片不可用", "QR image unavailable") : L("二维码加载中", "Loading QR code"),
@@ -339,13 +339,17 @@ struct GroupCardContent: View {
                 .padding(.horizontal, 12)
 
             HStack(spacing: 6) {
-                Text(L("\(summary.memberCount) 条", "\(summary.memberCount) items"))
+                Text(L("\(summary.memberCount) 条", summary.memberCount == 1 ? "1 item" : "\(summary.memberCount) items"))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Text(summary.group.updatedAt.panelRelativeAge)
-                    .foregroundStyle(PanelDesign.textDim)
+                    .lineLimit(1)
                 Spacer(minLength: 4)
                 Label(isExpanded ? L("已打开", "Open") : L("点击查看", "View"), appSymbol: "square.grid.2x2")
                     .labelStyle(.titleAndIcon)
-                    .foregroundStyle(tint)
+                    .foregroundStyle(PanelDesign.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(PanelDesign.textMuted)
@@ -370,7 +374,7 @@ struct GroupCardContent: View {
             let columns = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
             LazyVGrid(columns: columns, spacing: 4) {
                 ForEach(records) { record in
-                    GroupMosaicTile(record: record)
+                    GroupMosaicTile(record: record, textLines: records.count <= 2 ? 4 : 2)
                         .frame(height: records.count <= 2 ? 72 : 42)
                 }
             }
@@ -382,12 +386,13 @@ struct GroupCardContent: View {
 /// 收藏夹拼贴里的一格：图片显示缩略图，文本显示开头，链接显示域名，文件显示图标。
 private struct GroupMosaicTile: View {
     var record: ClipboardRecord
+    var textLines: Int
 
     var body: some View {
         // 先铺满格子再叠内容并裁切：大图按填充模式显示时不会把拼贴撑开。
         PanelDesign.bgHighlight
             .overlay { content }
-            .clipShape(PanelChromeShape(role: .card, corner: 5))
+            .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
     }
 
     @ViewBuilder
@@ -407,7 +412,7 @@ private struct GroupMosaicTile: View {
             VStack(spacing: 2) {
                 Image(appSymbol: "globe", pointSize: 10).foregroundStyle(PanelDesign.accentSecondary)
                 Text(record.urlString.flatMap(URL.init(string:))?.host() ?? record.preview)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(PanelDesign.textMuted)
                     .lineLimit(1)
             }
@@ -416,16 +421,16 @@ private struct GroupMosaicTile: View {
             VStack(spacing: 2) {
                 Image(appSymbol: "doc", pointSize: 11).foregroundStyle(PanelDesign.textDim)
                 Text(URL(fileURLWithPath: record.filePaths.first ?? record.preview).lastPathComponent)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(PanelDesign.textMuted)
                     .lineLimit(1)
             }
             .padding(.horizontal, 4)
         case .text:
             Text(record.preview)
-                .font(.system(size: 9))
+                .font(.system(size: 10))
                 .foregroundStyle(PanelDesign.textPrimary)
-                .lineLimit(3)
+                .lineLimit(textLines)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(4)
         }
@@ -445,11 +450,11 @@ struct GroupMembershipStripe: View {
             let shown = Array(colorIndexes.prefix(3))
             HStack(spacing: 2) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, index in
-                    Capsule().fill(ClipboardGroupColors.color(index))
+                    PanelChromeShape(role: .capsule).fill(ClipboardGroupColors.color(index))
                 }
                 if colorIndexes.count > shown.count {
                     Text("+\(colorIndexes.count - shown.count)")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(PanelDesign.textMuted)
                         .fixedSize()
                 }
@@ -463,10 +468,20 @@ private struct HistoryGroupExpandedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct HistoryMultiSelectingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// 收藏夹卡片的网格是否打开，卡片底部据此显示「点击查看 / 已打开」。
     var historyGroupExpanded: Bool {
         get { self[HistoryGroupExpandedKey.self] }
         set { self[HistoryGroupExpandedKey.self] = newValue }
+    }
+
+    /// 历史卡片是否处于多选模式，头部据此避让右上角勾选圆。
+    var isHistoryMultiSelecting: Bool {
+        get { self[HistoryMultiSelectingKey.self] }
+        set { self[HistoryMultiSelectingKey.self] = newValue }
     }
 }

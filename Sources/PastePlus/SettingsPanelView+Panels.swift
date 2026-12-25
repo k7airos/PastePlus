@@ -91,7 +91,7 @@ extension SettingsPanelView {
                 title: L("待办打开方式", "Open Todos In"),
                 detail: canOpenInHistory
                     ? nil
-                    : L("「待办」标签已隐藏，固定打开独立窗口", "Todos tab is hidden; opens the standalone window"),
+                    : L("「待办」标签已隐藏，只能独立窗口", "Todos tab hidden; window only"),
                 isHighlighted: highlightedTargetID == "open_todo_in_history"
             ) {
                 SettingsSegmentedPicker(
@@ -107,7 +107,7 @@ extension SettingsPanelView {
                     ]
                 )
                 .disabled(!canOpenInHistory)
-                .opacity(canOpenInHistory ? 1 : 0.56)
+                .opacity(canOpenInHistory ? 1 : PanelDesign.disabledOpacity)
             }
             .id("open_todo_in_history")
 

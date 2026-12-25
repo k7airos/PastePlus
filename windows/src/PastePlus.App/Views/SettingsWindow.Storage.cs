@@ -71,8 +71,9 @@ public sealed partial class SettingsWindow
                 Toggle(capture.IsMonitoringPaused, on => _settings.Update(s => s with { IsMonitoringPaused = on })),
                 help: L("开启后，新复制的内容不会保存到历史。", "When enabled, newly copied items will not be saved to history.")),
             Row(L("图片离线文字索引", "Offline Image OCR Index"),
-                L("在后台离线识别复制图片中的文字，便于在历史里搜索", "Recognizes text in copied images offline so History search can find them"),
-                Toggle(capture.IndexClipboardImagesWithOcr, on => _settings.Update(s => s with { IndexClipboardImagesWithOcr = on }))));
+                L("让历史搜索能搜到图片里的字", "Makes text in images searchable"),
+                Toggle(capture.IndexClipboardImagesWithOcr, on => _settings.Update(s => s with { IndexClipboardImagesWithOcr = on })),
+                help: L("在后台离线识别复制图片中的文字，便于在历史里搜索。", "Recognizes text in copied images offline so History search can find them.")));
         RegisterSearchTarget("history_capture", captureGroup);
         page.Children.Add(captureGroup);
 
@@ -82,17 +83,17 @@ public sealed partial class SettingsWindow
         var isCustomRetention = initialPresetIndex < 0;
         var selectedRetentionSegment = isCustomRetention ? 4 : initialPresetIndex;
 
-        var retention = Number(isCustomRetention ? limits.RetentionDays : Math.Max(1, limits.RetentionDays), 0, 3_650);
-        var count = Number(limits.MaximumRecordCount, 1, 100_000);
-        var textItem = Number(limits.MaximumTextItemBytes / MB, 1, 64);
-        var textTotal = Number(limits.MaximumTotalTextBytes / MB, 16, 16_384);
-        var imageItem = Number(limits.MaximumImageBytes / MB, 1, 512);
-        var imagePixels = Number(limits.MaximumImagePixels / 1_000_000, 1, 250);
-        var imageTotal = Number(limits.MaximumImageDiskBytes / (1024 * MB), 1, 1_024);
+        var retention = Number(isCustomRetention ? limits.RetentionDays : Math.Max(1, limits.RetentionDays), 0, 3_650, SettingsLayout.StandardSlot);
+        var count = Number(limits.MaximumRecordCount, 1, 100_000, SettingsLayout.StandardSlot);
+        var textItem = Number(limits.MaximumTextItemBytes / MB, 1, 64, SettingsLayout.StandardSlot);
+        var textTotal = Number(limits.MaximumTotalTextBytes / MB, 16, 16_384, SettingsLayout.StandardSlot);
+        var imageItem = Number(limits.MaximumImageBytes / MB, 1, 512, SettingsLayout.StandardSlot);
+        var imagePixels = Number(limits.MaximumImagePixels / 1_000_000, 1, 250, SettingsLayout.StandardSlot);
+        var imageTotal = Number(limits.MaximumImageDiskBytes / (1024 * MB), 1, 1_024, SettingsLayout.StandardSlot);
 
         StackPanel retentionGroup = null!;
         Grid customRetentionRow = null!;
-        SegmentedControl retentionSegmented = null!;
+        Action<int> selectRetention = null!;
 
         var limitsErrorLabel = Label("", 12, _palette.Danger, FontWeights.Medium);
         limitsErrorLabel.TextWrapping = TextWrapping.Wrap;
@@ -127,7 +128,7 @@ public sealed partial class SettingsWindow
                 var presetIndex = Array.IndexOf(retentionPresets, source.RetentionDays);
                 var custom = presetIndex < 0;
                 selectedRetentionSegment = custom ? 4 : presetIndex;
-                retentionSegmented.SetSelected(selectedRetentionSegment, animate: false);
+                selectRetention(selectedRetentionSegment);
                 retention.Value = source.RetentionDays;
                 SetGroupRowVisibility(retentionGroup, customRetentionRow, custom);
 
@@ -279,9 +280,8 @@ public sealed partial class SettingsWindow
             }
         }
 
-        retentionSegmented = CreateSegmented(
-            _palette,
-            [L("7天", "7d"), L("30天", "30d"), L("90天", "90d"), L("永久", "Forever"), L("自定义", "Custom")],
+        var retentionPicker = Choice(
+            [L("7 天", "7 days"), L("30 天", "30 days"), L("90 天", "90 days"), L("永久", "Forever"), L("自定义", "Custom")],
             selectedRetentionSegment,
             index =>
             {
@@ -310,7 +310,8 @@ public sealed partial class SettingsWindow
                 }
                 ScheduleAutoApplyLimits(immediate: true);
             },
-            minItemWidth: 44);
+            out selectRetention);
+        AutomationProperties.SetName(retentionPicker, L("历史保留时间", "Retention Period"));
 
         foreach (var box in new[] { retention, count, textItem, textTotal, imageItem, imagePixels, imageTotal })
         {
@@ -331,7 +332,7 @@ public sealed partial class SettingsWindow
             limitsRiskLabel.Visibility = Visibility.Collapsed;
             ScheduleAutoApplyLimits(immediate: true);
         });
-        resetDefaultsButton.MinHeight = 26;
+        resetDefaultsButton.MinHeight = SettingsLayout.ControlHeight;
         resetDefaultsButton.Padding = new Thickness(10, 0, 10, 0);
         resetDefaultsButton.FontSize = 11;
         AutomationProperties.SetName(resetDefaultsButton, L("恢复默认配额", "Reset Defaults"));
@@ -349,7 +350,7 @@ public sealed partial class SettingsWindow
         retentionGroup = Group(
             L("保留与容量", "Retention & Capacity"),
             L("收藏项长期保留，不计入上限。", "Favorites are kept indefinitely and excluded from limits."),
-            Row(L("历史保留时间", "Retention Period"), null, retentionSegmented.Root,
+            Row(L("历史保留时间", "Retention Period"), null, retentionPicker,
                 help: L("选「永久」时仍受总条数与磁盘配额保护。", "\"Forever\" remains bounded by item count and storage caps.")),
             customRetentionRow,
             Row(L("历史记录上限（条）", "Max History Items"), null, count));
@@ -431,11 +432,13 @@ public sealed partial class SettingsWindow
         var dataButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         dataButtons.Children.Add(openData);
         dataButtons.Children.Add(changeData);
+        var dataRow = Row(L("当前位置", "Current Folder"), SettingsLayout.MiddleTruncate(_paths.Root, PathCharacters), dataButtons);
+        ToolTipService.SetToolTip(dataRow, _paths.Root);
         var dataLocationGroup = GroupWithHelp(
             L("数据位置", "Data Location"),
             L("历史记录、图片、待办、二维码、设置和日志都保存在这个文件夹。更改后 PastePlus 会重启并把现有数据移过去。", "History, images, todos, QR codes, settings, and logs are stored here. PastePlus will restart to move existing data."),
             null,
-            Row(L("当前位置", "Current Folder"), _paths.Root, dataButtons));
+            dataRow);
         RegisterSearchTarget("history_data_location", dataLocationGroup);
         page.Children.Add(dataLocationGroup);
 
@@ -524,14 +527,14 @@ public sealed partial class SettingsWindow
         };
 
         _usageExpandBudgetPill = ActionButton(L("扩容预算 →", "Expand Budget →"), accent: false, onExpandBudget);
-        _usageExpandBudgetPill.MinHeight = 24;
+        _usageExpandBudgetPill.MinHeight = SettingsLayout.ControlHeight;
         _usageExpandBudgetPill.Padding = new Thickness(9, 2, 9, 2);
         _usageExpandBudgetPill.FontSize = 11;
         _usageExpandBudgetPill.CornerRadius = new CornerRadius(Math.Min(12, _palette.PillCorner));
         _usageExpandBudgetPill.Resources["ButtonBackground"] = Palette.Brush(_palette.Warning, 0.14);
         _usageExpandBudgetPill.Resources["ButtonBackgroundPointerOver"] = Palette.Brush(_palette.Warning, 0.22);
         _usageExpandBudgetPill.Resources["ButtonBackgroundPressed"] = Palette.Brush(_palette.Warning, 0.28);
-        _usageExpandBudgetPill.Resources["ButtonBorderBrush"] = Palette.Brush(_palette.Warning, 0.42);
+        _usageExpandBudgetPill.Resources["ButtonBorderBrush"] = Palette.Brush(_palette.Warning, 0.40);
         _usageExpandBudgetPill.Resources["ButtonBorderBrushPointerOver"] = Palette.Brush(_palette.Warning, 0.65);
         _usageExpandBudgetPill.Resources["ButtonBorderBrushPressed"] = Palette.Brush(_palette.Warning, 0.75);
         foreach (var state in new[] { "", "PointerOver", "Pressed" })
@@ -677,8 +680,8 @@ public sealed partial class SettingsWindow
         header.Children.Add(dot);
         header.Children.Add(title);
 
-        valueLabel = Label("0", 12.5, _palette.TextPrimary, FontWeights.SemiBold);
-        budgetLabel = Label("", 10.5, _palette.TextMuted, FontWeights.Medium);
+        valueLabel = Label("0", 12, _palette.TextPrimary, FontWeights.SemiBold);
+        budgetLabel = Label("", 11, _palette.TextMuted, FontWeights.Medium);
         budgetLabel.VerticalAlignment = VerticalAlignment.Bottom;
         budgetLabel.Margin = new Thickness(0, 0, 0, 1);
 

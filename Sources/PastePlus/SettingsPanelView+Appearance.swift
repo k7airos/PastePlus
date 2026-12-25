@@ -17,7 +17,9 @@ extension SettingsPanelView {
                         appState.updateSettings { $0.themeStyle = style }
                     }
                 )
+                .settingsTargetHighlight(highlightedTargetID == "theme_style")
             }
+            .id("theme_style")
 
             if palettesCount > 1 {
                 VStack(alignment: .leading, spacing: 8) {
@@ -29,7 +31,9 @@ extension SettingsPanelView {
                             appState.updateSettings { $0.themeColorSelection = selection }
                         }
                     )
+                    .settingsTargetHighlight(highlightedTargetID == "theme_palette")
                 }
+                .id("theme_palette")
             }
 
             SettingsGroup(title: L("面板质感", "Panel Surface")) {
@@ -51,7 +55,8 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("表面不透明度", "Surface Opacity"),
-                    help: surfaceOpacityHelpText
+                    help: surfaceOpacityHelpText,
+                    isHighlighted: highlightedTargetID == "surface_opacity"
                 ) {
                     SettingsSliderControl(
                         value: surfaceOpacityBinding,
@@ -70,6 +75,7 @@ extension SettingsPanelView {
                         }
                     }
                 }
+                .id("surface_opacity")
             }
 
             panelBackdropSettingsGroup
@@ -175,6 +181,13 @@ extension SettingsPanelView {
                 }
             }
 
+            if backdrop.hasImage && backdrop.enabled {
+                SettingsDivider()
+                SettingsBackdropPreview(store: backdropStore, intensity: backdrop.imageIntensity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
+
             if let errorMessage = backdropStore.lastErrorMessage {
                 SettingsDivider()
                 HStack(spacing: 6) {
@@ -184,7 +197,7 @@ extension SettingsPanelView {
                         .font(.system(size: 11))
                         .foregroundStyle(PanelDesign.danger)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
 
@@ -197,7 +210,7 @@ extension SettingsPanelView {
                         .font(.system(size: 11))
                         .foregroundStyle(PanelDesign.warning)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
         }
@@ -288,12 +301,12 @@ extension SettingsPanelView {
         if PanelTheme.supportsNativeLiquidGlass {
             return L(
                 "开启后使用 macOS 26+ 原生 Liquid Glass 折射材质；关闭切回经典自绘流光效果。",
-                "Use native macOS 26+ Liquid Glass refraction; turn off for classic custom glow."
+                "Native macOS 26+ Liquid Glass; turn off for classic glow"
             )
         }
         return L(
             "需要 macOS 26 及以上系统支持；当前系统自动使用经典自绘流光效果。",
-            "Requires macOS 26 or later; using classic custom glow on this Mac."
+            "Requires macOS 26+; using classic glow on this Mac"
         )
     }
 
@@ -363,5 +376,81 @@ extension SettingsPanelView {
         return appState.settings.isCustomSurfaceOpacity
             ? pct
             : L("形态默认（\(pct)）", "Style Default (\(pct))")
+    }
+}
+
+/// 背景图实时预览条：按当前显影度、垂直位置与模糊渲染一条横向切片，上面摆两张示意卡片。
+private struct SettingsBackdropPreview: View {
+    @ObservedObject var store: PanelBackdropImageStore
+    let intensity: Double
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.displayScale) private var displayScale
+
+    private static let height: CGFloat = 104
+
+    var body: some View {
+        let _ = themeController.revision
+        GeometryReader { proxy in
+            ZStack {
+                PanelDesign.bgBase
+                if let image = store.previewImage {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .opacity(intensity)
+                }
+                HStack(spacing: 12) {
+                    mockCard
+                    mockCard
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+            .onChange(of: proxy.size, initial: true) { _, size in
+                store.prepareSettingsPreview(size: size, displayScale: displayScale)
+            }
+        }
+        .frame(height: Self.height)
+        .clipShape(PanelChromeShape(role: .card))
+        .overlay(
+            PanelChromeBorder(role: .card, color: PanelDesign.borderSubtle, calibrationColor: PanelDesign.accent)
+        )
+        .onDisappear { store.clearSettingsPreview() }
+        .accessibilityLabel(L("背景图预览", "Backdrop preview"))
+    }
+
+    private var mockCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Capsule().fill(PanelDesign.textSecondary).frame(width: 64, height: 6)
+            Capsule().fill(PanelDesign.textDim).frame(width: 92, height: 4)
+            Capsule().fill(PanelDesign.textDim).frame(width: 76, height: 4)
+        }
+        .padding(12)
+        .frame(width: 128, height: 72, alignment: .topLeading)
+        .background(PanelDesign.bgElevated)
+        .clipShape(PanelChromeShape(role: .card))
+        .overlay(
+            PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.accent)
+        )
+    }
+}
+
+private extension View {
+    /// 搜索跳转到的不是单行设置时，给整块套一圈高亮框。
+    func settingsTargetHighlight(_ isHighlighted: Bool) -> some View {
+        overlay {
+            if isHighlighted {
+                PanelChromeBorder(
+                    role: .card,
+                    color: PanelDesign.controlSelectedBorderColor,
+                    calibrationColor: PanelDesign.accentSecondary,
+                    lineWidth: PanelDesign.selectionBorderWidth
+                )
+                .padding(-4)
+                .allowsHitTesting(false)
+            }
+        }
     }
 }

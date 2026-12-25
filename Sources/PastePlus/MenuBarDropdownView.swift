@@ -165,9 +165,9 @@ struct MenuBarDropdownView: View {
                 HistoryDeleteConfirmationScrim {
                     folderEditorForm
                         .frame(width: CGFloat(MenuBarDropdownLayout.preferredWidth) - 24)
-                        .clipShape(PanelChromeShape(role: .card, corner: 10))
+                        .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
                         .overlay(
-                            PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.accent, corner: 10)
+                            PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.accent, corner: PanelDesign.tileCorner)
                         )
                         .shadow(color: PanelDesign.trayShadow, radius: 14, x: 0, y: 6)
                 }
@@ -176,15 +176,15 @@ struct MenuBarDropdownView: View {
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: deleteConfirmation != nil)
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: folderEditor != nil)
         .background(PanelBackdrop(level: .elevated))
-        .clipShape(PanelChromeShape(role: .panel, corner: 10))
-        .contentShape(PanelChromeShape(role: .panel, corner: 10))
+        .clipShape(PanelChromeShape(role: .panel, corner: PanelDesign.popoverCorner))
+        .contentShape(PanelChromeShape(role: .panel, corner: PanelDesign.popoverCorner))
         .overlay {
             if !(PanelTheme.usesNativeLiquidGlass && !reduceTransparency) {
                 PanelChromeBorder(
                     role: .panel,
                     color: PanelDesign.borderSubtle,
                     calibrationColor: PanelDesign.accent,
-                    corner: 10
+                    corner: PanelDesign.popoverCorner
                 )
             }
         }
@@ -308,30 +308,15 @@ struct MenuBarDropdownView: View {
             searchField
             // 待办和二维码有各自的删除方式，这里只批量删除剪贴板记录。
             if deleteScope != nil {
-                Button(action: requestDeleteConfirmation) {
-                    AppIcon(
-                        systemName: "trash",
-                        size: .sm,
-                        style: .plain,
-                        foregroundColor: PanelDesign.textMuted
-                    )
-                }
-                .buttonStyle(IconOnlyButtonStyle())
-                .help(L("删除全部\(selectedTab.title)", "Delete all \(selectedTab.title)"))
-                .accessibilityLabel(L("删除全部\(selectedTab.title)", "Delete all \(selectedTab.title)"))
-            }
-
-            Button(action: onOpenSettings) {
-                AppIcon(
-                    systemName: "gearshape",
-                    size: .sm,
-                    style: .plain,
-                    foregroundColor: PanelDesign.textMuted
+                PanelToolbarIconButton(
+                    systemName: "trash",
+                    helpText: L("删除全部\(selectedTab.title)", "Delete all \(selectedTab.title)"),
+                    isGhost: true,
+                    action: requestDeleteConfirmation
                 )
             }
-            .buttonStyle(IconOnlyButtonStyle())
-            .help(L("设置", "Settings"))
-            .accessibilityLabel(L("设置", "Settings"))
+
+            PanelToolbarIconButton(systemName: "gearshape", helpText: L("设置", "Settings"), isGhost: true, action: onOpenSettings)
         }
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
@@ -341,7 +326,11 @@ struct MenuBarDropdownView: View {
         HStack(spacing: 6) {
             Image(appSymbol: "magnifyingglass", pointSize: 11)
                 .foregroundStyle(focusedField == .search ? PanelDesign.accent : PanelDesign.textMuted)
-            TextField(L("搜索\(selectedTab.title)", "Search \(selectedTab.title)"), text: $searchText)
+            TextField(
+                L("搜索\(selectedTab.title)", "Search \(selectedTab.title)"),
+                text: $searchText,
+                prompt: .panelPlaceholder(L("搜索\(selectedTab.title)", "Search \(selectedTab.title)"))
+            )
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
@@ -352,16 +341,20 @@ struct MenuBarDropdownView: View {
                     searchText = ""
                     appliedQuery = ""
                 } label: {
-                    Image(appSymbol: "xmark.circle.fill", pointSize: 11)
+                    Image(appSymbol: "xmark.circle.fill", pointSize: 12)
                         .foregroundStyle(PanelDesign.textMuted)
+                        .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .panelControlFocusRing(role: .capsule)
                 .help(L("清除搜索", "Clear search"))
                 .accessibilityLabel(L("清除搜索", "Clear search"))
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
+        .padding(.leading, 10)
+        .padding(.trailing, searchText.isEmpty ? 10 : 2)
+        .frame(height: PanelDesign.controlHeightCompact)
         .background(
             NativeLiquidGlass.recessedWellFill(
                 for: PanelDesign.fieldFill,
@@ -372,8 +365,9 @@ struct MenuBarDropdownView: View {
         .overlay(
             PanelChromeBorder(
                 role: .capsule,
-                color: focusedField == .search ? PanelDesign.accent.opacity(0.75) : PanelDesign.borderSubtle,
-                calibrationColor: PanelDesign.accentSecondary
+                color: focusedField == .search ? PanelDesign.controlSelectedBorderColor : PanelDesign.borderSubtle,
+                calibrationColor: PanelDesign.accentSecondary,
+                lineWidth: focusedField == .search ? 1.5 : 1
             )
         )
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: focusedField)
@@ -431,11 +425,19 @@ struct MenuBarDropdownView: View {
             return true
         case 125, 126:
             guard modifiers.isEmpty else { return false }
-            moveSelection(by: (event.keyCode == 125 ? 1 : -1) * verticalStep)
+            if selectedTab == .favorites {
+                moveFavoriteSelection(event.keyCode == 125 ? .down : .up)
+            } else {
+                moveSelection(by: (event.keyCode == 125 ? 1 : -1) * verticalStep)
+            }
             return true
         case 123, 124:
             guard modifiers.isEmpty, allowsHorizontalNavigation else { return false }
-            moveSelection(by: event.keyCode == 124 ? 1 : -1)
+            if selectedTab == .favorites {
+                moveFavoriteSelection(event.keyCode == 124 ? .right : .left)
+            } else {
+                moveSelection(by: event.keyCode == 124 ? 1 : -1)
+            }
             return true
         case 36, 76:
             guard (modifiers.isEmpty || modifiers == .shift), focusedField != .quickTodo else { return false }
@@ -454,8 +456,10 @@ struct MenuBarDropdownView: View {
     }
 
     /// 网格里左右键选择相邻项；搜索框有文字时左右键留给输入框移动光标。
+    /// 「收藏」页只有上半区的收藏夹是网格。
     private var allowsHorizontalNavigation: Bool {
-        switch selectedTab {
+        if selectedTab == .favorites, selectedIndex >= visibleFolders.count { return false }
+        return switch selectedTab {
         case .favorites, .image, .qrCodes:
             focusedField == nil || (focusedField == .search && searchText.isEmpty)
         case .all, .text, .link, .todos:
@@ -480,6 +484,17 @@ struct MenuBarDropdownView: View {
             return
         }
         selectedIndex = min(max(selectedIndex + offset, 0), count - 1)
+    }
+
+    private func moveFavoriteSelection(_ move: MenuBarDropdownLayout.SelectionMove) {
+        // 第一下只把选中项亮出来。
+        guard showsKeyboardSelection else { return moveSelection(by: 0) }
+        selectedIndex = MenuBarDropdownLayout.favoritesIndex(
+            from: selectedIndex,
+            move: move,
+            folderCount: visibleFolders.count,
+            total: currentItemIDs.count
+        )
     }
 
     private func clampSelection() {
@@ -582,14 +597,15 @@ struct MenuBarDropdownView: View {
                         appSymbol: "hand.raised.slash"
                     )
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PanelDesign.accent)
+                    .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(PanelDesign.accent.opacity(0.12))
+                    .frame(height: PanelDesign.hitTargetMicro)
+                    .background(PanelDesign.accent.opacity(0.10))
                     .clipShape(PanelChromeShape(role: .capsule))
                 }
                 .buttonStyle(.plain)
+                .panelControlFocusRing(role: .capsule)
             }
             if pinBoard.hasRecentlyClosedPins {
                 Button {
@@ -604,11 +620,12 @@ struct MenuBarDropdownView: View {
                     .foregroundStyle(PanelDesign.textSecondary)
                     .lineLimit(1)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .frame(height: PanelDesign.hitTargetMicro)
                     .background(PanelDesign.selectedFill)
                     .clipShape(PanelChromeShape(role: .capsule))
                 }
                 .buttonStyle(.plain)
+                .panelControlFocusRing(role: .capsule)
             }
             Spacer(minLength: 0)
         }
@@ -636,12 +653,23 @@ struct MenuBarDropdownView: View {
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 7)
-                                    .padding(.vertical, 5)
+                                    .frame(height: PanelDesign.hitTargetMicro)
                                     .background(selectedTab == tab ? PanelDesign.selectedFill : Color.clear)
                                     .clipShape(PanelChromeShape(role: .capsule))
-                                    .panelHoverSurface(cornerRadius: 14)
+                                    .overlay {
+                                        if selectedTab == tab {
+                                            PanelChromeBorder(
+                                                role: .capsule,
+                                                color: PanelDesign.controlSelectedBorderColor,
+                                                calibrationColor: PanelDesign.accentSecondary,
+                                                lineWidth: PanelDesign.selectionBorderWidth
+                                            )
+                                        }
+                                    }
+                                    .panelHoverSurface(cornerRadius: PanelDesign.recipe.shape == .chamfered ? PanelDesign.controlCorner : 14)
                             }
                             .buttonStyle(.plain)
+                            .panelControlFocusRing(role: .capsule)
                             .id(tab)
                             .layoutPriority(1)
                         }
@@ -754,14 +782,14 @@ struct MenuBarDropdownView: View {
                     }
                 }
                 .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner)
                         .strokeBorder(PanelDesign.hairline, lineWidth: 1)
                 )
 
                 Text(compactPreview(record.preview))
-                    .font(PanelDesign.labelFont)
+                    .font(PanelDesign.bodyFont)
                     .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -771,7 +799,7 @@ struct MenuBarDropdownView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(isSelected ? PanelDesign.selectedFill : Color.clear)
-            .compactHover(cornerRadius: 7)
+            .compactHover(cornerRadius: PanelDesign.tileCorner)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(PanelDesign.divider).frame(height: 1)
             }
@@ -831,7 +859,7 @@ struct MenuBarDropdownView: View {
                 }
             } else {
                 selectionScrollView {
-                    // 瀑布流本身不是懒加载容器；外层用 LazyVStack，底部的加载触发器滚到附近才出现。
+                    // 上半区两列收藏夹瓷砖，下半区单列等高卡；懒加载，底部触发器滚到附近才出现。
                     LazyVStack(alignment: .leading, spacing: mediaSpacing) {
                         if !folders.isEmpty {
                             sectionTitle(L("收藏夹", "Collections"), count: folders.count)
@@ -853,10 +881,8 @@ struct MenuBarDropdownView: View {
                                     .padding(.top, 4)
                             }
                         }
-                        FavoriteMasonryLayout(spacing: mediaSpacing) {
-                            ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
-                                favoriteCard(record, position: index, isSelected: selected == record.id)
-                            }
+                        ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
+                            favoriteCard(record, position: index, isSelected: selected == record.id)
                         }
                         pagingFooter(.favorites)
                     }
@@ -869,7 +895,7 @@ struct MenuBarDropdownView: View {
     private func sectionTitle(_ title: String, count: Int?) -> some View {
         HStack(spacing: 4) {
             Text(title)
-            if let count { Text("\(count)").foregroundStyle(PanelDesign.textDim) }
+            if let count { Text("\(count)").monospacedDigit() }
         }
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(PanelDesign.textMuted)
@@ -895,49 +921,13 @@ struct MenuBarDropdownView: View {
         .contextMenu { recordMenu(record) }
     } }
 
-    /// 收藏夹小卡片：左侧色条、文件夹图标、名称和条数。
-    private dynamic func folderTile(_ folder: ClipboardGroupSummary, isSelected: Bool) -> ViewPart<some View> { ViewPart {
-        let tint = ClipboardGroupColors.color(folder.group.colorIndex)
-        let isOpen = folderGrid.openFolderID == folder.id
-        let isCollecting = appState.collectingGroupID == folder.id
-        return HStack(spacing: 7) {
-            Image(appSymbol: "folder", pointSize: 13)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(folder.group.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(PanelDesign.textPrimary)
-                    .lineLimit(1)
-                HStack(spacing: 4) {
-                    Text(L("\(folder.memberCount) 条", "\(folder.memberCount) items"))
-                    if isCollecting {
-                        Text(L("收集中", "Collecting")).foregroundStyle(tint)
-                    }
-                }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(PanelDesign.textMuted)
-                .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PanelDesign.bgHighlight)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(tint).frame(width: 3)
-        }
-        .clipShape(PanelChromeShape(role: .card, corner: 8))
-        .overlay(
-            PanelChromeShape(role: .card, corner: 8)
-                .strokeBorder(isOpen || isSelected ? PanelDesign.accent : PanelDesign.hairline, lineWidth: isOpen || isSelected ? 2 : 1)
+    private func folderTile(_ folder: ClipboardGroupSummary, isSelected: Bool) -> some View {
+        FolderTileCard(
+            folder: folder,
+            isActive: folderGrid.openFolderID == folder.id || isSelected,
+            isCollecting: appState.collectingGroupID == folder.id
         )
-        .compactHover(cornerRadius: 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(L("收藏夹，\(folder.group.name)，\(folder.memberCount) 条", "Collection, \(folder.group.name), \(folder.memberCount) items"))
-        .accessibilityHint(L("点击或回车打开", "Click or press Return to open"))
-    } }
+    }
 
     // MARK: - 拖拽
 
@@ -945,7 +935,7 @@ struct MenuBarDropdownView: View {
     private func dragSource(_ record: ClipboardRecord, stripsWithShift: Bool = true) -> RecordDragSourceModifier {
         let item = HistoryPanelItem.record(record)
         return RecordDragSourceModifier(
-            item: item, corner: 8, isLifted: dragState.lifted?.contains(item) == true, selectsOnRelease: true,
+            item: item, corner: PanelDesign.tileCorner, isLifted: dragState.lifted?.contains(item) == true, selectsOnRelease: true,
             isCompact: true, records: { [record] }, handlers: dragHandlers(closesFolder: false),
             onClick: { modifiers in pasteRecord(record, stripFormatting: stripsWithShift && modifiers.contains(.shift)) }
         )
@@ -1301,7 +1291,7 @@ struct MenuBarDropdownView: View {
             )
 
             Text(compactPreview(record.preview))
-                .font(PanelDesign.labelFont)
+                .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1310,14 +1300,18 @@ struct MenuBarDropdownView: View {
             if let badgeTitle = formattingState.badgeTitle {
                 let badgeTint = formattingState.isMarkup ? PanelDesign.accent : PanelDesign.kindText
                 Text(badgeTitle)
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(badgeTint)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(badgeTint.opacity(0.14))
+                    .padding(.vertical, 1)
+                    .background(badgeTint.opacity(0.12))
                     .clipShape(PanelChromeShape(role: .capsule))
+                    .overlay(
+                        PanelChromeShape(role: .capsule)
+                            .strokeBorder(badgeTint.opacity(0.36), lineWidth: 1)
+                    )
                     .help(formattingState.tooltip)
             }
 
@@ -1326,10 +1320,10 @@ struct MenuBarDropdownView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(isSelected ? PanelDesign.selectedFill : Color.clear)
-        .compactHover(cornerRadius: 7)
+        .compactHover(cornerRadius: PanelDesign.tileCorner)
         // 分隔线画在行内：单独一条 1pt 的线会让光标划过时先离开上一行、再进入下一行，高亮跟着闪一下。
         .overlay(alignment: .bottom) {
-            Rectangle().fill(PanelDesign.hairline.opacity(0.6)).frame(height: 1)
+            Rectangle().fill(PanelDesign.divider).frame(height: 1)
         }
     } }
 
@@ -1394,7 +1388,6 @@ struct MenuBarDropdownView: View {
                                         mediaTile(
                                             path: record.imagePath,
                                             missingIcon: "photo",
-                                            fit: .contain,
                                             isSelected: selected == record.id
                                         )
                                         .overlay(alignment: .topTrailing) {
@@ -1475,7 +1468,6 @@ struct MenuBarDropdownView: View {
                                         Label(L("删除", "Delete"), appSymbol: "trash")
                                     }
                                 }
-                                Divider().overlay(PanelDesign.divider)
                             }
                         }
                     }
@@ -1490,7 +1482,11 @@ struct MenuBarDropdownView: View {
             Image(appSymbol: "plus.circle.fill", pointSize: 12)
                 .foregroundStyle(focusedField == .quickTodo ? PanelDesign.accent : PanelDesign.textMuted)
 
-            TextField(L("新建待办，按回车保存", "New todo, press Return to save"), text: $quickTodoTitle)
+            TextField(
+                L("新建待办，按回车保存", "New todo, press Return to save"),
+                text: $quickTodoTitle,
+                prompt: .panelPlaceholder(L("新建待办，按回车保存", "New todo, press Return to save"))
+            )
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
@@ -1500,7 +1496,7 @@ struct MenuBarDropdownView: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
-        .frame(height: 32)
+        .frame(height: PanelDesign.controlHeightCompact)
         .background(
             NativeLiquidGlass.recessedWellFill(
                 for: PanelDesign.fieldFill,
@@ -1511,7 +1507,7 @@ struct MenuBarDropdownView: View {
         .overlay(
             PanelChromeBorder(
                 role: .capsule,
-                color: focusedField == .quickTodo ? PanelDesign.accent.opacity(0.75) : PanelDesign.borderSubtle,
+                color: focusedField == .quickTodo ? PanelDesign.controlSelectedBorderColor : PanelDesign.borderSubtle,
                 calibrationColor: PanelDesign.accentSecondary
             )
         )
@@ -1547,8 +1543,8 @@ struct MenuBarDropdownView: View {
                 .frame(width: 16)
 
             Text(todo.title)
-                .font(PanelDesign.labelFont)
-                .foregroundStyle(todo.isCompleted ? PanelDesign.textDim : PanelDesign.textPrimary)
+                .font(PanelDesign.bodyFont)
+                .foregroundStyle(todo.isCompleted ? PanelDesign.textMuted : PanelDesign.textPrimary)
                 .strikethrough(todo.isCompleted)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1562,7 +1558,10 @@ struct MenuBarDropdownView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(isSelected ? PanelDesign.selectedFill : Color.clear)
-        .compactHover(cornerRadius: 7)
+        .compactHover(cornerRadius: PanelDesign.tileCorner)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(PanelDesign.divider).frame(height: 1)
+        }
         .contentShape(Rectangle())
     } }
 
@@ -1581,26 +1580,11 @@ struct MenuBarDropdownView: View {
                             Button {
                                 copyQRImage(qr)
                             } label: {
-                                VStack(spacing: 6) {
-                                    // Generated QR codes are square; fill the cell cleanly.
-                                    mediaTile(
-                                        path: qr.imagePath,
-                                        missingIcon: "qrcode",
-                                        fit: .fill,
-                                        background: .white,
-                                        isSelected: selected == qr.id
-                                    )
-
-                                    Text(compactPreview(qr.content))
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(PanelDesign.textSecondary)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                        .frame(maxWidth: .infinity)
-                                }
+                                qrTile(qr, isSelected: selected == qr.id)
                             }
                             .buttonStyle(.plain)
                             .id(qr.id)
+                            .help(qr.content)
                             .contextMenu {
                                 Button {
                                     copyQRImage(qr)
@@ -1900,31 +1884,22 @@ struct MenuBarDropdownView: View {
         )
     }
 
-    private enum MediaTileFit {
-        /// Letterbox inside a fixed square — for arbitrary clipboard images.
-        case contain
-        /// Crop/fill a fixed square — for known-square QR images.
-        case fill
-    }
-
     /// Always lays out as a 1:1 cell so mixed image sizes cannot break the grid.
     private dynamic func mediaTile(
         path: String?,
         missingIcon: String,
-        fit: MediaTileFit,
-        background: Color = PanelDesign.bgHighlight,
         isSelected: Bool = false
     ) -> ViewPart<some View> { ViewPart {
         ZStack {
-            background
+            PanelDesign.bgHighlight
             AsyncImagePreview(path: path, maxPixelSize: 256) { image, didLoadPreview in
                 if let image {
                     Image(nsImage: image)
-                        .interpolation(fit == .fill ? .none : .medium)
+                        .interpolation(.medium)
                         .resizable()
-                        .aspectRatio(contentMode: fit == .contain ? .fit : .fill)
+                        .aspectRatio(contentMode: .fit)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(fit == .contain ? 6 : 0)
+                        .padding(6)
                 } else if didLoadPreview {
                     Image(appSymbol: missingIcon, pointSize: 22)
                         .foregroundStyle(PanelDesign.textDim)
@@ -1935,24 +1910,45 @@ struct MenuBarDropdownView: View {
         }
         .frame(maxWidth: .infinity)
         .aspectRatio(1, contentMode: .fit)
-        .clipped()
-        .clipShape(PanelChromeShape(role: .card, corner: 8))
-        .overlay(
-            PanelChromeBorder(
-                role: .card,
-                color: isSelected ? PanelDesign.accent : PanelDesign.hairline,
-                calibrationColor: PanelDesign.accent,
-                corner: 8
-            )
-        )
-        .overlay {
-            if isSelected {
-                PanelChromeShape(role: .card, corner: 8)
-                    .stroke(PanelDesign.accent, lineWidth: 2)
+        .modifier(MediaTileChrome(isSelected: isSelected))
+    } }
+
+    /// 二维码方格：上面是带静区的白底二维码，底部一行内容说明（光看图分不出谁是谁）。
+    private dynamic func qrTile(_ qr: QRCodeRecord, isSelected: Bool) -> ViewPart<some View> { ViewPart {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.white
+                AsyncImagePreview(path: qr.imagePath, maxPixelSize: 512) { image, didLoadPreview in
+                    if let image {
+                        Image(nsImage: image)
+                            .interpolation(.medium)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            // 静区：加上生成器自带的 1 个模块，四周不少于 4 个模块。
+                            .padding(16)
+                    } else if didLoadPreview {
+                        Image(appSymbol: "qrcode", pointSize: 22)
+                            .foregroundStyle(PanelDesign.textDim)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Text(compactPreview(qr.content))
+                .font(.system(size: 11))
+                .foregroundStyle(PanelDesign.textMuted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 20)
+                .background(PanelDesign.bgHighlight)
         }
-        .compactHover(cornerRadius: 8)
-        .contentShape(PanelChromeShape(role: .card, corner: 8))
+        .frame(maxWidth: .infinity)
+        .aspectRatio(1, contentMode: .fit)
+        .modifier(MediaTileChrome(isSelected: isSelected))
     } }
 
     private func emptyState(icon: String, text: String) -> some View {
@@ -1989,115 +1985,179 @@ struct MenuBarDropdownView: View {
     }
 }
 
-/// 两列按实际卡片高度填入较短列，布局只使用 SwiftUI 测量结果。
-private struct FavoriteMasonryLayout: Layout {
-    var spacing: CGFloat
+/// 收藏夹瓷砖：左侧色条、文件夹图标、名称和条数。
+private struct FolderTileCard: View {
+    var folder: ClipboardGroupSummary
+    var isActive: Bool
+    var isCollecting: Bool
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? CGFloat(MenuBarDropdownLayout.preferredWidth - 16)
-        let frames = frames(for: subviews, width: width)
-        return CGSize(width: width, height: frames.map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, frame) in zip(subviews, frames(for: subviews, width: bounds.width)) {
-            view.place(
-                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(width: frame.width, height: frame.height)
-            )
-        }
-    }
-
-    /// ponytail: 每次追加40条，超大收藏列表需要时再引入虚拟化。
-    private func frames(for subviews: Subviews, width: CGFloat) -> [CGRect] {
-        let columnWidth = max(0, (width - spacing) / 2)
-        var heights: [CGFloat] = [0, 0]
-        return subviews.map { view in
-            let column = heights[0] <= heights[1] ? 0 : 1
-            let size = view.sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
-            let frame = CGRect(x: CGFloat(column) * (columnWidth + spacing), y: heights[column], width: columnWidth, height: size.height)
-            heights[column] = frame.maxY + spacing
-            return frame
-        }
-    }
-}
-
-/// 收藏卡片只展示内容及直贴槽位，图片通过共享缓存异步加载。
-private struct FavoriteHistoryCard: View {
-    var record: ClipboardRecord
-    /// 在全部收藏里的序号；收藏夹里的卡片为空。
-    var position: Int?
-    var isSelected = false
-    var hotKey: HotKey
-    /// 所在收藏夹的颜色，右上角画成小圆点。
-    var folderColors: [Int] = []
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if record.kind == .image {
-                AsyncImagePreview(path: record.imagePath, maxPixelSize: 320) { image, didLoadPreview in
-                    if let image {
-                        Image(nsImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(maxHeight: 220)
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        VStack(spacing: 6) {
-                            Image(appSymbol: "photo")
-                            Text(didLoadPreview ? L("图片不可用", "Image unavailable") : L("加载中…", "Loading…"))
-                                .font(PanelDesign.captionFont)
-                        }
-                        .foregroundStyle(PanelDesign.textMuted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 100)
-                    }
-                }
-            } else {
-                Text(record.text ?? record.urlString ?? record.preview)
+        let _ = themeController.revision
+        let tint = ClipboardGroupColors.color(folder.group.colorIndex)
+        let shape = PanelChromeShape(role: .card, corner: PanelDesign.tileCorner)
+        HStack(spacing: 8) {
+            Image(appSymbol: "folder", pointSize: 13)
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(folder.group.name)
                     .font(PanelDesign.labelFont)
                     .foregroundStyle(PanelDesign.textPrimary)
-                    .lineLimit(8)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let position, position < 5 {
+                    .lineLimit(1)
                 HStack(spacing: 4) {
-                    Text("\(position + 1)")
-                    Spacer(minLength: 0)
-                    if hotKey.isAssigned { Text(hotKey.displayString) }
+                    Text(L("\(folder.memberCount) 条", "\(folder.memberCount) items"))
+                    if isCollecting {
+                        Circle().fill(tint).frame(width: 6, height: 6)
+                        Text(L("收集中", "Collecting"))
+                    }
                 }
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(PanelDesign.textMuted)
+                .lineLimit(1)
             }
+            Spacer(minLength: 0)
         }
-        .padding(8)
-        .background(PanelDesign.bgHighlight)
-        .overlay(alignment: .topTrailing) {
-            FolderDots(colorIndexes: folderColors)
-                .padding(5)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: CGFloat(MenuBarDropdownLayout.folderTileHeight))
+        .background {
+            shape.fill(isHovering ? PanelDesign.bgHover : PanelDesign.bgElevated)
+            if isActive { shape.fill(PanelDesign.selectedFill) }
         }
-        .clipShape(PanelChromeShape(role: .card, corner: 8))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(tint).frame(width: 3)
+        }
+        .clipShape(shape)
         .overlay(
-            PanelChromeBorder(role: .card, color: isSelected ? PanelDesign.accent : PanelDesign.hairline, calibrationColor: PanelDesign.accent, corner: 8)
+            shape.strokeBorder(
+                isActive ? PanelDesign.accent : PanelDesign.hairline,
+                lineWidth: isActive ? PanelDesign.selectionBorderWidth : 1
+            )
         )
-        .overlay {
-            if isSelected {
-                PanelChromeShape(role: .card, corner: 8)
-                    .stroke(PanelDesign.accent, lineWidth: 2)
-            }
-        }
-        .compactHover(cornerRadius: 8)
         .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L("收藏夹，\(folder.group.name)，\(folder.memberCount) 条", "Collection, \(folder.group.name), \(folder.memberCount) items"))
+        .accessibilityHint(L("点击或回车打开", "Click or press Return to open"))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+}
+
+/// 单列收藏卡：两行内容、独立底栏，图片与颜色值在右侧放缩略图或色块。高度固定。
+private struct FavoriteHistoryCard: View {
+    var record: ClipboardRecord
+    /// 在全部收藏里的序号。
+    var position: Int
+    var isSelected = false
+    var hotKey: HotKey
+    /// 所在收藏夹的颜色，底栏右侧画成小圆点。
+    var folderColors: [Int] = []
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHovering = false
+
+    private var title: String {
+        if record.kind == .file, let first = record.filePaths.first {
+            let name = (first as NSString).lastPathComponent
+            let count = record.filePaths.count
+            return count == 1 ? name : L("\(name) 等 \(count) 项", "\(name) + \(count - 1) more")
+        }
+        let text = record.kind == .image ? record.preview : (record.text ?? record.urlString ?? record.preview)
+        // 只排版前两行，长文本不必整段交给布局。
+        return String(text.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        let _ = themeController.revision
+        let colorInfo = HistoryRecordColorInfo(record: record)
+        let shape = PanelChromeShape(role: .card, corner: PanelDesign.tileCorner)
+        HStack(spacing: 0) {
+            PanelAccentRail(tint: record.kind.panelTint, isSelected: isSelected)
+            HStack(spacing: PanelDesign.spacingS) {
+                VStack(alignment: .leading, spacing: PanelDesign.spacingXS) {
+                    Text(title)
+                        .font(PanelDesign.bodyFont)
+                        .lineSpacing(PanelDesign.bodyLineSpacing)
+                        .foregroundStyle(PanelDesign.textPrimary)
+                        .lineLimit(2)
+                        .truncationMode(record.kind == .file ? .middle : .tail)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    bottomBar(isColor: colorInfo != nil)
+                }
+                if record.kind == .image {
+                    thumbnail
+                } else if let colorInfo {
+                    PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner)
+                        .fill(colorInfo.fill)
+                        .overlay(
+                            PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner)
+                                .strokeBorder(PanelDesign.borderSubtle, lineWidth: 1)
+                        )
+                        .frame(width: CGFloat(MenuBarDropdownLayout.favoriteThumbnailSide), height: CGFloat(MenuBarDropdownLayout.favoriteThumbnailSide))
+                }
+            }
+            .padding(.horizontal, PanelDesign.spacingS)
+            .padding(.vertical, PanelDesign.spacingS)
+        }
+        .frame(height: CGFloat(MenuBarDropdownLayout.favoriteCardHeight))
+        .background(shape.fill(isHovering ? PanelDesign.bgHover : PanelDesign.bgElevated))
+        .clipShape(shape)
+        .overlay(
+            PanelChromeBorder(
+                role: .card,
+                color: isSelected ? PanelDesign.cardSelectedBorderColor : PanelDesign.hairline,
+                calibrationColor: PanelDesign.accent,
+                lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
+                corner: PanelDesign.tileCorner
+            )
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(position.map { L("收藏第 \($0 + 1) 条，\(record.preview)", "Favorite #\($0 + 1), \(record.preview)") } ?? L("收藏，\(record.preview)", "Favorite, \(record.preview)"))
+        .accessibilityLabel(L("收藏第 \(position + 1) 条，\(record.preview)", "Favorite #\(position + 1), \(record.preview)"))
         .accessibilityHint(
             hotKey.isAssigned
                 ? L("点击粘贴，快捷键 \(hotKey.displayString)", "Click to paste, shortcut \(hotKey.displayString)")
                 : L("点击粘贴", "Click to paste")
         )
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func bottomBar(isColor: Bool) -> some View {
+        HStack(spacing: 6) {
+            if hotKey.isAssigned {
+                PanelKeycap(key: hotKey.displayString)
+            }
+            Text("\(isColor ? L("颜色", "Color") : record.kind.panelTitle) · \(record.panelRelativeAge)")
+            Spacer(minLength: 0)
+            FolderDots(colorIndexes: folderColors)
+        }
+        .font(.system(size: 10, weight: .medium))
+        .monospacedDigit()
+        .foregroundStyle(PanelDesign.textMuted)
+        .lineLimit(1)
+    }
+
+    private var thumbnail: some View {
+        let side = CGFloat(MenuBarDropdownLayout.favoriteThumbnailSide)
+        return PanelDesign.bgHighlight
+            .overlay {
+                AsyncImagePreview(path: record.imagePath, maxPixelSize: 96) { image, didLoad in
+                    if let image {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(appSymbol: didLoad ? "photo.badge.exclamationmark" : "photo", pointSize: 14)
+                            .foregroundStyle(PanelDesign.textMuted)
+                    }
+                }
+            }
+            .frame(width: side, height: side)
+            .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
     }
 }
 
@@ -2134,7 +2194,7 @@ private struct CompactHover: ViewModifier {
         return content
             .background(
                 PanelChromeShape(role: .control, corner: cornerRadius)
-                    .fill(isHovering ? PanelDesign.bgHighlight : Color.clear)
+                    .fill(isHovering ? PanelDesign.bgHover : Color.clear)
             )
             .overlay(
                 PanelChromeShape(role: .control, corner: cornerRadius)
@@ -2168,5 +2228,27 @@ private extension View {
                 }
             }
         }
+    }
+}
+
+/// 媒体方格的裁切、描边与悬停，图片和二维码共用。
+private struct MediaTileChrome: ViewModifier {
+    var isSelected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .clipped()
+            .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
+            .overlay(
+                PanelChromeBorder(
+                    role: .card,
+                    color: isSelected ? PanelDesign.accent : PanelDesign.hairline,
+                    calibrationColor: PanelDesign.accent,
+                    lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
+                    corner: PanelDesign.tileCorner
+                )
+            )
+            .compactHover(cornerRadius: PanelDesign.tileCorner)
+            .contentShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
     }
 }

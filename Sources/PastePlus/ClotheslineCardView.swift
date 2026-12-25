@@ -883,7 +883,7 @@ struct ClotheslineHangingCard<Content: View>: View {
     var angle: Double
     var fill: Color?
     var edgeColor: Color?
-    /// 所属收藏夹的颜色，卡片顶边画成色带。
+    /// 所属收藏夹的颜色，卡片底边画成色带。
     var groupColors: [Int]
     /// 收藏夹卡片：后面错开露出两张纸边，像夹着一叠纸。
     var stackTint: Color?
@@ -994,6 +994,7 @@ struct ClotheslineHangingCard<Content: View>: View {
             // 头部自带 10pt 上边距，这里只补足剩余部分。
             Color.clear.frame(height: ClotheslineLayout.pegClearance - 9)
             content
+                .environment(\.isHistoryMultiSelecting, checkState != nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: ClotheslineLayout.cardWidth, height: ClotheslineLayout.cardHeight)
@@ -1011,11 +1012,11 @@ struct ClotheslineHangingCard<Content: View>: View {
                 )
             }
         }
-        .overlay(alignment: .top) {
-            // 色带避开夹子，贴着卡片顶边。
+        .overlay(alignment: .bottom) {
+            // 卡片顶部中央是物理挂件的位置，色带画在底边。
             GroupMembershipStripe(colorIndexes: groupColors)
-                .padding(.horizontal, 10)
-                .padding(.top, 3)
+                .padding(.horizontal, 14)
+                .padding(.bottom, ClotheslineLayout.membershipStripeBottomInset)
         }
         .overlay(alignment: .topTrailing) {
             if let checkState {
@@ -1389,8 +1390,7 @@ struct ClotheslineEmptyCard: View {
             themeRevision: themeController.revision
         ) {
             VStack(spacing: 8) {
-                Image(appSymbol: symbol)
-                    .font(.system(size: 24, weight: .light))
+                Image(appSymbol: symbol, pointSize: 24)
                     .foregroundStyle(PanelDesign.textMuted)
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
@@ -1906,16 +1906,21 @@ struct MultiSelectCheckmark: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(isChecked ? PanelDesign.accent : PanelDesign.bgElevated.opacity(0.92))
+                .fill(isChecked ? PanelDesign.accent : ViewportBackdropColor.solid(PanelDesign.bgElevated))
             Circle()
-                .strokeBorder(isChecked ? PanelDesign.accent : PanelDesign.textDim, lineWidth: 1.5)
+                .strokeBorder(isChecked ? PanelDesign.accent : PanelDesign.textMuted, lineWidth: 1.5)
             if isChecked {
                 Image(appSymbol: "checkmark", pointSize: 10)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(PanelDesign.accentForeground)
             }
         }
         .frame(width: 20, height: 20)
-        .shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
+        .shadow(
+            color: PanelDesign.isBrutal ? .clear : Color.black.opacity(0.18),
+            radius: PanelDesign.usesHardShadow ? 0 : 2,
+            x: PanelDesign.usesHardShadow ? 1 : 0,
+            y: PanelDesign.isBrutal ? 0 : 1
+        )
         .accessibilityHidden(true)
     }
 }

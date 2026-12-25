@@ -21,6 +21,22 @@ private enum CollageDropPayload {
     case file(URL)
 }
 
+/// 让系统窗口本身也缩不到布局下限以下，只靠 SwiftUI 的 minWidth 会被裁掉。
+private struct CollageWindowMinimumSize: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.contentMinSize = NSSize(
+                width: CollageWindowLayout.minimumWidth,
+                height: CollageWindowLayout.minimumHeight
+            )
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ nsView: Probe, context: Context) {}
+}
+
 private enum CollageWorkspaceMode: String {
     case grid
     case longPager
@@ -193,8 +209,10 @@ struct CollagePanelView: View {
                 Color.clear
             }
         }
-        .frame(minWidth: 940, minHeight: 600)
-        .premiumPanelBackground()
+        .frame(minWidth: CollageWindowLayout.minimumWidth, minHeight: CollageWindowLayout.minimumHeight)
+        // 带系统标题栏的工作台窗口铺满底色，不套浮窗的圆角外壳。
+        .background(PanelBackdrop(level: .base))
+        .background(CollageWindowMinimumSize())
         .appColorScheme()
         .background {
             if isPanelVisible {
@@ -208,23 +226,14 @@ struct CollagePanelView: View {
         }
         .overlay(alignment: .top) {
             if let statusMessage {
-                Text(statusMessage)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(PanelDesign.textPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(PanelDesign.bgElevated)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .stroke(PanelDesign.borderSubtle, lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-                    )
-                    .padding(.top, 62)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
+                PanelFeedbackBanner(
+                    message: statusMessage,
+                    systemImage: "info.circle",
+                    tint: PanelDesign.accent,
+                    dismiss: { self.statusMessage = nil }
+                )
+                .padding(.top, 62)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : PanelDesign.panelAnimation, value: statusMessage)
@@ -415,11 +424,12 @@ struct CollagePanelView: View {
             .help(L("在宫格拼图与长图智能分页之间切换", "Switch between grid collage and smart long-image paging"))
 
             if workspaceMode == .grid {
-                SettingsSegmentedPicker(
+                PanelSelectionMenuPicker(
                     selection: aspectSelection,
-                    options: CollageAspectPreset.all.map { .init(value: $0.id, title: $0.title) }
+                    options: CollageAspectPreset.all.map { .init(value: $0.id, title: $0.title) },
+                    slotWidth: .custom(88),
+                    accessibilityLabel: L("画布比例", "Canvas Aspect Ratio")
                 )
-                .fixedSize()
                 .help(L("画布比例（切换时保留当前版式）", "Canvas aspect ratio (preserves current layout)"))
 
                 Spacer(minLength: 8)
@@ -432,7 +442,7 @@ struct CollagePanelView: View {
                     CollageScalePicker(selection: $exportScale)
                     Text(exportPixelLabel)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(PanelDesign.textDim)
+                        .foregroundStyle(PanelDesign.textMuted)
                         .frame(minWidth: 82, alignment: .leading)
                         .help(L("导出像素尺寸", "Export pixel dimensions"))
                 }
@@ -462,7 +472,7 @@ struct CollagePanelView: View {
                 if let analysis = pagerAnalysis {
                     Text(L("共 \(analysis.slices.count) 页 · \(analysis.pixelWidth)×\(analysis.pixelHeight)", "\(analysis.slices.count) pages · \(analysis.pixelWidth)×\(analysis.pixelHeight)"))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(PanelDesign.textDim)
+                        .foregroundStyle(PanelDesign.textMuted)
                         .lineLimit(1)
                 }
 
@@ -871,7 +881,7 @@ struct CollagePanelView: View {
                                                                 .fill(isSelected ? PanelDesign.accent : PanelDesign.bgElevated.opacity(0.92))
                                                         )
                                                     Text("\(analysis.pixelWidth)×\(slice.height)")
-                                                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                                                         .foregroundStyle(PanelDesign.textPrimary)
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2)
@@ -990,12 +1000,12 @@ struct CollagePanelView: View {
                             } label: {
                                 HStack {
                                     Text(ratio.title)
-                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                                         .foregroundStyle(isSelected ? PanelDesign.textPrimary : PanelDesign.textSecondary)
                                     Spacer()
                                     Text(ratio.shortLabel)
                                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(isSelected ? PanelDesign.accent : PanelDesign.textDim)
+                                        .foregroundStyle(isSelected ? PanelDesign.accent : PanelDesign.textMuted)
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
@@ -1018,7 +1028,7 @@ struct CollagePanelView: View {
                     }
                     Text(L("自动在目标高度附近寻找最平滑空白行切分，尽量不把同一行文字切到两页。", "Finds the quietest whitespace gap near each target page height so text lines stay intact."))
                         .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.textDim)
+                        .foregroundStyle(PanelDesign.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -1041,7 +1051,7 @@ struct CollagePanelView: View {
                             if let analysis = pagerAnalysis {
                                 Text("\(analysis.pixelWidth)×\(analysis.pixelHeight)")
                                     .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(PanelDesign.textDim)
+                                    .foregroundStyle(PanelDesign.textMuted)
                             }
                         }
                     }
@@ -1058,7 +1068,7 @@ struct CollagePanelView: View {
                     CollageInspectorSection(title: L("分页结果", "Pages")) {
                         Text(L("\(analysis.slices.count) 页", "\(analysis.slices.count)"))
                             .font(PanelDesign.captionFont)
-                            .foregroundStyle(PanelDesign.textDim)
+                            .foregroundStyle(PanelDesign.textMuted)
                     } content: {
                         VStack(spacing: 6) {
                             ForEach(analysis.slices) { slice in
@@ -1069,7 +1079,7 @@ struct CollagePanelView: View {
                                     } label: {
                                         HStack(spacing: 8) {
                                             Text("P\(slice.pageNumber)")
-                                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                                .font(.system(size: 11, weight: .bold, design: .rounded))
                                                 .foregroundStyle(isSelected ? PanelDesign.accentForeground : PanelDesign.textPrimary)
                                                 .frame(minWidth: 26)
                                                 .padding(.vertical, 3)
@@ -1079,11 +1089,11 @@ struct CollagePanelView: View {
                                                 )
                                             VStack(alignment: .leading, spacing: 1) {
                                                 Text("\(analysis.pixelWidth) × \(slice.height)")
-                                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                                                     .foregroundStyle(PanelDesign.textPrimary)
                                                 Text("y: \(slice.startY)–\(slice.endY)")
-                                                    .font(.system(size: 9.5, design: .monospaced))
-                                                    .foregroundStyle(PanelDesign.textDim)
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundStyle(PanelDesign.textMuted)
                                             }
                                             Spacer(minLength: 4)
                                         }
@@ -2031,7 +2041,7 @@ private struct CollageSourcePanel: View, Equatable {
                 if !imageSources.isEmpty {
                     Text("\(imageSources.count)")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(PanelDesign.textDim)
+                        .foregroundStyle(PanelDesign.textMuted)
                 }
                 Spacer(minLength: 4)
                 if !isLongPagerMode {
@@ -2095,7 +2105,7 @@ private struct CollageSourcePanel: View, Equatable {
                         : L("点击依次填入 · 拖到指定格子", "Click to fill · Drag to a slot")
                 )
                     .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textDim)
+                    .foregroundStyle(PanelDesign.textMuted)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .overlay(alignment: .top) {
@@ -2129,7 +2139,7 @@ private struct CollageLayoutGridSection: View, Equatable {
         CollageInspectorSection(title: L("版式", "Layout")) {
             Text(L("\(slotCount) 张", "\(slotCount) slots"))
                 .font(PanelDesign.captionFont)
-                .foregroundStyle(PanelDesign.textDim)
+                .foregroundStyle(PanelDesign.textMuted)
         } content: {
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
@@ -2195,7 +2205,7 @@ private struct CollageCommandButton: View {
         }
         .buttonStyle(CollagePressButtonStyle())
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.45)
+        .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
                 isHovering = hovering && isEnabled
@@ -2416,7 +2426,7 @@ private struct CollageSliderRow: View {
                 Spacer()
                 Text("\(Int(value.rounded()))")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(value > 0.5 ? PanelDesign.textPrimary : PanelDesign.textDim)
+                    .foregroundStyle(value > 0.5 ? PanelDesign.textPrimary : PanelDesign.textMuted)
                     .monospacedDigit()
             }
             Slider(
@@ -3176,7 +3186,7 @@ private struct CollageSlotCell: View {
                 if !isCompact {
                     Text(hasAssignment ? placeholderLabel : L("格子 \(slotIndex + 1)", "Slot \(slotIndex + 1)"))
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(PanelDesign.textDim)
+                        .foregroundStyle(PanelDesign.textMuted)
                 }
             }
         }

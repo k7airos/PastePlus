@@ -1414,6 +1414,22 @@ public struct ClipboardCardPresentation: Codable, Equatable, Sendable {
     public static let `default` = ClipboardCardPresentation(width: 220, height: 112, kindBadgeAnchor: .topLeading)
 }
 
+/// 设置窗口尺寸（DESIGN-SYSTEM-SPEC §6.2）。
+public enum SettingsWindowLayout {
+    public static let defaultWidth: CGFloat = 812
+    public static let defaultHeight: CGFloat = 600
+    public static let minimumWidth: CGFloat = 700
+    public static let minimumHeight: CGFloat = 460
+    public static let sidebarWidth: CGFloat = 212
+    public static let contentMaxWidth: CGFloat = 600
+}
+
+/// 拼图窗口的最小尺寸：左图源栏 212 + 右检查器 252 之外还要留出可用画布。
+public enum CollageWindowLayout {
+    public static let minimumWidth: CGFloat = 940
+    public static let minimumHeight: CGFloat = 600
+}
+
 public enum HistoryPanelLayout {
     public static let headerHeight: Double = 44
     public static let dividerHeight: Double = 1
@@ -1426,6 +1442,10 @@ public enum HistoryPanelLayout {
     public static var requiredHeight: Double {
         headerHeight + dividerHeight + cardHeight + railVerticalPadding * 2
     }
+    /// 顶栏搜索框宽度（规范区间 200–240）。
+    public static let searchFieldWidth: Double = 220
+    /// 标准卡片顶边收藏夹色带的下移量：让开最粗 2pt 的选中边框，再留空隙。
+    public static let membershipStripeTopInset: Double = 5
     public static let qrInputHeight: Double = 30
     public static let qrComposerShowsPreview = false
 
@@ -2019,6 +2039,12 @@ public enum ClotheslineLayout {
 
     /// 面板顶部给悬浮工具条的高度预算，位于滚动区之上。
     public static let toolbarZoneHeight: Double = 46
+    /// 悬浮工具条胶囊高度：28 控件加上下各 2。收起与展开同高，悬停时搜索框不跳动。
+    public static let toolbarCapsuleHeight: Double = 32
+    /// 工具条与屏幕左右边缘至少留的距离之和，展开后最宽为「视口宽 - 此值」。
+    public static let toolbarViewportMargin: Double = 32
+    /// 晾衣架卡片顶部中央留给物理挂件，收藏夹色带因此画在底边。
+    public static let membershipStripeBottomInset: Double = 5
     /// 横杆上沿距滚动区顶部的距离，给夹子露出横杆的部分留位置。
     public static let rodInset: Double = 10
     /// 横杆粗细。

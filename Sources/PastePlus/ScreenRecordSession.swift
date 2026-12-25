@@ -114,6 +114,10 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sessionDeadline: ContinuousClock.Instant?
     /// Stream may die early; we still wait out the deadline so UI duration stays honest.
     private var streamFailedMessage: String?
+    /// 退出应用时置位：跳过音轨合并，让停止尽快完成。
+    var skipsAudioMixdown = false
+    /// 已经写完、正在合并音轨的双轨文件；合并来不及时直接保留它。
+    private(set) var unmixedRecordingURL: URL?
 
     func start(
         selection: ScreenshotRect,
@@ -839,7 +843,9 @@ final class ScreenRecordSession: NSObject, SCStreamOutput, SCStreamDelegate {
     /// System sound and microphone are recorded as two tracks; hand back one mixed track so the
     /// file plays with sound everywhere. Falls back to the two-track file if mixing fails.
     private func mergedAudioTracks(in url: URL) async -> URL {
-        guard audioSources.count > 1 else { return url }
+        guard audioSources.count > 1, !skipsAudioMixdown else { return url }
+        unmixedRecordingURL = url
+        defer { unmixedRecordingURL = nil }
         do {
             return try await ScreenRecordAudioMixdown.mergingAudioTracks(in: url)
         } catch {

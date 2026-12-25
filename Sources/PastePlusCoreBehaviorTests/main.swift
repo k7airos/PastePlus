@@ -35,6 +35,7 @@ struct PastePlusCoreBehaviorTests {
         if CommandLine.arguments.contains("--sync-discovery") { return try await SyncEngineTests.devicesFindEachOtherOnTheLocalNetwork() }
         try await SyncBehaviorTests.runAll()
         if CommandLine.arguments.contains("--sync") { return }
+        captureInteractionPolicies()
         try urlTextIsClassifiedAsLink()
         try plainTextIsClassifiedAsText()
         try filePathsAreStoredAsFileRecords()
@@ -124,6 +125,7 @@ struct PastePlusCoreBehaviorTests {
         cursorPanelAnchorFlipsToFitAroundPointer()
         historyDeleteConfirmationDefaultsToCurrentTab()
         historyDeleteConfirmationScopesFavoritesAndAll()
+        agentCallerApprovalDefaultsAreFailSafe()
         menuBarDropdownTabsCycleWithTab()
         panelPresentationUsesDrawersAndAutoHide()
         settingsChangePolicyReportsOnlyAffectedCapabilities()
@@ -270,6 +272,7 @@ struct PastePlusCoreBehaviorTests {
         liveTextTilesCoverOversizedImages()
         localAgentTimingRecognitionPhase()
         stableSortedMatchesStandardSort()
+        try designTokensAndContrastContractsPass()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -2786,7 +2789,9 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(MenuBarDropdownTab.allCases.map(\.historyFilter), HistoryFilter.allCases)
         expectEqual(MenuBarDropdownTab.allCases.map(\.title), ["全部", "收藏", "文本", "链接", "图片", "待办", "二维码"])
         expectEqual(MenuBarDropdownTab.allCases.map(\.systemImage), HistoryFilter.allCases.map(\.systemImage))
-        // 320pt panel, 8pt padding ×2, 8pt gap → two ~148pt cells fill the width.
+        // 360pt panel, 8pt padding ×2, 8pt gap → two 168pt cells fill the width cleanly on the 8pt grid.
+        expectEqual(MenuBarDropdownLayout.preferredWidth, 360)
+        expectEqual(MenuBarDropdownLayout.mediaThumbLength(panelWidth: 360), 168)
         expectEqual(MenuBarDropdownLayout.mediaThumbLength(panelWidth: 320), 148)
     }
 
@@ -2831,8 +2836,30 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(state.focusedChoice, .confirm, "右键切到删除")
         state.moveFocus(toConfirm: false)
         expectEqual(state.focusedChoice, .cancel, "左键回到取消")
-        state.toggleFocus()
-        expectEqual(state.focusedChoice, .confirm, "Tab 在两个按钮间切换")
+        state.advanceFocus()
+        expectEqual(state.focus, .confirm, "Tab 从取消到删除")
+        state.advanceFocus()
+        expectEqual(state.focus, .option(0), "再 Tab 到第一个勾选框")
+        expectEqual(state.focusedChoice, .cancel, "焦点在勾选框时回车不能落到删除上")
+        state.advanceFocus()
+        expectEqual(state.focus, .option(1))
+        state.advanceFocus()
+        expectEqual(state.focus, .cancel, "走完一圈回到取消")
+        state.advanceFocus(backward: true)
+        expectEqual(state.focus, .option(1), "Shift+Tab 反向")
+        state.moveFocus(toConfirm: true)
+        expectEqual(state.focus, .confirm)
+        expectEqual(
+            PanelConfirmationFocus.order(optionsEnabled: [false, true], hasSecondary: true, canConfirm: false),
+            [.option(1), .cancel, .secondary],
+            "不可用的勾选框和按钮跳过"
+        )
+        expectEqual(
+            PanelConfirmationFocus.order(optionsEnabled: [], hasSecondary: true, canConfirm: true),
+            [.cancel, .secondary, .confirm],
+            "没有勾选框时只在按钮间循环"
+        )
+        state.moveFocus(toConfirm: false)
 
         state.setIncludeFavorites(true)
         expectEqual(state.deletion, HistoryDeletion(kind: .textAndLink, includingFavorites: true))
@@ -2849,6 +2876,22 @@ struct PastePlusCoreBehaviorTests {
         state.setDeleteAll(false)
         expectEqual(state.matchingCount, nil, "范围变化后旧统计失效")
         expectTrue(state.canConfirm)
+    }
+
+    private static func agentCallerApprovalDefaultsAreFailSafe() {
+        expectEqual(AgentCallerApprovalPolicy.defaultButtonIndex, 1, "回车只能是允许到退出")
+        expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 0), .allowAlways)
+        expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 1), .allowUntilQuit)
+        expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 2), .deny)
+        // `.abort`（关窗、被替换、应用退出）相对第一个按钮是负数。
+        expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: -2001), .deny)
+
+        let guardTime = AgentCallerApprovalPolicy.keyGuardDuration
+        expectTrue(AgentCallerApprovalPolicy.ignoresKey(keyCode: 36, isRepeat: true, secondsSinceBecameKey: 60), "按住回车永远不算")
+        expectTrue(AgentCallerApprovalPolicy.ignoresKey(keyCode: 36, isRepeat: false, secondsSinceBecameKey: 0.1), "刚出现时的回车忽略")
+        expectTrue(AgentCallerApprovalPolicy.ignoresKey(keyCode: 49, isRepeat: false, secondsSinceBecameKey: -0.2), "出现前按下的空格忽略")
+        expectFalse(AgentCallerApprovalPolicy.ignoresKey(keyCode: 36, isRepeat: false, secondsSinceBecameKey: guardTime + 0.1))
+        expectFalse(AgentCallerApprovalPolicy.ignoresKey(keyCode: 53, isRepeat: false, secondsSinceBecameKey: 0), "Esc 随时可以拒绝")
     }
 
     private static func historyDeleteConfirmationScopesFavoritesAndAll() {
@@ -8466,7 +8509,7 @@ extension PastePlusCoreBehaviorTests {
             let mid = PanelBackdropPolicy.scrimOpacity(intensity: 0.5, isDark: isDark)
             let high = PanelBackdropPolicy.scrimOpacity(intensity: 1.0, isDark: isDark)
             expectTrue(low > mid && mid > high)
-            expectTrue(high >= 0.40)
+            expectTrue(high >= (isDark ? 0.66 - 1e-9 : 0.70 - 1e-9))
             expectEqual(
                 PanelBackdropPolicy.scrimOpacity(intensity: 1.0, isDark: isDark, reduceTransparency: true),
                 1.0

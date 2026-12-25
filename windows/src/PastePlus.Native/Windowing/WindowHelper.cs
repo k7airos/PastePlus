@@ -73,15 +73,18 @@ public static unsafe partial class WindowHelper
         PInvoke.DwmSetWindowAttribute((HWND)(void*)window, DWMWINDOWATTRIBUTE.DWMWA_CLOAK, &value, sizeof(int));
     }
 
-    /// <summary>Windows 11 上切换无边框窗口的系统圆角；Windows 10 上调用无效果，也不会出错。</summary>
-    public static void SetRoundedCorners(nint window, bool rounded)
+    /// <summary>Windows 11 上按主题切换窗口 DWM 圆角偏好（true → DWMWCP_ROUND 8epx，false → DWMWCP_DONOTROUND 0epx）；Windows 10 上忽略不报错。</summary>
+    public static void SetCornerPreference(nint hwnd, bool rounded)
     {
         var preference = (int)(rounded ? DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_ROUND : DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_DONOTROUND);
-        PInvoke.DwmSetWindowAttribute((HWND)(void*)window, DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, &preference, sizeof(int));
+        PInvoke.DwmSetWindowAttribute((HWND)(void*)hwnd, DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, &preference, sizeof(int));
     }
 
+    /// <summary>兼容别名：与 <see cref="SetCornerPreference"/> 等价。</summary>
+    public static void SetRoundedCorners(nint window, bool rounded) => SetCornerPreference(window, rounded);
+
     /// <summary>Windows 11 上让无边框窗口也显示系统圆角；Windows 10 上调用无效果，也不会出错。</summary>
-    public static void UseRoundedCorners(nint window) => SetRoundedCorners(window, true);
+    public static void UseRoundedCorners(nint window) => SetCornerPreference(window, true);
 
     /// <summary>
     /// Win32 降级隐藏任务栏与 Alt+Tab 入口：加上 WS_EX_TOOLWINDOW 并移除 WS_EX_APPWINDOW。
@@ -152,6 +155,21 @@ public static unsafe partial class WindowHelper
 
     /// <summary>当前系统前台顶层窗口句柄。</summary>
     public static nint ForegroundWindow() => (nint)PInvoke.GetForegroundWindow().Value;
+
+    /// <summary>物理鼠标左键当前是否处于按下状态（VK_LBUTTON = 0x01）。</summary>
+    public static bool IsLeftMouseButtonDown() => (PInvoke.GetAsyncKeyState(0x01) & 0x8000) != 0;
+
+    /// <summary>当前鼠标指针命中的顶层窗口是否为指定窗口（按真实 Z 序排除被上方窗口遮挡的区域）。</summary>
+    public static bool IsCursorOverWindow(nint window)
+    {
+        if (window == 0 || !PInvoke.GetCursorPos(out var point)) return false;
+        var hit = PInvoke.WindowFromPoint(point);
+        if (hit.IsNull) return false;
+        var target = (HWND)(void*)window;
+        if (hit == target) return true;
+        var root = PInvoke.GetAncestor(hit, GET_ANCESTOR_FLAGS.GA_ROOT);
+        return root == target;
+    }
 
     /// <summary>客户区在窗口里的位置和大小（物理像素，相对窗口左上角），用来把 WinUI 留下的细框裁掉。</summary>
     public static (int X, int Y, int Width, int Height) ClientRectInWindow(nint window)

@@ -762,7 +762,8 @@ final class PinnedScreenshotWindow: NSPanel {
         let onComplete: (() -> Void)?
     }
 
-    private let closeSize: CGFloat = 20
+    private let closeVisualSize: CGFloat = 20
+    private let closeHitSize: CGFloat = 24
     private let closeInset: CGFloat = 4
     private let minZoom: CGFloat = 0.35
     private let maxZoom: CGFloat = 4.0
@@ -879,6 +880,10 @@ final class PinnedScreenshotWindow: NSPanel {
         container.onRightMouseDown = { [weak self] event in
             self?.showContextMenu(event)
         }
+        container.onMiddleMouseUp = { [weak self] in
+            guard let self, !self.isClickThrough || self.isTemporarilyUnlocked else { return }
+            self.closeClicked()
+        }
         container.onHoverChanged = { [weak self] hovering in
             self?.setHovering(hovering)
         }
@@ -903,10 +908,7 @@ final class PinnedScreenshotWindow: NSPanel {
         closeButton.bezelStyle = .circular
         closeButton.isBordered = false
         closeButton.wantsLayer = true
-        closeButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-        closeButton.layer?.cornerRadius = closeSize / 2
-        closeButton.layer?.borderWidth = 1
-        closeButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+        closeButton.layer?.backgroundColor = NSColor.clear.cgColor
         closeButton.contentTintColor = .white
         closeButton.image = AppSymbols.image(for: "xmark", pointSize: 8)
         closeButton.setAccessibilityLabel(L("关闭", "Close"))
@@ -942,11 +944,13 @@ final class PinnedScreenshotWindow: NSPanel {
         imageView.frame = content
         borderView.frame = content
         // AppKit y grows upward: maxY is the visual top-right of the image.
+        // 视觉圆维持 20×20（距角 4pt），点击热区向外扩至 24×24。
+        let closeOffset = (closeHitSize - closeVisualSize) / 2
         closeButton.frame = NSRect(
-            x: content.maxX - closeSize - closeInset,
-            y: content.maxY - closeSize - closeInset,
-            width: closeSize,
-            height: closeSize
+            x: content.maxX - closeHitSize - (closeInset - closeOffset),
+            y: content.maxY - closeHitSize - (closeInset - closeOffset),
+            width: closeHitSize,
+            height: closeHitSize
         )
         layoutHUDView()
         contentView?.updateTrackingAreas()
@@ -972,16 +976,27 @@ final class PinnedScreenshotWindow: NSPanel {
         hudView.setMessage(message)
         hudView.isHidden = false
         layoutHUDView()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            hudView.animator().alphaValue = 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            hudView.alphaValue = 1
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                hudView.animator().alphaValue = 1
+            }
         }
         guard autoDismiss else { return }
         hudDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_900_000_000)
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
             guard let self, !Task.isCancelled else { return }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.hudView.alphaValue = 0
+                self.hudView.isHidden = true
+                return
+            }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+                ctx.duration = 0.10
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 1, 1)
                 self.hudView.animator().alphaValue = 0
             } completionHandler: { [weak self] in
                 Task { @MainActor in
@@ -1468,6 +1483,12 @@ final class PinnedScreenshotWindow: NSPanel {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command {
             switch event.keyCode {
+            case 8: // ⌘C
+                performCopy(liveRecord: resolveLiveRecord())
+                return true
+            case 13: // ⌘W
+                closeClicked()
+                return true
             case 33: // ⌘[
                 setOpacity(pinOpacity - 0.10)
                 return true
@@ -1495,6 +1516,24 @@ final class PinnedScreenshotWindow: NSPanel {
             return
         }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !flags.contains(.command), !flags.contains(.option), !flags.contains(.control) {
+            let step: CGFloat = flags.contains(.shift) ? 10 : 1
+            var dx: CGFloat = 0
+            var dy: CGFloat = 0
+            switch event.keyCode {
+            case 123: dx = -step
+            case 124: dx = step
+            case 125: dy = -step
+            case 126: dy = step
+            default: break
+            }
+            if dx != 0 || dy != 0 {
+                cancelZoomAnimations()
+                setFrameOrigin(NSPoint(x: frame.origin.x + dx, y: frame.origin.y + dy))
+                scheduleDebouncedPersistence()
+                return
+            }
+        }
         if flags.contains(.shift), !flags.contains(.command) {
             if event.charactersIgnoringModifiers == "+" || event.keyCode == 24 || event.keyCode == 69 {
                 setOpacity(pinOpacity + 0.10)
@@ -2541,9 +2580,63 @@ private final class NonHitTestImageView: NSImageView {
 }
 
 /// One-click close without first activating the pin window.
+/// 视觉圆维持 20×20，外层热区 24×24，满足 hitTargetMicro 下限。
 @MainActor
 private final class PinCloseButton: NSButton {
+    private let visualDiameter: CGFloat = 20
+    private var isHovering = false
+    private var trackingAreaRef: NSTrackingArea?
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef {
+            removeTrackingArea(trackingAreaRef)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if !isHovering {
+            isHovering = true
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if isHovering {
+            isHovering = false
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let diameter = min(visualDiameter, min(bounds.width, bounds.height))
+        let insetX = (bounds.width - diameter) / 2
+        let insetY = (bounds.height - diameter) / 2
+        let circleRect = bounds.insetBy(dx: insetX, dy: insetY)
+
+        let fillAlpha: CGFloat = isHighlighted ? 0.80 : (isHovering ? 0.74 : 0.62)
+        NSColor.black.withAlphaComponent(fillAlpha).setFill()
+        NSBezierPath(ovalIn: circleRect).fill()
+
+        let strokePath = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.5, dy: 0.5))
+        strokePath.lineWidth = 1
+        NSColor.white.withAlphaComponent(isHovering ? 0.45 : 0.25).setStroke()
+        strokePath.stroke()
+
+        super.draw(dirtyRect)
+    }
 }
 
 @MainActor
@@ -2592,7 +2685,9 @@ private final class PinnedBorderView: NSView {
 private final class PinnedScreenshotContentView: NSView {
     var onMouseDown: ((NSEvent) -> Void)?
     var onRightMouseDown: ((NSEvent) -> Void)?
+    var onMiddleMouseUp: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
+    private var middlePressActive = false
     /// Return `true` when the scroll event was consumed (e.g. zoom).
     var onScrollWheel: ((NSEvent) -> Bool)?
     /// Return `true` when the pinch/magnify gesture was consumed.
@@ -2653,6 +2748,28 @@ private final class PinnedScreenshotContentView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         onRightMouseDown?(event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            let local = convert(event.locationInWindow, from: nil)
+            middlePressActive = interactiveBounds.contains(local)
+            return
+        }
+        super.otherMouseDown(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            let wasPressed = middlePressActive
+            middlePressActive = false
+            let local = convert(event.locationInWindow, from: nil)
+            if wasPressed, interactiveBounds.contains(local) {
+                onMiddleMouseUp?()
+            }
+            return
+        }
+        super.otherMouseUp(with: event)
     }
 
     override func scrollWheel(with event: NSEvent) {

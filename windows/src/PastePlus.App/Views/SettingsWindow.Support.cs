@@ -46,7 +46,7 @@ public sealed partial class SettingsWindow
         page.Children.Add(helpGroup);
 
         var logsGroup = Group(L("诊断日志", "Diagnostic Logs"), null,
-            Row(L("日志文件夹", "Logs Folder"), L("仅含运行与状态，不含剪贴板或截图内容", "Runtime status only — never clipboard or screenshots"), OpenFolderButton(_paths.Logs)));
+            Row(L("日志文件夹", "Logs Folder"), L("不含剪贴板或截图内容", "No clipboard or screenshot content"), OpenFolderButton(_paths.Logs)));
         RegisterSearchTarget("diagnostics_logs", logsGroup);
         page.Children.Add(logsGroup);
     }
@@ -58,7 +58,7 @@ public sealed partial class SettingsWindow
         if (_updates is null)
         {
             var updatesGroup = Group(L("版本与更新", "Version & Updates"), null,
-                Row(L("软件更新", "Software Updates"), L("这个版本没有配置自动更新。", "Automatic updates are not configured in this build."), new TextBlock()));
+                Row(L("软件更新", "Software Updates"), L("这个版本没有配置自动更新", "No auto-update in this build"), new TextBlock()));
             RegisterSearchTarget("software_update", updatesGroup);
             page.Children.Add(updatesGroup);
         }
@@ -66,7 +66,7 @@ public sealed partial class SettingsWindow
         {
             var status = Label("", 11, _palette.TextMuted, FontWeights.Medium);
             status.TextWrapping = TextWrapping.Wrap;
-            status.Margin = new Thickness(16, 0, 16, 9);
+            status.Margin = new Thickness(16, 0, 16, 10);
             var button = ActionButton(L("检查更新", "Check Now"), accent: false, () => { });
 
             var notesHeading = Label("", 12, _palette.TextPrimary, FontWeights.SemiBold);
@@ -94,7 +94,7 @@ public sealed partial class SettingsWindow
             var notesBox = new Border
             {
                 Margin = new Thickness(16, 0, 16, 12),
-                Padding = new Thickness(12, 10, 12, 10),
+                Padding = new Thickness(16, 10, 16, 10),
                 CornerRadius = new CornerRadius(_palette.ControlCorner),
                 Background = Palette.Brush(_palette.BgHighlight),
                 BorderBrush = Palette.Brush(_palette.Border),
@@ -180,14 +180,14 @@ public sealed partial class SettingsWindow
             var autoCheck = Toggle(current.AutoCheckUpdates, on =>
             {
                 _settings.Update(s => s with { AutoCheckUpdates = on });
-                if (installRow is not null) { installRow.Opacity = on ? 1 : 0.56; installRow.IsHitTestVisible = on; }
+                if (installRow is not null) { installRow.Opacity = on ? 1 : Palette.DisabledOpacity; installRow.IsHitTestVisible = on; }
             });
             installRow = Row(
                 L("自动下载并安装", "Auto-Install Updates"),
                 null,
                 Toggle(current.AutoInstallUpdates, on => _settings.Update(s => s with { AutoInstallUpdates = on })),
                 help: L("在后台下载新版本，空闲时自动安装并重新打开 PastePlus，完成后发送系统通知。", "Downloads updates in the background and installs when PastePlus is idle, then notifies you after relaunch."));
-            installRow.Opacity = current.AutoCheckUpdates ? 1 : 0.56;
+            installRow.Opacity = current.AutoCheckUpdates ? 1 : Palette.DisabledOpacity;
             installRow.IsHitTestVisible = current.AutoCheckUpdates;
             // 状态文字和更新说明属于「软件更新」这一行，中间不加分隔线；没有内容时整块收起。
             var updateRow = new StackPanel();
@@ -201,7 +201,7 @@ public sealed partial class SettingsWindow
                 installRow,
                 Row(
                     L("接收测试版更新", "Receive Beta Updates"),
-                    L("提前体验新功能，关闭后下个正式版切回稳定版", "Early access; returns to stable on next release"),
+                    L("关闭后下个正式版切回稳定版", "Off: back to stable next release"),
                     Toggle(current.ReceiveBetaUpdates, on => _settings.Update(s => s with { ReceiveBetaUpdates = on }))));
             RegisterSearchTarget("software_update", updatesGroup);
             page.Children.Add(updatesGroup);

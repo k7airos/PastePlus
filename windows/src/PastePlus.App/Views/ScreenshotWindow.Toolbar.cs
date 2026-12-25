@@ -15,7 +15,8 @@ namespace PastePlus.App.Views;
 /// <summary>
 /// 截图工具条与选区外观，对应 mac 版 ScreenshotOverlayView 的 toolbar / dimOverlay / selectionChrome：
 /// 选区外压暗 50%，选区描强调色边、四角四边有拖拽圆点，上方显示尺寸；
-/// 工具条居中在选区下方，第一行是工具和操作，第二行是当前工具的选项和输出样式（圆角、间距、阴影）。
+/// 工具条居中在选区下方，第一行按 6 组排工具和操作，第二行只放当前工具或标注的属性；
+/// 圆角、留白、阴影收在“外观与边框”弹窗里。
 /// </summary>
 internal sealed partial class ScreenshotWindow
 {
@@ -43,6 +44,7 @@ internal sealed partial class ScreenshotWindow
         public const string Corner = "";
         public const string Padding = "";
         public const string Shadow = "";
+        public const string Appearance = "\uE9E9"; // Equalizer：外观与边框
     }
 
     private CaptureChrome _chrome = null!;
@@ -53,6 +55,8 @@ internal sealed partial class ScreenshotWindow
     private CaptureButton _ocrButton = null!;
     private CaptureButton _translateButton = null!;
     private CaptureButton _recordButton = null!;
+    private CaptureButton _appearanceButton = null!;
+    private Flyout? _appearance;
     private StackPanel _options = null!;
     private Grid _toolbarHost = null!;
     private Canvas? _xrayHost;
@@ -67,6 +71,7 @@ internal sealed partial class ScreenshotWindow
     private readonly Point[] _handleCenters = new Point[8];
     private int _activeHoverHandleIndex = -1;
     private bool _handlesShown;
+    private bool _midHandlesShown;
     private Border _sizeLabel = null!;
     private TextBlock _sizeText = null!;
     private (int Width, int Height, int Level, int Count, CaptureSnapTargetKind Kind, bool Hint) _sizeTextKey = (-1, -1, -1, -1, default, false);
@@ -77,7 +82,16 @@ internal sealed partial class ScreenshotWindow
     private CursorGrid BuildToolbar()
     {
         _chrome = new CaptureChrome(_palette);
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, HorizontalAlignment = HorizontalAlignment.Center };
+        // 6 组之间一条分隔线（8 + 1 + 8），组内间距 2。
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
+        StackPanel Group()
+        {
+            if (tools.Children.Count > 0) tools.Children.Add(_chrome.Divider());
+            var group = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            tools.Children.Add(group);
+            return group;
+        }
+        var annotate = Group();
         foreach (var (tool, glyph, title) in new[]
         {
             (CaptureTool.Line, CaptureIcons.Line, L("直线：绘制直线标注（L）", "Line: draw straight line annotations (L)")),
@@ -95,35 +109,43 @@ internal sealed partial class ScreenshotWindow
             var button = tool == CaptureTool.StepStamp
                 ? _chrome.TextToolButton(glyph, title, () => SetTool(tool, fromUser: true))
                 : _chrome.ToolButton(glyph, title, () => SetTool(tool, fromUser: true));
-            if (tool == CaptureTool.Arrow && button.Element.Child is FontIcon arrow)
+            if (tool == CaptureTool.Arrow && button.Content is FontIcon arrow)
             {
                 arrow.RenderTransformOrigin = new Point(0.5, 0.5);
                 arrow.RenderTransform = new RotateTransform { Angle = -45 };
             }
             _toolButtons.Add(tool, button);
-            tools.Children.Add(button.Element);
+            annotate.Children.Add(button.Element);
         }
         var hotKeys = _settings.Current;
-        tools.Children.Add(_chrome.Divider());
         _pickButton = _chrome.ToolButton(Icons.Palette, PickerTooltip(active: false), TogglePicker);
-        tools.Children.Add(_pickButton.Element);
-        tools.Children.Add(_chrome.Divider());
+        annotate.Children.Add(_pickButton.Element);
+
+        var history = Group();
         _undoButton = _chrome.ToolButton(Icons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText()) { _document.Undo(); Redraw(); } });
         _redoButton = _chrome.ToolButton(Icons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
-        tools.Children.Add(_undoButton.Element);
-        tools.Children.Add(_redoButton.Element);
-        tools.Children.Add(_chrome.ToolButton(Icons.Download, SaveTooltip(hotKeys.ScreenshotSaveHotKey), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
-        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), ShowRecordSettings);
-        _recordButton.Enabled = !_imageMode;
-        tools.Children.Add(_recordButton.Element);
+        history.Children.Add(_undoButton.Element);
+        history.Children.Add(_redoButton.Element);
+
+        var recognition = Group();
+        _ocrButton = _chrome.ToolButton(CaptureIcons.Ocr, OcrTooltip(hotKeys.ScreenshotOcrHotKey), SafeAsync("识别文字失败", RecognizeAsync));
+        recognition.Children.Add(_ocrButton.Element);
+        _translateButton = _chrome.ToolButton(CaptureIcons.Translate, TranslateTooltip(hotKeys.ScreenshotTranslateHotKey), SafeAsync("翻译文字失败", TranslateAsync));
+        recognition.Children.Add(_translateButton.Element);
+        recognition.Children.Add(BuildAgentButton());
+
+        var capture = Group();
         var longButton = _chrome.ToolButton(CaptureIcons.LongScreenshot, LongCaptureTooltip(hotKeys.ScreenshotLongCaptureHotKey), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
         longButton.Enabled = !_imageMode;
-        tools.Children.Add(longButton.Element);
-        _ocrButton = _chrome.ToolButton(CaptureIcons.Ocr, OcrTooltip(hotKeys.ScreenshotOcrHotKey), SafeAsync("识别文字失败", RecognizeAsync));
-        tools.Children.Add(_ocrButton.Element);
-        _translateButton = _chrome.ToolButton(CaptureIcons.Translate, TranslateTooltip(hotKeys.ScreenshotTranslateHotKey), SafeAsync("翻译文字失败", TranslateAsync));
-        tools.Children.Add(_translateButton.Element);
-        tools.Children.Add(BuildAgentButton());
+        capture.Children.Add(longButton.Element);
+        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), ShowRecordSettings);
+        _recordButton.Enabled = !_imageMode;
+        capture.Children.Add(_recordButton.Element);
+
+        var output = Group();
+        _appearanceButton = _chrome.ToolButton(CaptureIcons.Appearance, L("外观与边框：圆角、留白、阴影", "Appearance & frame: radius, padding, shadow"), ToggleAppearance);
+        output.Children.Add(_appearanceButton.Element);
+        output.Children.Add(_chrome.ToolButton(Icons.Download, SaveTooltip(hotKeys.ScreenshotSaveHotKey), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
         var pinKey = hotKeys.PinHotKey;
         var copyKey = hotKeys.CopyHotKey;
         var pinButton = _chrome.ToolButton(Icons.Pin, _pinEdit is not null
@@ -131,16 +153,18 @@ internal sealed partial class ScreenshotWindow
             : pinKey.IsAssigned
                 ? L($"钉到屏幕：将截图置顶悬浮在桌面（{pinKey}）", $"Pin: float capture above other windows ({pinKey})")
                 : L("钉到屏幕：将截图置顶悬浮在桌面", "Pin: float capture above other windows"), SafeAsync("贴图失败", () => CompleteAsync("pin")));
-        if (_pinEdit is not null) pinButton.Selected = true;
-        tools.Children.Add(pinButton.Element);
+        // 一排只有一颗实底主按钮：平时是复制，编辑钉图时是“更新钉图”。
+        if (_pinEdit is not null) pinButton.Primary = true;
+        output.Children.Add(pinButton.Element);
         var copy = _chrome.ToolButton(CaptureIcons.Copy, L(
             $"复制：复制到剪贴板（{(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / 双击选区）",
             $"Copy: copy capture to clipboard ({(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / Double-click)"), SafeAsync("复制截图失败", () => CompleteAsync("copy")));
-        if (_pinEdit is null) copy.Selected = true; // mac 用强调色标出主操作
-        tools.Children.Add(copy.Element);
-        tools.Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图并放弃标注（Esc / 右键）", "Cancel: exit capture and discard annotations (Esc / Right-click)"), _finish).Element);
+        if (_pinEdit is null) copy.Primary = true;
+        output.Children.Add(copy.Element);
 
-        _options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Height = 24, HorizontalAlignment = HorizontalAlignment.Center };
+        Group().Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图（Esc / 右键）", "Cancel: exit capture (Esc / Right-click)"), ExitByEscape).Element);
+
+        _options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Height = 28, HorizontalAlignment = HorizontalAlignment.Center };
         var rows = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
         rows.Children.Add(tools);
         rows.Children.Add(_options);
@@ -159,14 +183,14 @@ internal sealed partial class ScreenshotWindow
             var grip = new CursorGrid
             {
                 Width = 14,
-                Height = 52,
+                Height = 28,
                 Opacity = 0.75,
                 Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)),
                 Children = { dots },
                 VerticalAlignment = VerticalAlignment.Center,
             };
             grip.SetCursor(InputSystemCursorShape.SizeAll);
-            ToolTipService.SetToolTip(grip, L("拖动移动工具栏 · 双击复位", "Drag to move toolbar · Double-click to reset"));
+            _chrome.Tips.Set(grip, L("拖动移动工具栏 · 双击复位", "Drag to move toolbar · Double-click to reset"));
             var container = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
             container.Children.Add(grip);
             container.Children.Add(rows);
@@ -217,6 +241,8 @@ internal sealed partial class ScreenshotWindow
                     {
                         _toolbarDragging = true;
                         CloseRecordSettings();
+                        CloseAppearance();
+                        _chrome.Tips.HideAll();
                         HideAgentBubble();
                         toolbar.SetCursor(InputSystemCursorShape.SizeAll);
                         var width = toolbar.ActualWidth > 0 ? toolbar.ActualWidth : ToolbarMinimumWidth;
@@ -264,7 +290,7 @@ internal sealed partial class ScreenshotWindow
         return toolbar;
     }
 
-    /// <summary>第二行：当前工具的选项（mac toolSpecificOptions）+ 分隔线 + 圆角 / 间距 / 阴影。</summary>
+    /// <summary>第二行：只放当前工具或选中标注的属性。</summary>
     private void BuildOptions()
     {
         _options.Children.Clear();
@@ -296,7 +322,7 @@ internal sealed partial class ScreenshotWindow
                 break;
             case CaptureTool.Highlighter:
                 _options.Children.Add(_chrome.Chip(
-                    _chrome.Text(L("形态", "Mode"), 10, _chrome.LabelColor),
+                    _chrome.Text(L("形态", "Mode"), 11, _chrome.LabelColor),
                     _chrome.Choices([L("自由", "Free"), L("矩形", "Box")], _highlighterStyle == HighlighterStyle.Rectangle ? 1 : 0, index =>
                     {
                         _highlighterStyle = index == 1 ? HighlighterStyle.Rectangle : HighlighterStyle.Freehand;
@@ -315,7 +341,7 @@ internal sealed partial class ScreenshotWindow
                 break;
             case CaptureTool.Eraser:
                 _options.Children.Add(_chrome.Chip(
-                    _chrome.Text(L("模式", "Mode"), 10, _chrome.LabelColor),
+                    _chrome.Text(L("模式", "Mode"), 11, _chrome.LabelColor),
                     _chrome.Choices([L("整条", "Vector"), L("涂抹还原", "Restore")], _eraserMode == EraserMode.RestoreMask ? 1 : 0, index =>
                     {
                         _eraserMode = index == 1 ? EraserMode.RestoreMask : EraserMode.Vector;
@@ -335,7 +361,7 @@ internal sealed partial class ScreenshotWindow
                 if (_tool is CaptureTool.Line or CaptureTool.Pen or CaptureTool.Ellipse)
                     _options.Children.Add(LineStyleChip(includeWavy: _tool is CaptureTool.Line or CaptureTool.Pen));
                 if (_tool == CaptureTool.Arrow)
-                    _options.Children.Add(_chrome.ToggleChip(_chrome.Text("⤴", 11, _chrome.LabelColor), L("弧度", "Curve"), _curved, value => _curved = value, L("弧形箭头", "Curved arrow")));
+                    _options.Children.Add(_chrome.ToggleChip(_chrome.Text("⤴", 12, _chrome.LabelColor), L("弧度", "Curve"), _curved, value => _curved = value, L("弧形箭头", "Curved arrow")));
                 if (_tool is CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Arrow) _options.Children.Add(NumberChip());
                 if (_tool == CaptureTool.Rectangle)
                     _options.Children.Add(_chrome.SliderChip(CaptureIcons.Corner, L("圆角", "Radius"), 0, 40, _cornerRadius, 48, value =>
@@ -347,28 +373,115 @@ internal sealed partial class ScreenshotWindow
                 _options.Children.Add(ColorChip());
                 break;
         }
-        _options.Children.Add(_chrome.Divider());
-        _options.Children.Add(_chrome.SliderChip(CaptureIcons.Corner, L("圆角", "Radius"), 0, 120, _outputRadius, 48, value =>
+        UpdateOptionsVisibility();
+    }
+
+    /// <summary>
+    /// 没有选中工具和标注、正在取色或录屏设置打开时整行收起。长图编辑窗口里工具条占着固定的一行，
+    /// 收起会让图片上下跳，所以只隐身不收起。
+    /// </summary>
+    private void UpdateOptionsVisibility()
+    {
+        if (_options is null) return;
+        var show = !_picking && _recordPanel is null && (_tool != CaptureTool.Select || _selectedId is not null);
+        if (_imageMode)
+        {
+            _options.Opacity = show ? 1 : 0;
+            _options.IsHitTestVisible = show;
+            return;
+        }
+        var visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (_options.Visibility != visibility) _options.Visibility = visibility;
+    }
+
+    // ───────────── 外观与边框 ─────────────
+
+    private void ToggleAppearance()
+    {
+        if (_appearance is { } open) { open.Hide(); return; }
+        if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText() || _appearanceButton.Element.XamlRoot is null) return;
+        CloseRecordSettings();
+        HideAgentBubble();
+
+        var rows = new StackPanel { Width = 236, Spacing = 8, RequestedTheme = _palette.ElementTheme };
+        Grid Row(string title, FrameworkElement control, FrameworkElement? trailing)
+        {
+            var row = new Grid { ColumnSpacing = 8, Height = 28 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(_chrome.Text(title, 11, _chrome.LabelColor));
+            control.HorizontalAlignment = HorizontalAlignment.Left;
+            Grid.SetColumn(control, 1);
+            row.Children.Add(control);
+            if (trailing is not null) { Grid.SetColumn(trailing, 2); row.Children.Add(trailing); }
+            return row;
+        }
+        Grid SliderRow(string title, double value, Action<double> changed)
+        {
+            var slider = new CompactSlider(_chrome, 0, 120, value, 130, title);
+            var number = _chrome.Text($"{value:0}", 11, _chrome.LabelColor);
+            number.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+            number.MinWidth = 34;
+            number.TextAlignment = TextAlignment.Right;
+            slider.Changed += next => { number.Text = $"{Math.Round(next):0}"; changed(next); };
+            return Row(title, slider.Element, number);
+        }
+        rows.Children.Add(SliderRow(L("圆角", "Radius"), _outputRadius, value =>
         {
             _outputRadius = Math.Round(value);
             ApplyOutputPreview();
             _outputStyleDirty = true;
             _outputStyleDebouncer.Restart();
         }));
-        _options.Children.Add(_chrome.SliderChip(CaptureIcons.Padding, L("间距", "Padding"), 0, 120, _outputPadding, 48, value =>
+        rows.Children.Add(SliderRow(L("留白", "Padding"), _outputPadding, value =>
         {
             _outputPadding = (int)Math.Round(value);
             ApplyOutputPreview();
             _outputStyleDirty = true;
             _outputStyleDebouncer.Restart();
         }));
-        _options.Children.Add(_chrome.ToggleChip(Glyph(CaptureIcons.Shadow, 10, _chrome.LabelColor), L("阴影", "Shadow"), _outputShadow, value =>
+        var shadow = new CompactToggle(_chrome, _outputShadow, L("阴影", "Shadow"));
+        shadow.Changed += value =>
         {
             _outputShadow = value;
             ApplyOutputPreview();
             SaveOutputStyle();
-        }, L("阴影", "Shadow")));
+        };
+        rows.Children.Add(Row(L("阴影", "Shadow"), shadow.Element, null));
+        ApplySystemControlTheme(rows, _palette);
+
+        var presenter = new Style(typeof(FlyoutPresenter));
+        presenter.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12)));
+        presenter.Setters.Add(new Setter(Control.BackgroundProperty, Palette.Brush(Palette.Alpha(_chrome.SettingsFill, 1))));
+        presenter.Setters.Add(new Setter(Control.BorderBrushProperty, Palette.Brush(_chrome.PanelStroke)));
+        presenter.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        presenter.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(_palette.CardCorner == 0 ? 0 : 12)));
+        presenter.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 260d));
+        presenter.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 260d));
+
+        var below = _imageMode || _toolbarBounds is { } bounds && _overlay.ActualHeight > 0
+            && CaptureToolbarPlacement.PreferFlyoutBelow(bounds.Top, bounds.Height, _overlay.ActualHeight);
+        var flyout = new Flyout
+        {
+            Content = rows,
+            FlyoutPresenterStyle = presenter,
+            Placement = below
+                ? Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom
+                : Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top,
+        };
+        flyout.Closed += (_, _) =>
+        {
+            _appearance = null;
+            _chrome.Tips.HideAll();
+            if (!_closing) RefreshToolButtons();
+        };
+        _appearance = flyout;
+        RefreshToolButtons();
+        flyout.ShowAt(_appearanceButton.Element);
     }
+
+    private void CloseAppearance() => _appearance?.Hide();
 
     /// <summary>
     /// 色板（mac colorPickerChip）：6 个预设色 + 最近一次在色盘里选的颜色，最后是色盘按钮。
@@ -376,7 +489,19 @@ internal sealed partial class ScreenshotWindow
     /// </summary>
     private Border ColorChip()
     {
-        var swatches = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1 };
+        var swatches = new StackPanel { Orientation = Orientation.Horizontal };
+        SurfaceButton SwatchButton(FrameworkElement dot, string title, Action action)
+        {
+            var button = InteractiveSurfaceButton(_palette, dot, action,
+                width: 24, height: 24, cornerRadius: 12, pressScale: 1, automationName: title,
+                customPainter: (_, hover, pressed, _) => (
+                    hover || pressed ? _chrome.ButtonPressed : Color.FromArgb(0, 0, 0, 0),
+                    Color.FromArgb(0, 0, 0, 0), 0),
+                stateHook: (_, _, _, _) => { });
+            button.DoubleTapped += (_, args) => args.Handled = true;
+            _chrome.Tips.Set(button, title);
+            return button;
+        }
         void Refresh()
         {
             swatches.Children.Clear();
@@ -385,32 +510,26 @@ internal sealed partial class ScreenshotWindow
                 var selected = rgb == _color;
                 var swatch = new Ellipse
                 {
-                    Width = 9, Height = 9, Fill = Palette.Brush(Palette.AnnotationColor(rgb)),
-                    Stroke = Palette.Brush(selected ? _chrome.SwatchRingSelected : _chrome.SwatchRing), StrokeThickness = selected ? 1.5 : 0.5,
+                    Width = 14, Height = 14, Fill = Palette.Brush(Palette.AnnotationColor(rgb)),
+                    Stroke = Palette.Brush(selected ? _chrome.SwatchRingSelected : _chrome.SwatchRing), StrokeThickness = selected ? 2 : 1,
                 };
-                var target = new Border { Width = 13, Height = 13, Child = swatch, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)) };
-                var title = AnnotationColors.Title(rgb);
-                ToolTipService.SetToolTip(target, title);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(target, title);
-                target.PointerPressed += (_, args) => args.Handled = true;
-                target.DoubleTapped += (_, args) => args.Handled = true;
-                target.Tapped += (_, args) =>
+                var button = SwatchButton(swatch, AnnotationColors.Title(rgb), () =>
                 {
-                    args.Handled = true;
                     SetAnnotationColor(rgb, custom: false);
                     Refresh();
-                };
-                swatches.Children.Add(target);
+                });
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, selected ? L("已选中", "Selected") : "");
+                swatches.Children.Add(button);
             }
         }
         Refresh();
 
         // 色盘按钮：彩虹色小圆点。WinUI 没有圆锥渐变，用横向彩虹渐变表示。
-        var wheel = new Border
+        var rainbow = new Ellipse
         {
-            Width = 13, Height = 13, CornerRadius = new CornerRadius(6.5), Margin = new Thickness(2, 0, 0, 0),
-            BorderBrush = Palette.Brush(_chrome.SwatchRing), BorderThickness = new Thickness(0.5),
-            Background = new LinearGradientBrush
+            Width = 14, Height = 14,
+            Stroke = Palette.Brush(_chrome.SwatchRing), StrokeThickness = 1,
+            Fill = new LinearGradientBrush
             {
                 StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5),
                 GradientStops =
@@ -423,18 +542,11 @@ internal sealed partial class ScreenshotWindow
                 },
             },
         };
-        ToolTipService.SetToolTip(wheel, L("色盘：自由选择颜色", "Color Wheel: pick any color"));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(wheel, L("色盘", "Color Wheel"));
-        wheel.PointerPressed += (_, args) => args.Handled = true;
-        wheel.DoubleTapped += (_, args) => args.Handled = true;
-        wheel.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            ShowColorWheel(wheel, Refresh);
-        };
+        SurfaceButton wheel = null!;
+        wheel = SwatchButton(rainbow, L("色盘：自由选择颜色", "Color Wheel: pick any color"), () => ShowColorWheel(wheel, Refresh));
 
-        var chip = _chrome.Chip(_chrome.Text(L("颜色", "Color"), 10, _chrome.LabelColor), swatches, wheel);
-        ((StackPanel)chip.Child).Spacing = 3;
+        var chip = _chrome.Chip(_chrome.Text(L("颜色", "Color"), 11, _chrome.LabelColor), swatches, wheel);
+        ((StackPanel)chip.Child).Spacing = 4;
         return chip;
     }
 
@@ -522,7 +634,7 @@ internal sealed partial class ScreenshotWindow
         catch (Exception error) { Log.Error("保存标注颜色失败", error); }
     }
 
-    private Border NumberChip() => _chrome.ToggleChip(_chrome.Text("①", 11, _numbered ? _palette.Accent : _chrome.LabelColor), L("序号", "Number"), _numbered, value =>
+    private Border NumberChip() => _chrome.ToggleChip(_chrome.Text("①", 12, _numbered ? _palette.Accent : _chrome.LabelColor), L("序号", "Number"), _numbered, value =>
     {
         if (!CommitText()) return;
         _numbered = value;
@@ -532,8 +644,8 @@ internal sealed partial class ScreenshotWindow
 
     private Border LineStyleChip(bool includeWavy = true)
     {
-        var parts = new List<UIElement> { _chrome.Text(L("线型", "Line"), 10, _chrome.LabelColor) };
-        var samples = new List<Border>();
+        var parts = new List<UIElement> { _chrome.Text(L("线型", "Line"), 11, _chrome.LabelColor) };
+        var samples = new List<(SurfaceButton Button, string Style)>();
         var defs = includeWavy
             ? new[] { ("solid", L("实线", "Solid")), ("dashed", L("虚线", "Dashed")), ("wavy", L("波浪线", "Wavy")) }
             : new[] { ("solid", L("实线", "Solid")), ("dashed", L("虚线", "Dashed")) };
@@ -544,25 +656,21 @@ internal sealed partial class ScreenshotWindow
             if (style == "dashed") line.StrokeDashArray = new DoubleCollection { 1.4, 2 };
             for (var step = 0; step <= 12; step++)
                 line.Points.Add(new Point(3 + step, 5 + (style == "wavy" ? Math.Sin(step * Math.PI / 3) * 2 : 0)));
-            var sample = new Border { Width = 24, Height = 14, CornerRadius = new CornerRadius(7), Child = new Canvas { Width = 18, Height = 10, Children = { line } } };
-            ((Canvas)sample.Child).HorizontalAlignment = HorizontalAlignment.Center;
-            ((Canvas)sample.Child).VerticalAlignment = VerticalAlignment.Center;
-            ToolTipService.SetToolTip(sample, title);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(sample, title);
-            sample.PointerPressed += (_, args) => args.Handled = true;
-            sample.DoubleTapped += (_, args) => args.Handled = true;
-            sample.Tapped += (_, args) => { args.Handled = true; _lineStyle = style; activeStyle = style; Paint(); };
-            samples.Add(sample);
-            parts.Add(sample);
+            line.Stroke = Palette.Brush(_chrome.LabelColor);
+            var button = InteractiveSurfaceButton(_palette, new Canvas { Width = 18, Height = 10, Children = { line } }, () =>
+            {
+                _lineStyle = style;
+                activeStyle = style;
+                Paint();
+            }, tone: SurfaceButtonTone.Ghost, width: 28, height: 24, cornerRadius: _palette.CardCorner == 0 ? 0 : 7, automationName: title);
+            button.DoubleTapped += (_, args) => args.Handled = true;
+            _chrome.Tips.Set(button, title);
+            samples.Add((button, style));
+            parts.Add(button);
         }
         void Paint()
         {
-            for (var index = 0; index < samples.Count; index++)
-            {
-                var selected = defs[index].Item1 == activeStyle;
-                samples[index].Background = Palette.Brush(selected ? _palette.Accent : Color.FromArgb(0, 0, 0, 0));
-                ((Polyline)((Canvas)samples[index].Child).Children[0]).Stroke = Palette.Brush(selected ? _palette.AccentForeground : _chrome.LabelColor);
-            }
+            foreach (var (button, style) in samples) button.Selected = style == activeStyle;
         }
         Paint();
         var chip = _chrome.Chip([.. parts]);
@@ -580,6 +688,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText()) return;
         CloseRecordSettings();
+        CloseAppearance();
         _picking = !_picking;
         if (!_picking) { _loupe.Visibility = Visibility.Collapsed; ShowSelection(); }
         RefreshToolButtons();
@@ -621,6 +730,8 @@ internal sealed partial class ScreenshotWindow
         _pickButton.SetTooltip(PickerTooltip(_picking));
         _recordButton.Selected = _recordPanel is not null;
         _agentButton.Selected = _agentDock is not null;
+        _appearanceButton.Selected = _appearance is not null;
+        UpdateOptionsVisibility();
     }
 
     // ───────────── 选区外观 ─────────────
@@ -677,6 +788,35 @@ internal sealed partial class ScreenshotWindow
     /// 悬停形变时每帧都会调用：遮罩几何原地改顶点，隐藏的拖拽圆点不碰，尺寸文字没变就不重写。
     /// </summary>
     private void UpdateSelectionChrome()
+    {
+        UpdateSelectionChromeBody();
+        SyncSelectionGuards();
+    }
+
+    /// <summary>强调色选区框外侧依次是 1pt 白、1pt 黑护边，深浅背景上都分得清。</summary>
+    private void SyncSelectionGuards()
+    {
+        if (_selectionGuardLight is null || _selectionGuardDark is null) return;
+        Place(_selectionGuardLight, 1);
+        Place(_selectionGuardDark, 2);
+
+        void Place(Rectangle guard, double outset)
+        {
+            if (_selection.Visibility != Visibility.Visible || _selection.Width is not > 0 || _selection.Height is not > 0)
+            {
+                guard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            Canvas.SetLeft(guard, Canvas.GetLeft(_selection) - outset);
+            Canvas.SetTop(guard, Canvas.GetTop(_selection) - outset);
+            guard.Width = _selection.Width + 2 * outset;
+            guard.Height = _selection.Height + 2 * outset;
+            guard.RadiusX = guard.RadiusY = _selection.RadiusX > 0 ? _selection.RadiusX + outset : 0;
+            guard.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void UpdateSelectionChromeBody()
     {
         if (_mask is null) return;
         var full = new Rect(0, 0, Math.Max(1, _overlay.ActualWidth > 0 ? _overlay.ActualWidth : _frame.Width / Scale), Math.Max(1, _overlay.ActualHeight > 0 ? _overlay.ActualHeight : _frame.Height / Scale));
@@ -766,10 +906,14 @@ internal sealed partial class ScreenshotWindow
             PlaceHandle(3, content.Right, centerY); PlaceHandle(4, content.Right, content.Bottom);
             PlaceHandle(5, centerX, content.Bottom); PlaceHandle(6, content.Left, content.Bottom); PlaceHandle(7, content.Left, centerY);
         }
-        if (showHandles != _handlesShown)
+        // 短边不足 60 时只画四角：中点圆点会和角上的挤在一起，边线仍可拖。
+        var showMidHandles = showHandles && Math.Min(content.Width, content.Height) >= 60;
+        if (showHandles != _handlesShown || showMidHandles != _midHandlesShown)
         {
             _handlesShown = showHandles;
-            foreach (var handle in _handles) handle.Visibility = showHandles ? Visibility.Visible : Visibility.Collapsed;
+            _midHandlesShown = showMidHandles;
+            for (var index = 0; index < _handles.Count; index++)
+                _handles[index].Visibility = (index % 2 == 0 ? showHandles : showMidHandles) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         var labelVisibility = visible ? Visibility.Visible : Visibility.Collapsed;

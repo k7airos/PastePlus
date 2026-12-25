@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updateManager = UpdateManager()
     private var pasteTargetApplication: NSRunningApplication?
     private let externalApplicationTracker = ExternalApplicationTracker()
+    private var isSavingBeforeTermination = false
     private let screenRecordController = ScreenRecordController()
     private let screenshotController = ScreenshotCaptureController()
     private var historyPrewarmTask: Task<Void, Never>?
@@ -198,6 +199,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if PASTEPLUS_DEBUG_TOOLS
         debugTools.didFinishLaunching(appDelegate: self, appState: appState)
         #endif
+    }
+
+    /// 正在录屏或录像还没落盘时，先保存再退出。永远不取消退出，注销、关机和更新重启照常进行。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isSavingBeforeTermination else { return .terminateLater }
+        guard screenRecordController.needsSaveBeforeTermination else { return .terminateNow }
+        isSavingBeforeTermination = true
+        Task { @MainActor [weak self] in
+            await self?.screenRecordController.saveBeforeTermination()
+            self?.finishDeferredTermination()
+        }
+        // 保存任务卡住（或主队列没法调度它）时的硬上限，经主线程 RunLoop 直接放行退出。
+        DispatchQueue.global().asyncAfter(deadline: .now() + ScreenRecordTerminationPolicy.saveTimeout + 2) {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated {
+                    (NSApp.delegate as? AppDelegate)?.finishDeferredTermination()
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        return .terminateLater
+    }
+
+    private func finishDeferredTermination() {
+        guard isSavingBeforeTermination else { return }
+        isSavingBeforeTermination = false
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -808,7 +836,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let existing = settingsPanel { return existing }
         let panel = FloatingPanelController(
             title: L("设置", "Settings"),
-            size: NSSize(width: 792, height: 588),
+            size: NSSize(width: SettingsWindowLayout.defaultWidth, height: SettingsWindowLayout.defaultHeight),
             backgroundStyle: .settings,
             usesSeamlessTitlebar: true
         )

@@ -24,7 +24,7 @@ extension SettingsPanelView {
     dynamic var historyStorageSettings: ViewPart<some View> { ViewPart {
         let hasNonDefaultBudgets = appState.settings.historyLimits != .default
 
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 20) {
             historyUsageSummaryCard
 
             SettingsGroup(title: L("记录", "Capture")) {
@@ -43,7 +43,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("粘贴后保持原位", "Keep Position After Paste"),
-                    detail: L("粘贴历史记录后不再把它移到首位，保持当前列表顺序", "Pasted history items stay in place instead of moving to the top"),
+                    detail: L("粘贴后记录留在原处，不移到首位", "Pasted items don't move to the top"),
                     isHighlighted: highlightedTargetID == "history_keep_order_on_paste"
                 ) {
                     SettingsToggle(isOn: keepOrderAfterPasteBinding)
@@ -54,7 +54,8 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("图片离线文字索引", "Offline Image OCR Index"),
-                    detail: L("在后台离线识别图片（含已有历史）中的文字，便于搜索与复制", "Recognizes text in images (including existing history) offline for search and copy"),
+                    detail: L("离线识别图片文字，便于搜索", "Offline text recognition for search"),
+                    help: L("在后台离线识别图片（含已有历史）中的文字，便于搜索与复制。", "Recognizes text in images (including existing history) offline for search and copy."),
                     isHighlighted: highlightedTargetID == "history_image_ocr_index"
                 ) {
                     SettingsToggle(isOn: imageOCRIndexBinding)
@@ -62,7 +63,7 @@ extension SettingsPanelView {
                 .id("history_image_ocr_index")
             }
 
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 SettingsGroupHeader(title: L("保留与容量", "Retention & Capacity")) {
                     if hasNonDefaultBudgets {
                         Button(L("恢复默认配额", "Reset Defaults")) {
@@ -84,18 +85,20 @@ extension SettingsPanelView {
                 ) {
                     SettingsRow(
                         title: L("历史保留时间", "Retention Period"),
-                        help: L("选「永久」时仍受总条数与磁盘配额保护。", "\"Forever\" remains bounded by item count and storage caps.")
+                        help: L("选「永久」时仍受总条数与磁盘配额保护。", "\"Forever\" remains bounded by item count and storage caps."),
+                        isHighlighted: highlightedTargetID == "history_retention"
                     ) {
                         VStack(alignment: .trailing, spacing: 8) {
-                            SettingsSegmentedPicker(
+                            PanelSelectionMenuPicker(
                                 selection: retentionPresetBinding,
                                 options: [
-                                    .init(value: .days7, title: L("7 天", "7d")),
-                                    .init(value: .days30, title: L("30 天", "30d")),
-                                    .init(value: .days90, title: L("90 天", "90d")),
+                                    .init(value: .days7, title: L("7 天", "7 days")),
+                                    .init(value: .days30, title: L("30 天", "30 days")),
+                                    .init(value: .days90, title: L("90 天", "90 days")),
                                     .init(value: .forever, title: L("永久", "Forever")),
-                                    .init(value: .custom, title: L("自定义", "Custom"))
-                                ]
+                                    .init(value: .custom, title: L("自定义…", "Custom…"))
+                                ],
+                                accessibilityLabel: L("历史保留时间", "Retention Period")
                             )
 
                             if shouldShowCustomRetentionField {
@@ -108,6 +111,7 @@ extension SettingsPanelView {
                             }
                         }
                     }
+                    .id("history_retention")
 
                     SettingsDivider()
 
@@ -141,7 +145,8 @@ extension SettingsPanelView {
             SettingsGroup(title: L("清空", "Clear")) {
                 SettingsRow(
                     title: L("清空历史记录", "Clear History"),
-                    detail: L("默认保留收藏、待办与二维码", "Keeps favorites, todos, and QR codes")
+                    detail: L("默认保留收藏、待办与二维码", "Keeps favorites, todos, and QR codes"),
+                    isHighlighted: highlightedTargetID == "history_clear"
                 ) {
                     Button {
                         confirmClearHistory()
@@ -151,6 +156,7 @@ extension SettingsPanelView {
                     .buttonStyle(CapsuleActionButtonStyle())
                     .disabled(isClearingHistory)
                 }
+                .id("history_clear")
             }
 
             if let clearHistoryMessage {
@@ -210,6 +216,11 @@ extension SettingsPanelView {
         }
         .onAppear {
             loadHistoryDraftFields()
+        }
+        .task(id: appState.historyUsage) {
+            // 收藏数 = 总数 - 默认清空会删掉的条数。
+            guard let removable = await appState.historyDeletionCount(.all(includingFavorites: false)) else { return }
+            favoriteRecordCount = max(0, appState.historyUsage.recordCount - removable)
         }
     } }
 
@@ -287,8 +298,8 @@ extension SettingsPanelView {
             }
             .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(PanelDesign.warning.opacity(0.11))
         .clipShape(PanelChromeShape(role: .card))
         .overlay(
@@ -323,7 +334,7 @@ extension SettingsPanelView {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(totalSize)
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
+                        .font(.system(size: 24, weight: .semibold, design: PanelDesign.isPixel || PanelDesign.isBrutal ? .monospaced : .rounded))
                         .monospacedDigit()
                         .foregroundStyle(PanelDesign.textPrimary)
                     Text("/ \(totalBudget)")
@@ -445,7 +456,7 @@ extension SettingsPanelView {
                     value: textSize,
                     budget: textBudget
                 )
-                .padding(.leading, 14)
+                .padding(.leading, 12)
                 Rectangle()
                     .fill(PanelDesign.divider)
                     .frame(width: 1, height: 24)
@@ -455,7 +466,17 @@ extension SettingsPanelView {
                     value: "\(usage.recordCount)",
                     budget: "\(limits.maximumRecordCount)"
                 )
-                .padding(.leading, 14)
+                .padding(.leading, 12)
+                Rectangle()
+                    .fill(PanelDesign.divider)
+                    .frame(width: 1, height: 24)
+                storageMetricColumn(
+                    dotColor: PanelDesign.success,
+                    label: L("收藏", "Favorites"),
+                    value: favoriteRecordCount.map { "\($0)" } ?? "–",
+                    budget: L("永久", "Kept")
+                )
+                .padding(.leading, 12)
             }
         }
         .padding(16)
@@ -492,11 +513,11 @@ extension SettingsPanelView {
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 12, weight: .semibold, design: PanelDesign.isPixel || PanelDesign.isBrutal ? .monospaced : .rounded))
                     .monospacedDigit()
                     .foregroundStyle(PanelDesign.textPrimary)
                 Text("/ \(budget)")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(PanelDesign.textMuted)
                     .lineLimit(1)
@@ -557,32 +578,31 @@ extension SettingsPanelView {
             let removable = await appState.historyDeletionCount(.all(includingFavorites: false)) ?? total
             let protected = max(0, total - removable)
             let groupCount = appState.groups.count
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = L("清空剪贴板历史？", "Clear Clipboard History?")
-            alert.informativeText = L(
-                "当前共 \(total) 条记录，其中收藏 \(protected) 条默认保留。将删除历史记录和对应的图片，此操作无法撤销；待办和二维码不受影响。",
-                "\(total) items total (\(protected) favorites kept by default). This deletes history items and their images and cannot be undone. Todos and QR codes are kept."
-            )
-            let includeFavorites = NSButton(
-                checkboxWithTitle: groupCount > 0
+            confirmation = SettingsConfirmation(
+                config: PanelConfirmationConfig(
+                    systemImage: "trash",
+                    title: L("清空剪贴板历史？", "Clear Clipboard History?"),
+                    message: L(
+                        "当前共 \(total) 条记录，其中收藏 \(protected) 条默认保留。将删除历史记录和对应的图片，此操作无法撤销；待办和二维码不受影响。",
+                        "\(total) items total (\(protected) favorites kept by default). This deletes history items and their images and cannot be undone. Todos and QR codes are kept."
+                    ),
+                    confirmTitle: L("清空", "Clear")
+                ),
+                optionTitle: groupCount > 0
                     ? L("同时删除收藏和 \(groupCount) 个收藏夹", "Also delete favorites and \(groupCount) collections")
                     : L("同时删除收藏项", "Also delete favorites"),
-                target: nil,
-                action: nil
-            )
-            includeFavorites.state = .off
-            includeFavorites.isEnabled = protected > 0 || groupCount > 0
-            alert.accessoryView = includeFavorites
-            let clearButton = alert.addButton(withTitle: L("清空", "Clear"))
-            clearButton.hasDestructiveAction = true
-            alert.addButton(withTitle: L("取消", "Cancel"))
-            NSApp.activate(ignoringOtherApps: true)
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+                optionEnabled: protected > 0 || groupCount > 0
+            ) { includeFavorites in
+                clearHistory(includingFavorites: includeFavorites)
+            }
+        }
+    }
 
+    private func clearHistory(includingFavorites: Bool) {
+        Task { @MainActor in
             isClearingHistory = true
             defer { isClearingHistory = false }
-            if let removed = await appState.clearHistory(includingFavorites: includeFavorites.state == .on) {
+            if let removed = await appState.clearHistory(includingFavorites: includingFavorites) {
                 clearHistoryMessage = removed > 0
                     ? L("已清空 \(removed) 条记录。", "Cleared \(removed) items.")
                     : L("没有可清空的记录。", "No items to clear.")

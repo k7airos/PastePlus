@@ -392,7 +392,34 @@ final class ScreenshotCaptureController: ObservableObject {
     }
     @Published var isDraggingMove = false
     @Published private(set) var isDragging = false
-    @Published var statusMessage: String?
+    @Published var statusMessage: String? {
+        didSet { scheduleStatusDismiss() }
+    }
+    private var statusDismissTask: Task<Void, Never>?
+    private var successStatusText: String?
+
+    /// 成功类提示停 1.6 秒，其余 4 秒。
+    func showSuccessStatus(_ message: String) {
+        successStatusText = message
+        statusMessage = message
+    }
+
+    private func scheduleStatusDismiss() {
+        statusDismissTask?.cancel()
+        statusDismissTask = nil
+        guard let message = statusMessage,
+              let seconds = ScreenshotStatusPolicy.lifetime(message: message, isSuccess: message == successStatusText) else {
+            return
+        }
+        statusDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.statusMessage == message else { return }
+            // 「再按一次 Esc」的提示过期后，那次确认也随之作废。
+            self.escDiscardArmedAnnotations = nil
+            self.escDiscardArmedDraftID = nil
+            self.statusMessage = nil
+        }
+    }
 
     enum ScreenshotTranslationDisplayMode: Equatable {
         case text
@@ -495,6 +522,17 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published private(set) var editingBasePreviewImage: NSImage?
     private var editingPinID: UUID?
     private var editingBaseCGImage: CGImage?
+    /// 打开贴图再编辑时的标注，用来判断 Esc 是否会丢改动。
+    private var editingOriginalAnnotations: [ScreenshotAnnotation] = []
+    /// Esc 让视图收起提示气泡与 AI 快捷气泡。
+    @Published private(set) var transientDismissRequestID = 0
+    var isToolbarTooltipVisible = false
+    /// 标注进不了截图记忆时，第一次 Esc 只记下当时的内容，内容没变的第二次才放弃。
+    private var escDiscardArmedAnnotations: [ScreenshotAnnotation]?
+    private var escDiscardArmedDraftID: UUID?
+    private var stashToastPanel: NSPanel?
+    private var stashToastTask: Task<Void, Never>?
+    private var pendingRestoreEntryID: String?
     @Published private(set) var scrollStripCount = 0
     @Published private(set) var scrollEstimatedHeight = 0
     @Published private(set) var scrollStatusHint: String?
@@ -560,7 +598,13 @@ final class ScreenshotCaptureController: ObservableObject {
     private var agentDockTask: Task<Void, Never>?
     private var cachedStructuredOCRBlocks: (sessionID: UUID, selection: ScreenshotRect, blocks: [StructuredOCRBlock])?
     private var translatedOverlayCGImage: CGImage?
-    private(set) var captureSessionID = UUID()
+    private(set) var captureSessionID = UUID() {
+        // 会话换了或截图关了，没点过的确认一律按未同意处理。
+        didSet { translationConsent = nil }
+    }
+    /// 首次把识别文字发给远程模型前的确认。
+    @Published private(set) var translationConsent: RemoteTranslationConsent?
+    @Published var translationConsentFocus: PanelConfirmationChoice = .cancel
     /// Single-flight state coalescing repeated screenshot triggers while capture is in progress.
     private var captureFlight = ScreenshotCaptureFlightState()
     private var captureTask: Task<Void, Never>?
@@ -826,7 +870,15 @@ final class ScreenshotCaptureController: ObservableObject {
         postSelectionAction: ScreenshotCapturePostSelectionAction = .none,
         preset: ScreenshotQuickPreset? = nil
     ) {
+        // 录屏进行中再按一次区域录屏快捷键 = 停止并保存（浮条不抢焦点，这是唯一全局停止键）。
+        if postSelectionAction == .record,
+           screenRecordController?.phase == .recording {
+            screenRecordController?.stopRecordingEarly()
+            return
+        }
         guard !blocksScreenshotStart else { return }
+        hideStashToast()
+        pendingRestoreEntryID = nil
         switch phase {
         case .exporting, .scrollingCapture:
             statusMessage = L("长截图或导出中，请先结束当前任务。", "Scrolling capture or export is in progress. Finish it first.")
@@ -1157,6 +1209,10 @@ final class ScreenshotCaptureController: ObservableObject {
             "capture began action=\(postSelectionAction.rawValue) displays=\(snapshots.count) primarySize=\(primarySnapshot.cgImage.width)x\(primarySnapshot.cgImage.height) captureMs=\(captureMs) totalMs=\(totalMs) footprintMB=\(ProcessMemory.footprintMB().map(String.init) ?? "?")"
         )
         sessionBeganAt = CFAbsoluteTimeGetCurrent()
+        if let entryID = pendingRestoreEntryID {
+            pendingRestoreEntryID = nil
+            restoreRememberedEntry(id: entryID)
+        }
     }
 
     func cancel(caller: String = #function) {
@@ -1879,6 +1935,8 @@ final class ScreenshotCaptureController: ObservableObject {
         selection = clampedSelection
         draftSelection = nil
         annotations = payload.annotations
+        editingOriginalAnnotations = payload.annotations
+        escDiscardArmedAnnotations = nil
         undoStack = []
         redoStack = []
         draftAnnotation = nil
@@ -2204,6 +2262,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     func closeOCR() {
+        translationConsent = nil
         shouldAutoTranslateAfterOCR = false
         isOCRPresented = false
         translationTask?.cancel()
@@ -2231,7 +2290,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyOCRTranscript() {
         guard let text = ocrResult?.transcript, !text.isEmpty else { return }
         if ClipboardCoordinator.shared.writeString(text, policy: .ingestOnce(.text(text))) {
-            statusMessage = L("已复制 OCR 全文", "Copied full OCR text")
+            showSuccessStatus(L("已复制 OCR 全文", "Copied full OCR text"))
         } else {
             statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
         }
@@ -2240,7 +2299,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyOCRSelection(_ text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if ClipboardCoordinator.shared.writeString(text, policy: .ingestOnce(.text(text))) {
-            statusMessage = L("已复制所选文字", "Copied selected text")
+            showSuccessStatus(L("已复制所选文字", "Copied selected text"))
         } else {
             statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
         }
@@ -2249,7 +2308,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyTranslation() {
         guard let text = translationResult?.translatedText, !text.isEmpty else { return }
         if ClipboardCoordinator.shared.writeString(text, policy: .ingestOnce(.text(text))) {
-            statusMessage = L("已复制译文", "Copied translation")
+            showSuccessStatus(L("已复制译文", "Copied translation"))
         } else {
             statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
         }
@@ -2323,7 +2382,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyTranslatedImage() {
         if let pngData = translatedOverlayPNGData {
             if ClipboardCoordinator.shared.writePNG(pngData, policy: .ingestOnce(.image(data: pngData, fileExtension: "png"))) {
-                statusMessage = L("已复制原位译文图", "Copied translated image")
+                showSuccessStatus(L("已复制原位译文图", "Copied translated image"))
             } else {
                 statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
             }
@@ -2370,7 +2429,7 @@ final class ScreenshotCaptureController: ObservableObject {
             )
             self.translatedOverlayPNGData = result.pngData
             if ClipboardCoordinator.shared.writePNG(result.pngData, policy: .ingestOnce(.image(data: result.pngData, fileExtension: "png"))) {
-                self.statusMessage = L("已复制原位译文图", "Copied translated image")
+                self.showSuccessStatus(L("已复制原位译文图", "Copied translated image"))
             } else {
                 self.statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
             }
@@ -2423,7 +2482,7 @@ final class ScreenshotCaptureController: ObservableObject {
         guard let snapshot = currentRenderSnapshot() else {
             guard !transcript.isEmpty else { return }
             if ClipboardCoordinator.shared.writeString(transcript, policy: .ingestOnce(.text(transcript))) {
-                statusMessage = successMessage
+                showSuccessStatus(successMessage)
             }
             return
         }
@@ -2454,12 +2513,12 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             if ClipboardCoordinator.shared.writeString(formatted, policy: .ingestOnce(.text(formatted))) {
                 let timing = LocalAgentTiming(totalSeconds: 0).addingRecognition(recognition.recognitionSeconds)
-                self.statusMessage = timing.hasRecognitionDetail
+                self.showSuccessStatus(timing.hasRecognitionDetail
                     ? L(
                         "\(successMessage) · 识别 \(LocalAgentTiming.formatSeconds(recognition.recognitionSeconds))",
                         "\(successMessage) · OCR \(LocalAgentTiming.formatSeconds(recognition.recognitionSeconds))"
                     )
-                    : successMessage
+                    : successMessage)
             } else {
                 self.statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
             }
@@ -2562,7 +2621,35 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
+    struct RemoteTranslationConsent: Equatable {
+        let sessionID: UUID
+        let text: String
+        let scope: ScreenshotTranslationScope
+        let endpointName: String
+        let host: String
+    }
+
+    func resolveTranslationConsent(accepted: Bool) {
+        guard let consent = translationConsent else { return }
+        translationConsent = nil
+        activeOverlayPanel?.makeKey()
+        guard consent.sessionID == captureSessionID, phase == .annotating, let appState else { return }
+        // 确认期间端点换过就不算同意这一个。
+        guard accepted,
+              case let .localAgent(.endpoint(endpoint)) = resolvedTranslationProvider,
+              URL(string: endpoint.baseURL)?.host == consent.host else {
+            translationState = .failed(L(
+                "已取消远程模型翻译：尚未确认远程隐私提示。",
+                "Remote translation canceled: privacy notice not accepted."
+            ))
+            return
+        }
+        appState.updateSettings { $0.hasAcceptedRemoteAgentPrivacyNotice = true }
+        requestTranslation(consent.text, scope: consent.scope)
+    }
+
     private func requestTranslation(_ rawText: String, scope: ScreenshotTranslationScope) {
+        guard translationConsent == nil else { return }
         guard let provider = resolvedTranslationProvider else {
             translationState = .failed(L("系统翻译需要 macOS 15 或更高版本，或在「设置 → 截图」选择已配置的 AI 模型端点。", "System Translation requires macOS 15+, or choose a model endpoint in Settings → Screenshot."))
             return
@@ -2577,31 +2664,17 @@ final class ScreenshotCaptureController: ObservableObject {
            let url = URL(string: endpoint.baseURL),
            let host = url.host,
            !ModelEndpointPolicy.isLoopbackHost(host) {
-            let sessionID = captureSessionID
-            let restoreOverlay = suspendOverlayForModalDialog()
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = L(
-                "首次使用远程模型翻译隐私提示",
-                "Remote Model Translation Privacy Notice"
+            // 确认框画在截图层里，不进模态循环；点「了解并继续」之前文字不会离开本机。
+            translationConsentFocus = .cancel
+            translationConsent = RemoteTranslationConsent(
+                sessionID: captureSessionID,
+                text: text,
+                scope: scope,
+                endpointName: endpoint.name,
+                host: host
             )
-            alert.informativeText = L(
-                "即将把截图识别到的文字发送到你配置的远程模型「\(endpoint.name)」（\(host)）进行翻译。你可以在「设置 → 截图」切换为系统离线翻译或本机 Ollama。",
-                "OCR text from this capture will be sent to your configured remote endpoint \"\(endpoint.name)\" (\(host)) for translation. You can switch to System Translation or local Ollama in Settings → Screenshot."
-            )
-            alert.addButton(withTitle: L("了解并继续", "Continue"))
-            alert.addButton(withTitle: L("取消", "Cancel"))
-            let response = alert.runModal()
-            restoreOverlay()
-            guard captureSessionID == sessionID, phase == .annotating else { return }
-            guard response == .alertFirstButtonReturn else {
-                translationState = .failed(L(
-                    "已取消远程模型翻译：尚未确认远程隐私提示。",
-                    "Remote translation canceled: privacy notice not accepted."
-                ))
-                return
-            }
-            appState.updateSettings { $0.hasAcceptedRemoteAgentPrivacyNotice = true }
+            activeOverlayPanel?.makeKey()
+            return
         }
 
         translationTask?.cancel()
@@ -3167,7 +3240,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 text,
                 policy: .ingestOnce(.text(text))
             )
-            statusMessage = L("已复制 \(text)", "Copied \(text)")
+            showSuccessStatus(L("已复制 \(text)", "Copied \(text)"))
         }
         isPickingColor = false
         pickedPreview = nil
@@ -3926,22 +3999,38 @@ final class ScreenshotCaptureController: ObservableObject {
             return true
         }
 
+        if translationConsent != nil {
+            guard event.type == .keyDown else { return true }
+            switch event.keyCode {
+            case 53: // Escape
+                resolveTranslationConsent(accepted: false)
+            case 123, 124, 48: // ← → Tab
+                translationConsentFocus = translationConsentFocus == .cancel ? .confirm : .cancel
+            case 36, 76, 49:
+                if !event.isARepeat {
+                    resolveTranslationConsent(accepted: translationConsentFocus == .confirm)
+                }
+            default:
+                break
+            }
+            return true
+        }
+
+        // 框选与标注阶段的 Esc 统一走分层退出，一次只退一层（输入法组词已在上面放行）。
+        if event.type == .keyDown, event.keyCode == 53,
+           phase == .selecting || phase == .annotating,
+           !isRestoringSnapshot {
+            handleEscape()
+            return true
+        }
+
         // 录屏设置窗口优先处理自身输入，不影响后台尚未提交的文字标注。
         if showRecordPopover {
-            if event.keyCode == 53 {
-                dismissRecordPopover()
-                isAgentDockPresented = false
-                return true
-            }
             return false
         }
 
-        // Eyedropper: Esc exits; Shift (left/right) cycles format.
+        // Eyedropper: Shift (left/right) cycles format.
         if isPickingColor {
-            if event.keyCode == 53 {
-                stopColorPicker(copy: false)
-                return true
-            }
             if event.type == .flagsChanged,
                (event.keyCode == 56 || event.keyCode == 60),
                flags.contains(.shift) {
@@ -3951,12 +4040,9 @@ final class ScreenshotCaptureController: ObservableObject {
             return true
         }
 
-        // 文字标注只接管 Esc 和回车，撤销交给原生文本编辑器。
+        // 文字标注只接管 Esc（见分层退出）和回车，撤销交给原生文本编辑器。
         if textDraft != nil {
             switch event.keyCode {
-            case 53: // Escape
-                cancelTextDraft()
-                return true
             case 36, 76: // Return
                 commitTextDraft()
                 return true
@@ -3967,10 +4053,6 @@ final class ScreenshotCaptureController: ObservableObject {
 
         // Let VisionKit and selectable OCR text receive copy / selection shortcuts.
         if isOCRPresented {
-            if event.keyCode == 53 {
-                closeOCR()
-                return true
-            }
             if !event.isEditingText,
                let settings = appState?.settings,
                settings.screenshotTranslateHotKey.matches(event) {
@@ -3981,7 +4063,7 @@ final class ScreenshotCaptureController: ObservableObject {
             return false
         }
 
-        // ⌘K: toggle AI canvas assistant dock (and Esc closes it when active).
+        // ⌘K: toggle AI canvas assistant dock.
         if phase == .annotating,
            textDraft == nil,
            flags.contains(.command),
@@ -3994,19 +4076,12 @@ final class ScreenshotCaptureController: ObservableObject {
             return true
         }
 
-        if isFramingPopoverPresented && event.keyCode == 53 {
-            dismissFramingPopover()
-            return true
-        }
-
-        if isAgentDockPresented && event.keyCode == 53 {
-            isAgentDockPresented = false
-            return true
-        }
-
-        if agentSession.isRunning && event.keyCode == 53 {
-            agentSession.cancel(controller: self)
-            statusMessage = L("已停止 AI 处理。", "Stopped AI processing.")
+        // 刚清空 AI 对话、输入框还空着时，⌘Z 找回对话。
+        if isAgentDockPresented,
+           flags.contains(.command), !flags.contains(.shift), event.keyCode == 6,
+           !agentSession.clearedMessages.isEmpty,
+           (window.firstResponder as? NSTextView)?.string.isEmpty ?? true {
+            agentSession.restoreClearedConversation()
             return true
         }
 
@@ -4106,6 +4181,16 @@ final class ScreenshotCaptureController: ObservableObject {
             }
         }
 
+        // 单键切换标注工具，键位与 Windows 一致；设置里的面板快捷键优先。
+        if phase == .annotating,
+           flags.intersection([.command, .option, .control]).isEmpty,
+           let tool = Self.annotationTool(forSingleKey: event.keyCode) {
+            if !event.isARepeat {
+                selectAnnotationTool(tool)
+            }
+            return true
+        }
+
         if phase == .scrollingCapture {
             switch event.keyCode {
             case 53: // Escape — cancel long capture, keep session
@@ -4159,6 +4244,220 @@ final class ScreenshotCaptureController: ObservableObject {
         default:
             return false
         }
+    }
+
+    private static func annotationTool(forSingleKey keyCode: UInt16) -> ScreenshotAnnotationKind? {
+        switch keyCode {
+        case 37: .line          // L
+        case 15: .rectangle     // R
+        case 31: .ellipse       // O
+        case 0: .arrow          // A
+        case 4: .highlighter    // H
+        case 17: .text          // T
+        case 11: .pen           // B
+        case 46: .mosaic        // M
+        case 45: .stepStamp     // N
+        case 14: .eraser        // E
+        default: nil
+        }
+    }
+
+    // MARK: - Layered Escape
+
+    private func handleEscape() {
+        let step = ScreenshotEscapeStep.resolve(
+            hasTransient: isPickingColor || isToolbarTooltipVisible || agentQuickBubbleFrame != .zero,
+            isStroking: dragSession != nil,
+            isAIRunning: agentSession.isRunning,
+            hasPanel: showRecordPopover || isOCRPresented || isFramingPopoverPresented || isAgentDockPresented,
+            isEditingText: textDraft != nil,
+            hasSelectedAnnotation: selectedAnnotationID != nil,
+            // macOS 没有单独的「选择」工具；持续状态只有吸管，已按瞬态浮层处理。
+            hasActiveTool: false
+        )
+        switch step {
+        case .dismissTransient:
+            if isPickingColor {
+                stopColorPicker(copy: false)
+            } else {
+                transientDismissRequestID &+= 1
+                agentQuickBubbleFrame = .zero
+                isToolbarTooltipVisible = false
+            }
+        case .cancelStroke:
+            cancelActiveStroke()
+        case .stopAI:
+            agentSession.cancel(controller: self)
+            showSuccessStatus(L("已停止 AI 处理。", "Stopped AI processing."))
+        case .closePanel:
+            if showRecordPopover {
+                dismissRecordPopover()
+                isAgentDockPresented = false
+            } else if isOCRPresented {
+                closeOCR()
+            } else if isFramingPopoverPresented {
+                dismissFramingPopover()
+            } else {
+                isAgentDockPresented = false
+            }
+        case .endTextEditing:
+            endTextDraftByEscape()
+        case .deselectAnnotation:
+            selectedAnnotationID = nil
+        case .leaveTool:
+            break
+        case .exit:
+            exitByEscape()
+        }
+    }
+
+    /// 放弃正在进行的这一笔或这次拖动，回到按下鼠标前的状态。
+    private func cancelActiveStroke() {
+        guard let session = dragSession else { return }
+        switch session {
+        case .selectingRegion:
+            draftSelection = nil
+        case let .movingSelection(origin, _):
+            selection = origin
+        case let .resizingSelection(origin, originAnnotations, _):
+            selection = origin
+            annotations = originAnnotations
+        case let .movingAnnotation(id, origin, _):
+            if let index = annotations.firstIndex(where: { $0.id == id }) {
+                annotations[index] = origin
+            }
+        case let .erasingVector(snapshotBefore, _, _):
+            annotations = snapshotBefore
+        case .drawingAnnotation, .drawingPen, .drawingHighlighterFreehand, .placingStepStamp, .drawingRestoreMask:
+            break
+        }
+        draftAnnotation = nil
+        penStroke = []
+        highlighterRawPoints = []
+        lastPenScreenPoint = nil
+        lastDrawingPoint = nil
+        dragSession = nil
+        isDraggingMove = false
+        annotationInteractionState.isToolbarDimmedForInteraction = false
+    }
+
+    /// 非空文字提交为标注，空草稿移除；放不下的文字保留编辑，再按一次 Esc 才放弃。
+    private func endTextDraftByEscape() {
+        guard let draft = textDraft, !commitTextDraft() else {
+            escDiscardArmedDraftID = nil
+            return
+        }
+        if escDiscardArmedDraftID == draft.id {
+            escDiscardArmedDraftID = nil
+            cancelTextDraft()
+            statusMessage = nil
+        } else {
+            escDiscardArmedDraftID = draft.id
+            statusMessage = L(
+                "文字超出截图范围，缩短内容，或再按一次 Esc 放弃这段文字。",
+                "Text doesn't fit. Shorten it, or press Esc again to discard it."
+            )
+        }
+    }
+
+    func exitByEscape() {
+        let hasUnsaved = isEditingPin ? annotations != editingOriginalAnnotations : !annotations.isEmpty
+        let policy = ScreenshotExitPolicy.resolve(
+            hasUnsavedAnnotations: hasUnsaved,
+            canStash: canStashAnnotations,
+            discardConfirmed: escDiscardArmedAnnotations == annotations
+        )
+        switch policy {
+        case .exit:
+            cancel()
+        case .stashAndExit:
+            let screen = activeOverlayPanel?.screen
+            guard let entryID = stashAnnotations() else {
+                armEscapeDiscard()
+                return
+            }
+            cancel()
+            showStashToast(entryID: entryID, on: screen)
+        case .confirmDiscard:
+            armEscapeDiscard()
+        }
+    }
+
+    private func armEscapeDiscard() {
+        escDiscardArmedAnnotations = annotations
+        statusMessage = L(
+            "这些标注无法暂存，再按一次 Esc 放弃 \(annotations.count) 处标注。",
+            "These can't be saved for later. Press Esc again to discard \(annotations.count) annotation(s)."
+        )
+    }
+
+    private var canStashAnnotations: Bool {
+        guard !isEditingPin, !isLongImageSession, screenImage != nil, selection != nil,
+              let appState, appState.settings.rememberScreenshotScreen,
+              let activeRegionEntryID else { return false }
+        return appState.settings.recentScreenshotRegions.entry(id: activeRegionEntryID) != nil
+    }
+
+    /// 把选区和全部标注写进截图记忆并挪到最新一条；没写成返回 nil，调用方改为要求二次确认。
+    private func stashAnnotations() -> String? {
+        guard let appState, let entryID = activeRegionEntryID else { return nil }
+        persistActiveRegionState()
+        if appState.settings.recentScreenshotRegions.entry(id: entryID)?.snapshot == nil {
+            attachCurrentScreenSnapshot(toEntryID: entryID)
+        }
+        appState.updateSettings { $0.recentScreenshotRegions.promote(id: entryID) }
+        let stored = appState.settings.recentScreenshotRegions.entry(id: entryID)?.snapshot?.annotations
+        return stored == annotations ? entryID : nil
+    }
+
+    private func showStashToast(entryID: String, on screen: NSScreen?) {
+        hideStashToast()
+        let hint: String? = appState.flatMap { appState in
+            let hotKey = appState.settings.nextScreenshotRegionHotKey
+            guard hotKey.isAssigned else { return nil }
+            return L("下次截图按 \(hotKey.displayString) 恢复", "Press \(hotKey.displayString) on your next capture to restore")
+        }
+        let hosting = FirstMouseHostingView(rootView: ScreenshotStashToastView(hint: hint) { [weak self] in
+            self?.restoreStashedAnnotations(entryID: entryID)
+        })
+        hosting.appearance = PanelTheme.nsAppearance
+        let size = hosting.fittingSize
+        let visible = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+        let panel = NSPanel(
+            contentRect: NSRect(x: visible.midX - size.width / 2, y: visible.minY + 48, width: size.width, height: size.height),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.contentView = hosting
+        stashToastPanel = panel
+        panel.orderFrontRegardless()
+        stashToastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            self?.hideStashToast()
+        }
+    }
+
+    private func hideStashToast() {
+        stashToastTask?.cancel()
+        stashToastTask = nil
+        stashToastPanel?.orderOut(nil)
+        stashToastPanel = nil
+    }
+
+    private func restoreStashedAnnotations(entryID: String) {
+        start()
+        // `start` 会清掉旧请求，这里在它之后登记；抓屏完成时恢复这一条。
+        pendingRestoreEntryID = entryID
     }
 
     // MARK: - Region recording
@@ -4269,6 +4568,26 @@ final class ScreenshotCaptureController: ObservableObject {
         appState?.updateSettings { $0.screenRecordSettings.autoZoomSensitivity = sensitivity }
     }
 
+    func setRecordShowKeyHUD(_ enabled: Bool) {
+        recordDraft.showKeyHUD = enabled
+        fitRecordSettingsPanelHeight()
+    }
+
+    /// 打开系统设置的「输入监控 / 辅助功能」隐私页前先收起 `.screenSaver` 截图遮罩，避免挡住系统设置窗口。
+    func openInputMonitoringSettings() {
+        dismissRecordPopover()
+        cancel()
+        let urls = [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ]
+        for raw in urls {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
     /// Sound choices are saved immediately, like auto zoom.
     func setRecordSystemAudio(_ enabled: Bool) {
         recordDraft.recordSystemAudio = enabled
@@ -4322,7 +4641,7 @@ final class ScreenshotCaptureController: ObservableObject {
             $0.screenRecordSettings.autoZoomEnabled = true
             $0.screenRecordSettings.autoZoomTipDismissed = true
         }
-        statusMessage = L("已开启自动运镜，可在面板里调整镜头和灵敏度", "Auto-zoom enabled. Adjust zoom and sensitivity in the panel")
+        showSuccessStatus(L("已开启自动运镜，可在面板里调整镜头和灵敏度", "Auto-zoom enabled. Adjust zoom and sensitivity in the panel"))
         fitRecordSettingsPanelHeight()
     }
 
@@ -4698,7 +5017,7 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDPanel?.orderOut(nil)
         recordHUDPanel?.close()
 
-        let hudSize = NSSize(width: 360, height: 84)
+        let hudSize = NSSize(width: 360, height: 68)
         let screen = activeScreen(for: selection) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let origin = NSPoint(
@@ -4718,19 +5037,37 @@ final class ScreenshotCaptureController: ObservableObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.ignoresMouseEvents = false
         panel.appearance = PanelTheme.nsAppearance
 
         let root = ScrollingCaptureHUDView(controller: self)
-        let hosting = NSHostingView(rootView: root)
+        let hosting = FirstMouseHostingView(rootView: root)
+        hosting.sizingOptions = []
         hosting.appearance = PanelTheme.nsAppearance
         hosting.frame = NSRect(origin: .zero, size: hudSize)
         panel.contentView = hosting
         recordHUDHostingView = hosting
         recordHUDPanel = panel
         panel.orderFrontRegardless()
-        panel.makeKey()
+    }
+
+    var scrollHUDMaxWidth: CGFloat {
+        max(360, (recordHUDPanel?.screen?.visibleFrame.width ?? NSScreen.main?.visibleFrame.width ?? 800) - 48)
+    }
+
+    func scrollHUDContentSizeChanged(_ size: CGSize) {
+        guard let panel = recordHUDPanel, size.width > 1, size.height > 1 else { return }
+        let frame = panel.frame
+        let next = NSRect(
+            x: (frame.midX - ceil(size.width) / 2).rounded(),
+            y: frame.maxY - ceil(size.height),
+            width: ceil(size.width),
+            height: ceil(size.height)
+        )
+        guard next != frame else { return }
+        panel.setFrame(next, display: true)
+        panel.invalidateShadow()
     }
 
     private func refreshScrollingChrome() {
@@ -5981,6 +6318,18 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         guard let entry = memory.cycleEntry(from: &regionHistoryIndex, delta: delta) else { return }
+        applyRememberedEntry(entry)
+    }
+
+    private func restoreRememberedEntry(id: String) {
+        guard canRestoreRememberedRegion, let appState,
+              let index = appState.settings.recentScreenshotRegions.entries.firstIndex(where: { $0.id == id }) else { return }
+        regionHistoryIndex = index
+        applyRememberedEntry(appState.settings.recentScreenshotRegions.entries[index])
+    }
+
+    private func applyRememberedEntry(_ entry: ScreenshotRegionMemoryEntry) {
+        guard let appState else { return }
         snapshotRestoreID = UUID()
         let restoreID = snapshotRestoreID
 
@@ -7885,6 +8234,7 @@ final class ScreenshotCaptureController: ObservableObject {
         guard let targetPanel,
               activeSavePanel == nil,
               !showRecordPopover,
+              translationConsent == nil,
               !targetPanel.ignoresMouseEvents,
               PanelEventRouting.accepts(event, in: targetPanel) else { return event }
         if event.type == .leftMouseDown, !targetPanel.isKeyWindow {
@@ -8027,6 +8377,10 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         editingPinID = nil
         isEditingPin = false
+        editingOriginalAnnotations = []
+        escDiscardArmedAnnotations = nil
+        escDiscardArmedDraftID = nil
+        isToolbarTooltipVisible = false
         editingBaseCGImage = nil
         editingBasePreviewImage = nil
         annotationToolbarFrame = .zero
@@ -8103,6 +8457,41 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 }
 
+private struct ScreenshotStashToastView: View {
+    let hint: String?
+    let onRestore: () -> Void
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    var body: some View {
+        let _ = themeController.revision
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("已暂存标注", "Annotations saved"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
+                if let hint {
+                    Text(hint)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+                }
+            }
+            Button(L("恢复编辑", "Resume Editing"), action: onRestore)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(PanelDesign.accentForeground)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(Capsule().fill(PanelDesign.accent))
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(ScreenshotChromeBackground(shape: Capsule()))
+        .overlay(Capsule().strokeBorder(ScreenshotToolbarChrome.panelStroke, lineWidth: 1))
+        .colorScheme(PanelTheme.preferredColorScheme)
+        .fixedSize()
+    }
+}
+
 // MARK: - Recording chrome (separate windows; border/countdown are click-through)
 
 struct RecordRegionFrameView: View {
@@ -8136,22 +8525,60 @@ struct RecordSessionHUDView: View {
 
     var body: some View {
         let _ = themeController.revision
+        Group {
+            if controller.isConfirmingExit {
+                exitConfirmation
+            } else {
+                capsule
+            }
+        }
+        .colorScheme(PanelTheme.preferredColorScheme)
+        .tint(PanelDesign.accent)
+        .fixedSize()
+        .modifier(HUDSizeReporter { [weak controller] size in
+            controller?.hudContentSizeChanged(size)
+        })
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var exitConfirmation: some View {
+        let isUnsaved = controller.isAwaitingSave
+        return PanelConfirmationDialog(
+            config: PanelConfirmationConfig(
+                systemImage: "trash",
+                title: isUnsaved
+                    ? L("丢弃未保存的录像？", "Discard unsaved recording?")
+                    : L("结束这次录屏？", "End this recording?"),
+                message: isUnsaved
+                    ? L("录像还没有保存，丢弃后无法恢复。", "It hasn't been saved. A discarded video can't be recovered.")
+                    : L("录制仍在进行。丢弃后无法恢复。", "Still recording. A discarded video can't be recovered."),
+                cancelTitle: isUnsaved ? L("返回", "Back") : L("继续录制", "Continue"),
+                secondaryTitle: isUnsaved ? L("保存…", "Save…") : L("停止并保存", "Stop & Save"),
+                confirmTitle: L("丢弃录像", "Discard"),
+                keyboardHint: ""
+            ),
+            externalFocus: $controller.exitConfirmationFocus,
+            onCancel: { controller.dismissExitConfirmation() },
+            onSecondary: { controller.saveFromExitConfirmation() },
+            onConfirm: { controller.discardRecording() }
+        )
+    }
+
+    private var capsule: some View {
         let isUnlimited = controller.recordTotalDuration <= 0
         let total = max(controller.recordTotalDuration, 0.1)
         let elapsed: TimeInterval = isUnlimited
             ? max(controller.recordElapsed, 0)
             : min(max(controller.recordElapsed, 0), total)
-        let progress: CGFloat = {
-            switch controller.phase {
-            case .exporting:
-                return 1
-            case .recording:
-                return isUnlimited ? 0 : CGFloat(min(max(elapsed / total, 0), 1))
-            default:
-                return 0
-            }
-        }()
+        let isUnsaved = controller.isAwaitingSave
+        let isExporting = controller.phase == .exporting && !isUnsaved
+        let progress: CGFloat = isExporting
+            ? 1
+            : (controller.phase == .recording && !isUnlimited ? CGFloat(min(max(elapsed / total, 0), 1)) : 0)
         let label: String = {
+            if isUnsaved {
+                return L("未保存 · 录像仍保留", "Not saved · Recording kept")
+            }
             switch controller.phase {
             case .countdown:
                 if let n = controller.recordCountdownValue {
@@ -8176,52 +8603,69 @@ struct RecordSessionHUDView: View {
             }
         }()
 
-        HStack(spacing: 10) {
-            if controller.phase == .recording && isUnlimited {
-                Circle()
-                    .fill(PanelDesign.danger)
-                    .frame(width: 10, height: 10)
-                    .frame(width: 16, height: 16)
-                    .accessibilityLabel(L("录制中", "Recording"))
-            } else if controller.phase == .recording || controller.phase == .exporting {
-                RecordProgressRing(progress: progress, tint: PanelDesign.danger)
-            } else {
-                Circle()
-                    .fill(controller.phase == .countdown ? PanelDesign.warning : PanelDesign.danger)
-                    .frame(width: 16, height: 16)
-                    .opacity(controller.phase == .countdown ? 1 : 0.4)
-            }
-            Text(label)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(ScreenshotToolbarChrome.label)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            if controller.phase == .recording {
-                Button(L("停止", "Stop")) {
-                    controller.stopRecordingEarly()
+        return VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                if controller.phase == .recording && isUnlimited {
+                    Circle()
+                        .fill(PanelDesign.danger)
+                        .frame(width: 10, height: 10)
+                        .frame(width: 16, height: 16)
+                        .accessibilityLabel(L("录制中", "Recording"))
+                } else if controller.phase == .recording || isExporting {
+                    RecordProgressRing(progress: progress, tint: PanelDesign.danger)
+                } else {
+                    Circle()
+                        .fill(PanelDesign.warning)
+                        .frame(width: 10, height: 10)
+                        .frame(width: 16, height: 16)
                 }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(PanelDesign.accentForeground)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(PanelDesign.accent))
-                .buttonStyle(.plain)
-                .help(L("提前结束并导出（空格）", "Stop and export early (Space)"))
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ScreenshotToolbarChrome.label)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if controller.phase == .recording, let shortcut = controller.globalStopShortcut {
+                    Text(shortcut)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+                        .lineLimit(1)
+                        .help(L("在任何应用里按 \(shortcut) 停止并保存", "Press \(shortcut) in any app to stop and save"))
+                }
+                if controller.phase == .recording || isUnsaved {
+                    Button(isUnsaved ? L("保存…", "Save…") : L("停止", "Stop")) {
+                        if isUnsaved {
+                            controller.saveAgain()
+                        } else {
+                            controller.stopRecordingEarly()
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(ScreenshotToolButtonStyle(isSelected: false, isSquare: false, isPrimary: true))
+                    .panelControlFocusRing(role: .capsule)
+                    .help(isUnsaved ? L("重新选择保存位置", "Choose where to save") : L("提前结束并导出", "Stop and export early"))
+                }
+                if !isExporting {
+                    Button {
+                        controller.requestCancel()
+                    } label: {
+                        Image(appSymbol: "xmark", pointSize: 10)
+                    }
+                    .buttonStyle(HUDCloseButtonStyle())
+                    .panelControlFocusRing(role: .capsule)
+                    .help(isUnsaved ? L("丢弃录像…", "Discard recording…") : L("取消录屏", "Cancel recording"))
+                    .accessibilityLabel(L("取消录屏", "Cancel recording"))
+                }
             }
-            Button {
-                controller.cancelRecording()
-            } label: {
-                Image(appSymbol: "xmark", pointSize: 10)
-                    .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                    .padding(6)
+            if controller.phase == .recording, let warning = controller.keyCaptureWarning {
+                Text(warning)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PanelDesign.warning)
+                    .lineLimit(1)
             }
-            .buttonStyle(.plain)
-            .help(L("取消（Esc）", "Cancel (Esc)"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .frame(minWidth: 360, maxWidth: controller.hudMaxWidth)
         .background(
             ZStack {
                 RecordHUDWindowDragView()
@@ -8231,12 +8675,80 @@ struct RecordSessionHUDView: View {
             .clipShape(Capsule())
         )
         .overlay(Capsule().strokeBorder(ScreenshotToolbarChrome.panelStroke, lineWidth: 1))
-        .colorScheme(PanelTheme.preferredColorScheme)
-        .tint(PanelDesign.accent)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
-        .background(KeyboardHandlingView(onKeyDown: controller.handleKey))
     }
+}
+
+/// 浮条关闭按钮样式：24×24 热区，补齐 Hover 底色/描边与按压反馈。
+private struct HUDCloseButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HUDCloseButtonBody(configuration: configuration)
+    }
+}
+
+private struct HUDCloseButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    var body: some View {
+        let _ = themeController.revision
+        let hovering = isHovering && isEnabled
+        let pressed = configuration.isPressed && isEnabled
+        configuration.label
+            .foregroundStyle(hovering || pressed ? ScreenshotToolbarChrome.label : ScreenshotToolbarChrome.labelMuted)
+            .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+            .background(
+                PanelChromeShape(role: .capsule, corner: 6)
+                    .fill(
+                        pressed
+                            ? ScreenshotToolbarChrome.buttonFillPressed
+                            : (hovering ? ScreenshotToolbarChrome.chipFill : Color.clear)
+                    )
+            )
+            .overlay {
+                if hovering || pressed {
+                    PanelChromeShape(role: .capsule, corner: 6)
+                        .stroke(
+                            PanelDesign.accent.opacity(pressed ? 0.64 : 0.48),
+                            lineWidth: 1
+                        )
+                        .padding(0.5)
+                }
+            }
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+            .onHover { isHovering = isEnabled ? $0 : false }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { isHovering = false }
+            }
+    }
+}
+
+/// 浮条按内容定宽：把实际尺寸报给宿主窗口。
+private struct HUDSizeReporter: ViewModifier {
+    let onChange: @MainActor (CGSize) -> Void
+
+    func body(content: Content) -> some View {
+        content.background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { report(proxy.size) }
+                    .onChange(of: proxy.size) { _, size in report(size) }
+            }
+        )
+    }
+
+    private func report(_ size: CGSize) {
+        // 放到下一轮主线程，避免在 SwiftUI 布局过程中改窗口尺寸。
+        Task { @MainActor in onChange(size) }
+    }
+}
+
+/// 非激活浮条上的按钮首次点击就生效。
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private struct RecordProgressRing: View {
@@ -8289,49 +8801,47 @@ struct ScrollingCaptureHUDView: View {
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ScreenshotToolbarChrome.label)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 8)
                 if !isExporting {
                     Button(L("完成", "Done")) {
                         controller.finishScrollingCapture()
                     }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(PanelDesign.accentForeground)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(PanelDesign.accent))
-                    .buttonStyle(.plain)
-                    .help(L("完成拼接（回车）", "Finish stitching (Return)"))
+                    .buttonStyle(ScreenshotToolButtonStyle(isSelected: false, isSquare: false, isPrimary: true))
+                    .panelControlFocusRing(role: .capsule)
+                    .help(L("完成拼接", "Finish stitching"))
                 }
                 Button {
                     controller.cancelScrollingCapture()
                 } label: {
                     Image(appSymbol: "xmark", pointSize: 10)
-                        .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                        .padding(6)
                 }
-                .buttonStyle(.plain)
-                .help(L("取消（Esc）", "Cancel (Esc)"))
+                .buttonStyle(HUDCloseButtonStyle())
+                .panelControlFocusRing(role: .capsule)
+                .help(L("取消长截图", "Cancel long screenshot"))
+                .accessibilityLabel(L("取消长截图", "Cancel long screenshot"))
             }
             if let hint = controller.scrollStatusHint, !isExporting {
                 Text(hint)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .frame(minWidth: 360, maxWidth: controller.scrollHUDMaxWidth)
         .background(
             ScreenshotChromeBackground(shape: Capsule())
         )
         .overlay(Capsule().strokeBorder(ScreenshotToolbarChrome.panelStroke, lineWidth: 1))
         .colorScheme(PanelTheme.preferredColorScheme)
         .tint(PanelDesign.accent)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
+        .fixedSize()
+        .modifier(HUDSizeReporter { [weak controller] size in
+            controller?.scrollHUDContentSizeChanged(size)
+        })
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(KeyboardHandlingView(onKeyDown: controller.handleKey))
     }
 }

@@ -1,7 +1,10 @@
+using System.Runtime.CompilerServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
@@ -18,9 +21,16 @@ namespace PastePlus.App.Views;
 /// </summary>
 internal sealed class CaptureChrome
 {
-    public CaptureChrome(Palette palette) => Palette = palette;
+    public CaptureChrome(Palette palette)
+    {
+        Palette = palette;
+        Tips = new CaptureTooltips(this);
+    }
 
     public Palette Palette { get; }
+
+    /// <summary>截图浮层里统一用的提示气泡。</summary>
+    public CaptureTooltips Tips { get; }
 
     private bool Light => !Palette.IsDark;
 
@@ -171,7 +181,8 @@ internal sealed class CaptureChrome
         foreach (var child in children) row.Children.Add(child);
         return new Border
         {
-            Padding = new Thickness(7, 3, 7, 3),
+            Height = 28,
+            Padding = new Thickness(7, 0, 7, 0),
             CornerRadius = new CornerRadius(Palette.CardCorner == 0 ? 0 : Math.Min(11, Palette.PillCorner)),
             Background = Palette.Brush(ChipFill),
             Child = row,
@@ -179,17 +190,16 @@ internal sealed class CaptureChrome
         };
     }
 
-    /// <summary>
-    /// 带图标和标题的滑块胶囊。mac 的标签是 8pt，Windows 最小字号 10（DESIGN 第 1 节），这里取 10。
-    /// </summary>
+    /// <summary>带图标和标题的滑块胶囊。数值槽固定 34 宽，拖动时不抖。</summary>
     public Border SliderChip(string glyph, string title, double minimum, double maximum, double value, double width, Action<double> changed, Func<double, string>? format = null)
     {
-        var slider = new CompactSlider(this, minimum, maximum, value, width);
-        var parts = new List<UIElement> { Glyph(glyph, 10, LabelColor), Text(title, 10, LabelColor) };
+        var slider = new CompactSlider(this, minimum, maximum, value, width, title);
+        var parts = new List<UIElement> { Glyph(glyph, 11, LabelColor), Text(title, 11, LabelColor) };
         if (format is not null)
         {
-            var number = Text(format(value), 10, Palette.Accent);
-            number.Width = 18;
+            var number = Text(format(value), 11, LabelColor);
+            number.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+            number.MinWidth = 34;
             number.TextAlignment = TextAlignment.Right;
             parts.Add(number);
             slider.Changed += next => number.Text = format(next);
@@ -197,7 +207,7 @@ internal sealed class CaptureChrome
         slider.Changed += changed;
         parts.Add(slider.Element);
         var chip = Chip([.. parts]);
-        ToolTipService.SetToolTip(chip, title);
+        Tips.Set(chip, title);
         return chip;
     }
 
@@ -205,8 +215,8 @@ internal sealed class CaptureChrome
     {
         var toggle = new CompactToggle(this, value, title);
         toggle.Changed += changed;
-        var chip = Chip(lead, Text(title, 10, LabelColor), toggle.Element);
-        ToolTipService.SetToolTip(chip, tooltip);
+        var chip = Chip(lead, Text(title, 11, LabelColor), toggle.Element);
+        Tips.Set(chip, tooltip);
         return chip;
     }
 
@@ -215,86 +225,115 @@ internal sealed class CaptureChrome
         new(this, titles, selected, changed, horizontalPadding);
 }
 
-/// <summary>截图浮层里的按钮：Border 拼的，悬停、按下、选中、禁用由代码切换颜色。</summary>
+/// <summary>
+/// 截图浮层里的按钮：真实可聚焦的 <see cref="SurfaceButton"/>（Tab、空格、回车、读屏都可用）。
+/// 常态是主题按钮底；悬停加强调色描边；选中是淡强调底加描边；只有 <see cref="Primary"/> 是实底。
+/// </summary>
 internal sealed class CaptureButton
 {
     private readonly CaptureChrome _chrome;
     private readonly FrameworkElement _content;
-    private bool _selected;
-    private bool _enabled = true;
-    private bool _pressed;
+    private bool _primary;
 
     public CaptureButton(CaptureChrome chrome, FrameworkElement content, string title, Action action, bool square)
     {
         _chrome = chrome;
         _content = content;
-        content.HorizontalAlignment = HorizontalAlignment.Center;
-        content.VerticalAlignment = VerticalAlignment.Center;
-        Element = new Border
-        {
-            Height = 28,
-            MinWidth = 28,
-            Width = square ? 28 : double.NaN,
-            Padding = new Thickness(square ? 0 : 10, 0, square ? 0 : 10, 0),
-            CornerRadius = new CornerRadius(chrome.Palette.CardCorner == 0 ? 0 : Math.Min(14, chrome.Palette.PillCorner)),
-            Child = content,
-        };
-        Element.PointerPressed += (_, args) => { _pressed = true; Paint(); args.Handled = true; };
-        Element.PointerReleased += (_, args) => { _pressed = false; Paint(); args.Handled = true; };
-        Element.PointerExited += (_, _) => { _pressed = false; Paint(); };
-        Element.PointerCaptureLost += (_, _) => { _pressed = false; Paint(); };
-        Element.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            if (_enabled) action();
-        };
+        Element = InteractiveSurfaceButton(
+            chrome.Palette,
+            content,
+            action,
+            width: square ? 28 : null,
+            height: 28,
+            minWidth: 28,
+            cornerRadius: chrome.Palette.CardCorner == 0 ? 0 : Math.Min(14, chrome.Palette.PillCorner),
+            padding: new Thickness(square ? 0 : 10, 0, square ? 0 : 10, 0),
+            pressScale: square ? Palette.IconPressScale : Palette.CapsulePressScale,
+            automationName: title,
+            customPainter: PaintSurface,
+            stateHook: PaintContent);
+        // 双击按钮不能落到画布上变成“双击选区复制”。
         Element.DoubleTapped += (_, args) => args.Handled = true;
-        ToolTipService.SetToolTip(Element, title);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Element, title);
-        Paint();
+        chrome.Tips.Set(Element, title);
     }
 
-    public Border Element { get; }
+    public SurfaceButton Element { get; }
+
+    public FrameworkElement Content => _content;
 
     public bool Selected
     {
-        get => _selected;
-        set { _selected = value; Paint(); }
+        get => Element.Selected;
+        set => Element.Selected = value;
+    }
+
+    /// <summary>实底主按钮，一个浮层里最多一颗。</summary>
+    public bool Primary
+    {
+        get => _primary;
+        set { _primary = value; Element.RefreshVisuals(); }
     }
 
     public bool Enabled
     {
-        get => _enabled;
-        set { _enabled = value; Paint(); }
+        get => Element.IsEnabled;
+        set => Element.IsEnabled = value;
     }
 
-    public void SetTooltip(string title)
+    public void SetTooltip(string? title)
     {
-        ToolTipService.SetToolTip(Element, title);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Element, title);
+        _chrome.Tips.Set(Element, title);
+        if (title is not null) AutomationProperties.SetName(Element, title);
     }
 
-    private void Paint()
+    public void SetText(string text)
     {
-        var palette = _chrome.Palette;
-        Element.Background = Palette.Brush(_selected ? palette.Accent : _pressed ? _chrome.ButtonPressed : _chrome.ButtonFill);
-        Element.Opacity = _enabled ? 1 : 0.45;
-        var foreground = Palette.Brush(_selected ? palette.AccentForeground : _chrome.LabelColor);
-        Recolor(_content, foreground);
+        var label = _content switch
+        {
+            TextBlock block => block,
+            Panel panel => panel.Children.OfType<TextBlock>().LastOrDefault(),
+            _ => null,
+        };
+        if (label is not null) label.Text = text;
     }
 
-    private static void Recolor(UIElement element, Brush brush)
+    private (Color Fill, Color Border, double BorderWidth) PaintSurface(Palette palette, bool hover, bool pressed, bool selected)
+    {
+        if (_primary)
+        {
+            var solid = hover || pressed ? Palette.SolidButtonFill(palette.Accent, palette.AccentForeground, pressed) : palette.Accent;
+            return (solid, palette.Accent, 1.5);
+        }
+        if (selected)
+            return (Palette.Alpha(palette.Accent, pressed ? 0.28 : hover ? 0.22 : 0.14), palette.Accent, 1.5);
+        if (pressed) return (_chrome.ButtonPressed, Palette.Alpha(palette.Accent, 0.64), 1.5);
+        if (hover) return (_chrome.ButtonPressed, Palette.Alpha(palette.Accent, 0.48), 1.5);
+        // 描边宽度固定，状态切换时不跳。
+        return (_chrome.ButtonFill, Color.FromArgb(0, 0, 0, 0), 1.5);
+    }
+
+    private void PaintContent(Palette palette, bool hover, bool pressed, bool selected)
+    {
+        var text = Palette.Brush(_primary ? palette.AccentForeground : _chrome.LabelColor);
+        var icon = Palette.Brush(_primary ? palette.AccentForeground : selected ? palette.Accent : _chrome.LabelColor);
+        Recolor(_content, icon, text, iconOnly: _content is not Panel);
+    }
+
+    private static void Recolor(UIElement element, Brush icon, Brush text, bool iconOnly)
     {
         switch (element)
         {
-            case FontIcon icon: icon.Foreground = brush; break;
-            case TextBlock text: text.Foreground = brush; break;
-            case Panel panel: foreach (var child in panel.Children) Recolor(child, brush); break;
+            case FontIcon glyph: glyph.Foreground = icon; break;
+            // 单个字符当图标用（步数图章、AI 星标）时跟图标同色。
+            case TextBlock block: block.Foreground = iconOnly ? icon : text; break;
+            case Panel panel: foreach (var child in panel.Children) Recolor(child, icon, text, iconOnly); break;
         }
     }
 }
 
-/// <summary>mac ScreenshotCompactSlider：2 像素轨道 + 强调色进度 + 8 像素白色圆点，点按或拖动设值。</summary>
+/// <summary>
+/// 紧凑滑块：3 像素轨道、12 像素圆点、24 像素热区；点按或拖动设值，聚焦后方向键步进。
+/// </summary>
 internal sealed class CompactSlider
 {
     private readonly double _minimum;
@@ -302,45 +341,70 @@ internal sealed class CompactSlider
     private readonly double _width;
     private readonly Rectangle _fill;
     private readonly Ellipse _knob;
+    private readonly string _title;
     private double _value;
     private bool _dragging;
 
-    public CompactSlider(CaptureChrome chrome, double minimum, double maximum, double value, double width)
+    public CompactSlider(CaptureChrome chrome, double minimum, double maximum, double value, double width, string title = "")
     {
         _minimum = minimum;
         _maximum = maximum;
         _width = width;
-        var track = new Rectangle { Width = width, Height = 2, RadiusX = 1, RadiusY = 1, Fill = Palette.Brush(chrome.TrackIdle) };
-        _fill = new Rectangle { Height = 2, RadiusX = 1, RadiusY = 1, Fill = Palette.Brush(chrome.Palette.Accent) };
-        _knob = new Ellipse { Width = 8, Height = 8, Fill = Palette.Brush(Color.FromArgb(255, 255, 255, 255)), Stroke = Palette.Brush(Color.FromArgb(56, 0, 0, 0)), StrokeThickness = 0.5 };
-        Canvas.SetTop(track, 6); Canvas.SetTop(_fill, 6); Canvas.SetTop(_knob, 3);
-        Element = new Canvas { Width = width, Height = 14, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), VerticalAlignment = VerticalAlignment.Center };
-        Element.Children.Add(track);
-        Element.Children.Add(_fill);
-        Element.Children.Add(_knob);
-        Element.PointerPressed += (_, args) =>
+        _title = title;
+        var track = new Rectangle { Width = width, Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = Palette.Brush(chrome.TrackIdle) };
+        _fill = new Rectangle { Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = Palette.Brush(chrome.Palette.Accent) };
+        _knob = new Ellipse { Width = 12, Height = 12, Fill = Palette.Brush(Color.FromArgb(255, 255, 255, 255)), Stroke = Palette.Brush(Color.FromArgb(72, 0, 0, 0)), StrokeThickness = 1 };
+        Canvas.SetTop(track, 10.5); Canvas.SetTop(_fill, 10.5); Canvas.SetTop(_knob, 6);
+        var canvas = new Canvas { Width = width, Height = 24, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)) };
+        canvas.Children.Add(track);
+        canvas.Children.Add(_fill);
+        canvas.Children.Add(_knob);
+        var host = new ContentControl
+        {
+            Content = canvas, IsTabStop = true, UseSystemFocusVisuals = true, AllowFocusOnInteraction = false,
+            MinWidth = 0, MinHeight = 0, VerticalAlignment = VerticalAlignment.Center,
+        };
+        ApplyFocusVisual(host, chrome.Palette);
+        canvas.PointerPressed += (_, args) =>
         {
             _dragging = true;
-            Element.CapturePointer(args.Pointer);
-            Set(args.GetCurrentPoint(Element).Position.X);
+            canvas.CapturePointer(args.Pointer);
+            Set(FromX(args.GetCurrentPoint(canvas).Position.X));
             args.Handled = true;
         };
-        Element.PointerMoved += (_, args) => { if (_dragging) { Set(args.GetCurrentPoint(Element).Position.X); args.Handled = true; } };
-        Element.PointerReleased += (_, args) => { _dragging = false; Element.ReleasePointerCapture(args.Pointer); args.Handled = true; };
-        Element.PointerCaptureLost += (_, _) => _dragging = false;
-        Element.DoubleTapped += (_, args) => args.Handled = true;
-        Element.Tapped += (_, args) => args.Handled = true;
+        canvas.PointerMoved += (_, args) => { if (_dragging) { Set(FromX(args.GetCurrentPoint(canvas).Position.X)); args.Handled = true; } };
+        canvas.PointerReleased += (_, args) => { _dragging = false; canvas.ReleasePointerCapture(args.Pointer); args.Handled = true; };
+        canvas.PointerCaptureLost += (_, _) => _dragging = false;
+        canvas.DoubleTapped += (_, args) => args.Handled = true;
+        canvas.Tapped += (_, args) => args.Handled = true;
+        host.KeyDown += (_, args) =>
+        {
+            var step = Math.Max(1, Math.Round((_maximum - _minimum) / 50));
+            double next;
+            switch (args.Key)
+            {
+                case Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Down: next = _value - step; break;
+                case Windows.System.VirtualKey.Right or Windows.System.VirtualKey.Up: next = _value + step; break;
+                case Windows.System.VirtualKey.Home: next = _minimum; break;
+                case Windows.System.VirtualKey.End: next = _maximum; break;
+                default: return;
+            }
+            Set(Math.Clamp(next, _minimum, _maximum));
+            args.Handled = true;
+        };
+        Element = host;
         _value = Math.Clamp(value, minimum, maximum);
         Layout();
     }
 
-    public Canvas Element { get; }
+    public ContentControl Element { get; }
 
     public event Action<double>? Changed;
 
-    private void Set(double x)
+    private double FromX(double x) => _minimum + (_maximum - _minimum) * Math.Clamp(x / _width, 0, 1);
+
+    private void Set(double next)
     {
-        var next = _minimum + (_maximum - _minimum) * Math.Clamp(x / _width, 0, 1);
         if (Math.Abs(next - _value) < 1e-9) return;
         _value = next;
         Layout();
@@ -350,12 +414,13 @@ internal sealed class CompactSlider
     private void Layout()
     {
         var fraction = _maximum == _minimum ? 0 : (_value - _minimum) / (_maximum - _minimum);
-        _fill.Width = Math.Max(2, _width * fraction);
-        Canvas.SetLeft(_knob, _width * fraction - 4);
+        _fill.Width = Math.Max(3, _width * fraction);
+        Canvas.SetLeft(_knob, _width * fraction - 6);
+        AutomationProperties.SetName(Element, $"{_title} {Math.Round(_value):0}".Trim());
     }
 }
 
-/// <summary>mac ScreenshotCompactToggle：20×12 胶囊开关，白色 8 像素圆钮。</summary>
+/// <summary>28×16 胶囊开关（热区 24 高），可 Tab 聚焦，空格或回车切换。</summary>
 internal sealed class CompactToggle
 {
     private readonly CaptureChrome _chrome;
@@ -367,22 +432,30 @@ internal sealed class CompactToggle
     {
         _chrome = chrome;
         _value = value;
-        _knob = new Ellipse { Width = 8, Height = 8, Fill = Palette.Brush(Color.FromArgb(255, 255, 255, 255)), Margin = new Thickness(2, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
-        _track = new Border { Width = 20, Height = 12, CornerRadius = new CornerRadius(6), Child = _knob, VerticalAlignment = VerticalAlignment.Center };
-        _track.Tapped += (_, args) =>
-        {
-            args.Handled = true;
-            _value = !_value;
-            Paint();
-            Changed?.Invoke(_value);
-        };
-        _track.DoubleTapped += (_, args) => args.Handled = true;
-        _track.PointerPressed += (_, args) => args.Handled = true;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_track, title);
+        _knob = new Ellipse { Width = 12, Height = 12, Margin = new Thickness(2, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
+        _track = new Border { Width = 28, Height = 16, CornerRadius = new CornerRadius(8), Child = _knob, VerticalAlignment = VerticalAlignment.Center };
+        Element = InteractiveSurfaceButton(
+            chrome.Palette,
+            _track,
+            () =>
+            {
+                Value = !_value;
+                Changed?.Invoke(_value);
+            },
+            tone: SurfaceButtonTone.Ghost,
+            width: 28,
+            height: 24,
+            cornerRadius: 8,
+            pressScale: 1,
+            automationName: title,
+            customPainter: (_, _, _, _) => (Color.FromArgb(0, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 0),
+            stateHook: (_, _, _, _) => { });
+        Element.VerticalAlignment = VerticalAlignment.Center;
+        Element.DoubleTapped += (_, args) => args.Handled = true;
         Paint();
     }
 
-    public Border Element => _track;
+    public SurfaceButton Element { get; }
 
     public event Action<bool>? Changed;
 
@@ -395,15 +468,17 @@ internal sealed class CompactToggle
     private void Paint()
     {
         _track.Background = Palette.Brush(_value ? _chrome.Palette.Accent : _chrome.TrackIdle);
+        _knob.Fill = Palette.Brush(_value ? _chrome.Palette.AccentForeground : Color.FromArgb(255, 255, 255, 255));
         _knob.HorizontalAlignment = _value ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        AutomationProperties.SetHelpText(Element, _value ? L("已开启", "On") : L("已关闭", "Off"));
     }
 }
 
-/// <summary>一组互斥的胶囊选项，选中项填强调色。</summary>
+/// <summary>一组互斥的胶囊选项，选中项是淡强调底加描边。</summary>
 internal sealed class ChoiceGroup
 {
     private readonly CaptureChrome _chrome;
-    private readonly List<(Border Chip, TextBlock Text)> _items = [];
+    private readonly List<(SurfaceButton Chip, TextBlock Text)> _items = [];
     private readonly bool[] _itemEnabled;
     private int _selected;
     private bool _enabled = true;
@@ -414,22 +489,30 @@ internal sealed class ChoiceGroup
         _selected = selected;
         _itemEnabled = new bool[titles.Length];
         Array.Fill(_itemEnabled, true);
-        Element = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        Element = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         for (var index = 0; index < titles.Length; index++)
         {
             var itemIndex = index;
             var text = chrome.Text(titles[index], 11, chrome.LabelMuted);
-            var chip = new Border { Padding = new Thickness(horizontalPadding, 4, horizontalPadding, 4), CornerRadius = new CornerRadius(chrome.Palette.CardCorner == 0 ? 0 : Math.Min(11, chrome.Palette.PillCorner)), Child = text };
-            chip.Tapped += (_, args) =>
-            {
-                args.Handled = true;
-                if (!_enabled || !_itemEnabled[itemIndex]) return;
-                Selected = itemIndex;
-                changed(itemIndex);
-            };
-            chip.PointerPressed += (_, args) => args.Handled = true;
+            var chip = InteractiveSurfaceButton(
+                chrome.Palette,
+                text,
+                () =>
+                {
+                    Selected = itemIndex;
+                    changed(itemIndex);
+                },
+                height: 24,
+                minWidth: 24,
+                cornerRadius: chrome.Palette.CardCorner == 0 ? 0 : Math.Min(11, chrome.Palette.PillCorner),
+                padding: new Thickness(horizontalPadding, 0, horizontalPadding, 0),
+                automationName: titles[index],
+                customPainter: (palette, hover, pressed, on) => on
+                    ? (Palette.Alpha(palette.Accent, pressed ? 0.28 : hover ? 0.22 : 0.14), palette.Accent, 1.5)
+                    : (hover || pressed ? chrome.ButtonPressed : chrome.ButtonFill,
+                        hover || pressed ? Palette.Alpha(palette.Accent, 0.48) : Color.FromArgb(0, 0, 0, 0), 1.5),
+                stateHook: (_, hover, _, on) => text.Foreground = Palette.Brush(on || hover ? chrome.LabelColor : chrome.LabelMuted));
             chip.DoubleTapped += (_, args) => args.Handled = true;
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, titles[index]);
             _items.Add((chip, text));
             Element.Children.Add(chip);
         }
@@ -447,7 +530,7 @@ internal sealed class ChoiceGroup
     public bool Enabled
     {
         get => _enabled;
-        set { _enabled = value; Element.Opacity = value ? 1 : 0.45; Paint(); }
+        set { _enabled = value; Paint(); }
     }
 
     public void SetItemEnabled(int index, bool enabled)
@@ -460,20 +543,115 @@ internal sealed class ChoiceGroup
     public void SetItemTooltip(int index, string? tooltip)
     {
         if ((uint)index >= (uint)_items.Count) return;
-        ToolTipService.SetToolTip(_items[index].Chip, tooltip);
+        _chrome.Tips.Set(_items[index].Chip, tooltip);
     }
 
     private void Paint()
     {
         for (var index = 0; index < _items.Count; index++)
         {
-            var itemEnabled = _enabled && _itemEnabled[index];
-            var selected = index == _selected && _itemEnabled[index];
-            _items[index].Chip.Background = Palette.Brush(selected ? _chrome.Palette.Accent : _chrome.ButtonFill);
-            _items[index].Text.Foreground = Palette.Brush(selected ? _chrome.Palette.AccentForeground : _chrome.LabelMuted);
-            _items[index].Chip.Opacity = _itemEnabled[index] ? 1 : 0.42;
-            _items[index].Chip.IsHitTestVisible = itemEnabled;
+            _items[index].Chip.IsEnabled = _enabled && _itemEnabled[index];
+            _items[index].Chip.Selected = index == _selected && _itemEnabled[index];
         }
+    }
+}
+
+/// <summary>
+/// 截图浮层里的提示气泡：第一次停 500ms；气泡刚收起的 300ms 内换到别的按钮只等 100ms；键盘聚焦也弹。
+/// WinUI 的系统提示改不了延迟，所以自己画。
+/// </summary>
+internal sealed class CaptureTooltips
+{
+    private const int FirstDelay = 500;
+    private const int NextDelay = 100;
+    private const int Grace = 300;
+
+    private readonly CaptureChrome _chrome;
+    private readonly ConditionalWeakTable<FrameworkElement, StrongBox<string?>> _titles = new();
+    private Popup? _popup;
+    private FrameworkElement? _target;
+    private int _generation;
+    private long _closedAt = long.MinValue / 2;
+
+    public CaptureTooltips(CaptureChrome chrome) => _chrome = chrome;
+
+    public bool IsOpen => _popup is { IsOpen: true };
+
+    /// <summary>给控件挂提示文字；再次调用只换文字，null 表示不提示。</summary>
+    public void Set(FrameworkElement target, string? title)
+    {
+        if (_titles.TryGetValue(target, out var box))
+        {
+            box.Value = title;
+            if (ReferenceEquals(_target, target)) Hide(target);
+            return;
+        }
+        _titles.Add(target, new StrongBox<string?>(title));
+        target.PointerEntered += (_, _) => Schedule(target);
+        target.PointerExited += (_, _) => Hide(target);
+        // 按钮自己会吃掉按下事件，要连已处理的一起收。
+        target.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Hide(target)), true);
+        target.GotFocus += (_, _) => { if (target is Control { FocusState: FocusState.Keyboard }) Schedule(target); };
+        target.LostFocus += (_, _) => Hide(target);
+        target.Unloaded += (_, _) => Hide(target);
+    }
+
+    public void HideAll()
+    {
+        _generation++;
+        _target = null;
+        if (_popup is null) return;
+        _popup.IsOpen = false;
+        _popup = null;
+        _closedAt = Environment.TickCount64;
+    }
+
+    private void Hide(FrameworkElement target)
+    {
+        if (ReferenceEquals(_target, target)) HideAll();
+    }
+
+    private async void Schedule(FrameworkElement target)
+    {
+        try
+        {
+            var delay = _popup is not null || Environment.TickCount64 - _closedAt < Grace ? NextDelay : FirstDelay;
+            HideAll();
+            _target = target;
+            var generation = _generation;
+            await Task.Delay(delay);
+            if (generation != _generation || !_titles.TryGetValue(target, out var box) || box.Value is not { Length: > 0 } title) return;
+            Show(target, title);
+        }
+        catch (Exception error)
+        {
+            Core.Diagnostics.Log.Error("显示截图提示气泡失败", error);
+        }
+    }
+
+    private void Show(FrameworkElement target, string title)
+    {
+        if (target.XamlRoot is not { } root || !target.IsLoaded) return;
+        var label = _chrome.Text(title, 11, _chrome.LabelColor, semibold: false);
+        label.TextWrapping = TextWrapping.Wrap;
+        var bubble = new Border
+        {
+            Padding = new Thickness(8, 4, 8, 4),
+            MaxWidth = 320,
+            CornerRadius = new CornerRadius(_chrome.Palette.CardCorner == 0 ? 0 : 6),
+            Background = Palette.Brush(Palette.Alpha(_chrome.SettingsFill, 1)),
+            BorderBrush = Palette.Brush(_chrome.PanelStroke),
+            BorderThickness = new Thickness(1),
+            Child = label,
+        };
+        bubble.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = bubble.DesiredSize;
+        var origin = target.TransformToVisual(null).TransformPoint(new Point(0, 0));
+        var x = Math.Clamp(origin.X + (target.ActualWidth - size.Width) / 2, 4, Math.Max(4, root.Size.Width - size.Width - 4));
+        var y = origin.Y - size.Height - 6;
+        if (y < 4) y = origin.Y + target.ActualHeight + 6;
+        _popup = new Popup { XamlRoot = root, Child = bubble, IsHitTestVisible = false, HorizontalOffset = x, VerticalOffset = y };
+        _popup.IsOpen = true;
     }
 }
 

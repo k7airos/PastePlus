@@ -37,7 +37,7 @@ public sealed partial class HistoryWindow
     private readonly bool _clothesline;
     private readonly UiTimer _collapseTimer;
     /// <summary>仅在晾衣架可见时跟踪前台，点穿后连续切换应用也能更新粘贴目标。</summary>
-    private readonly bool _animations = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    private bool _animations => Motion.AnimationsEnabled;
     private readonly List<ClotheslineSlot> _slots = [];
     private readonly Dictionary<Guid, ClotheslineSlot> _slotCache = [];
     private ClotheslineRailSoftnessMap _clotheslineRailSoftness = ClotheslineRailSoftnessMap.Empty;
@@ -191,6 +191,7 @@ public sealed partial class HistoryWindow
     {
         if (_destroying || !_clothesline || newWidth <= 1) return;
         _viewportRail?.Update(newWidth, _currentRailSag);
+        if (_searchPill is not null) _searchPill.Width = PanelToolbarLayout.SearchWidth(newWidth);
         UpdateVisibleSlotsCatenary();
         UpdateHitRegion();
     }
@@ -460,32 +461,36 @@ public sealed partial class HistoryWindow
         handle.Children.Add(_collapsedCount);
         handle.Children.Add(_collapsedCollectingHost);
         UpdateCollapsedFilterChip();
-        _toolbarCollapsed = ToolbarSurface(handle, new Thickness(14, 0, 14, 0), 14);
-        _toolbarCollapsed.Height = 28;
+        _toolbarCollapsed = ToolbarSurface(handle, new Thickness(14, 0, 14, 0), _palette.PillCorner);
+        _toolbarCollapsed.Height = PanelToolbarLayout.CollapsedHeight;
+        _toolbarCollapsed.HorizontalAlignment = HorizontalAlignment.Center;
+        _toolbarCollapsed.VerticalAlignment = VerticalAlignment.Top;
         _toolbarCollapsed.Tapped += (_, _) => ExpandToolbar();
         ToolTipService.SetToolTip(_toolbarCollapsed, L("展开历史面板工具栏", "Expand History Toolbar"));
         AutomationProperties.SetName(_toolbarCollapsed, L("展开历史面板工具栏", "Expand History Toolbar"));
 
-        _searchPill = BuildSearch(180);
+        _searchPill = BuildSearch(PanelToolbarLayout.NarrowSearchWidth);
         _collectingHost = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         var (countChip, count) = StatusChip(_palette, Icons.History);
         _count = count;
-        _standardHeader = new Grid { ColumnSpacing = 12 };
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        // 筛选胶囊占剩余宽度、放不下时横向滚动，整条工具栏不超过屏幕宽度减 32。
+        _standardHeader = new Grid { ColumnSpacing = 8 };
+        var column = 0;
         foreach (var element in new FrameworkElement[]
         {
-            IconButton(_palette, Icons.BackToStart, L("回到最新记录", "Back to Latest"), ResetToLatest),
+            ToolbarGhostIconButton(_palette, Icons.BackToStart, L("回到最新记录", "Back to Latest"), ResetToLatest),
             _searchPill,
-            BuildFilters(4),
+            BuildFilterStrip(),
             _collectingHost,
             countChip,
             BuildToolbarActions(),
         })
         {
+            _standardHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = column == 2 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
             element.VerticalAlignment = VerticalAlignment.Center;
-            controls.Children.Add(element);
+            Grid.SetColumn(element, column++);
+            _standardHeader.Children.Add(element);
         }
-        _standardHeader.Children.Add(controls);
         _multiSelectHeader = BuildMultiSelectHeader(compact: true);
         _multiSelectHeader.Visibility = Visibility.Collapsed;
         var expandedHost = new Grid();
@@ -498,7 +503,7 @@ public sealed partial class HistoryWindow
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 6, 0, 0),
+            Margin = new Thickness(16, 6, 16, 0),
         };
         _toolbarHost.Children.Add(_toolbarCollapsed);
         _toolbarHost.Children.Add(_toolbarExpanded);
@@ -513,6 +518,7 @@ public sealed partial class HistoryWindow
             ScheduleToolbarCollapse();
         };
         _toolbarHost.SizeChanged += (_, _) => UpdateHitRegion();
+        _searchPill.Width = PanelToolbarLayout.SearchWidth(ResolveClotheslineViewportWidth());
         _toolbarContent = _toolbarHost;
         return _toolbarHost;
     }
@@ -559,7 +565,8 @@ public sealed partial class HistoryWindow
     /// <summary>工具条里有正在进行的操作（搜索词、输入焦点、多选或浮层）时不能自动收起，否则会打断输入。</summary>
     private bool CanCollapseToolbar =>
         _search.Text.Length == 0 && !_searchFocused && _deleteDialog is null
-        && _groupEditor is null && !_isMultiSelecting && !_toolbarMenuOpen && !_contextMenuOpen && !_savingAs;
+        && _groupEditor is null && !_isMultiSelecting && !_toolbarMenuOpen && !_contextMenuOpen && !_savingAs
+        && FocusArea(FocusedElement()) != PanelFocusArea.Control; // 键盘焦点还停在工具栏按钮上
 
     private void UpdateCollapsedFilterChip()
     {
@@ -579,14 +586,14 @@ public sealed partial class HistoryWindow
             Fill = Palette.Brush(tint),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var text = Label(_selectedTab.Title(), 10.5, tint, FontWeights.SemiBold);
+        var text = Label(_selectedTab.Title(), 11, _palette.TextPrimary, FontWeights.SemiBold);
         text.VerticalAlignment = VerticalAlignment.Center;
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         content.Children.Add(dot);
         content.Children.Add(text);
         var chip = new Border
         {
-            Padding = new Thickness(7, 2.5, 7, 2.5),
+            Padding = new Thickness(8, 2, 8, 2),
             CornerRadius = new CornerRadius(_palette.CardCorner == 0 ? 0 : Math.Min(10, _palette.PillCorner)),
             Background = Palette.Brush(tint, _palette.IsDark ? 0.2 : 0.12),
             VerticalAlignment = VerticalAlignment.Center,

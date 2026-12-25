@@ -12,71 +12,83 @@ extension SettingsPanelView {
             }
 
             SettingsGroup(title: L("全局 · 剪贴板", "Global · Clipboard")) {
-                SettingsRow(title: L("剪贴板历史", "Clipboard History")) {
+                SettingsRow(
+                    title: L("剪贴板历史", "Clipboard History"),
+                    isHighlighted: highlightedTargetID == "shortcuts_global"
+                ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .history))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
+                .id("shortcuts_global")
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("粘贴为纯文本", "Paste as Plain Text"),
-                    detail: L("去除当前剪贴板文本的样式后直接粘贴", "Strips styling from the current clipboard text, then pastes")
+                    detail: L("去除当前剪贴板文本的样式后直接粘贴", "Strip formatting and paste directly"),
+                    isHighlighted: highlightedTargetID == "shortcuts_plain_text"
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pastePlainText))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
+                .id("shortcuts_plain_text")
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("顺序粘贴下一条", "Paste Next in Queue"),
-                    detail: L("顺序粘贴队列激活时，粘贴下一条并前进", "Pastes the next item and advances while Paste Queue is active")
+                    detail: L("顺序粘贴队列激活时，粘贴下一条并前进", "Paste next queued item and advance"),
+                    isHighlighted: highlightedTargetID == "shortcuts_paste_queue"
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pasteQueueNext))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
+                .id("shortcuts_paste_queue")
             }
 
             SettingsGroup(title: L("全局 · 截图与录屏", "Global · Capture & Recording")) {
                 SettingsRow(title: L("区域截图", "Region Screenshot")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .screenshot))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
 
                 SettingsDivider()
 
                 SettingsRow(title: L("截图文字识别（OCR）", "Screenshot OCR")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .ocrScreenshot))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("截图翻译", "Screenshot Translate"),
-                    detail: L("框选后直接识别并翻译文字", "Recognizes and translates text right after selection")
+                    detail: L("框选后直接识别并翻译文字", "OCR and translate right after selection")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .translateScreenshot))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("区域录屏", "Region Recording"),
-                    detail: L("框选后直接进入录屏", "Starts region recording right after selection")
+                    detail: L("框选后直接进入录屏", "Start recording right after selection")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .recordScreenshot))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
 
                 SettingsDivider()
 
-                SettingsRow(title: L("切换贴图穿透", "Toggle Pin Click-Through")) {
+                SettingsRow(
+                    title: L("切换贴图穿透", "Toggle Pin Click-Through"),
+                    isHighlighted: highlightedTargetID == "shortcuts_pin_through"
+                ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pinClickThroughToggle))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
+                .id("shortcuts_pin_through")
             }
 
             SettingsGroup(
@@ -85,25 +97,25 @@ extension SettingsPanelView {
             ) {
                 SettingsRow(title: L("待办面板", "Todos")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .todo))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
 
                 SettingsDivider()
 
                 SettingsRow(title: L("拼图工作台", "Collage")) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .collage))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("打开设置", "Open Settings"),
-                    detail: L("在任何应用里打开这个窗口，再按一次收起", "Opens this window from any app; press again to close it"),
+                    detail: L("在任何应用里打开这个窗口，再按一次收起", "Open or close Settings from any app"),
                     isHighlighted: highlightedTargetID == "open_settings_shortcut"
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .openSettings))
-                        .frame(width: 170, height: 28)
+                        .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                 }
                 .id("open_settings_shortcut")
             }
@@ -148,16 +160,20 @@ extension SettingsPanelView {
             title: L("面板内快捷键", "In-Panel Shortcuts"),
             help: L("仅在历史面板或截图标注激活时生效。", "Active only while History or Screenshot annotation is open.")
         ) {
-            SettingsRow(title: L("贴图到屏幕", "Pin to Screen")) {
+            SettingsRow(
+                title: L("贴图到屏幕", "Pin to Screen"),
+                isHighlighted: highlightedTargetID == "shortcuts_in_panel"
+            ) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .pin))
-                    .frame(width: 170, height: 28)
+                    .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
+            .id("shortcuts_in_panel")
 
             SettingsDivider()
 
             SettingsRow(title: L("收藏／取消收藏", "Toggle Favorite")) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .favorite))
-                    .frame(width: 170, height: 28)
+                    .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
         }
     }
@@ -173,7 +189,7 @@ extension SettingsPanelView {
         ) {
             SettingsRow(title: L("复制画面", "Copy Capture")) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .copy))
-                    .frame(width: 170, height: 28)
+                    .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -183,7 +199,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .screenshotSave),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -193,7 +209,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .screenshotLongCapture),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -203,7 +219,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .screenshotOCR),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -213,7 +229,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .screenshotTranslate),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -223,7 +239,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .screenshotRecord),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -233,7 +249,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .screenshotColorPicker),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -243,7 +259,7 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .previousScreenshotRegion),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
 
             SettingsDivider()
@@ -253,13 +269,13 @@ extension SettingsPanelView {
                     hotKey: assignmentBinding(for: .nextScreenshotRegion),
                     allowsSingleKey: true
                 )
-                .frame(width: 170, height: 28)
+                .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
             }
         }
     }
 
     private var quickActionsSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             SettingsGroupHeader(
                 title: L("快速操作", "Quick Actions"),
                 help: L(
@@ -290,7 +306,7 @@ extension SettingsPanelView {
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
+                        .padding(16)
                 }
             }
         }
@@ -345,7 +361,7 @@ extension SettingsPanelView {
                     }
                 }
             }
-            .padding(14)
+            .padding(16)
         }
     }
 
@@ -372,7 +388,7 @@ extension SettingsPanelView {
                         detail: preset.action.title
                     ) {
                         ShortcutRecorderView(hotKey: assignmentBinding(for: .screenshotQuickPreset(preset.id)))
-                            .frame(width: 170, height: 28)
+                            .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
                     }
                 }
             }
@@ -400,7 +416,7 @@ extension SettingsPanelView {
             .foregroundStyle(tint)
 
             Text(hotKeyMessage)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(PanelDesign.captionFont.weight(.medium))
                 .foregroundStyle(PanelDesign.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -411,14 +427,14 @@ extension SettingsPanelView {
             } label: {
                 Image(appSymbol: "xmark", pointSize: 10)
                     .foregroundStyle(PanelDesign.textMuted)
-                    .frame(width: 20, height: 20)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L("关闭提示", "Dismiss"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .background(tint.opacity(0.11))
         .clipShape(PanelChromeShape(role: .card))
         .overlay(
@@ -452,7 +468,7 @@ extension SettingsPanelView {
 
     // MARK: - Quick Actions & Assignment Helpers
 
-    private static let quickActionRecorderWidth: CGFloat = 150
+    private static let quickActionRecorderWidth: CGFloat = 152
 
     private var quickActionHeaderRow: some View {
         HStack(spacing: 8) {
@@ -465,8 +481,8 @@ extension SettingsPanelView {
         }
         .font(PanelDesign.captionFont)
         .foregroundStyle(PanelDesign.textMuted)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private func quickActionRow(_ binding: QuickActionBinding) -> some View {
@@ -490,12 +506,10 @@ extension SettingsPanelView {
             .frame(maxWidth: .infinity)
 
             ShortcutRecorderView(hotKey: assignmentBinding(for: .quickAction(binding.id)))
-                .frame(width: Self.quickActionRecorderWidth, height: 28)
+                .frame(width: Self.quickActionRecorderWidth, height: PanelDesign.controlHeightStandard)
 
             Button {
-                var next = draftAssignmentSet
-                next.quickActions.removeAll { $0.id == binding.id }
-                applyDraftHotKeys(next)
+                removeQuickAction(binding)
             } label: {
                 Image(appSymbol: "trash")
             }
@@ -503,8 +517,22 @@ extension SettingsPanelView {
             .help(L("删除规则", "Delete Rule"))
             .accessibilityLabel(L("删除规则：\(binding.title)", "Delete Rule: \(binding.title)"))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+    }
+
+    /// 删除后给 5 秒撤销机会，按原位置放回。
+    private func removeQuickAction(_ binding: QuickActionBinding) {
+        var next = draftAssignmentSet
+        guard let index = next.quickActions.firstIndex(where: { $0.id == binding.id }) else { return }
+        next.quickActions.remove(at: index)
+        applyDraftHotKeys(next)
+        undoAction = SettingsUndo(message: L("已删除快速操作规则", "Quick action rule deleted")) {
+            var restored = draftAssignmentSet
+            restored.quickActions.insert(binding, at: min(index, restored.quickActions.count))
+            applyDraftHotKeys(restored)
+        }
     }
 
     private var quickActionDevices: [SyncDeviceStatus] { SyncController.shared.status.devices }

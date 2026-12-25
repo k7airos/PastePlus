@@ -9,9 +9,9 @@
 
 ## 1. 与 mac 的差异
 
-- 删除确认框按用户要求放在面板内（与 mac 0.18.12 一致），未使用 DESIGN 第 8 节原先的 `ContentDialog`；确认按钮写「删除」，条数显示在说明里。设置里的「清空历史」也用同一确认框，mac 用系统 NSAlert。
+- 删除确认框按用户要求放在面板内（与 mac 0.18.12 一致），未使用 DESIGN 第 8 节原先的 `ContentDialog`；确认按钮写「删除」，条数显示在说明里。设置里的「清空历史」等高危确认双端均已统一改用窗口内非模态确认框（Windows 为 `PanelConfirmationView`，mac 为 `PanelConfirmationDialog`）。
 - 「发送反馈」不能像 mac 用 Mail 自动附带日志：mailto 不支持附件，改为同时打开日志文件夹，由用户拖入。
-- 托盘面板 360×440，比 mac 菜单栏面板宽；左右键在文本 / 收藏 / 待办 / 二维码标签里仍切换标签（Windows 已有习惯），图片网格里移动选择。
+- 托盘面板 360×440（与 mac 菜单栏面板同宽）；左右键在文本 / 收藏 / 待办 / 二维码标签里仍切换标签（Windows 已有习惯），图片网格里移动选择。
 - 钉图反馈提示：mac 在钉图窗口内显示轻量自动消失 HUD 胶囊，Windows 沿用系统通知（`Notifier`），同时钉图菜单额外保留与 Windows 历史卡片一致的「加入拼图」入口，且新建收藏夹浮层通过临时放开 `SetWindowRgn` 客户区并包一层纯色半透明底板显示（不在 `TransparentBackdrop` 上使用 `RoundedShadow`）。
 - HDR 抓帧判断「画面里有没有 HDR 高光」：mac 以 Display P3 抓浮点帧、按最大分量判断，没有高光就用 Quartz 原始像素；Windows 抓的是 scRGB（sRGB 原色，P3 饱和色单个通道就会超过 SDR 白），按 Rec. 709 亮度判断，没有高光时用拐点 1.0 从 scRGB 原样还原，不回落 GDI（开着 HDR 时 GDI 抓帧的色彩未验证）。阈值与面积门槛两端一致（亮度 > 1.01 倍 SDR 白、至少占整帧 0.1%）。
 - 晾衣架重开与收藏夹拖拽：重新呼出晾衣架且搜索框非空时，Windows 会自动展开悬浮工具条（因 Windows 收起胶囊不含搜索框，与 `CanCollapseToolbar` 一致，区别于 macOS 始终展示 `PanelSearchField`）；从晾衣架收藏夹弹窗（`FolderGridWindow`）拖出卡片时，弹窗通过 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（`LWA_ALPHA = 64`）变淡并点击穿透。
@@ -24,6 +24,9 @@
   - 系统只通知局域网里新出现的名字，不通知谁离开了，所以每次停留在寻找界面都会重新核对。
   - 手动输入地址单独成一张卡片（mac 在设备列表里），设备上下线时不会打断输入。角落卡片没有阴影。
   - 没传完的内容在托盘列表里是两行字（名称、来源），mac 只有一行名称，来源在提示文字里；和两边各自的普通条目一致。
+- 待办与二维码在 Windows 上是带系统标题栏的独立窗口（mac 是无边框抽屉）；边缘滑出的无标题栏外壳留给后续单独的改动。
+- 长图分页仍是不带预览的对话框（比例改为下拉）；mac 的实时切分线工作台留给后续单独的改动。
+- 「复制后保持历史原位置」开关 Windows 还没有，留给后续单独的改动。
 
 
 ## 2. 后续计划
@@ -254,8 +257,16 @@
 
 做功能时注意到、但这次没处理的界面细节记在这里（哪个界面、哪里不满意、可能的做法），留给 UI 审查统一处理。处理完就删掉。
 
-- 全部 6 套主题（`ink` / `paper` / `blueprint` / `glass` / `pixel` / `brutalism`，含流光玻璃 `DesktopAcrylicBackdrop` + 不透明度滑块、像素硬偏移阴影与直角、粗野主义无阴影高对比）及收藏夹界面（`FolderGridWindow`、`GroupCard`、`GroupEditorView`、`TrayWindow` 收藏夹网格）：当前仅完成 macOS 上单测与编译检查，尚未在 Windows 真机或 CI 截图（`ui-snapshots.ps1`）中核对各主题的视觉层次、字体行高、网格内边距、晾衣架错开纸片层次及 `FolderGridWindow` 弹出定位。
+- 全部 5 套主题形态 × 9 套配色（`Standard`: `ink` / `paper` / `sakura`、`Glass`: `glassLight` / `glassDark`、`Cyberpunk`: `cyberNight`、`Pixel`: `pixelNight`、`Brutalism`: `brutalDark` / `brutalLight`，含全形态通用表面不透明度滑块与 `DesktopAcrylicBackdrop`、像素硬偏移阴影与直角、粗野主义无阴影高对比）及收藏夹界面（`FolderGridWindow`、`GroupCard`、`GroupEditorView`、`TrayWindow` 收藏夹网格）：当前仅完成 macOS 上单测与编译检查，尚未在 Windows 真机或 CI 截图（`ui-snapshots.ps1`）中核对各主题的视觉层次、字体行高、网格内边距、晾衣架错开纸片层次及 `FolderGridWindow` 弹出定位。
 - 晾衣架收起胶囊中的当前筛选标签胶囊对齐，以及 `glass` 主题（`DesktopAcrylicBackdrop`）下 `FolderGridWindow` 拖拽半透明（`LWA_ALPHA = 64`）效果：需在 Windows 真机或 CI 截图中核对视觉表现。
+- 设置中心、待办与二维码、拼图、识别结果弹窗、同步提示窗这一轮改版只在 macOS 上做过单测和编译检查，**Windows 真机全部未验证**。要看的点：
+  - 设置 812×600 和最小 700×460 下各页有没有裁切或行内说明被省略得看不懂（尤其英文）；快速操作 / 快速预设两行规则在最小宽度下放不放得下。
+  - 设置里确认框的焦点圈和 `Esc`、撤销条位置、下拉菜单打勾、搜索框 ↑↓ Enter Esc 和跳转高亮、中文输入法组词时的按键。
+  - 待办窗口：快捷键开关 / 切页 / 叫到前面，失焦自动隐藏与钉住、弹出框、保存对话框的配合，从别的应用按住左键往待办 / 二维码窗口拖入内容时保持不收起（未拖入直接松开则正常收起），编辑框内容在隐藏后是否还在，最小尺寸在高缩放下是否正确。
+  - 拼图最小尺寸、比例下拉、移除按钮、`Esc` 两段退出、切换语言，右栏版式 / 风格 / 色板 / 文字链接的键盘 Tab、方向键切换与焦点框；长图分页对话框的下拉。
+  - 外观设置页主题形态卡与配色芯片的键盘 Tab、方向键切换、焦点框及读屏选中态。
+  - 识别结果弹窗在深浅主题和英文下顶栏是否放得下。
+- `PastePlus.Native/Windowing/MessageBoxes.cs` 主程序已经不用，但安装程序（`PastePlus.Installer`）还在引用，不能删。
 - 历史面板卡片栏在 1024 宽屏幕 + 英文界面下，工具栏最右侧的「关闭」按钮会被裁掉（`Esc` 仍可关闭，0.21.0-beta.3 就有）：窄屏时可以收起计数胶囊或缩短搜索框。
 
 ---

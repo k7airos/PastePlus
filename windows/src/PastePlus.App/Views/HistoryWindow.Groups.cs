@@ -737,13 +737,13 @@ public sealed partial class HistoryWindow
         var hasRecord = showsHistory && Selected is not null;
         if (_folderToolbarButton is not null)
         {
-            _folderToolbarButton.Opacity = hasRecord ? 1 : 0.42;
+            _folderToolbarButton.Opacity = hasRecord ? 1 : Palette.DisabledOpacity;
             _folderToolbarButton.IsHitTestVisible = hasRecord;
         }
         var canMulti = showsHistory && _items.Any(i => i is HistoryCard);
         if (_multiSelectToolbarButton is not null)
         {
-            _multiSelectToolbarButton.Opacity = canMulti ? 1 : 0.42;
+            _multiSelectToolbarButton.Opacity = canMulti ? 1 : Palette.DisabledOpacity;
             _multiSelectToolbarButton.IsHitTestVisible = canMulti;
         }
         if (_deleteToolbarButton is not null)

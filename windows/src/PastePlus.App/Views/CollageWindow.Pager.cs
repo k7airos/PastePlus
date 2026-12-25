@@ -73,6 +73,7 @@ internal sealed partial class CollageWindow
                 PrimaryButtonText = L("选择文件夹并导出", "Choose Folder & Export"),
                 CloseButtonText = L("取消", "Cancel"),
                 IsPrimaryButtonEnabled = false,
+                RequestedTheme = _palette.ElementTheme,
             };
 
             void RefreshSlices()
@@ -186,16 +187,16 @@ internal sealed partial class CollageWindow
                     _ = AnalyzePathAsync(picked);
             };
 
-            var aspectSegment = CreateSegmented(
-                _palette,
-                aspects.Select(a => a.ShortLabel()).ToArray(),
-                0,
-                index =>
-                {
-                    selectedAspect = aspects[index];
-                    RefreshSlices();
-                },
-                minItemWidth: 46);
+            // 5 项，用下拉。
+            var aspectPicker = new ComboBox { Header = L("目标比例", "Target Ratio"), MinWidth = 168 };
+            foreach (var aspect in aspects) aspectPicker.Items.Add(aspect.ShortLabel());
+            aspectPicker.SelectedIndex = 0;
+            aspectPicker.SelectionChanged += (_, _) =>
+            {
+                if (aspectPicker.SelectedIndex < 0) return;
+                selectedAspect = aspects[aspectPicker.SelectedIndex];
+                RefreshSlices();
+            };
 
             var headerRow = new Grid { ColumnSpacing = 8 };
             headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -207,9 +208,10 @@ internal sealed partial class CollageWindow
 
             var content = new StackPanel { Spacing = 12, MinWidth = 380 };
             content.Children.Add(headerRow);
-            content.Children.Add(aspectSegment.Root);
+            content.Children.Add(aspectPicker);
             content.Children.Add(summaryLabel);
             content.Children.Add(slicesPreview);
+            ApplySystemControlTheme(content, _palette);
             dialog.Content = content;
 
             dialog.Closed += (_, _) =>

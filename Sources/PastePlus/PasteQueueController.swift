@@ -157,11 +157,15 @@ private struct PasteQueuePillView: View {
                 controller.toggleOrder()
             } label: {
                 Text(state.order.shortLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(PanelDesign.accent)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(PanelDesign.textPrimary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(PanelDesign.accent.opacity(0.14), in: Capsule())
+                    .background(PanelDesign.accent.opacity(0.14), in: PanelChromeShape(role: .capsule))
+                    .overlay(
+                        PanelChromeShape(role: .capsule)
+                            .strokeBorder(PanelDesign.accent.opacity(0.45), lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
             .help(L("切换正序 / 倒序", "Toggle FIFO / LIFO"))
@@ -179,7 +183,7 @@ private struct PasteQueuePillView: View {
                     }
                 }
                 Text(previewLabel(for: current))
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
             }

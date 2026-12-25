@@ -68,7 +68,7 @@ internal sealed class TodoCard : IPanelCard
             Text = todo.Title,
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Palette.Brush(todo.Completed ? palette.TextDim : palette.TextPrimary),
+            Foreground = Palette.Brush(todo.Completed ? palette.TextMuted : palette.TextPrimary),
             TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = string.IsNullOrWhiteSpace(todo.Detail) ? 4 : 2,
@@ -81,8 +81,8 @@ internal sealed class TodoCard : IPanelCard
             body.Children.Add(new TextBlock
             {
                 Text = todo.Detail.Trim(),
-                FontSize = 11.5,
-                Foreground = Palette.Brush(todo.Completed ? palette.TextDim : palette.TextMuted),
+                FontSize = 12,
+                Foreground = Palette.Brush(palette.TextMuted),
                 TextWrapping = TextWrapping.Wrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 MaxLines = 3,
@@ -177,7 +177,7 @@ internal sealed class TodoCard : IPanelCard
     {
         var dueDate = due.LocalDateTime.Date;
         var today = now.LocalDateTime.Date;
-        if (completed) return (dueDate.ToString("MM/dd"), palette.TextDim);
+        if (completed) return (dueDate.ToString("MM/dd"), palette.TextMuted);
         if (dueDate < today) return (L("已逾期", "Overdue"), palette.Danger);
         if (dueDate == today) return (L("今天", "Today"), palette.Warning);
         return (dueDate.ToString("MM/dd"), palette.TextMuted);
@@ -263,7 +263,7 @@ internal sealed class QrCard : IPanelCard
         body.Children.Add(new TextBlock
         {
             Text = qr.Content,
-            FontSize = 11.5,
+            FontSize = 12,
             Foreground = Palette.Brush(palette.TextPrimary),
             TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis,

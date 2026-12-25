@@ -33,7 +33,10 @@ internal sealed class ScrollingCaptureWindow : Window
     private readonly Func<ScreenFrame, Task> _edit;
     private readonly TextBlock _label;
     private readonly TextBlock _hint;
-    private readonly Border _finish;
+    private readonly SurfaceButton _finish;
+    private readonly Border _capsule;
+    private readonly RectInt32 _workArea;
+    private SizeInt32 _size;
     private const double SampleInterval = 1.0 / 15;
     private static string DefaultHint => L("请向下滚动；太快时会提示回滚，让画面保持重叠", "Scroll down slowly; scroll back slightly if prompted to keep overlap");
     private ScrollPreviewWindow? _preview;
@@ -56,21 +59,14 @@ internal sealed class ScrollingCaptureWindow : Window
         _label.VerticalAlignment = VerticalAlignment.Center;
         _hint = Label(DefaultHint, 10, Color.FromArgb(166, 255, 255, 255));
         _hint.HorizontalAlignment = HorizontalAlignment.Center;
-        _finish = new Border
+        _finish = InteractiveSurfaceButton(palette, Label(L("完成", "Finish"), 11, palette.AccentForeground, Microsoft.UI.Text.FontWeights.SemiBold), async () =>
         {
-            Padding = new Thickness(10, 5, 10, 5), CornerRadius = new CornerRadius(12), Background = Palette.Brush(palette.Accent),
-            Child = Label(L("完成", "Finish"), 11, palette.AccentForeground, Microsoft.UI.Text.FontWeights.SemiBold), VerticalAlignment = VerticalAlignment.Center,
-        };
-        ToolTipService.SetToolTip(_finish, L("完成拼接（Enter）", "Finish stitching (Enter)"));
-        _finish.Tapped += async (_, args) =>
-        {
-            args.Handled = true;
             try { await FinishAsync(); }
             catch (Exception error) { Log.Error("完成长截图失败", error); }
-        };
-        var cancel = new Border { Padding = new Thickness(6), Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph("", 10, Color.FromArgb(217, 255, 255, 255)), VerticalAlignment = VerticalAlignment.Center };
-        ToolTipService.SetToolTip(cancel, L("取消（Esc）", "Cancel (Esc)"));
-        cancel.Tapped += (_, args) => { args.Handled = true; Close(); };
+        }, tone: SurfaceButtonTone.Primary, height: 28, cornerRadius: 14, padding: new Thickness(10, 0, 10, 0), automationName: L("完成拼接", "Finish stitching"));
+        _finish.VerticalAlignment = VerticalAlignment.Center;
+        // 浮条不抢焦点，回车和 Esc 在滚动中的应用里到不了这里，所以按钮上不标快捷键。
+        var cancel = RecordingWindow.HudCloseButton(palette, L("取消长截图", "Cancel long screenshot"), Close);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
         row.Children.Add(Glyph("", 12, palette.Accent));
         row.Children.Add(_label);
@@ -79,12 +75,13 @@ internal sealed class ScrollingCaptureWindow : Window
         var stack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         stack.Children.Add(row);
         stack.Children.Add(_hint);
-        var capsule = new Border
+        _capsule = new Border
         {
             CornerRadius = new CornerRadius(26), Padding = new Thickness(16, 0, 10, 0), Background = Palette.Brush(HudFill),
             BorderBrush = Palette.Brush(Color.FromArgb(36, 255, 255, 255)), BorderThickness = new Thickness(1), Child = stack,
         };
-        var root = new Grid { Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), RequestedTheme = ElementTheme.Dark, Children = { capsule } };
+        _capsule.Loaded += (_, _) => FitToContent();
+        var root = new Grid { Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), RequestedTheme = ElementTheme.Dark, Children = { _capsule } };
         root.KeyDown += async (_, args) =>
         {
             try
@@ -105,11 +102,12 @@ internal sealed class ScrollingCaptureWindow : Window
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         FloatingWindow.Prepare(this);
         CaptureExclusion.Exclude(hwnd);
-        var area = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
-        AppWindow.Move(new PointInt32(area.X, area.Y));
+        WindowHelper.PreventActivation(hwnd);
+        _workArea = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
+        AppWindow.Move(new PointInt32(_workArea.X, _workArea.Y));
         var scale = WindowHelper.ScaleFor(hwnd);
         var size = new SizeInt32((int)(360 * scale), (int)(64 * scale));
-        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - size.Width) / 2, area.Y + (int)(24 * scale), size.Width, size.Height));
+        AppWindow.MoveAndResize(new RectInt32(_workArea.X + (_workArea.Width - size.Width) / 2, _workArea.Y + (int)(24 * scale), size.Width, size.Height));
 
         this.WhenClosed(() =>
         {
@@ -122,6 +120,24 @@ internal sealed class ScrollingCaptureWindow : Window
             _session = null;
             Content = null;
         });
+    }
+
+    /// <summary>浮条随内容伸缩：最窄 360，最宽是工作区宽减 48。</summary>
+    private void FitToContent()
+    {
+        if (_closed) return;
+        var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+        var scale = WindowHelper.ScaleFor(hwnd);
+        _capsule.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        var desired = _capsule.DesiredSize.Width;
+        _capsule.InvalidateMeasure();
+        var width = Math.Clamp(Math.Ceiling(desired), 360, Math.Max(360, _workArea.Width / scale - 48));
+        var size = new SizeInt32((int)(width * scale), (int)(64 * scale));
+        if (size.Width == _size.Width && size.Height == _size.Height) return;
+        _size = size;
+        var outer = WindowHelper.OuterRectForClient(hwnd, _workArea.X + (_workArea.Width - size.Width) / 2, _workArea.Y + (int)(24 * scale), size.Width, size.Height);
+        AppWindow.MoveAndResize(new RectInt32(outer.X, outer.Y, outer.Width, outer.Height));
+        FloatingWindow.ClipToClient(this);
     }
 
     public Task StartAsync()
@@ -206,6 +222,7 @@ internal sealed class ScrollingCaptureWindow : Window
             _hint.Text = step == ScrollingStep.Limit ? L("已达到长截图大小上限，请完成保存", "Maximum long screenshot size reached. Finish to save")
                 : gap ? L("滚动太快，请往回滚一点，让画面重新对上", "Scrolling too fast — scroll back slightly to realign")
                 : DefaultHint;
+            FitToContent();
             if (preview is { } image && _preview is not null)
             {
                 var source = await ImageRendering.FromPixelsAsync(image.Pixels, image.Width, image.Height);
@@ -230,7 +247,7 @@ internal sealed class ScrollingCaptureWindow : Window
             if (_busy || session is null || _closed) return;
             int strips;
             lock (session) strips = session.Strips;
-            if (strips <= 1) { _hint.Text = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet. Scroll down first"); return; }
+            if (strips <= 1) { _hint.Text = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet. Scroll down first"); FitToContent(); return; }
             _busy = true;
             _label.Text = L("正在拼接…", "Stitching…");
             _finish.Visibility = Visibility.Collapsed;
@@ -287,6 +304,7 @@ internal sealed class ScrollPreviewWindow : Window
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         FloatingWindow.Prepare(this);
         CaptureExclusion.Exclude(hwnd);
+        WindowHelper.PreventActivation(hwnd);
         TransparentWindow.SetMouseTransparent(hwnd, true);
         var area = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new PointInt32(area.X, area.Y));

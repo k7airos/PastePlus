@@ -41,6 +41,7 @@ struct HistoryCardContent: View {
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isHistoryMultiSelecting) private var isMultiSelecting
     private var themeRevision: UInt { themeController.revision }
     @State private var fileSummary: FileRecordSummary?
 
@@ -107,42 +108,49 @@ struct HistoryCardContent: View {
             if let badgeTitle = formattingState.badgeTitle {
                 let badgeTint = formattingState.isMarkup ? PanelDesign.accent : PanelDesign.kindText
                 Text(badgeTitle)
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(badgeTint)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(badgeTint.opacity(0.14))
+                    .padding(.vertical, 1)
+                    .background(badgeTint.opacity(0.12))
                     .clipShape(PanelChromeShape(role: .capsule))
+                    .overlay(
+                        PanelChromeShape(role: .capsule)
+                            .strokeBorder(badgeTint.opacity(0.36), lineWidth: 1)
+                    )
                     .help(formattingState.tooltip)
                     .layoutPriority(1.5)
             }
             if let size = fileSummary?.sizeText {
                 Text(size)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(mutedInk)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(1)
             }
             Text(record.panelRelativeAge)
-                .font(.system(size: isFile ? 9 : 10, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(mutedInk)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
             Spacer(minLength: isFile ? 0 : 4)
             if record.isFavorite {
                 Image(appSymbol: "star.fill", pointSize: 10)
                     .foregroundStyle(isColorCard ? mutedInk : PanelDesign.warning)
                     .help(L("已收藏", "Favorited"))
             }
-            if isColorCard {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(Color.white.opacity(0.25))
+            if isMultiSelecting {
+                // 多选模式下右上角放勾选圆，隐藏贴边装饰图标并让出宽度，避免叠打。
+                Color.clear
+                    .frame(width: 20, height: 14)
+            } else if isColorCard {
+                PanelChromeShape(role: .card, corner: min(3, PanelDesign.mediaCorner))
+                    .fill(primaryInk.opacity(0.12))
                     .frame(width: 14, height: 14)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        PanelChromeShape(role: .card, corner: min(3, PanelDesign.mediaCorner))
                             .stroke(primaryInk.opacity(0.45), lineWidth: 1)
                     )
             } else if !isFile {
@@ -168,7 +176,7 @@ struct HistoryCardContent: View {
                         .scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(PanelDesign.bgHighlight)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
                 } else {
                     Label(
                         didLoadPreview ? L("图片文件不可用", "Image unavailable") : L("图片加载中", "Loading image"),
@@ -186,7 +194,8 @@ struct HistoryCardContent: View {
                         .foregroundStyle(PanelDesign.accentSecondary)
                 }
                 Text(record.preview)
-                    .font(.system(size: 13))
+                    .font(PanelDesign.bodyFont)
+                    .lineSpacing(PanelDesign.bodyLineSpacing)
                     .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(4)
             }
@@ -194,7 +203,8 @@ struct HistoryCardContent: View {
             FileRecordPreview(record: record, summary: fileSummary)
         case .text:
             Text(record.preview)
-                .font(.system(size: 13, weight: colorInfo == nil ? .regular : .semibold, design: colorInfo == nil ? .default : .monospaced))
+                .font(colorInfo == nil ? PanelDesign.bodyFont : .system(size: 13, weight: .semibold, design: .monospaced))
+                .lineSpacing(PanelDesign.bodyLineSpacing)
                 .foregroundStyle(colorInfo == nil ? PanelDesign.textPrimary : primaryInk)
                 .lineLimit(5)
         }

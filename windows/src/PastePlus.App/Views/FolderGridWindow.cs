@@ -40,6 +40,7 @@ internal sealed class FolderGridWindow : Window
     private readonly nint _parentHwnd;
     private readonly CollectionExportService? _collectionExport;
     private readonly Grid _root = new();
+    private StackPanel? _headerActions;
     private readonly List<Border> _tiles = [];
     private readonly List<ClipboardRecord> _members = [];
 
@@ -95,7 +96,8 @@ internal sealed class FolderGridWindow : Window
         presenter.IsAlwaysOnTop = true;
         AppWindow.SetPresenter(presenter);
         WindowChrome.HideFromSwitchers(this);
-        WindowHelper.UseRoundedCorners(Hwnd);
+        // 像素、粗野主题用直角；换主题时 ApplyWindowBackdrop 会再同步一次。
+        WindowHelper.SetCornerPreference(Hwnd, _palette.PanelCorner > 0);
 
         _closing = (_, args) =>
         {
@@ -364,7 +366,7 @@ internal sealed class FolderGridWindow : Window
             Background = _palette.UsesWindowAcrylic ? Palette.Brush(Color.FromArgb(0, 0, 0, 0)) : Palette.Brush(_palette.BgElevated),
             BorderBrush = Palette.CardBorderBrush(_palette, selected: false, hover: false),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(_palette.CardCorner),
+            CornerRadius = new CornerRadius(_palette.WindowOuterCorner),
             Padding = new Thickness(M.Padding),
         };
 
@@ -417,13 +419,9 @@ internal sealed class FolderGridWindow : Window
             var iconBtn = SmallHeaderIcon(
                 Icons.Export,
                 L("导出为 Markdown", "Export as Markdown"),
-                canExport ? _palette.TextMuted : _palette.TextDim,
+                _palette.TextMuted,
                 () => ExportGroup(group));
-            if (!canExport)
-            {
-                iconBtn.IsHitTestVisible = false;
-                iconBtn.Opacity = 0.5;
-            }
+            iconBtn.IsEnabled = canExport;
             exportBtn = iconBtn;
         }
         var editBtn = SmallHeaderIcon(Icons.Edit, L("重命名和颜色", "Rename & Color"), _palette.TextMuted, () =>
@@ -433,7 +431,7 @@ internal sealed class FolderGridWindow : Window
         });
         var closeBtn = SmallHeaderIcon(Icons.Close, L("关闭（Esc）", "Close (Esc)"), _palette.TextMuted, () => ClosePopup());
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var actions = _headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(collectBtn);
         actions.Children.Add(exportBtn);
         actions.Children.Add(editBtn);
@@ -459,7 +457,7 @@ internal sealed class FolderGridWindow : Window
         else if (_members.Count == 0)
         {
             var empty = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var icon = Glyph(Icons.Folder, 22, _palette.TextDim);
+            var icon = Glyph(Icons.Folder, 24, _palette.TextMuted);
             icon.HorizontalAlignment = HorizontalAlignment.Center;
             var emptyTitle = Label(L("收藏夹是空的", "Folder is empty"), 12, _palette.TextPrimary, FontWeights.SemiBold);
             emptyTitle.HorizontalAlignment = HorizontalAlignment.Center;
@@ -488,6 +486,7 @@ internal sealed class FolderGridWindow : Window
             }
             _scroller = new ScrollViewer
             {
+                IsTabStop = true, // 从标题栏按钮退回时接住焦点
                 Content = gridPanel,
                 HorizontalScrollMode = ScrollMode.Disabled,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -504,23 +503,20 @@ internal sealed class FolderGridWindow : Window
         _root.Children.Add(container);
     }
 
-    private Border SmallHeaderIcon(string glyph, string tooltip, Color color, Action action)
-    {
-        var icon = Glyph(glyph, 12, color);
-        var btn = new Border
-        {
-            Width = 24,
-            Height = 24,
-            CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
-            Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)),
-            Child = icon,
-        };
-        btn.PointerEntered += (_, _) => btn.Background = Palette.Brush(_palette.BgHighlight);
-        btn.PointerExited += (_, _) => btn.Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
-        btn.Tapped += (_, e) => { e.Handled = true; action(); };
-        ToolTipService.SetToolTip(btn, tooltip);
-        return btn;
-    }
+    private SurfaceButton SmallHeaderIcon(string glyph, string tooltip, Color color, Action action) =>
+        InteractiveSurfaceButton(
+            _palette,
+            Glyph(glyph, 12, color),
+            action,
+            tone: SurfaceButtonTone.Ghost,
+            width: 24,
+            height: 24,
+            cornerRadius: Math.Min(6, _palette.ControlCorner),
+            pressScale: Palette.IconPressScale,
+            automationName: tooltip,
+            tooltip: tooltip,
+            // 空实现：保留调用方给的图标颜色（收集中用收藏夹颜色）。
+            stateHook: static (_, _, _, _) => { });
 
     private Border BuildTile(ClipboardRecord record, int index, DateTimeOffset now)
     {
@@ -551,7 +547,7 @@ internal sealed class FolderGridWindow : Window
 
         if (record.IsFavorite)
         {
-            var star = Glyph(Icons.Favorite, 9, color is null ? _palette.Warning : mutedInk);
+            var star = Glyph(Icons.Favorite, 10, color is null ? _palette.Warning : mutedInk);
             star.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(star, 2);
             footer.Children.Add(star);
@@ -565,7 +561,7 @@ internal sealed class FolderGridWindow : Window
         {
             Width = M.TileWidth,
             Height = M.TileHeight,
-            CornerRadius = new CornerRadius(_palette.ControlCorner),
+            CornerRadius = new CornerRadius(_palette.TileCorner),
             Background = color is { } ? Palette.Brush(fill) : Palette.CardSurfaceBrush(_palette, selected: false),
             BorderThickness = new Thickness(1),
             BorderBrush = Palette.CardBorderBrush(_palette, selected: false, hover: false),
@@ -1023,7 +1019,8 @@ internal sealed class FolderGridWindow : Window
         {
             var selected = i == _selectedIndex;
             _tiles[i].BorderThickness = new Thickness(selected ? _palette.SelectionBorderWidth : 1);
-            _tiles[i].BorderBrush = Palette.CardBorderBrush(_palette, selected, hover: false);
+            // 无左轨小瓷砖采用 Tier A（Accent@1.0 全框，对齐 macOS FolderGridPopover）。
+            _tiles[i].BorderBrush = Palette.CardBorderBrush(_palette, selected, hover: false, fullAccent: true);
         }
         if (scroll)
         {
@@ -1046,6 +1043,24 @@ internal sealed class FolderGridWindow : Window
         {
             e.Handled = true;
             return;
+        }
+        var focused = _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
+        var area = focused is ButtonBase { FocusState: FocusState.Keyboard } ? PanelFocusArea.Control : PanelFocusArea.Content;
+        switch (PanelKeyPolicy.Route((int)e.Key, area, composing: false, IsDown(VirtualKey.Control), IsDown(VirtualKey.Menu)))
+        {
+            // Esc 在按钮上照旧关掉气泡。
+            case PanelKeyRoute.Yield:
+                return;
+            case PanelKeyRoute.EnterControls:
+                e.Handled = true;
+                if (_headerActions is not null) (FocusManager.FindFirstFocusableElement(_headerActions) as Control)?.Focus(FocusState.Keyboard);
+                return;
+            case PanelKeyRoute.LeaveThenPanel:
+            case PanelKeyRoute.LeaveControls when e.Key == VirtualKey.F6:
+                // 焦点挪回内容区，之后回车粘贴的就是高亮的那一格。
+                _scroller?.Focus(FocusState.Programmatic);
+                if (e.Key == VirtualKey.F6) { e.Handled = true; return; }
+                break;
         }
         var cols = M.Columns(_members.Count);
         var modifiers =

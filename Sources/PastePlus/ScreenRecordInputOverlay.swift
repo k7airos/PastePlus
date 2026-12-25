@@ -1,11 +1,19 @@
 import AppKit
+import ApplicationServices
+import CoreGraphics
 import PastePlusCore
 import Foundation
 
 /// Collects global mouse clicks and key presses during a recording session.
 @MainActor
 final class ScreenRecordInputOverlay {
+    /// 全局按键监控需要「输入监控」或「辅助功能」权限；两者皆未授予时仅能采集本应用内按键。
+    static var hasKeyCapturePermission: Bool {
+        AXIsProcessTrusted() || CGPreflightListenEventAccess()
+    }
+
     private(set) var keyCaptureAvailable = true
+    var onKeyCaptureUnavailable: (() -> Void)?
 
     private var selection: ScreenshotRect = ScreenshotRect(x: 0, y: 0, width: 1, height: 1)
     private var showClicks = true
@@ -79,6 +87,7 @@ final class ScreenRecordInputOverlay {
             // Global key monitoring requires Accessibility / Input Monitoring; nil means denied.
             if globalKeyMonitor == nil {
                 keyCaptureAvailable = false
+                onKeyCaptureUnavailable?()
             }
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 self?.handleKey(event, timestamp: event.timestamp)

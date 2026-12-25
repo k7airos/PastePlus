@@ -179,7 +179,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_closing) return;
         Redraw();
-        if (_selectedLayer is null || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+        if (_selectedLayer is null || !Motion.AnimationsEnabled) return;
         var visual = ElementCompositionPreview.GetElementVisual(_selectedLayer);
         var pulse = visual.Compositor.CreateScalarKeyFrameAnimation();
         pulse.InsertKeyFrame(0, 1);

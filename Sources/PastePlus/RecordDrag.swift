@@ -259,7 +259,7 @@ struct RecordDragSourceModifier: ViewModifier {
             .scaleEffect(isPressed && !reduceMotion ? 0.985 : 1)
             .opacity(isLifted ? 0.35 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isPressed)
-            .animation(.easeOut(duration: 0.18), value: isLifted)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isLifted)
             .overlay {
                 ClotheslineDragSourceView(
                     records: records, clickID: item.stableUUID, isLeftClickOnly: true,

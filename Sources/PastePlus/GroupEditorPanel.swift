@@ -32,7 +32,6 @@ struct GroupEditorForm: View {
 
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @FocusState private var isNameFocused: Bool
 
     private var canConfirm: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -61,11 +60,7 @@ struct GroupEditorForm: View {
                 PanelToolbarIconButton(systemName: "xmark", helpText: L("关闭", "Close"), action: onCancel)
             }
 
-            TextField(L("收藏夹名称", "Collection Name"), text: $name)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.regular)
-                .focused($isNameFocused)
-                .onSubmit(confirm)
+            PanelTextField(placeholder: L("收藏夹名称", "Collection Name"), text: $name, onSubmit: confirm, autofocus: true)
 
             HStack(spacing: 8) {
                 ForEach(0..<ClipboardGroupPalette.count, id: \.self) { index in
@@ -89,10 +84,6 @@ struct GroupEditorForm: View {
                 ? Color.clear
                 : PanelDesign.inspectorFill
         )
-        .onAppear {
-            // 下一轮再请求焦点，等输入框挂进窗口。
-            Task { @MainActor in isNameFocused = true }
-        }
     }
 
     private func confirm() {
@@ -119,16 +110,22 @@ struct GroupCollectingChip: View {
             Button(action: onStop) {
                 Image(appSymbol: "stop.circle.fill", pointSize: 12)
                     .foregroundStyle(PanelDesign.textMuted)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .panelControlFocusRing(role: .capsule)
             .help(L("停止收集", "Stop Collecting"))
             .accessibilityLabel(L("停止收集", "Stop Collecting"))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(
-            Capsule().fill(ClipboardGroupColors.color(group.colorIndex).opacity(0.16))
-        )
-        .overlay(Capsule().stroke(ClipboardGroupColors.color(group.colorIndex).opacity(0.45), lineWidth: 1))
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .frame(height: PanelDesign.controlHeightCompact)
+        // 语义胶囊：收藏夹色 10% 叠在实底上，文字保持主文字色。
+        .background {
+            PanelChromeShape(role: .capsule).fill(PanelDesign.bgElevated)
+            PanelChromeShape(role: .capsule).fill(ClipboardGroupColors.color(group.colorIndex).opacity(0.10))
+        }
+        .overlay(PanelChromeShape(role: .capsule).strokeBorder(ClipboardGroupColors.color(group.colorIndex).opacity(0.45), lineWidth: 1))
     }
 }

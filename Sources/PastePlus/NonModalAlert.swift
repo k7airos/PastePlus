@@ -15,25 +15,55 @@ final class NonModalAlert: NSObject {
     private let alert: NSAlert
     private let group: String
     private var completion: ((NSApplication.ModalResponse) -> Void)?
+    private var isFinished = false
+    private let defaultButtonIndex: Int?
+    private let guardsKeyboard: Bool
+    private var keyMonitor: Any?
+    private var becameKeyAt: TimeInterval = 0
 
-    private init(alert: NSAlert, group: String, completion: ((NSApplication.ModalResponse) -> Void)?) {
+    private init(
+        alert: NSAlert,
+        group: String,
+        defaultButtonIndex: Int?,
+        guardsKeyboard: Bool,
+        completion: ((NSApplication.ModalResponse) -> Void)?
+    ) {
         self.alert = alert
         self.group = group
+        self.defaultButtonIndex = defaultButtonIndex
+        self.guardsKeyboard = guardsKeyboard
         self.completion = completion
         super.init()
     }
 
     /// 显示提示。按钮的返回值与 `runModal()` 相同（第一个按钮是 `.alertFirstButtonReturn`）；
-    /// 被同组新提示替换时返回 `.abort`。
+    /// 不点按钮就结束（被同组新提示替换、窗口被关、应用退出、`dismiss`）时返回 `.abort`。
+    /// 每个提示的 `completion` 恰好回调一次。
+    ///
+    /// - Parameters:
+    ///   - defaultButtonIndex: 回车对应的按钮；默认沿用第一个。
+    ///   - guardsKeyboard: 授权一类的提示：忽略按键重复，刚轮到前台时不接受回车和空格。
     static func show(
         _ alert: NSAlert,
         group: String,
+        defaultButtonIndex: Int? = nil,
+        guardsKeyboard: Bool = false,
         completion: ((NSApplication.ModalResponse) -> Void)? = nil
     ) {
         visible[group]?.finish(with: .abort)
-        let controller = NonModalAlert(alert: alert, group: group, completion: completion)
+        let controller = NonModalAlert(
+            alert: alert,
+            group: group,
+            defaultButtonIndex: defaultButtonIndex,
+            guardsKeyboard: guardsKeyboard,
+            completion: completion
+        )
         visible[group] = controller
         controller.present()
+    }
+
+    static func dismiss(group: String) {
+        visible[group]?.finish(with: .abort)
     }
 
     private func present() {
@@ -51,13 +81,50 @@ final class NonModalAlert: NSObject {
         }
         alert.layout()
         let window = alert.window
+        // 跟随应用主题的深浅色，系统外观不同时不至于明暗相反。
+        window.appearance = PanelTheme.nsAppearance
         // 浮动层级：从设置面板（可能是浮动层）里点出来时也能盖在上面。
         window.level = .floating
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.center()
+        if let defaultButtonIndex, alert.buttons.indices.contains(defaultButtonIndex) {
+            let button = alert.buttons[defaultButtonIndex]
+            for other in alert.buttons where other !== button && other.keyEquivalent == "\r" {
+                other.keyEquivalent = ""
+            }
+            button.keyEquivalent = "\r"
+            window.defaultButtonCell = button.cell as? NSButtonCell
+            window.initialFirstResponder = button
+        }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(endedWithoutChoice), name: NSWindow.willCloseNotification, object: window)
+        center.addObserver(self, selector: #selector(endedWithoutChoice), name: NSApplication.willTerminateNotification, object: nil)
+        if guardsKeyboard {
+            becameKeyAt = ProcessInfo.processInfo.systemUptime
+            center.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window)
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+                self?.ignores(event) == true ? nil : event
+            }
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func ignores(_ event: NSEvent) -> Bool {
+        event.window === alert.window && AgentCallerApprovalPolicy.ignoresKey(
+            keyCode: event.keyCode,
+            isRepeat: event.isARepeat,
+            secondsSinceBecameKey: event.timestamp - becameKeyAt
+        )
+    }
+
+    @objc private func windowBecameKey() {
+        becameKeyAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    @objc private func endedWithoutChoice() {
+        finish(with: .abort)
     }
 
     @objc private func buttonPressed(_ sender: NSButton) {
@@ -65,6 +132,13 @@ final class NonModalAlert: NSObject {
     }
 
     private func finish(with response: NSApplication.ModalResponse) {
+        guard !isFinished else { return }
+        isFinished = true
+        NotificationCenter.default.removeObserver(self)
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
         alert.window.orderOut(nil)
         if Self.visible[group] === self {
             Self.visible[group] = nil

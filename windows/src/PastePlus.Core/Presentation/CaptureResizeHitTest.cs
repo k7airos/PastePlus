@@ -62,6 +62,17 @@ public static class CaptureResizeHitTest
         }
         if (bestCorner != 0) return bestCorner;
 
+        // 中点圆点画出来时，圆点周围 20×20 都算命中（边线其余部分仍按 edgeTolerance）。
+        if (Math.Min(right - left, bottom - top) >= 60)
+        {
+            var midX = (left + right) / 2;
+            var midY = (top + bottom) / 2;
+            if (Math.Abs(x - midX) < 10 && Math.Abs(y - top) < 10) return Top;
+            if (Math.Abs(x - midX) < 10 && Math.Abs(y - bottom) < 10) return Bottom;
+            if (Math.Abs(y - midY) < 10 && Math.Abs(x - left) < 10) return Left;
+            if (Math.Abs(y - midY) < 10 && Math.Abs(x - right) < 10) return Right;
+        }
+
         if (x < left - leftTol || x > right + rightTol || y < top - topTol || y > bottom + bottomTol)
             return 0;
 

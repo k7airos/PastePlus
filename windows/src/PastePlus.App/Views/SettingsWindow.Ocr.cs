@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
+using PastePlus.Core.Presentation;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
 using static PastePlus.App.Views.PanelControls;
@@ -63,9 +64,10 @@ public sealed partial class SettingsWindow
         {
             rows.Add(Row(
                 L("识别引擎", "Engine"),
-                L("当前设备使用 Windows 自带识别。离线 PP-OCRv6 模型目前仅支持 Windows x64 设备。",
-                  "This device uses built-in Windows OCR. Offline PP-OCRv6 models currently require Windows x64."),
-                Label(L("Windows 自带", "Windows OCR"), 12, _palette.TextSecondary)));
+                L("离线模型仅支持 Windows x64", "Offline models need Windows x64"),
+                Label(L("Windows 自带", "Windows OCR"), 12, _palette.TextSecondary),
+                help: L("当前设备使用 Windows 自带识别。离线 PP-OCRv6 模型目前仅支持 Windows x64 设备。",
+                  "This device uses built-in Windows OCR. Offline PP-OCRv6 models currently require Windows x64.")));
         }
         else
         {
@@ -83,7 +85,7 @@ public sealed partial class SettingsWindow
                 },
                 commitAfterSlide: true);
             engineSwitch.IsHitTestVisible = !_ocrBusy;
-            engineSwitch.Opacity = _ocrBusy ? 0.55 : 1;
+            engineSwitch.Opacity = _ocrBusy ? Palette.DisabledOpacity : 1;
 
             rows.Add(Row(L("识别引擎", "Engine"),
                 null,
@@ -107,7 +109,7 @@ public sealed partial class SettingsWindow
                     },
                     commitAfterSlide: true);
                 tierSwitch.IsHitTestVisible = !_ocrBusy;
-                tierSwitch.Opacity = _ocrBusy ? 0.55 : 1;
+                tierSwitch.Opacity = _ocrBusy ? Palette.DisabledOpacity : 1;
 
                 rows.Add(Row(L("离线档位", "Offline Tier"),
                     null,
@@ -219,8 +221,9 @@ public sealed partial class SettingsWindow
             controls.Children.Add(cancelButton);
             return Row(
                 OcrPackLayout.Label(variant),
-                L("正在下载并校验完整性（SHA-256），完成后自动启用。", "Downloading and verifying integrity (SHA-256). It activates automatically when done."),
-                controls);
+                L("完成后自动启用", "Activates when done"),
+                controls,
+                help: L("正在下载并校验完整性（SHA-256），完成后自动启用。", "Downloading and verifying integrity (SHA-256). It activates automatically when done."));
         }
 
         var installed = status?.ModelsInstalled == true;
@@ -237,10 +240,12 @@ public sealed partial class SettingsWindow
                     $"Installed, using {FormatMegabytes(status.Value.DirectoryBytes)}.")
                 : status.Value.RuntimeInstalled
                     ? L($"{ApproximateSize(variant)}，尚未下载。", $"{ApproximateSize(variant)}, not downloaded yet.")
-                    : L($"{ApproximateSize(variant)}，尚未下载。首次下载会先安装识别运行时（约 16 MB），再装这一档模型。",
-                        $"{ApproximateSize(variant)}, not downloaded yet. The first download installs the OCR runtime (~16 MB) and then this tier's models.");
+                    : L($"{ApproximateSize(variant)}，尚未下载。", $"{ApproximateSize(variant)}, not downloaded yet.");
+        var firstDownload = status is { RuntimeInstalled: false, ModelsInstalled: false }
+            ? L("首次下载会先安装识别运行时（约 16 MB），再装这一档模型。", "The first download installs the OCR runtime (~16 MB) and then this tier's models.")
+            : null;
 
-        return Row(OcrPackLayout.Label(variant), description, button);
+        return Row(OcrPackLayout.Label(variant), description, button, help: firstDownload);
     }
 
     private void CancelOcrDownload()
@@ -371,17 +376,17 @@ public sealed partial class SettingsWindow
         var current = _settings.Current;
         var endpoint = new TextBox
         {
-            Width = 260,
+            Width = SettingsLayout.WideSlot,
             PlaceholderText = "https://api.openai.com/v1/chat/completions",
             Text = current.TranslationEndpoint,
         };
         var model = new TextBox
         {
-            Width = 176,
+            Width = SettingsLayout.CompactSlot,
             PlaceholderText = "gpt-6-luna",
             Text = current.TranslationModel,
         };
-        var key = new PasswordBox { Width = 260 };
+        var key = new PasswordBox { Width = SettingsLayout.WideSlot };
 
         var statusLabel = Label("", 11, _palette.TextMuted);
         statusLabel.TextWrapping = TextWrapping.Wrap;
@@ -432,8 +437,9 @@ public sealed partial class SettingsWindow
         void ShowModelPicker(IReadOnlyList<string> models)
         {
             var flyout = new Flyout();
-            var container = new StackPanel { Spacing = 8, Width = 260 };
+            var container = new StackPanel { Spacing = 8, Width = 260, RequestedTheme = _palette.ElementTheme };
             var filter = new TextBox { PlaceholderText = L("筛选模型…", "Filter models...") };
+            ApplySystemControlTheme(container, _palette); // 浮层不在窗口根下，输入框配色要单独套一次
             var list = new StackPanel { Spacing = 2 };
             var empty = Label(L("没有匹配的模型", "No matching models"), 11, _palette.TextMuted);
             empty.Padding = new Thickness(6, 8, 6, 8);
@@ -560,7 +566,7 @@ public sealed partial class SettingsWindow
         actions.Children.Add(removeButton);
         actions.Children.Add(saveButton);
 
-        var statusRow = new Grid { ColumnSpacing = 12, MinHeight = 42, Padding = new Thickness(16, 9, 16, 9) };
+        var statusRow = new Grid { ColumnSpacing = 12, MinHeight = SettingsLayout.RowMinHeight, Padding = new Thickness(16, 10, 16, 10) };
         statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         statusLabel.VerticalAlignment = VerticalAlignment.Center;

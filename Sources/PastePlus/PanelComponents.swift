@@ -28,6 +28,9 @@ struct PanelToolbarIconButton: View {
     var systemName: String
     var helpText: String
     var foreground: Color? = nil
+    var isGhost: Bool = false
+    var isActive: Bool = false
+    var isDestructive: Bool = false
     var action: () -> Void
 
     /// 直接订阅主题控制器：只靠环境值时，按钮样式等被 SwiftUI 缓存的部分
@@ -35,23 +38,40 @@ struct PanelToolbarIconButton: View {
     @ObservedObject private var themeController = PanelThemeController.shared
     private var themeRevision: UInt { themeController.revision }
     @Environment(\.panelCompactToolbar) private var isCompactToolbar
+
     var body: some View {
         let _ = themeRevision
-        Button(action: action) {
-            AppIcon(
-                systemName: systemName,
-                size: .custom(
-                    pointSize: isCompactToolbar ? 13 : 14,
-                    containerSize: PanelDesign.toolbarIconSize - (isCompactToolbar ? 4 : 0),
-                    corner: PanelDesign.radius
-                ),
-                style: .plain,
-                foregroundColor: foreground ?? PanelDesign.textMuted
-            )
+        let side = (isGhost || isCompactToolbar)
+            ? PanelDesign.controlHeightCompact
+            : PanelDesign.toolbarIconSize
+        let iconPointSize: CGFloat = (isGhost || isCompactToolbar) ? 13 : 14
+
+        if isGhost {
+            Button(action: action) {
+                Image(appSymbol: systemName, pointSize: iconPointSize)
+                    .frame(width: side, height: side)
+            }
+            .buttonStyle(ToolbarGhostIconButtonStyle(isActive: isActive, isDestructive: isDestructive))
+            .help(helpText)
+            .accessibilityLabel(helpText)
+            .accessibilityAddTraits(isActive ? .isSelected : [])
+        } else {
+            Button(action: action) {
+                AppIcon(
+                    systemName: systemName,
+                    size: .custom(
+                        pointSize: iconPointSize,
+                        containerSize: side,
+                        corner: PanelDesign.controlCorner
+                    ),
+                    style: .plain,
+                    foregroundColor: foreground ?? PanelDesign.textSecondary
+                )
+            }
+            .buttonStyle(IconOnlyButtonStyle())
+            .help(helpText)
+            .accessibilityLabel(helpText)
         }
-        .buttonStyle(IconOnlyButtonStyle())
-        .help(helpText)
-        .accessibilityLabel(helpText)
     }
 }
 
@@ -67,13 +87,14 @@ struct PanelFilterButton: View {
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
     private var themeRevision: UInt { themeController.revision }
-    @Environment(\.panelCompactToolbar) private var isCompactToolbar
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isHovering = false
 
     var body: some View {
         let _ = themeRevision
+        let effectiveHover = isEnabled && isHovering
         Button {
             withAnimation(reduceMotion ? nil : PanelDesign.selectionAnimation) {
                 action()
@@ -82,7 +103,7 @@ struct PanelFilterButton: View {
             HStack(spacing: isCompact ? 4 : 6) {
                 if !isCompact {
                     Circle()
-                        .fill(tint.opacity(isSelected ? 1 : 0.55))
+                        .fill(tint.opacity(isSelected ? 1 : 0.65))
                         .frame(width: 7, height: 7)
                 }
                 Text(title)
@@ -91,8 +112,8 @@ struct PanelFilterButton: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isSelected ? PanelDesign.textPrimary : PanelDesign.textMuted)
-            .padding(.horizontal, isCompact ? 7 : 10)
-            .frame(height: isCompactToolbar ? 24 : 28)
+            .padding(.horizontal, isCompact ? 8 : 10)
+            .frame(height: PanelDesign.controlHeightCompact)
             .fixedSize(horizontal: true, vertical: false)
             .background {
                 let shape = PanelChromeShape(role: .capsule)
@@ -100,33 +121,73 @@ struct PanelFilterButton: View {
                     NativeLiquidGlassBackground(
                         shape: Capsule(),
                         layer: .control,
-                        tintBase: nil,
+                        tintBase: PanelDesign.selectedFill,
                         interactive: true
                     ) {
-                        shape.fill(PanelDesign.segmentedThumbFill)
+                        shape.fill(PanelDesign.selectedFill)
                     }
-                } else if isHovering {
-                    shape.fill(PanelDesign.bgHighlight)
+                } else if effectiveHover {
+                    shape.fill(PanelDesign.bgHover)
                 }
             }
             .clipShape(PanelChromeShape(role: .capsule))
             .overlay(
                 PanelChromeBorder(
                     role: .capsule,
-                    color: isSelected ? PanelDesign.accent.opacity(0.75) : Color.clear,
+                    color: isSelected
+                        ? PanelDesign.controlSelectedBorderColor
+                        : (effectiveHover ? PanelDesign.borderSubtle : Color.clear),
                     calibrationColor: PanelDesign.accentSecondary,
-                    lineWidth: isSelected ? 1.5 : 1
+                    lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1
                 )
             )
             .contentShape(PanelChromeShape(role: .capsule))
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
         }
         .buttonStyle(.plain)
+        .panelControlFocusRing(role: .capsule)
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
-                isHovering = hovering
+                isHovering = isEnabled ? hovering : false
             }
         }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { isHovering = false }
+        }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// 顶栏筛选胶囊组：放得下时平铺，放不下时横向滚动，不把右侧固定按钮挤出屏幕。
+struct PanelFilterStrip: View {
+    var filters: [HistoryFilter]
+    var selection: HistoryFilter
+    var onSelect: (HistoryFilter) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            chips
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    // 焦点环画在胶囊外侧，内外各补 3pt 抵消，避免被滚动区域裁掉。
+                    chips.padding(3)
+                }
+                .padding(-3)
+                .onAppear { proxy.scrollTo(selection) }
+                .onChange(of: selection) { proxy.scrollTo(selection) }
+            }
+        }
+    }
+
+    private var chips: some View {
+        HStack(spacing: PanelDesign.spacingXS) {
+            ForEach(filters) { filter in
+                PanelFilterButton(title: filter.title, tint: filter.tint, isSelected: selection == filter) {
+                    onSelect(filter)
+                }
+                .id(filter)
+            }
+        }
     }
 }
 
@@ -138,7 +199,6 @@ struct PanelStatusChip: View {
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
     private var themeRevision: UInt { themeController.revision }
-    @Environment(\.panelCompactToolbar) private var isCompactToolbar
 
     var body: some View {
         let _ = themeRevision
@@ -157,7 +217,7 @@ struct PanelStatusChip: View {
         .font(PanelDesign.labelFont)
         .foregroundStyle(PanelDesign.textSecondary)
         .padding(.horizontal, 10)
-        .frame(height: isCompactToolbar ? 24 : 28)
+        .frame(height: PanelDesign.controlHeightCompact)
         .background {
             let shape = PanelChromeShape(role: .capsule)
             NativeLiquidGlassBackground(shape: Capsule(), layer: .control, tintBase: nil) {
@@ -172,6 +232,34 @@ struct PanelStatusChip: View {
                 calibrationColor: PanelDesign.accent
             )
         )
+    }
+}
+
+extension Text {
+    /// 输入框占位文字：系统默认色在像素等主题下几乎看不见。
+    @MainActor
+    static func panelPlaceholder(_ value: String) -> Text {
+        Text(value).foregroundStyle(PanelDesign.textMuted)
+    }
+}
+
+/// 快捷键小键帽。
+struct PanelKeycap: View {
+    var key: String
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    var body: some View {
+        let _ = themeController.revision
+        let shape = PanelChromeShape(role: .control, corner: 4)
+        Text(key)
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(PanelDesign.textMuted)
+            .lineLimit(1)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(shape.fill(PanelDesign.bgHover))
+            .overlay(shape.stroke(PanelDesign.borderSubtle, lineWidth: 1))
+            .fixedSize()
     }
 }
 
@@ -191,17 +279,18 @@ struct PanelSearchField: View {
     @Environment(\.panelCompactToolbar) private var isCompactToolbar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var isHoveringClear = false
 
     var body: some View {
         let _ = themeRevision
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             AppIcon(
                 systemName: "magnifyingglass",
                 size: .xs,
                 style: .plain,
                 foregroundColor: isFocused ? PanelDesign.accent : PanelDesign.textMuted
             )
-            TextField(placeholder, text: $text)
+            TextField(placeholder, text: $text, prompt: .panelPlaceholder(placeholder))
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
@@ -211,31 +300,44 @@ struct PanelSearchField: View {
                 Button {
                     text = ""
                 } label: {
-                    AppIcon(
-                        systemName: "xmark.circle.fill",
-                        size: .xs,
-                        style: .plain,
-                        foregroundColor: PanelDesign.textMuted
-                    )
+                    Image(appSymbol: "xmark.circle.fill", pointSize: 12)
+                        .foregroundStyle(isHoveringClear ? PanelDesign.textPrimary : PanelDesign.textMuted)
+                        .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                        .background(
+                            PanelChromeShape(role: .capsule)
+                                .fill(isHoveringClear ? PanelDesign.bgHover : Color.clear)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .panelControlFocusRing(role: .capsule)
+                .onHover { isHoveringClear = $0 }
                 .help(L("清空搜索", "Clear search"))
+                .accessibilityLabel(L("清空搜索", "Clear search"))
             }
         }
-        .padding(.horizontal, 12)
-        .frame(width: width, height: isCompactToolbar ? 28 : 32)
+        .padding(.leading, 10)
+        .padding(.trailing, text.isEmpty ? 10 : 4)
+        .frame(
+            width: width,
+            height: isCompactToolbar
+                ? PanelDesign.controlHeightCompact
+                : PanelDesign.controlHeightProminent
+        )
+        // 只裁底色：裁整个视图会把清空按钮的焦点环切掉。
         .background(
             NativeLiquidGlass.recessedWellFill(
                 for: PanelDesign.fieldFill,
                 reduceTransparency: reduceTransparency
             )
+            .clipShape(PanelChromeShape(role: .capsule))
         )
-        .clipShape(PanelChromeShape(role: .capsule))
         .overlay(
             PanelChromeBorder(
                 role: .capsule,
-                color: isFocused ? PanelDesign.accent.opacity(0.75) : PanelDesign.borderSubtle,
-                calibrationColor: PanelDesign.accentSecondary
+                color: isFocused ? PanelDesign.controlSelectedBorderColor : PanelDesign.borderSubtle,
+                calibrationColor: PanelDesign.accentSecondary,
+                lineWidth: isFocused ? 1.5 : 1
             )
         )
         .onChange(of: focusRequestID) {
@@ -255,7 +357,10 @@ struct PanelEmptyState: View {
     var detail: String
     var minHeight: CGFloat
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         VStack(spacing: 10) {
             AppIcon(
                 systemName: systemName,
@@ -266,8 +371,9 @@ struct PanelEmptyState: View {
                 .font(PanelDesign.sectionTitleFont)
                 .foregroundStyle(PanelDesign.textPrimary)
             Text(detail)
-                .font(PanelDesign.captionFont)
+                .font(PanelDesign.detailFont)
                 .foregroundStyle(PanelDesign.textMuted)
+                .lineSpacing(2)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -285,7 +391,11 @@ struct PanelFeedbackBanner: View {
     var action: (() -> Void)?
     var dismiss: () -> Void
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHoveringDismiss = false
+
     var body: some View {
+        let _ = themeController.revision
         HStack(spacing: PanelDesign.spacingS) {
             AppIcon(
                 systemName: systemImage,
@@ -305,18 +415,23 @@ struct PanelFeedbackBanner: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             Button(action: dismiss) {
-                AppIcon(
-                    systemName: "xmark",
-                    size: .xs,
-                    style: .plain,
-                    foregroundColor: PanelDesign.textMuted
-                )
+                Image(appSymbol: "xmark", pointSize: 11)
+                    .foregroundStyle(isHoveringDismiss ? PanelDesign.textPrimary : PanelDesign.textMuted)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                    .background(
+                        PanelChromeShape(role: .control, corner: PanelDesign.mediaCorner)
+                            .fill(isHoveringDismiss ? PanelDesign.bgHover : Color.clear)
+                    )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .panelControlFocusRing(corner: PanelDesign.mediaCorner)
+            .onHover { isHoveringDismiss = $0 }
             .accessibilityLabel(L("关闭提示", "Dismiss notification"))
         }
-        .padding(.horizontal, 12)
-        .frame(height: 34)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 36)
         .background {
             let shape = PanelChromeShape(role: .card)
             NativeLiquidGlassBackground(
@@ -381,10 +496,22 @@ struct OptionalDueDateControl: View {
 }
 
 private struct BrutalToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        BrutalToggleBody(configuration: configuration)
+    }
+}
+
+private struct BrutalToggleBody: View {
+    let configuration: ToggleStyleConfiguration
+
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHovering = false
 
-    func makeBody(configuration: Configuration) -> some View {
+    var body: some View {
+        let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
         Button {
             configuration.isOn.toggle()
         } label: {
@@ -392,7 +519,11 @@ private struct BrutalToggleStyle: ToggleStyle {
                 configuration.label
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                     Rectangle()
-                        .fill(configuration.isOn ? PanelDesign.accent : PanelDesign.bgBase)
+                        .fill(
+                            configuration.isOn
+                                ? PanelDesign.accent
+                                : (effectiveHover ? PanelDesign.bgHover : PanelDesign.bgBase)
+                        )
                     Rectangle()
                         .fill(configuration.isOn ? PanelDesign.accentForeground : PanelDesign.textPrimary)
                         .frame(width: 10, height: 10)
@@ -402,7 +533,7 @@ private struct BrutalToggleStyle: ToggleStyle {
                 .overlay(
                     PanelChromeBorder(
                         role: .control,
-                        color: PanelDesign.textPrimary,
+                        color: effectiveHover ? PanelDesign.accent : PanelDesign.textPrimary,
                         lineWidth: 2
                     )
                 )
@@ -410,8 +541,16 @@ private struct BrutalToggleStyle: ToggleStyle {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : 0.42)
+        .panelControlFocusRing(corner: 0)
+        .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
         .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: configuration.isOn)
+        .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: effectiveHover)
+        .onHover { isHovering = isEnabled ? $0 : false }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { isHovering = false }
+        }
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(configuration.isOn ? L("已开启", "On") : L("已关闭", "Off"))
     }
 }
 
@@ -462,6 +601,7 @@ private struct ThemeStyleOptionButton: View {
     let isSelected: Bool
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
@@ -470,6 +610,8 @@ private struct ThemeStyleOptionButton: View {
 
     var body: some View {
         let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
+        let previewCorner = definition.recipe.metrics.themePreviewCorner
 
         Button(action: action) {
             VStack(alignment: .leading, spacing: 7) {
@@ -478,32 +620,33 @@ private struct ThemeStyleOptionButton: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 30)
                         .background(definition.palette.bgHighlight.opacity(0.62))
-                        .clipShape(PanelChromeShape(role: .control, corner: max(0, definition.recipe.metrics.cardCorner - 3), definition: definition))
+                        .clipShape(PanelChromeShape(role: .control, corner: previewCorner, definition: definition))
 
                     if isSelected {
-                        Image(appSymbol: "checkmark", pointSize: 8.5)
+                        Image(appSymbol: "checkmark", pointSize: 10)
                             .foregroundStyle(definition.palette.accentForeground)
                             .frame(width: 16, height: 16)
                             .background(definition.palette.accent)
-                            .clipShape(PanelChromeShape(role: .control, corner: 4, definition: definition))
+                            .clipShape(PanelChromeShape(role: .control, corner: min(4, previewCorner), definition: definition))
                             .padding(4)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(styleDefinition.name)
                         .font(optionTitleFont)
                         .foregroundStyle(definition.palette.textPrimary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.9)
                     Text(styleDefinition.subtitle)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(definition.palette.textMuted)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.9)
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
             .background(
                 PanelBackdrop(level: .base, definition: definition, usesNativeGlass: false)
@@ -511,10 +654,10 @@ private struct ThemeStyleOptionButton: View {
                     .shadow(
                         color: isBrutal
                             ? .clear
-                            : (isPixel ? definition.palette.border : Color.black.opacity(isHovering ? 0.12 : 0.05)),
-                        radius: isBrutal || isPixel ? 0 : (isHovering ? 7 : 3),
+                            : (isPixel ? definition.palette.border : Color.black.opacity(effectiveHover ? 0.12 : 0.05)),
+                        radius: isBrutal || isPixel ? 0 : (effectiveHover ? 7 : 3),
                         x: isPixel ? 2 : 0,
-                        y: isBrutal ? 0 : (isPixel ? 2 : (isHovering ? 3 : 1))
+                        y: isBrutal ? 0 : (isPixel ? 2 : (effectiveHover ? 3 : 1))
                     )
             )
             .overlay(
@@ -522,22 +665,26 @@ private struct ThemeStyleOptionButton: View {
                     role: .card,
                     color: isSelected
                         ? definition.palette.accent
-                        : (isHovering ? definition.palette.border : definition.palette.borderSubtle),
+                        : (effectiveHover ? definition.palette.border : definition.palette.borderSubtle),
                     calibrationColor: definition.palette.accentSecondary,
-                    lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
+                    lineWidth: isSelected ? definition.recipe.metrics.selectionBorderWidth : 1,
                     definition: definition
                 )
             )
             .contentShape(Rectangle())
-            .offset(y: isHovering && !isBrutal ? -1 : 0)
         }
         .buttonStyle(.plain)
+        .panelControlFocusRing(role: .card, corner: definition.recipe.metrics.cardCorner)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
+        .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
-                isHovering = hovering
+                isHovering = isEnabled ? hovering : false
             }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { isHovering = false }
         }
         .help(isSelected ? L("当前主题形态", "Current theme style") : L("切换到\(styleDefinition.name)", "Switch to \(styleDefinition.name)"))
         .accessibilityLabel(isSelected ? L("\(styleDefinition.name)，当前主题形态", "\(styleDefinition.name), current theme style") : styleDefinition.name)
@@ -592,7 +739,7 @@ private struct ThemeStyleOptionButton: View {
                 ZStack(alignment: .top) {
                     PanelChromeShape(
                         role: .control,
-                        corner: max(0, min(5, definition.recipe.metrics.cardCorner * 0.45)),
+                        corner: definition.recipe.metrics.themePreviewCorner,
                         definition: definition
                     )
                     .fill(definition.palette.bgElevated)
@@ -603,7 +750,7 @@ private struct ThemeStyleOptionButton: View {
                             color: definition.palette.accent.opacity(0.7),
                             calibrationColor: definition.palette.accentSecondary,
                             lineWidth: isBrutal ? 1.5 : 1,
-                            corner: max(0, min(5, definition.recipe.metrics.cardCorner * 0.45)),
+                            corner: definition.recipe.metrics.themePreviewCorner,
                             definition: definition
                         )
                     )
@@ -620,9 +767,6 @@ private struct ThemeStyleOptionButton: View {
     } }
 
     private var optionTitleFont: Font {
-        if definition.recipe.typography == .brutal {
-            return Font.custom("Impact", size: 14)
-        }
         let design: Font.Design = switch definition.recipe.typography {
         case .rounded: .rounded
         case .technical: .monospaced
@@ -630,11 +774,11 @@ private struct ThemeStyleOptionButton: View {
         case .pixel: .monospaced
         case .brutal: .default
         }
-        return Font.system(
-            size: 12.5,
-            weight: definition.recipe.typography == .pixel ? .black : .semibold,
-            design: design
-        )
+        // 12pt 中文使用真实系统 SemiBold 字重，避免 PingFang Heavy 在小字号下笔画粘连发糊；英文像素/粗野用 Bold。
+        let weight: Font.Weight = (isBrutal || isPixel) && AppLocalization.current == .en
+            ? .bold
+            : .semibold
+        return Font.system(size: 12, weight: weight, design: design)
     }
 }
 
@@ -648,8 +792,11 @@ struct SettingsThemePaletteInlineGrid: View {
     var body: some View {
         let _ = themeController.revision
         let palettes = ThemeCatalog.palettes(for: style)
+        let itemCount = (style.systemPalettes != nil ? 1 : 0) + palettes.count
+        // 4 项（标准形态）固定走 2×2 对称网格，3 项（玻璃/粗野）在 812 宽一行三列、700 宽自动折两列，中英文均不截断。
+        let minChipWidth: CGFloat = itemCount == 4 ? 200 : 170
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 124), spacing: 8)],
+            columns: [GridItem(.adaptive(minimum: minChipWidth), spacing: 8)],
             spacing: 8
         ) {
             if let systemPair = style.systemPalettes {
@@ -698,11 +845,13 @@ private struct ThemePaletteOptionChip: View {
     let action: () -> Void
 
     @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
     var body: some View {
         let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
         Button(action: action) {
             HStack(spacing: 8) {
                 swatchView
@@ -710,9 +859,9 @@ private struct ThemePaletteOptionChip: View {
                     .font(PanelDesign.labelFont)
                     .foregroundStyle(isSelected ? PanelDesign.textPrimary : PanelDesign.textSecondary)
                     .lineLimit(1)
-                Spacer(minLength: 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if isSelected {
-                    Image(appSymbol: "checkmark", pointSize: 9)
+                    Image(appSymbol: "checkmark", pointSize: 10)
                         .foregroundStyle(PanelDesign.accent)
                 }
             }
@@ -722,7 +871,7 @@ private struct ThemePaletteOptionChip: View {
             .background(
                 PanelSurfaceFill(
                     role: .control,
-                    color: isHovering ? PanelDesign.bgHover : PanelDesign.bgHighlight,
+                    color: effectiveHover ? PanelDesign.bgHover : PanelDesign.bgHighlight,
                     glassLayer: .control
                 )
             )
@@ -730,8 +879,8 @@ private struct ThemePaletteOptionChip: View {
                 PanelChromeBorder(
                     role: .control,
                     color: isSelected
-                        ? PanelDesign.accent
-                        : (isHovering ? PanelDesign.border : PanelDesign.hairline),
+                        ? PanelDesign.controlSelectedBorderColor
+                        : (effectiveHover ? PanelDesign.border : PanelDesign.hairline),
                     calibrationColor: PanelDesign.accentSecondary,
                     lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1
                 )
@@ -739,12 +888,17 @@ private struct ThemePaletteOptionChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .panelControlFocusRing()
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
+        .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
-                isHovering = hovering
+                isHovering = isEnabled ? hovering : false
             }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { isHovering = false }
         }
         .accessibilityLabel(isSelected ? L("\(title)，当前配色", "\(title), current color scheme") : title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -752,7 +906,7 @@ private struct ThemePaletteOptionChip: View {
 
     @ViewBuilder
     private dynamic var swatchView: ViewPart<some View> { ViewPart {
-        let shape = PanelChromeShape(role: .control, corner: 5)
+        let shape = PanelChromeShape(role: .control, corner: PanelDesign.themePreviewCorner)
         switch swatch {
         case .solid(let bg, let accent, let secondary):
             ZStack {
@@ -763,7 +917,7 @@ private struct ThemePaletteOptionChip: View {
                 }
             }
             .frame(width: 24, height: 18)
-            .overlay(shape.stroke(PanelDesign.border.opacity(0.65), lineWidth: 0.7))
+            .overlay(shape.stroke(PanelDesign.border.opacity(0.65), lineWidth: 1))
         case .split(let lightBg, let lightAccent, let darkBg, let darkAccent):
             HStack(spacing: 0) {
                 ZStack {
@@ -777,7 +931,7 @@ private struct ThemePaletteOptionChip: View {
             }
             .frame(width: 24, height: 18)
             .clipShape(shape)
-            .overlay(shape.stroke(PanelDesign.border.opacity(0.65), lineWidth: 0.7))
+            .overlay(shape.stroke(PanelDesign.border.opacity(0.65), lineWidth: 1))
         }
     } }
 }
@@ -787,11 +941,13 @@ struct SettingsHelpButton: View {
     let text: String
 
     @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isPresented = false
     @State private var isHovering = false
 
     var body: some View {
         let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
         Button {
             isPresented.toggle()
         } label: {
@@ -799,31 +955,38 @@ struct SettingsHelpButton: View {
                 .foregroundStyle(
                     isPresented
                         ? PanelDesign.accent
-                        : (isHovering ? PanelDesign.textSecondary : PanelDesign.textDim)
+                        : (effectiveHover ? PanelDesign.textPrimary : PanelDesign.textMuted)
                 )
-                .frame(width: 18, height: 18)
+                .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
                 .background(
-                    Circle()
-                        .fill(isHovering || isPresented ? PanelDesign.bgHover : Color.clear)
+                    PanelChromeShape(role: .capsule)
+                        .fill(effectiveHover || isPresented ? PanelDesign.bgHover : Color.clear)
                 )
-                .contentShape(Circle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .panelControlFocusRing(role: .capsule)
+        .onHover { isHovering = isEnabled ? $0 : false }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { isHovering = false }
+        }
         .popover(isPresented: $isPresented, arrowEdge: .top) {
             Text(text)
-                .font(PanelDesign.captionFont)
+                .font(PanelDesign.detailFont)
                 .foregroundStyle(PanelDesign.textPrimary)
                 .lineSpacing(2.5)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 236, alignment: .leading)
+                .frame(width: 244, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .appColorScheme()
         }
         .accessibilityLabel(L("说明", "Help"))
         .accessibilityHint(text)
+        // 保持 24×24 完整点击热区，同时不撑高标题行或分组头行高。
+        .padding(.vertical, -5)
+        .padding(.horizontal, -3)
     }
 }
 
@@ -903,13 +1066,15 @@ struct SettingsGroupHeader<Accessory: View>: View {
     var isNew: Bool = false
     @ViewBuilder var accessory: () -> Accessory
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         HStack(alignment: .center, spacing: 8) {
-            HStack(alignment: .center, spacing: 5) {
+            HStack(alignment: .center, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .tracking(0.2)
-                    .foregroundStyle(PanelDesign.textMuted)
+                    .font(PanelDesign.labelFont)
+                    .foregroundStyle(PanelDesign.textSecondary)
                 if isNew {
                     SettingsNewBadge()
                 }
@@ -934,13 +1099,16 @@ extension SettingsGroupHeader where Accessory == EmptyView {
 struct SettingsFootnote: View {
     var text: String
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     init(_ text: String) {
         self.text = text
     }
 
     var body: some View {
+        let _ = themeController.revision
         Text(text)
-            .font(PanelDesign.captionFont)
+            .font(PanelDesign.detailFont)
             .foregroundStyle(PanelDesign.textMuted)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
@@ -955,14 +1123,23 @@ struct SettingsRow<Trailing: View>: View {
     var isEnabled = true
     var isNew = false
     var isHighlighted = false
+    /// 说明只占一行；路径一类的动态文字用中间省略。
+    var detailTruncation: Text.TruncationMode = .tail
     @ViewBuilder var trailing: () -> Trailing
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    private var hasDetail: Bool {
+        detail?.isEmpty == false
+    }
+
     var body: some View {
+        let _ = themeController.revision
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .center, spacing: 5) {
+                HStack(alignment: .center, spacing: 4) {
                     Text(title)
-                        .font(PanelDesign.bodyFont.weight(.medium))
+                        .font(PanelDesign.bodyMediumFont)
                         .foregroundStyle(PanelDesign.textPrimary)
                     if isNew {
                         SettingsNewBadge()
@@ -973,36 +1150,39 @@ struct SettingsRow<Trailing: View>: View {
                 }
                 if let detail, !detail.isEmpty {
                     Text(detail)
-                        .font(PanelDesign.captionFont)
+                        .font(PanelDesign.detailFont)
                         .foregroundStyle(PanelDesign.textMuted)
-                        .lineSpacing(1.5)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .truncationMode(detailTruncation)
+                        // 放不下时悬停能看到全文。
+                        .help(detail)
                 }
             }
-            Spacer(minLength: 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
             trailing()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        // 统一行高：开关、菜单、数字框混排时不再高低不齐。
-        .frame(minHeight: 42)
+        .padding(.vertical, 10)
+        // 统一行高：单行 44pt，双行 56pt。
+        .frame(minHeight: hasDetail ? 56 : 44)
         .background {
             if isHighlighted {
-                PanelDesign.accent.opacity(0.12)
+                PanelDesign.accent.opacity(0.14)
             }
         }
         .overlay {
             if isHighlighted {
                 PanelChromeBorder(
                     role: .control,
-                    color: PanelDesign.accent.opacity(0.55),
+                    color: PanelDesign.controlSelectedBorderColor,
                     calibrationColor: PanelDesign.accentSecondary,
-                    corner: 6
+                    lineWidth: PanelDesign.selectionBorderWidth,
+                    corner: PanelDesign.mediaCorner
                 )
                 .padding(2)
             }
         }
-        .opacity(isEnabled ? 1 : 0.56)
+        .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
     }
 }
 
@@ -1018,8 +1198,7 @@ struct SettingsDivider: View {
     }
 }
 
-/// 设置页统一的滑块控件：固定轨道宽度、等宽右对齐数值列与恒定槽位的重置按钮，
-/// 保证同一页内多行滑块的右边缘严丝合缝对齐在同一条基准线上。
+/// 统一 220pt 复合滑块槽：136 轨 + 8 + 44 等宽读数 + 8 + 24 重置按钮 = 220pt。
 struct SettingsSliderControl: View {
     @Binding var value: Double
     var range: ClosedRange<Double>
@@ -1033,6 +1212,7 @@ struct SettingsSliderControl: View {
     var onReset: (() -> Void)? = nil
 
     @ObservedObject private var themeController = PanelThemeController.shared
+    @State private var isHoveringReset = false
 
     var body: some View {
         let _ = themeController.revision
@@ -1054,12 +1234,12 @@ struct SettingsSliderControl: View {
                 }
             }
             .tint(PanelDesign.accent)
-            .frame(width: 162)
+            .frame(width: 136)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityValue(accessibilityValue ?? valueText)
 
             Text(valueText)
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .font(PanelDesign.monoFont)
                 .monospacedDigit()
                 .foregroundStyle(PanelDesign.textSecondary)
                 .frame(width: 44, alignment: .trailing)
@@ -1067,17 +1247,238 @@ struct SettingsSliderControl: View {
             if let onReset {
                 Button(action: onReset) {
                     Image(appSymbol: "arrow.counterclockwise", pointSize: 11)
+                        .foregroundStyle(isHoveringReset && canReset ? PanelDesign.textPrimary : PanelDesign.textSecondary)
+                        .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                        .background(
+                            PanelChromeShape(role: .control, corner: PanelDesign.mediaCorner)
+                                .fill(isHoveringReset && canReset ? PanelDesign.bgHover : PanelDesign.bgHighlight)
+                        )
+                        .overlay(
+                            PanelChromeBorder(
+                                role: .control,
+                                color: isHoveringReset && canReset ? PanelDesign.accent.opacity(0.48) : PanelDesign.hairline,
+                                calibrationColor: PanelDesign.accentSecondary,
+                                corner: PanelDesign.mediaCorner
+                            )
+                        )
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(IconOnlyButtonStyle())
-                .frame(width: 24, height: 24)
+                .buttonStyle(.plain)
+                .panelControlFocusRing(corner: PanelDesign.mediaCorner)
+                .onHover { isHoveringReset = canReset ? $0 : false }
+                .onChange(of: canReset) { _, enabled in
+                    if !enabled { isHoveringReset = false }
+                }
                 .opacity(canReset ? 1 : 0)
                 .disabled(!canReset)
                 .help(resetHelp)
                 .accessibilityLabel(resetHelp)
             } else {
                 Color.clear
-                    .frame(width: 24, height: 24)
+                    .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
                     .accessibilityHidden(true)
+            }
+        }
+        .frame(width: PanelDesign.slotWideWidth, height: PanelDesign.controlHeightStandard)
+    }
+}
+
+/// 统一表单槽位宽档（与 DESIGN-SYSTEM-SPEC.md 对齐）。
+enum PanelSlotWidth: Equatable {
+    case compact
+    case standard
+    case wide
+    case custom(CGFloat)
+
+    var value: CGFloat {
+        switch self {
+        case .compact: PanelDesign.slotCompactWidth
+        case .standard: PanelDesign.slotStandardWidth
+        case .wide: PanelDesign.slotWideWidth
+        case .custom(let width): width
+        }
+    }
+}
+
+/// 跟随五套主题的单行文本输入框（高 30pt、fieldFill 底、聚焦 1.5pt Accent@1.0、错误 Danger）。
+struct PanelTextField: View {
+    var placeholder: String
+    @Binding var text: String
+    var width: CGFloat? = nil
+    var isInvalid: Bool = false
+    var isMonospaced: Bool = false
+    var alignment: TextAlignment = .leading
+    var onSubmit: () -> Void = {}
+    var onFocusChange: ((Bool) -> Void)? = nil
+    /// 表单弹出时直接把焦点放进来。
+    var autofocus: Bool = false
+
+    @FocusState private var isFocused: Bool
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let _ = themeController.revision
+        TextField(placeholder, text: $text, prompt: .panelPlaceholder(placeholder))
+            .textFieldStyle(.plain)
+            .font(isMonospaced ? PanelDesign.monoFont : PanelDesign.bodyFont)
+            .foregroundStyle(PanelDesign.textPrimary)
+            .multilineTextAlignment(alignment)
+            .padding(.horizontal, 10)
+            .frame(width: width)
+            .frame(maxWidth: width == nil ? .infinity : nil)
+            .modifier(SettingsFieldChrome(isFocused: isFocused && isEnabled, isInvalid: isInvalid))
+            .focused($isFocused)
+            .onSubmit(onSubmit)
+            .onChange(of: isFocused) { _, focused in
+                onFocusChange?(focused)
+            }
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isFocused)
+            .accessibilityLabel(placeholder)
+            .onAppear {
+                // 下一轮再请求焦点，等输入框挂进窗口。
+                if autofocus { Task { @MainActor in isFocused = true } }
+            }
+    }
+}
+
+/// 跟随五套主题的密码/密钥输入框（高 30pt，底层复用原生 SecureField）。
+struct PanelSecureField: View {
+    var placeholder: String
+    @Binding var text: String
+    var width: CGFloat? = nil
+    var isInvalid: Bool = false
+    var onSubmit: () -> Void = {}
+    var onFocusChange: ((Bool) -> Void)? = nil
+
+    @FocusState private var isFocused: Bool
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let _ = themeController.revision
+        SecureField(placeholder, text: $text, prompt: .panelPlaceholder(placeholder))
+            .textFieldStyle(.plain)
+            .font(PanelDesign.bodyFont)
+            .foregroundStyle(PanelDesign.textPrimary)
+            .padding(.horizontal, 10)
+            .frame(width: width)
+            .frame(maxWidth: width == nil ? .infinity : nil)
+            .modifier(SettingsFieldChrome(isFocused: isFocused && isEnabled, isInvalid: isInvalid))
+            .focused($isFocused)
+            .onSubmit(onSubmit)
+            .onChange(of: isFocused) { _, focused in
+                onFocusChange?(focused)
+            }
+            .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+            .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: isFocused)
+            .accessibilityLabel(placeholder)
+    }
+}
+
+/// 跟随五套主题的自绘外框下拉选择器（高 30pt、支持 124/168/220 槽宽、弹出原生 Menu/NSMenu）。
+struct PanelMenuPicker<MenuContent: View>: View {
+    var title: String
+    var systemImage: String? = nil
+    var slotWidth: PanelSlotWidth = .standard
+    var accessibilityLabel: String? = nil
+    @ViewBuilder var menuContent: () -> MenuContent
+
+    @ObservedObject private var themeController = PanelThemeController.shared
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var isHovering = false
+
+    var body: some View {
+        let _ = themeController.revision
+        let effectiveHover = isEnabled && isHovering
+
+        Menu {
+            menuContent()
+        } label: {
+            HStack(spacing: 6) {
+                if let systemImage {
+                    Image(appSymbol: systemImage, pointSize: 12)
+                        .foregroundStyle(PanelDesign.textSecondary)
+                }
+                Text(title)
+                    .font(PanelDesign.bodyFont)
+                    .foregroundStyle(PanelDesign.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(effectiveHover ? PanelDesign.textPrimary : PanelDesign.textMuted)
+            }
+            .padding(.horizontal, 10)
+            .frame(width: slotWidth.value, height: PanelDesign.controlHeightStandard)
+            .background(
+                NativeLiquidGlass.recessedWellFill(
+                    for: effectiveHover ? PanelDesign.bgHover : PanelDesign.fieldFill,
+                    reduceTransparency: reduceTransparency
+                )
+            )
+            .clipShape(PanelChromeShape(role: .control))
+            .overlay(
+                PanelChromeBorder(
+                    role: .control,
+                    color: effectiveHover ? PanelDesign.accent.opacity(0.48) : PanelDesign.borderSubtle,
+                    calibrationColor: PanelDesign.accentSecondary
+                )
+            )
+            .contentShape(PanelChromeShape(role: .control))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .panelControlFocusRing()
+        .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
+        .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: effectiveHover)
+        .onHover { isHovering = isEnabled ? $0 : false }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { isHovering = false }
+        }
+        .accessibilityLabel(accessibilityLabel ?? title)
+    }
+}
+
+/// 值绑定版 `PanelMenuPicker`，用于枚举/选项列表单选。
+struct PanelSelectionMenuPicker<Value: Hashable>: View {
+    struct Option: Identifiable {
+        var value: Value
+        var title: String
+        var systemImage: String? = nil
+        var id: Value { value }
+    }
+
+    @Binding var selection: Value
+    var options: [Option]
+    var slotWidth: PanelSlotWidth = .standard
+    var accessibilityLabel: String? = nil
+
+    private var selectedOption: Option? {
+        options.first { $0.value == selection }
+    }
+
+    var body: some View {
+        PanelMenuPicker(
+            title: selectedOption?.title ?? "",
+            systemImage: selectedOption?.systemImage,
+            slotWidth: slotWidth,
+            accessibilityLabel: accessibilityLabel
+        ) {
+            ForEach(options) { option in
+                Toggle(option.title, isOn: Binding(
+                    get: { selection == option.value },
+                    set: { isOn in
+                        if isOn { selection = option.value }
+                    }
+                ))
             }
         }
     }
@@ -1087,20 +1488,14 @@ struct SettingsSliderControl: View {
 struct SettingsToggle: View {
     @Binding var isOn: Bool
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         Toggle("", isOn: $isOn)
             .labelsHidden()
             .panelToggleStyle()
             .tint(PanelDesign.accent)
-    }
-}
-
-/// 设置页统一的下拉菜单宽度与尺寸。
-extension View {
-    func settingsMenuPicker(width: CGFloat = 140) -> some View {
-        labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: width)
     }
 }
 
@@ -1152,19 +1547,20 @@ struct SettingsMenuChip: View {
                             .font(PanelDesign.captionFont.weight(.medium))
                             .foregroundStyle(PanelDesign.textPrimary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.9)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 7, weight: .bold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(PanelDesign.textMuted)
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 6)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 28)
+                    .frame(height: PanelDesign.controlHeightCompact)
                     .contentShape(Rectangle())
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
+                .panelControlFocusRing()
                 .accessibilityLabel("\(segment.label)：\(segment.title)")
             }
         }
@@ -1173,8 +1569,8 @@ struct SettingsMenuChip: View {
                 for: PanelDesign.fieldFill,
                 reduceTransparency: reduceTransparency
             )
+            .clipShape(PanelChromeShape(role: .control))
         )
-        .clipShape(PanelChromeShape(role: .control))
         .overlay(
             PanelChromeBorder(
                 role: .control,
@@ -1207,7 +1603,7 @@ struct SettingsSegmentedPicker<Value: Hashable>: View {
 
     var body: some View {
         let _ = themeRevision
-        let innerCorner = max(0, PanelDesign.radius - 2)
+        let innerCorner = PanelDesign.segmentedThumbCorner
         HStack(spacing: 2) {
             ForEach(options) { option in
                 let isSelected = option.value == selection
@@ -1222,11 +1618,13 @@ struct SettingsSegmentedPicker<Value: Hashable>: View {
                         }
                         Text(option.title)
                             .font(PanelDesign.captionFont.weight(.semibold))
+                            .monospacedDigit()
                             .lineLimit(1)
                     }
                     .foregroundStyle(isSelected ? PanelDesign.textPrimary : PanelDesign.textMuted)
                     .padding(.horizontal, 11)
-                    .frame(minWidth: 56, minHeight: 24)
+                    .frame(minWidth: 56)
+                    .frame(height: 24)
                     .fixedSize(horizontal: true, vertical: false)
                     .background {
                         if isSelected {
@@ -1236,7 +1634,7 @@ struct SettingsSegmentedPicker<Value: Hashable>: View {
                                     PanelChromeBorder(
                                         role: .control,
                                         color: PanelDesign.isDark
-                                            ? PanelDesign.accent.opacity(0.36)
+                                            ? PanelDesign.accent.opacity(0.45)
                                             : PanelDesign.border,
                                         calibrationColor: PanelDesign.accentSecondary,
                                         corner: innerCorner
@@ -1258,18 +1656,20 @@ struct SettingsSegmentedPicker<Value: Hashable>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .panelControlFocusRing(corner: innerCorner)
                 .accessibilityLabel(option.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(2)
+        .frame(height: PanelDesign.controlHeightCompact)
         .background(
             NativeLiquidGlass.recessedWellFill(
                 for: PanelDesign.fieldFill,
                 reduceTransparency: reduceTransparency
             )
+            .clipShape(PanelChromeShape(role: .control))
         )
-        .clipShape(PanelChromeShape(role: .control))
         .overlay(
             PanelChromeBorder(
                 role: .control,
@@ -1282,7 +1682,7 @@ struct SettingsSegmentedPicker<Value: Hashable>: View {
     }
 }
 
-/// 数字输入框与步进按钮共用的外框，跟随主题外形与聚焦状态。
+/// 输入框与步进按钮共用的外框（高 30pt），跟随主题外形与聚焦/校验状态。
 private struct SettingsFieldChrome: ViewModifier {
     var isFocused: Bool
     var isInvalid = false
@@ -1293,21 +1693,22 @@ private struct SettingsFieldChrome: ViewModifier {
     func body(content: Content) -> some View {
         let _ = themeController.revision
         return content
-            .frame(height: 30)
+            .frame(height: PanelDesign.controlHeightStandard)
             .background(
                 NativeLiquidGlass.recessedWellFill(
                     for: PanelDesign.fieldFill,
                     reduceTransparency: reduceTransparency
                 )
+                .clipShape(PanelChromeShape(role: .control))
             )
-            .clipShape(PanelChromeShape(role: .control))
             .overlay(
                 PanelChromeBorder(
                     role: .control,
                     color: isInvalid
                         ? PanelDesign.danger
-                        : (isFocused ? PanelDesign.accent.opacity(0.6) : PanelDesign.borderSubtle),
-                    calibrationColor: PanelDesign.accentSecondary
+                        : (isFocused ? PanelDesign.controlSelectedBorderColor : PanelDesign.borderSubtle),
+                    calibrationColor: PanelDesign.accentSecondary,
+                    lineWidth: (isFocused || isInvalid) ? 1.5 : 1
                 )
             )
     }
@@ -1324,6 +1725,7 @@ private struct SettingsStepperButtons: View {
 
     var body: some View {
         let _ = themeController.revision
+        let corner = PanelDesign.segmentedThumbCorner
         HStack(spacing: 0) {
             button(systemName: "minus", enabled: canDecrement, action: decrement)
             Rectangle()
@@ -1331,12 +1733,14 @@ private struct SettingsStepperButtons: View {
                 .frame(width: 1, height: 14)
             button(systemName: "plus", enabled: canIncrement, action: increment)
         }
-        .frame(height: 24)
-        .background(PanelDesign.segmentedThumbFill.opacity(PanelDesign.isDark ? 0.72 : 0.88))
-        .clipShape(PanelChromeShape(role: .control, corner: max(0, PanelDesign.radius - 3)))
+        .frame(height: PanelDesign.hitTargetMicro)
+        .background(
+            PanelChromeShape(role: .control, corner: corner)
+                .fill(PanelDesign.segmentedThumbFill.opacity(PanelDesign.isDark ? 0.72 : 0.88))
+        )
         .overlay(
-            PanelChromeShape(role: .control, corner: max(0, PanelDesign.radius - 3))
-                .stroke(PanelDesign.borderSubtle, lineWidth: 0.75)
+            PanelChromeShape(role: .control, corner: corner)
+                .stroke(PanelDesign.borderSubtle, lineWidth: 1)
         )
     }
 
@@ -1344,11 +1748,13 @@ private struct SettingsStepperButtons: View {
         Button(action: action) {
             Image(appSymbol: systemName, pointSize: 10)
                 .foregroundStyle(enabled ? PanelDesign.textSecondary : PanelDesign.textDim)
-                .frame(width: 24, height: 24)
+                .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .panelControlFocusRing(corner: PanelDesign.segmentedThumbCorner)
         .disabled(!enabled)
+        .opacity(enabled ? 1 : PanelDesign.disabledOpacity)
     }
 }
 
@@ -1359,19 +1765,21 @@ struct SettingsNumericControl: View {
     var unit: String
     var step: Int = 1
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @State private var draft: String = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        let _ = themeController.revision
         HStack(spacing: 8) {
             HStack(spacing: 4) {
                 TextField("", text: $draft)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(PanelDesign.bodyMediumFont.weight(.semibold))
                     .foregroundStyle(PanelDesign.textPrimary)
                     .monospacedDigit()
                     .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 36, maxWidth: 56)
+                    .frame(minWidth: 36, maxWidth: .infinity)
                     .focused($isFocused)
                     .onSubmit { commitDraft() }
                     .onChange(of: isFocused) { _, focused in
@@ -1400,6 +1808,7 @@ struct SettingsNumericControl: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 3)
+        .frame(width: PanelDesign.slotCompactWidth)
         .modifier(SettingsFieldChrome(isFocused: isFocused))
         .onAppear {
             draft = "\(value)"
@@ -1445,18 +1854,20 @@ struct SettingsBudgetField: View {
     var unit: String
     var onCommit: (() -> Void)? = nil
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        let _ = themeController.revision
         VStack(alignment: .trailing, spacing: 3) {
             HStack(spacing: 7) {
                 TextField("", text: $text)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(PanelDesign.bodyMediumFont.weight(.semibold))
                     .foregroundStyle(PanelDesign.textPrimary)
                     .monospacedDigit()
                     .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 48, maxWidth: 82)
+                    .frame(minWidth: 40, maxWidth: .infinity)
                     .focused($isFocused)
                     .onSubmit { commit() }
                     .onChange(of: isFocused) { _, focused in
@@ -1484,10 +1895,11 @@ struct SettingsBudgetField: View {
             }
             .padding(.leading, 10)
             .padding(.trailing, 3)
+            .frame(width: PanelDesign.slotStandardWidth)
             .modifier(SettingsFieldChrome(isFocused: isFocused, isInvalid: invalidDraft))
             if invalidDraft {
                 Text(L("请输入 \(range.lowerBound)–\(range.upperBound) 的整数", "Enter an integer between \(range.lowerBound) and \(range.upperBound)"))
-                    .font(.system(size: 10, weight: .medium))
+                    .font(PanelDesign.microFont)
                     .foregroundStyle(PanelDesign.danger)
                     .fixedSize(horizontal: true, vertical: false)
             }

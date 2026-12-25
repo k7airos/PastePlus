@@ -25,6 +25,13 @@ final class ScreenRecordController: ObservableObject {
     @Published private(set) var recordTotalDuration: TimeInterval = ScreenRecordSettings.defaultDurationSeconds
     @Published private(set) var recordCountdownValue: Int?
     @Published private(set) var statusMessage: String?
+    /// 开启按键显示但未授予输入监控/辅助功能权限时，在录屏浮条上给出一次性温和提示。
+    @Published private(set) var keyCaptureWarning: String?
+    /// 保存框被取消后录像仍在临时目录，浮条停在“未保存”状态等用户决定。
+    @Published private(set) var isAwaitingSave = false
+    /// 浮条正在显示「继续 / 停止并保存 / 丢弃」三选确认。
+    @Published private(set) var isConfirmingExit = false
+    @Published var exitConfirmationFocus: PanelConfirmationChoice = .cancel
 
     var onActiveStateChanged: ((Bool) -> Void)?
     /// 弹出录屏保存对话框时若当前正好开着 `.screenSaver` 截图遮罩，先临时降层以免盖住 `NSSavePanel`。
@@ -32,6 +39,16 @@ final class ScreenRecordController: ObservableObject {
 
     var isActive: Bool { phase != .idle }
     var hasActiveSavePanel: Bool { activeSavePanel != nil }
+
+    /// 录制中真正全局生效的停止键：再按一次区域录屏快捷键。未设置时浮条不标任何按键。
+    var globalStopShortcut: String? {
+        guard let hotKey = appState?.settings.recordScreenshotHotKey, hotKey.isAssigned else { return nil }
+        return hotKey.displayString
+    }
+
+    var hudMaxWidth: CGFloat {
+        max(360, (activeScreen(for: selection)?.visibleFrame.width ?? 800) - 48)
+    }
 
     /// 录屏自身浮层窗口（选区红框、顶部计时条、倒计时数字），从录屏流与新截图画面中排除。
     var chromeWindowIDs: [CGWindowID] {
@@ -58,9 +75,11 @@ final class ScreenRecordController: ObservableObject {
     private var countdownHosting: NSHostingView<RecordCountdownView>?
     private var activeSavePanel: NSSavePanel?
     private var localKeyMonitor: Any?
+    private var isTerminating = false
 
     func configure(appState: AppState) {
         self.appState = appState
+        recoverRecordingsFromLastQuit()
     }
 
     func startRecording(
@@ -84,13 +103,29 @@ final class ScreenRecordController: ObservableObject {
         recordRemaining = sanitized.isUnlimited ? 0 : sanitized.durationSeconds
         recordCountdownValue = nil
         statusMessage = nil
+        keyCaptureWarning = nil
         let sessionID = UUID()
+        let showKeyHUD = sanitized.showKeyHUD
         recordingSessionID = sessionID
+        recordOverlay.onKeyCaptureUnavailable = { [weak self] in
+            guard let self, self.recordingSessionID == sessionID, showKeyHUD else { return }
+            self.keyCaptureWarning = L(
+                "未授予输入监控权限，仅显示本应用按键",
+                "Input Monitoring not granted; other apps' keys won't appear"
+            )
+            let warningSessionID = sessionID
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, self.recordingSessionID == warningSessionID else { return }
+                self.keyCaptureWarning = nil
+            }
+        }
         phase = sanitized.countdownEnabled ? .countdown : .recording
 
         installKeyMonitor()
         showRegionFrame(selection: self.selection)
-        showHUDPanel(makeKey: true)
+        // 浮条不抢焦点：用户开录后立刻打字，按键应进入被录的应用。
+        showHUDPanel()
         refreshChrome()
 
         recordPrepareTask?.cancel()
@@ -157,6 +192,11 @@ final class ScreenRecordController: ObservableObject {
                 SoundFeedbackManager.shared.setRecordingSuppressed(false)
                 SoundFeedbackManager.shared.play(.recordingStop)
                 self.pendingRecordingResult = result
+                if self.isTerminating {
+                    // 退出流程接手落盘：不跑自动运镜，也不弹保存框。
+                    self.phase = .exporting
+                    return
+                }
                 if result.autoZoom == nil {
                     Self.logAutoZoomPlan(result.telemetry, settings: sanitized)
                 } else if let mp4Temp = result.mp4TempURL {
@@ -174,6 +214,7 @@ final class ScreenRecordController: ObservableObject {
                 }
                 self.recordRemaining = 0
                 self.phase = .exporting
+                self.isConfirmingExit = false
                 if result.stoppedDueToLowDiskSpace {
                     let title = L("磁盘空间不足，已自动停止录屏", "Low Disk Space — Recording Stopped")
                     let body = L(
@@ -196,6 +237,16 @@ final class ScreenRecordController: ObservableObject {
                 self.tearDown()
             } catch {
                 guard self.recordingSessionID == sessionID else { return }
+                if self.isTerminating,
+                   case let ScreenRecordSession.SessionError.streamEndedEarly(_, path) = error,
+                   path.hasSuffix(".mp4") {
+                    ScreenRecordRecovery.stash(
+                        video: URL(fileURLWithPath: path),
+                        spool: nil,
+                        framesPerSecond: sanitized.framesPerSecond,
+                        outputDirectory: ScreenRecordExporter.resolvedOutputDirectory(settings: sanitized)
+                    )
+                }
                 let message = L("录屏失败：\(error.localizedDescription)", "Recording failed: \(error.localizedDescription)")
                 self.reportFailure(title: L("录屏失败", "Recording Failed"), message: message)
                 self.tearDown()
@@ -208,46 +259,192 @@ final class ScreenRecordController: ObservableObject {
         recordSession?.stopAndExport()
     }
 
-    func cancelRecording() {
+    /// 浮条 ✕ 或聚焦时按 Esc：录满 1 秒后先确认，导出中不可取消。
+    func requestCancel() {
+        switch ScreenRecordExitPolicy.cancelAction(
+            phase: phase,
+            elapsed: recordElapsed,
+            isAwaitingSave: isAwaitingSave
+        ) {
+        case .discard:
+            tearDown()
+        case .confirm:
+            exitConfirmationFocus = .cancel
+            isConfirmingExit = true
+            hudPanel?.makeKey()
+        case .ignore:
+            break
+        }
+    }
+
+    func dismissExitConfirmation() {
+        guard isConfirmingExit else { return }
+        isConfirmingExit = false
+        // 把键盘焦点还给被录的应用；窗口号不变，仍在录制画面之外。
+        hudPanel?.orderOut(nil)
+        hudPanel?.orderFrontRegardless()
+    }
+
+    func saveFromExitConfirmation() {
+        dismissExitConfirmation()
+        if isAwaitingSave {
+            saveAgain()
+        } else {
+            stopRecordingEarly()
+        }
+    }
+
+    func discardRecording() {
         tearDown()
     }
 
-    func cancelForTermination() {
+    func saveAgain() {
+        guard isAwaitingSave else { return }
+        isAwaitingSave = false
+        exportRecordedFrames(format: activeSettings.exportFormat, preferredURL: nil, sessionID: recordingSessionID)
+    }
+
+    // MARK: - Quit
+
+    private var terminationAction: ScreenRecordTerminationPolicy.Action {
+        ScreenRecordTerminationPolicy.action(
+            phase: phase,
+            hasCaptureSession: recordSession != nil,
+            hasUnsavedResult: pendingRecordingResult != nil
+        )
+    }
+
+    /// 有录像还没落盘时，应用要先保存再退出。
+    var needsSaveBeforeTermination: Bool { terminationAction.delaysTermination }
+
+    /// 停止录制并把内容写进录屏输出目录。最多等 `saveTimeout`，来不及的留给下次启动。
+    func saveBeforeTermination() async {
+        let action = terminationAction
+        guard action.delaysTermination else { return }
+        isTerminating = true
+        let deadline = Date().addingTimeInterval(ScreenRecordTerminationPolicy.saveTimeout)
+        if action == .stopAndSave {
+            statusMessage = L("正在保存录屏，完成后退出…", "Saving the recording before quitting…")
+            recordSession?.skipsAudioMixdown = true
+            recordSession?.stopAndExport()
+            // 给落盘留几秒余量。
+            while pendingRecordingResult == nil, phase != .idle, deadline.timeIntervalSinceNow > 3 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        guard let result = pendingRecordingResult else {
+            if let unmixed = recordSession?.unmixedRecordingURL {
+                stashForNextLaunch(video: unmixed, spool: nil)
+            }
+            return
+        }
+        // 让进行中的导出和保存框收手；它们看到会话已换就不再碰这份录像。
+        recordingSessionID = UUID()
+        let savePanel = activeSavePanel
+        activeSavePanel = nil
+        savePanel?.cancel(nil)
+        recordExportTask?.cancel()
+        recordExportTask = nil
+        cancelAutoZoomPrerender()
+        pendingRecordingResult = nil
+        let saved = await ScreenRecordRecovery.save(
+            video: result.mp4TempURL,
+            spool: result.gifSpool,
+            framesPerSecond: min(activeSettings.framesPerSecond, ScreenRecordSettings.gifMaxFPS),
+            outputDirectory: ScreenRecordExporter.resolvedOutputDirectory(settings: activeSettings),
+            deadline: deadline
+        )
+        if let saved {
+            notifyRecovery(title: L("录屏已在退出前保存", "Recording Saved Before Quitting"), body: saved.path)
+        }
         tearDown()
+    }
+
+    /// 系统直接走到终止回调时的兜底：只做瞬间完成的移动，不在这里编码。
+    func cancelForTermination() {
+        if let result = pendingRecordingResult {
+            cancelAutoZoomPrerender()
+            pendingRecordingResult = nil
+            stashForNextLaunch(video: result.mp4TempURL, spool: result.gifSpool)
+        }
+        tearDown()
+    }
+
+    private func stashForNextLaunch(video: URL?, spool: ScreenRecordFrameSpoolResult?) {
+        ScreenRecordRecovery.stash(
+            video: video,
+            spool: spool,
+            framesPerSecond: min(activeSettings.framesPerSecond, ScreenRecordSettings.gifMaxFPS),
+            outputDirectory: ScreenRecordExporter.resolvedOutputDirectory(settings: activeSettings)
+        )
+    }
+
+    private func recoverRecordingsFromLastQuit() {
+        Task { @MainActor [weak self] in
+            for outcome in await ScreenRecordRecovery.recoverPending() {
+                switch outcome {
+                case let .saved(url):
+                    self?.notifyRecovery(title: L("已找回上次未保存的录屏", "Recovered an Unsaved Recording"), body: url.path)
+                case let .kept(folder):
+                    self?.notifyRecovery(
+                        title: L("上次的录屏没能生成视频", "Last Recording Couldn't Be Converted"),
+                        body: L("原始内容保留在 \(folder.path)", "Raw content is kept at \(folder.path)")
+                    )
+                }
+            }
+        }
+    }
+
+    private func notifyRecovery(title: String, body: String) {
+        reportFailure(title: title, message: "\(title)：\(body)")
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
         guard activeSavePanel == nil,
               PanelEventRouting.accepts(event, in: hudPanel),
-              !PanelEventRouting.hasMarkedText(in: hudPanel) else {
+              !PanelEventRouting.hasMarkedText(in: hudPanel),
+              phase != .idle,
+              !event.modifierFlags.contains(.command) else {
             return false
         }
-        switch phase {
-        case .idle:
-            return false
-        case .countdown:
-            if event.keyCode == 53 {
-                cancelRecording()
-                return true
-            }
+        if isConfirmingExit {
+            handleExitConfirmationKey(event)
             return true
-        case .recording:
-            switch event.keyCode {
-            case 53: // Escape — discard
-                cancelRecording()
-                return true
-            case 49: // Space — stop and export
-                stopRecordingEarly()
-                return true
-            default:
-                return true
+        }
+        guard !event.isARepeat else { return true }
+        switch event.keyCode {
+        case 53: // Escape
+            requestCancel()
+        case 49: // Space — stop and export
+            stopRecordingEarly()
+        default:
+            break
+        }
+        return true
+    }
+
+    private func handleExitConfirmationKey(_ event: NSEvent) {
+        let choices: [PanelConfirmationChoice] = [.cancel, .secondary, .confirm]
+        let index = choices.firstIndex(of: exitConfirmationFocus) ?? 0
+        switch event.keyCode {
+        case 123:
+            exitConfirmationFocus = choices[(index + choices.count - 1) % choices.count]
+        case 124:
+            exitConfirmationFocus = choices[(index + 1) % choices.count]
+        case 48:
+            let step = event.modifierFlags.contains(.shift) ? choices.count - 1 : 1
+            exitConfirmationFocus = choices[(index + step) % choices.count]
+        case 53 where !event.isARepeat:
+            dismissExitConfirmation()
+        case 36, 76, 49:
+            guard !event.isARepeat else { return }
+            switch exitConfirmationFocus {
+            case .cancel: dismissExitConfirmation()
+            case .secondary: saveFromExitConfirmation()
+            case .confirm: discardRecording()
             }
-        case .exporting:
-            if event.keyCode == 53 {
-                cancelRecording()
-                return true
-            }
-            return true
+        default:
+            break
         }
     }
 
@@ -306,11 +503,26 @@ final class ScreenRecordController: ObservableObject {
         border.orderFrontRegardless()
     }
 
-    private func showHUDPanel(makeKey: Bool) {
+    /// 浮条随内容伸缩：顶边与水平中心保持不动。
+    func hudContentSizeChanged(_ size: CGSize) {
+        guard let panel = hudPanel, size.width > 1, size.height > 1 else { return }
+        let frame = panel.frame
+        let next = NSRect(
+            x: (frame.midX - ceil(size.width) / 2).rounded(),
+            y: frame.maxY - ceil(size.height),
+            width: ceil(size.width),
+            height: ceil(size.height)
+        )
+        guard next != frame else { return }
+        panel.setFrame(next, display: true)
+        panel.invalidateShadow()
+    }
+
+    private func showHUDPanel() {
         hudPanel?.orderOut(nil)
         hudPanel?.close()
 
-        let hudSize = NSSize(width: 400, height: 76)
+        let hudSize = NSSize(width: 360, height: 56)
         let screen = activeScreen(for: selection)
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let origin = NSPoint(
@@ -335,16 +547,14 @@ final class ScreenRecordController: ObservableObject {
         panel.appearance = PanelTheme.nsAppearance
 
         let root = RecordSessionHUDView(controller: self)
-        let hosting = NSHostingView(rootView: root)
+        let hosting = FirstMouseHostingView(rootView: root)
+        hosting.sizingOptions = []
         hosting.appearance = PanelTheme.nsAppearance
         hosting.frame = NSRect(origin: .zero, size: hudSize)
         panel.contentView = hosting
         hudHostingView = hosting
         hudPanel = panel
         panel.orderFrontRegardless()
-        if makeKey {
-            panel.makeKey()
-        }
     }
 
     private func refreshChrome() {
@@ -420,6 +630,7 @@ final class ScreenRecordController: ObservableObject {
         recordPrepareTask = nil
         recordSession?.cancel()
         recordSession = nil
+        recordOverlay.onKeyCaptureUnavailable = nil
         recordOverlay.stop()
         recordOverlay.discardHistory()
         cancelAutoZoomPrerender()
@@ -428,6 +639,9 @@ final class ScreenRecordController: ObservableObject {
         removeKeyMonitor()
         hideRecordingChrome()
         statusMessage = nil
+        keyCaptureWarning = nil
+        isAwaitingSave = false
+        isConfirmingExit = false
         phase = .idle
     }
 
@@ -593,7 +807,7 @@ final class ScreenRecordController: ObservableObject {
                 return
             }
             if self.hudPanel == nil {
-                self.showHUDPanel(makeKey: false)
+                self.showHUDPanel()
             }
             self.statusMessage = L("正在保存…", "Saving…")
             self.recordExportTask = Task { @MainActor [weak self] in
@@ -644,26 +858,13 @@ final class ScreenRecordController: ObservableObject {
                         )
                         await ScreenRecordExporter.discardSpool(gifSpool)
                     }
-                    guard self.recordingSessionID == sessionID else {
-                        try? FileManager.default.removeItem(at: url)
-                        self.discardRecordingResult(result)
-                        return
-                    }
+                    // 会话已被拆掉时也保留写好的成品；临时文件由拆除方处理。
+                    guard self.recordingSessionID == sessionID else { return }
                     self.pendingRecordingResult = nil
                     self.recordExportTask = nil
                     self.recordSession = nil
                     self.tearDown()
                     NSWorkspace.shared.activateFileViewerSelecting([url])
-                } catch is CancellationError {
-                    self.recordExportTask = nil
-                    if let renderedTemp {
-                        try? FileManager.default.removeItem(at: renderedTemp)
-                    }
-                    guard self.recordingSessionID == sessionID else {
-                        self.discardRecordingResult(result)
-                        return
-                    }
-                    self.tearDown()
                 } catch {
                     self.recordExportTask = nil
                     if let renderedTemp {
@@ -716,7 +917,10 @@ final class ScreenRecordController: ObservableObject {
                 return
             }
             guard response == .OK, let url = savePanel.url else {
-                self.tearDown()
+                // 取消保存框不等于丢弃录像。
+                self.isAwaitingSave = true
+                self.statusMessage = nil
+                self.showHUDPanel()
                 return
             }
             write(url)
@@ -766,6 +970,7 @@ final class ScreenRecordController: ObservableObject {
         }
     }
 
+    /// 设置页状态行与系统通知同时告知。
     private func reportFailure(title: String, message: String) {
         appState?.permissionMessage = message
         AppNotificationCenter.shared.post(

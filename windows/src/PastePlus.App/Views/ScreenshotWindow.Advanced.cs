@@ -64,6 +64,7 @@ internal sealed partial class ScreenshotWindow
             _sharedSelectionIsSizeOwner = false;
             _region = default;
             _selection.Visibility = Visibility.Collapsed;
+            SyncSelectionGuards();
             UpdateSelectionChrome();
             return;
         }
@@ -187,6 +188,7 @@ internal sealed partial class ScreenshotWindow
             _picking = false;
             _loupe.Visibility = Visibility.Collapsed;
             RefreshToolButtons();
+            _hintIsSuccess = true;
             _hint.Text = L("颜色值已复制", "Color copied");
         }
         catch (Exception error)

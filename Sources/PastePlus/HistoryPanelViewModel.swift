@@ -200,15 +200,19 @@ final class HistoryPanelViewModel: ObservableObject {
 
     /// 工具条上的条数：复制记录用数据库总数，其余用当前列表的条数。
     var itemCountText: String {
+        let total = appState.historyTotalCount
+        let itemsEn = total == 1 ? "1 item" : "\(total) items"
         switch selectedFilter {
         case .favorites where !appState.groups.isEmpty:
-            L("\(appState.groups.count) 个收藏夹 · \(appState.historyTotalCount) 条", "\(appState.groups.count) collections · \(appState.historyTotalCount) items")
+            let groupCount = appState.groups.count
+            let groupsEn = groupCount == 1 ? "1 collection" : "\(groupCount) collections"
+            return L("\(groupCount) 个收藏夹 · \(total) 条", "\(groupsEn) · \(itemsEn)")
         case .all, .favorites, .text, .link, .image:
-            L("\(appState.historyTotalCount) 条", "\(appState.historyTotalCount) items")
+            return L("\(total) 条", itemsEn)
         case .todos:
-            L("\(appState.todos.filter { !$0.isCompleted }.count) 项未完成", "\(appState.todos.filter { !$0.isCompleted }.count) open")
+            return L("\(appState.todos.filter { !$0.isCompleted }.count) 项未完成", "\(appState.todos.filter { !$0.isCompleted }.count) open")
         case .qrCodes:
-            L("\(appState.qrCodes.count) 个", "\(appState.qrCodes.count)")
+            return L("\(appState.qrCodes.count) 个", "\(appState.qrCodes.count)")
         }
     }
 
@@ -831,10 +835,11 @@ final class HistoryPanelViewModel: ObservableObject {
         isEscapeBlocked: Bool = false,
         onPinSelected: (() -> Void)? = nil
     ) -> Bool {
+        // Layer 0: 输入法组词期间，Esc、Tab、方向键和回车均先交给输入法处理候选词。
+        guard !PanelEventRouting.hasMarkedText(in: event.window) else { return false }
         if let handled = handleDeleteConfirmationKey(event) { return handled }
         if appState.settings.favoriteHotKey.matches(event),
-           !event.isEditingText || isSearchFocused,
-           !PanelEventRouting.hasMarkedText(in: event.window) {
+           !event.isEditingText || isSearchFocused {
             if !event.isARepeat, let selectedRecord {
                 toggleFavorite(selectedRecord)
             }
@@ -905,8 +910,7 @@ final class HistoryPanelViewModel: ObservableObject {
                 moveSelection(by: 1)
                 return true
             case 36, 76:
-                guard !PanelEventRouting.hasMarkedText(in: event.window),
-                      modifiers.intersection([.command, .option, .control]).isEmpty else {
+                guard modifiers.intersection([.command, .option, .control]).isEmpty else {
                     return false
                 }
                 pasteSelectedRecord(stripFormatting: modifiers.contains(.shift))

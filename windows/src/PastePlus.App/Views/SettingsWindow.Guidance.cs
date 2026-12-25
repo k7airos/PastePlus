@@ -88,7 +88,7 @@ public sealed partial class SettingsWindow
 
     private Border NewBadgePill(string? text = null)
     {
-        var label = Label(text ?? "NEW", 10, _palette.Accent, FontWeights.SemiBold);
+        var label = Label(text ?? "NEW", 10, _palette.TextPrimary, FontWeights.SemiBold);
         label.VerticalAlignment = VerticalAlignment.Center;
         return new Border
         {
@@ -326,10 +326,10 @@ public sealed partial class SettingsWindow
         return new Border
         {
             Margin = new Thickness(16, 0, 16, 10),
-            Padding = new Thickness(10, 8, 10, 8),
+            Padding = new Thickness(12, 8, 12, 8),
             CornerRadius = new CornerRadius(_palette.ControlCorner),
             Background = Palette.Brush(warning ? _palette.Warning : _palette.BgHighlight, warning ? 0.14 : 1.0),
-            BorderBrush = Palette.Brush(warning ? Palette.Alpha(_palette.Warning, 0.42) : _palette.BorderSubtle),
+            BorderBrush = Palette.Brush(warning ? Palette.Alpha(_palette.Warning, 0.40) : _palette.BorderSubtle),
             BorderThickness = new Thickness(1),
             Child = row,
         };

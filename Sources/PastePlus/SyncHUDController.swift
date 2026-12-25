@@ -298,7 +298,7 @@ private struct SyncHUDView: View {
             }
             if hud.transfers.count > shown.count {
                 Text(L("另外还有 \(hud.transfers.count - shown.count) 份在接收", "Receiving \(hud.transfers.count - shown.count) more"))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(PanelDesign.captionFont.weight(.medium))
                     .foregroundStyle(PanelDesign.textMuted)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -308,7 +308,8 @@ private struct SyncHUDView: View {
                 SyncHUDOutgoingCard(delivery: delivery) { hud.onCancelDelivery(delivery) }
             }
             ForEach(hud.messages) { message in
-                SyncHUDCard(message.symbol, message.title, detail: message.detail) {
+                let tint = message.symbol == "exclamationmark.triangle" ? PanelDesign.danger : PanelDesign.accent
+                SyncHUDCard(message.symbol, message.title, detail: message.detail, tint: tint) {
                     if let action = message.action {
                         Button(action == .openSettings ? L("查看", "View") : L("查看文件", "Show File")) {
                             hud.perform(action, for: message)
@@ -370,11 +371,11 @@ private struct SyncHUDCard<Actions: View>: View {
                 .contentTransition(.symbolEffect(.replace))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(PanelDesign.bodyMediumFont.weight(.semibold))
                     .foregroundStyle(PanelDesign.textPrimary)
                 if let detail {
                     Text(detail)
-                        .font(.system(size: 11.5))
+                        .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
                         .lineLimit(4)
                         .truncationMode(.middle)
@@ -477,10 +478,22 @@ private struct SyncHUDCardSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let _ = theme.revision
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        // 粗野主义不投影，像素风用硬偏移阴影，其余主题柔影。
+        let isHard = PanelDesign.usesHardShadow
         content
-            .background(shape.fill(PanelDesign.bgElevated.opacity(0.97)).shadow(color: .black.opacity(0.18), radius: 8, y: 3))
-            .overlay(shape.stroke(PanelDesign.hairline, lineWidth: 1))
+            .background(
+                PanelChromeShape(role: .card)
+                    .fill(PanelDesign.bgElevated.opacity(0.97))
+                    .shadow(
+                        color: PanelDesign.isBrutal ? .clear : PanelDesign.elevatedShadow,
+                        radius: PanelDesign.isBrutal || isHard ? 0 : 8,
+                        x: !PanelDesign.isBrutal && isHard ? 3 : 0,
+                        y: PanelDesign.isBrutal ? 0 : 3
+                    )
+            )
+            .overlay(
+                PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.accent)
+            )
     }
 }
 

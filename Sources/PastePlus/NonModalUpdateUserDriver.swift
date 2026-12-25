@@ -38,7 +38,7 @@ final class NonModalUpdateUserDriver: SPUStandardUserDriver {
             alert.messageText = nsError.localizedDescription
             alert.informativeText = recoverySuggestion
         } else {
-            alert.messageText = L("更新出错", "Update Error!")
+            alert.messageText = L("更新出错", "Update Error")
             alert.informativeText = nsError.localizedDescription
         }
         alert.addButton(withTitle: L("取消更新", "Cancel Update"))

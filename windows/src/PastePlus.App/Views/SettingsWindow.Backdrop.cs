@@ -154,7 +154,6 @@ public sealed partial class SettingsWindow
             StepFrequency = 5,
             SmallChange = 5,
             LargeChange = 20,
-            Width = 160,
             Value = Math.Round(_backdropDraft.ImageIntensity * 100.0),
             IsThumbToolTipEnabled = false,
             VerticalAlignment = VerticalAlignment.Center,
@@ -162,9 +161,9 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(intensitySlider, L("显影度", "Intensity"));
         var intensityValueLabel = BuildMonoValueLabel($"{(int)Math.Round(_backdropDraft.ImageIntensity * 100.0)}%");
         Action onResetIntensity = null!;
-        var intensityResetButton = IconButton(_palette, Icons.Refresh, L("恢复默认显影度", "Reset intensity"), () => onResetIntensity());
+        var intensityResetButton = SliderResetButton(L("恢复默认显影度", "Reset intensity"), () => onResetIntensity());
         AutomationProperties.SetName(intensityResetButton, L("恢复默认显影度", "Reset intensity"));
-        var intensityControls = HorizontalControls(intensitySlider, intensityValueLabel, intensityResetButton);
+        var intensityControls = SliderSlot(intensitySlider, intensityValueLabel, intensityResetButton);
         var intensityRow = Row(L("显影度", "Intensity"), null, intensityControls);
 
         // 5. 垂直位置滑块（0–100%，2% 步进，150ms 防抖）
@@ -175,7 +174,6 @@ public sealed partial class SettingsWindow
             StepFrequency = 2,
             SmallChange = 2,
             LargeChange = 10,
-            Width = 160,
             Value = Math.Round(_backdropDraft.VerticalPosition * 100.0),
             IsThumbToolTipEnabled = false,
             VerticalAlignment = VerticalAlignment.Center,
@@ -183,9 +181,9 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(verticalSlider, L("垂直位置", "Vertical Position"));
         var verticalValueLabel = BuildMonoValueLabel($"{(int)Math.Round(_backdropDraft.VerticalPosition * 100.0)}%");
         Action onResetVertical = null!;
-        var verticalResetButton = IconButton(_palette, Icons.Refresh, L("恢复垂直居中", "Reset to center"), () => onResetVertical());
+        var verticalResetButton = SliderResetButton(L("恢复垂直居中", "Reset to center"), () => onResetVertical());
         AutomationProperties.SetName(verticalResetButton, L("恢复垂直居中", "Reset to center"));
-        var verticalControls = HorizontalControls(verticalSlider, verticalValueLabel, verticalResetButton);
+        var verticalControls = SliderSlot(verticalSlider, verticalValueLabel, verticalResetButton);
         var verticalRow = Row(L("垂直位置", "Vertical Position"), null, verticalControls);
 
         // 6. 模糊滑块（0–20 pt，1 pt 步进，150ms 防抖）
@@ -196,7 +194,6 @@ public sealed partial class SettingsWindow
             StepFrequency = 1,
             SmallChange = 1,
             LargeChange = 4,
-            Width = 160,
             Value = Math.Round(_backdropDraft.BlurRadius),
             IsThumbToolTipEnabled = false,
             VerticalAlignment = VerticalAlignment.Center,
@@ -204,9 +201,9 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(blurSlider, L("模糊", "Blur"));
         var blurValueLabel = BuildMonoValueLabel($"{(int)Math.Round(_backdropDraft.BlurRadius)} pt");
         Action onResetBlur = null!;
-        var blurResetButton = IconButton(_palette, Icons.Refresh, L("关闭模糊", "Reset blur"), () => onResetBlur());
+        var blurResetButton = SliderResetButton(L("关闭模糊", "Reset blur"), () => onResetBlur());
         AutomationProperties.SetName(blurResetButton, L("关闭模糊", "Reset blur"));
-        var blurControls = HorizontalControls(blurSlider, blurValueLabel, blurResetButton);
+        var blurControls = SliderSlot(blurSlider, blurValueLabel, blurResetButton);
         var blurRow = Row(L("背景模糊", "Blur"), null, blurControls);
 
         // 7. 错误提示与减弱透明度提示
@@ -361,8 +358,7 @@ public sealed partial class SettingsWindow
             catch (Exception error)
             {
                 Log.Error("打开背景图片选择框失败", error);
-                MessageBoxes.Error(Hwnd, "PastePlus",
-                    L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"));
+                ShowError(L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"));
                 SyncControls();
                 return;
             }
@@ -647,21 +643,9 @@ public sealed partial class SettingsWindow
         return label;
     }
 
-    private static StackPanel HorizontalControls(params FrameworkElement[] controls)
-    {
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        foreach (var control in controls) panel.Children.Add(control);
-        return panel;
-    }
-
     private static void SetResetButtonEnabled(Border button, bool enabled)
     {
-        button.Opacity = enabled ? 1.0 : 0.42;
+        button.Opacity = enabled ? 1.0 : Palette.DisabledOpacity;
         button.IsHitTestVisible = enabled;
     }
 
@@ -677,7 +661,7 @@ public sealed partial class SettingsWindow
         button.Resources["ButtonBackground"] = Palette.Brush(background);
         button.Resources["ButtonBackgroundPointerOver"] = Palette.Brush(hover);
         button.Resources["ButtonBackgroundPressed"] = Palette.Brush(hover, 0.82);
-        button.Resources["ButtonBackgroundDisabled"] = Palette.Brush(background, 0.42);
+        button.Resources["ButtonBackgroundDisabled"] = Palette.Brush(background, Palette.DisabledOpacity);
         foreach (var state in new[] { "", "PointerOver", "Pressed" })
         {
             button.Resources["ButtonForeground" + state] = foreground;

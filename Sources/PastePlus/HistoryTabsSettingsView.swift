@@ -49,7 +49,7 @@ struct HistoryTabsSettingsView: View {
                 SettingsDivider()
 
                 livePreviewBar(visible: visible)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 12)
 
                 SettingsDivider()
@@ -83,7 +83,7 @@ struct HistoryTabsSettingsView: View {
                     .padding(.vertical, 8)
                     .background(PanelDesign.warning.opacity(0.10))
                     .clipShape(PanelChromeShape(role: .control, corner: 8))
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .transition(.opacity)
                 }
@@ -100,7 +100,7 @@ struct HistoryTabsSettingsView: View {
                     .disabled(tabs == .default)
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
             }
         }
         .task(id: draggedTab) {
@@ -150,8 +150,8 @@ struct HistoryTabsSettingsView: View {
                                 .foregroundStyle(isDefault ? PanelDesign.textPrimary : PanelDesign.textSecondary)
                                 .lineLimit(1)
                             Text("⌘\(index + 1)")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(isDefault ? PanelDesign.accent : PanelDesign.textMuted)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(isDefault ? PanelDesign.textPrimary : PanelDesign.textMuted)
                         }
                         .padding(.horizontal, 9)
                         .frame(height: 25)
@@ -262,10 +262,10 @@ struct HistoryTabsSettingsView: View {
                         : (isVisible ? L("隐藏「\(tab.title)」标签", "Hide \(tab.title) tab") : L("显示「\(tab.title)」标签", "Show \(tab.title) tab"))
                 )
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .frame(minHeight: 46)
-        .opacity(isVisible ? 1 : 0.56)
+        .frame(minHeight: 56)
+        .opacity(isVisible ? 1 : PanelDesign.disabledOpacity)
         .background {
             if isDragging {
                 PanelDesign.selectedFill
@@ -315,7 +315,7 @@ struct HistoryTabsSettingsView: View {
             .font(.system(size: 10, weight: .semibold, design: visibleIndex == nil ? .default : .monospaced))
             .foregroundStyle(
                 isDefault
-                    ? PanelDesign.accent
+                    ? PanelDesign.textPrimary
                     : (visibleIndex == nil ? PanelDesign.textMuted : PanelDesign.textSecondary)
             )
             .padding(.horizontal, 6)

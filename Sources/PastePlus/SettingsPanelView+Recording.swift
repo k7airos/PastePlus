@@ -8,7 +8,7 @@ extension SettingsPanelView {
 
         return VStack(alignment: .leading, spacing: 20) {
             SettingsGroup(title: L("录制参数", "Recording Parameters")) {
-                SettingsRow(title: L("默认格式", "Default Format")) {
+                SettingsRow(title: L("默认格式", "Default Format"), isHighlighted: highlightedTargetID == "recording_params") {
                     SettingsSegmentedPicker(
                         selection: recordFormatBinding,
                         options: ScreenRecordFileFormat.allCases.map {
@@ -16,6 +16,7 @@ extension SettingsPanelView {
                         }
                     )
                 }
+                .id("recording_params")
 
                 SettingsDivider()
 
@@ -64,12 +65,12 @@ extension SettingsPanelView {
                 SettingsDivider()
 
                 SettingsRow(title: L("默认帧率", "Default Frame Rate")) {
-                    Picker(L("默认帧率", "Default Frame Rate"), selection: recordFPSBinding) {
-                        ForEach(ScreenRecordSettings.allowedFrameRates, id: \.self) { fps in
-                            Text("\(fps) fps").tag(fps)
-                        }
-                    }
-                    .settingsMenuPicker()
+                    PanelSelectionMenuPicker(
+                        selection: recordFPSBinding,
+                        options: ScreenRecordSettings.allowedFrameRates.map { .init(value: $0, title: "\($0) fps") },
+                        slotWidth: .compact,
+                        accessibilityLabel: L("默认帧率", "Default Frame Rate")
+                    )
                 }
             }
 
@@ -77,7 +78,8 @@ extension SettingsPanelView {
                 SettingsRow(
                     title: L("录屏保存位置", "Save Location"),
                     detail: recordPathDetail,
-                    isHighlighted: highlightedTargetID == "recording_output"
+                    isHighlighted: highlightedTargetID == "recording_output",
+                    detailTruncation: .middle
                 ) {
                     HStack(spacing: 8) {
                         if !appState.settings.screenRecordSettings.outputDirectoryPath.isEmpty {
@@ -109,15 +111,17 @@ extension SettingsPanelView {
                 title: L("声音", "Audio"),
                 help: L("仅 MP4 支持录音；系统声音与麦克风同时开启时自动混成单轨。", "Audio is recorded in MP4 only; both sources mix automatically into one track.")
             ) {
-                SettingsRow(title: L("录制系统声音", "Record System Audio")) {
+                SettingsRow(title: L("录制系统声音", "Record System Audio"), isHighlighted: highlightedTargetID == "recording_audio") {
                     SettingsToggle(isOn: recordSystemAudioBinding)
                 }
+                .id("recording_audio")
 
                 SettingsDivider()
 
                 SettingsRow(
                     title: L("录制麦克风", "Record Microphone"),
-                    detail: recordMicrophoneDetail
+                    detail: recordMicrophoneDetail,
+                    detailTruncation: .middle
                 ) {
                     SettingsToggle(isOn: recordMicrophoneBinding)
                         .disabled(!ScreenRecordMicrophoneCapture.isSupported)
@@ -128,9 +132,10 @@ extension SettingsPanelView {
                 title: L("自动运镜", "Auto Zoom"),
                 help: L("录制完成后按鼠标点击位置平滑推拉镜头，仅 MP4 生效。", "Smoothly zooms toward mouse clicks after recording (MP4 only).")
             ) {
-                SettingsRow(title: L("启用自动运镜", "Enable Auto Zoom")) {
+                SettingsRow(title: L("启用自动运镜", "Enable Auto Zoom"), isHighlighted: highlightedTargetID == "recording_zoom") {
                     SettingsToggle(isOn: recordAutoZoomBinding)
                 }
+                .id("recording_zoom")
 
                 if recordSettings.autoZoomEnabled {
                     SettingsDivider()
@@ -158,9 +163,10 @@ extension SettingsPanelView {
             }
 
             SettingsGroup(title: L("画面叠加", "Overlays")) {
-                SettingsRow(title: L("开始前倒计时", "Countdown Before Start")) {
+                SettingsRow(title: L("开始前倒计时", "Countdown Before Start"), isHighlighted: highlightedTargetID == "recording_overlays") {
                     SettingsToggle(isOn: recordCountdownBinding)
                 }
+                .id("recording_overlays")
 
                 SettingsDivider()
 
@@ -237,7 +243,7 @@ extension SettingsPanelView {
             return L("当前构建不支持麦克风录制", "Microphone unavailable in this build")
         }
         if microphoneDenied {
-            return L("无麦克风权限，请在「系统设置 › 隐私与安全性 › 麦克风」中允许", "Microphone denied. Allow PastePlus in System Settings › Privacy & Security › Microphone")
+            return L("请在系统设置的隐私与安全性里允许麦克风", "Allow Microphone in Privacy & Security")
         }
         return nil
     }

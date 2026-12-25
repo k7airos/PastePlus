@@ -164,7 +164,7 @@ struct SyncDeviceMap: View {
     /// 跟在名字后面，表示点了会展开。
     private func chevron(_ isLit: Bool) -> some View {
         Image(systemName: "chevron.down")
-            .font(.system(size: 8, weight: .bold))
+            .font(.system(size: 10, weight: .bold))
             .foregroundStyle(isLit ? PanelDesign.textPrimary : PanelDesign.textDim)
             .accessibilityHidden(true)
     }
@@ -459,14 +459,9 @@ struct SyncDeviceEditor: View {
     /// 这台电脑自己不能移除。
     let onRemove: (() -> Void)?
 
-    @FocusState private var isFocused: Bool
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            TextField(L("设备名称", "Device Name"), text: $name)
-                .textFieldStyle(.roundedBorder)
-                .focused($isFocused)
-                .onSubmit(onDone)
+        VStack(alignment: .leading, spacing: 12) {
+            PanelTextField(placeholder: L("设备名称", "Device Name"), text: $name, onSubmit: onDone, autofocus: true)
                 .onExitCommand(perform: onCancel)
             HStack(spacing: 0) {
                 ForEach(0..<SyncDeviceColor.count, id: \.self) { index in
@@ -487,7 +482,7 @@ struct SyncDeviceEditor: View {
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(width: 244)
         // 往外多铺一圈，箭头也是同样的底色。深色主题里阴影看不清，底色提亮一级，和后面的卡片分开。
         .background {
@@ -498,6 +493,5 @@ struct SyncDeviceEditor: View {
             .padding(-40)
         }
         .appColorScheme()
-        .onAppear { isFocused = true }
     }
 }

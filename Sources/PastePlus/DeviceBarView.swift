@@ -227,7 +227,7 @@ private struct DeviceBarChipContent: View {
                 DeviceBarProgressText(delivery: delivery, isTile: style == .tiles)
             } else {
                 Text(hint)
-                    .font(.system(size: style == .tiles ? 9.5 : 10, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(hintColor)
                     .lineLimit(1)
                     .id(hint)
@@ -252,7 +252,8 @@ private struct DeviceBarChipContent: View {
         if isFailed { return PanelDesign.danger }
         if result == .delivered { return PanelDesign.success }
         if isRefused { return PanelDesign.warning }
-        return isHovered && chip.obstacle == nil ? directory.color(ofDevice: chip.id) : PanelDesign.textMuted
+        // 设备色不保证对比度，悬停只提亮文字。
+        return isHovered && chip.obstacle == nil ? PanelDesign.textPrimary : PanelDesign.textMuted
     }
 }
 
@@ -263,7 +264,7 @@ private struct DeviceBarProgressText: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: isTile ? 9.5 : 10, weight: .medium))
+            .font(.system(size: 10, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(PanelDesign.textMuted)
             .lineLimit(1)
@@ -283,7 +284,7 @@ private struct DeviceBarChipSurface: View {
     let isRefused: Bool
 
     var body: some View {
-        let shape = PanelChromeShape(role: .control, corner: min(PanelDesign.radius, 11))
+        let shape = PanelChromeShape(role: .control, corner: PanelDesign.controlCorner)
         shape
             .fill(PanelDesign.bgElevated)
             .overlay(shape.fill(tint.opacity(isLit ? 0.14 : 0)))
@@ -294,7 +295,13 @@ private struct DeviceBarChipSurface: View {
                     style: StrokeStyle(lineWidth: isLit || isRefused ? 1.5 : 1, dash: isMuted && !isRefused ? [4, 3] : [])
                 )
             }
-            .shadow(color: isLit ? tint.opacity(0.3) : .black.opacity(isMuted ? 0 : 0.08), radius: isLit ? 7 : 2, y: isLit ? 2 : 1)
+            // 像素用硬阴影，粗野主义不带阴影。
+            .shadow(
+                color: PanelDesign.isBrutal ? .clear : isLit ? tint.opacity(0.3) : .black.opacity(isMuted ? 0 : 0.08),
+                radius: PanelDesign.usesHardShadow ? 0 : isLit ? 7 : 2,
+                x: PanelDesign.usesHardShadow ? 2 : 0,
+                y: PanelDesign.usesHardShadow || isLit ? 2 : 1
+            )
     }
 }
 
@@ -315,11 +322,11 @@ private struct DeviceBarIcon: View {
         ZStack {
             switch result {
             case .delivered:
-                symbol("checkmark", PanelDesign.success, isSolid: true)
+                symbol("checkmark", PanelDesign.success, solidForeground: PanelDesign.successForeground)
             case .failed:
-                symbol("exclamationmark", PanelDesign.danger, isSolid: true)
+                symbol("exclamationmark", PanelDesign.dangerFill, solidForeground: PanelDesign.dangerForeground)
             default:
-                symbol(platform == .mac ? "laptopcomputer" : "desktopcomputer", color, isSolid: false)
+                symbol(platform == .mac ? "laptopcomputer" : "desktopcomputer", color)
                     .saturation(isReady || delivery != nil ? 1 : 0.2)
                     .opacity(isReady || delivery != nil ? 1 : 0.6)
                     // 卡片进来的一瞬间，图标被顶一下。
@@ -362,10 +369,11 @@ private struct DeviceBarIcon: View {
         }
     }
 
-    private func symbol(_ name: String, _ color: Color, isSolid: Bool) -> some View {
+    /// 给了前景色就画实底结果徽标，否则画浅色设备图标。
+    private func symbol(_ name: String, _ color: Color, solidForeground: Color? = nil) -> some View {
         AppIcon(
-            systemName: name, size: .custom(pointSize: size * (isSolid ? 0.5 : 0.45), containerSize: size, corner: size * 0.29),
-            style: isSolid ? .solid(fill: color) : .badge(color)
+            systemName: name, size: .custom(pointSize: (size * (solidForeground == nil ? 0.45 : 0.5)).rounded(), containerSize: size, corner: size * 0.29),
+            style: solidForeground.map { .solid(fill: color, foreground: $0) } ?? .badge(color)
         )
         .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
     }
