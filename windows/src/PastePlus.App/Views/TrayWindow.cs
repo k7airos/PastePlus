@@ -1039,21 +1039,46 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private SurfaceButton QrTile(QrRecord qr)
     {
         var path = System.IO.Path.Combine(AppPaths.Default.Root, "QRCodes", System.IO.Path.GetFileName(qr.ImagePath));
-        FrameworkElement content;
+        // 上面是二维码，底部一行内容说明：只看图分不出谁是谁。二维码记录没有标题，显示内容。
+        FrameworkElement picture;
         if (File.Exists(path))
         {
-            var decode = (int)Math.Ceiling(TrayPanelLayout.TileSide * Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)));
-            content = new Image { Source = ImageRendering.FromFile(path, decode), Stretch = Stretch.Uniform, Margin = new Thickness(8) };
+            var decode = (int)Math.Ceiling((TrayPanelLayout.TileSide - TrayPanelLayout.CaptionHeight) * Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)));
+            picture = new Border
+            {
+                // 白底是二维码本身要求的（静区生成时已留 4 个模块），不跟主题走。
+                Background = Palette.Brush(Color.FromArgb(255, 255, 255, 255)),
+                CornerRadius = new CornerRadius(_palette.TileCorner, _palette.TileCorner, 0, 0),
+                Child = new Image { Source = ImageRendering.FromFile(path, decode), Stretch = Stretch.Uniform, Margin = new Thickness(4) },
+            };
         }
         else
         {
-            var missing = Label(qr.Content, 11, _palette.TextMuted);
-            missing.TextWrapping = TextWrapping.Wrap;
-            missing.MaxLines = 4;
-            missing.Margin = new Thickness(8);
+            var missing = Label(L("图片文件不可用", "Image unavailable"), 11, _palette.TextMuted);
+            missing.HorizontalAlignment = HorizontalAlignment.Center;
             missing.VerticalAlignment = VerticalAlignment.Center;
-            content = missing;
+            picture = missing;
         }
+        var text = qr.Content.ReplaceLineEndings(" ").Trim();
+        // 从中间省略：网址的开头往往一样，尾部才认得出来。中日韩字符约占两个西文字母宽。
+        var caption = Label(SettingsLayout.MiddleTruncate(text, text.Any(c => c >= '\u2E80') ? 13 : 24), 11, _palette.TextMuted);
+        caption.TextTrimming = TextTrimming.CharacterEllipsis;
+        caption.TextWrapping = TextWrapping.NoWrap;
+        caption.HorizontalAlignment = HorizontalAlignment.Center;
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        caption.Margin = new Thickness(8, 0, 8, 0);
+        var strip = new Border
+        {
+            Background = Palette.Brush(_palette.BgHighlight),
+            CornerRadius = new CornerRadius(0, 0, _palette.TileCorner, _palette.TileCorner),
+            Child = caption,
+        };
+        var content = new Grid();
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TrayPanelLayout.CaptionHeight) });
+        content.Children.Add(picture);
+        Grid.SetRow(strip, 1);
+        content.Children.Add(strip);
         async Task Copy()
         {
             try { await _copyImage(await File.ReadAllBytesAsync(path)); Hide(); }

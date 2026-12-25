@@ -627,6 +627,14 @@ internal static class PanelControls
             resources["ButtonForeground" + state] = Palette.Brush(palette.TextPrimary);
         }
         resources["ToggleSwitchKnobFillOnDisabled"] = Palette.Brush(palette.AccentForeground, Palette.DisabledOpacity);
+        // 输入框：底色固定为 BgHighlight 叠在浮层面上，占位文字用 TextMuted（DesignTokensTests 按这对颜色查对比度）。
+        var inputFill = Palette.Brush(Palette.OpaqueComposite(palette.BgHighlight, Palette.OpaqueComposite(palette.BgElevated, palette.BgBase)));
+        var placeholder = Palette.Brush(palette.TextMuted);
+        foreach (var state in new[] { "", "PointerOver", "Focused", "Disabled" })
+        {
+            resources["TextControlBackground" + state] = inputFill;
+            resources["TextControlPlaceholderForeground" + state] = placeholder;
+        }
         resources["TextControlBorderBrushFocused"] = accentFull;
         // 输入框焦点用内聚 1.5 Accent 描边，不画外环（Spec §5.1）。
         resources["TextControlBorderThemeThicknessFocused"] = new Thickness(1.5);

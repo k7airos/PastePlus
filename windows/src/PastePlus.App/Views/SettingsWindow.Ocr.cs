@@ -439,6 +439,7 @@ public sealed partial class SettingsWindow
             var flyout = new Flyout();
             var container = new StackPanel { Spacing = 8, Width = 260, RequestedTheme = _palette.ElementTheme };
             var filter = new TextBox { PlaceholderText = L("筛选模型…", "Filter models...") };
+            ApplySystemControlTheme(container, _palette); // 浮层不在窗口根下，输入框配色要单独套一次
             var list = new StackPanel { Spacing = 2 };
             var empty = Label(L("没有匹配的模型", "No matching models"), 11, _palette.TextMuted);
             empty.Padding = new Thickness(6, 8, 6, 8);

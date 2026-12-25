@@ -23,6 +23,8 @@ public static class TrayPanelLayout
     public const int Columns = 2;
     /// <summary>图片和二维码方格的边长：(360 - 16 - 8) / 2 = 168。</summary>
     public const double TileSide = (Width - 2 * Margin - (Columns - 1) * Gap) / Columns;
+    /// <summary>二维码方格底部内容说明行的高度。</summary>
+    public const double CaptionHeight = 20;
     public const double FolderTileHeight = 56;
     /// <summary>「全部收藏」的等高双行卡片。</summary>
     public const double FavoriteCardHeight = 68;

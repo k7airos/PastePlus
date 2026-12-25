@@ -163,6 +163,34 @@ public sealed partial class DesignTokensTests
         Assert.True(failures.Count == 0, $"[{id}] " + string.Join("; ", failures));
     }
 
+    /// <summary>占位文字对输入框底色 ≥ 4.5：系统样式输入框叠在浮层面上，胶囊搜索框叠在窗口底上。</summary>
+    [Theory]
+    [MemberData(nameof(AllPalettes))]
+    public void PlaceholderTextMeetsAaOnInputFill(string id)
+    {
+        var bgBase = Color(id, "BgBase").Rgb;
+        var muted = Color(id, "TextMuted").Rgb;
+        var highlight = Color(id, "BgHighlight");
+        var elevated = Color(id, "BgElevated").Rgb.Over(bgBase, Color(id, "BgElevated").Alpha);
+        foreach (var (name, surface) in new[] { ("输入框", elevated), ("搜索胶囊", bgBase) })
+        {
+            var ratio = Rgb.Contrast(muted, highlight.Rgb.Over(surface, highlight.Alpha));
+            Assert.True(ratio >= 4.5, $"[{id}] 占位文字/{name} {ratio.ToString("F2", CultureInfo.InvariantCulture)} < 4.5");
+        }
+    }
+
+    [Fact]
+    public void PlaceholdersUseTextMuted()
+    {
+        var controls = Read("windows/src/PastePlus.App/Views/PanelControls.cs");
+        Assert.Contains("var placeholder = Palette.Brush(palette.TextMuted);", controls);
+        Assert.Contains("resources[\"TextControlPlaceholderForeground\" + state] = placeholder;", controls);
+        Assert.Contains("resources[\"TextControlBackground\" + state] = inputFill;", controls);
+        // 自带胶囊外框的三个搜索框各自覆盖了资源，也要用同一个颜色。
+        foreach (var file in new[] { "HistoryWindow.cs", "TrayWindow.cs", "SettingsWindow.Search.cs" })
+            Assert.Contains(".Resources[\"TextControlPlaceholderForeground\" + state] = Palette.Brush(_palette.TextMuted);", Read("windows/src/PastePlus.App/Views/" + file));
+    }
+
     private static string Read(string relativePath, [CallerFilePath] string thisFile = "") =>
         File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", "..", relativePath));
 
