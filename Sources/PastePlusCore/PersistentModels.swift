@@ -481,7 +481,7 @@ public struct PersistentSettings: Codable, Equatable, Sendable {
             ?? QuickActionBinding.migrating(history: historyItemHotKeys, favorites: favoriteItemHotKeys)
         guard Set(quickActions.map(\.id)).count == quickActions.count else {
             throw DecodingError.dataCorruptedError(
-                forKey: .quickActions, in: container, debugDescription: L("快速操作 ID 重复", "Duplicate quick action ID")
+                forKey: .quickActions, in: container, debugDescription: L("自定义快捷键 ID 重复", "Duplicate custom shortcut ID")
             )
         }
         todoHotKey = try container.decodeIfPresent(HotKey.self, forKey: .todoHotKey) ?? .todoDefault
