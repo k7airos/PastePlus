@@ -14,4 +14,11 @@
     <Company>PastePlus</Company>
     <Product>PastePlus</Product>
   </PropertyGroup>
+  <!--
+    自调试控制通道（Named Pipe JSON-RPC、控件树检查、通用交互、调试 CLI）只在 Debug 构建或显式传入
+    -p:PastePlusDebugTools=true 时编译；正式版 Release 打包不定义该符号，保证零代码、零体积进入正式包。
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' or '$(PastePlusDebugTools)' == 'true'">
+    <DefineConstants>$(DefineConstants);PASTEPLUS_DEBUG_TOOLS</DefineConstants>
+  </PropertyGroup>
 </Project>

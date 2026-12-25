@@ -6,4 +6,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 dotnet test tests/PastePlus.Tests
 dotnet build PastePlus.Windows.sln
+dotnet build PastePlus.Windows.sln -c Release
+dotnet build tools/PastePlus.DebugCli
 dotnet build tools/PastePlus.MediaChecks -p:EnableWindowsTargeting=true

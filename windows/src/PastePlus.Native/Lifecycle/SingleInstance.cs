@@ -14,10 +14,15 @@ public sealed class SingleInstance : IDisposable
 {
     private static readonly string Name = ScopedName("PastePlus_SingleInstance");
     private readonly Mutex _mutex;
+    private readonly string _pipeName;
     private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
 
-    private SingleInstance(Mutex mutex) => _mutex = mutex;
+    private SingleInstance(Mutex mutex, string pipeName)
+    {
+        _mutex = mutex;
+        _pipeName = pipeName;
+    }
 
     /// <summary>按登录会话和用户区分的名称：同一台电脑的不同用户、远程桌面会话互不影响。</summary>
     public static string ScopedName(string prefix)
@@ -49,39 +54,52 @@ public sealed class SingleInstance : IDisposable
     }
 
     /// <summary>成功成为唯一实例时返回对象；已有实例在运行时把 <paramref name="command"/> 交给它并返回 null。</summary>
-    public static SingleInstance? TryAcquire(string? command = null)
+    public static SingleInstance? TryAcquire(string? command = null) => TryAcquireInternal(Name, command);
+
+#if PASTEPLUS_DEBUG_TOOLS
+    /// <summary>调试隔离实例使用按数据目录区分的锁与管道名，不与正式版 PastePlus 互斥。</summary>
+    public static SingleInstance? TryAcquire(string? command, string? instanceScope)
+    {
+        var scoped = string.IsNullOrWhiteSpace(instanceScope)
+            ? Name
+            : ScopedName($"PastePlus_Debug_{instanceScope}");
+        return TryAcquireInternal(scoped, command);
+    }
+#endif
+
+    private static SingleInstance? TryAcquireInternal(string lockName, string? command)
     {
         Mutex mutex;
         bool createdNew;
         try
         {
-            mutex = new Mutex(initiallyOwned: true, $@"Local\{Name}", out createdNew);
+            mutex = new Mutex(initiallyOwned: true, $@"Local\{lockName}", out createdNew);
         }
         catch (UnauthorizedAccessException)
         {
             // 已有更高权限（如管理员）实例持有同名互斥体：尝试通知它后安静退出，避免未捕获异常触发 Native AOT 快速失败。
-            NotifyRunningInstance(command);
+            NotifyRunningInstance(lockName, command);
             return null;
         }
         if (createdNew)
         {
-            var instance = new SingleInstance(mutex);
+            var instance = new SingleInstance(mutex, lockName);
             _ = instance.ListenAsync();
             return instance;
         }
 
         mutex.Dispose();
-        NotifyRunningInstance(command);
+        NotifyRunningInstance(lockName, command);
         return null;
     }
 
     /// <summary>协议：1 = 打开历史面板（旧版本也只发这一个字节）；2 + UTF-8 文本 = 命令。</summary>
-    private static void NotifyRunningInstance(string? command)
+    private static void NotifyRunningInstance(string pipeName, string? command)
     {
         try
         {
             // CurrentUserOnly：只连接当前用户创建的管道，其他用户抢先创建的同名管道不会被当成已运行的实例。
-            using var client = new NamedPipeClientStream(".", Name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
             client.Connect(TimeSpan.FromSeconds(1));
             if (command is null) client.WriteByte(1);
             else
@@ -104,7 +122,7 @@ public sealed class SingleInstance : IDisposable
             try
             {
                 // 命名管道在整台机器可见；CurrentUserOnly 限制只有当前用户能连接，其他用户无法反复唤起面板。
-                await using var server = new NamedPipeServerStream(Name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await using var server = new NamedPipeServerStream(_pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await server.WaitForConnectionAsync(token);
                 using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 readTimeout.CancelAfter(TimeSpan.FromSeconds(2));

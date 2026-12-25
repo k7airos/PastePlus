@@ -45,6 +45,15 @@ Invoke-Checked { dotnet test (Join-Path $root 'tests\PastePlus.Tests') } '单元
 if (Test-Path $publish) { Remove-Item $publish -Recurse -Force }
 Invoke-Checked { dotnet publish (Join-Path $root 'src\PastePlus.App') -c Release -r "win-$Arch" "-p:Platform=$platform" -o $publish } '发布'
 
+# 二进制门禁：正式发版包绝不允许包含任何自调试控制通道符号。
+$releaseExe = Join-Path $publish 'PastePlus.exe'
+$releaseAscii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($releaseExe))
+foreach ($marker in @('DebugControlServer', 'DebugControlRouter', 'DebugUiTreeInspector', 'DebugUiInteractor', 'PASTEPLUS_CONTROL_PLANE')) {
+    if ($releaseAscii.Contains($marker)) {
+        throw "正式版 PastePlus.exe 意外包含调试标识 '$marker'，拒绝打包发布。"
+    }
+}
+
 # 3. 版本说明：HTML（应用内展示规则见 AGENTS.md）转成 vpk 需要的 Markdown
 $html = Get-Content $notesHtml -Raw -Encoding UTF8
 $markdown = $html -replace '(?s)<h3>(.*?)</h3>', "`n### `$1`n" -replace '(?s)<li>(.*?)</li>', "- `$1" -replace '<[^>]+>', '' -replace "(`r?`n){3,}", "`n`n"

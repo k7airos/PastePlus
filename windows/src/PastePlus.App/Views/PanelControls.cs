@@ -334,6 +334,9 @@ internal static class PanelControls
             action();
         };
         ToolTipService.SetToolTip(button, tooltip);
+#if PASTEPLUS_DEBUG_TOOLS
+        PastePlus.App.DebugTools.DebugInteraction.Register(button, "button", invoke: action, getText: () => tooltip);
+#endif
         return button;
     }
 
@@ -406,6 +409,9 @@ internal static class PanelControls
                 e.Handled = true;
                 selected();
             };
+#if PASTEPLUS_DEBUG_TOOLS
+            PastePlus.App.DebugTools.DebugInteraction.Register(Element, "tab", invoke: selected, isSelected: () => _selected, getText: () => title);
+#endif
             Paint();
         }
 
@@ -527,6 +533,9 @@ internal static class PanelControls
                 e.Handled = true;
                 action();
             };
+#if PASTEPLUS_DEBUG_TOOLS
+            PastePlus.App.DebugTools.DebugInteraction.Register(button, "button", invoke: action, getText: () => text);
+#endif
         }
         AutomationProperties.SetName(button, text);
         return button;
@@ -830,6 +839,15 @@ internal static class PanelControls
                     args.Handled = true;
                     SelectFromUser(index);
                 };
+#if PASTEPLUS_DEBUG_TOOLS
+                var segmentTitle = titles[i];
+                PastePlus.App.DebugTools.DebugInteraction.Register(
+                    item,
+                    "segment",
+                    invoke: () => SelectFromUser(index),
+                    isSelected: () => _selected == index,
+                    getText: () => segmentTitle);
+#endif
                 _items.Add(item);
                 _labels.Add(label);
                 _row.Children.Add(item);
