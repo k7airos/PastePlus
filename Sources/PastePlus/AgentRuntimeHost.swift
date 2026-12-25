@@ -650,7 +650,7 @@ final class AgentRuntimeHost: @unchecked Sendable {
                     "Caller: \(callerPath)\nSHA-256: \(sha256.prefix(16))…\nThis permits reading clipboard history, capturing windows, and running annotation tools."
                 )
                 alert.addButton(withTitle: L("始终允许", "Always Allow"))
-                alert.addButton(withTitle: L("允许一次", "Allow Once"))
+                alert.addButton(withTitle: L("允许到退出", "Allow Until Quit"))
                 alert.addButton(withTitle: L("拒绝", "Deny"))
 
                 // 不进模态循环：等授权期间全局快捷键照常可用。每个调用方单独一组，互不顶掉。
@@ -669,7 +669,7 @@ final class AgentRuntimeHost: @unchecked Sendable {
                         var map = UserDefaults.standard.dictionary(forKey: Self.authorizedCallersDefaultsKey) as? [String: String] ?? [:]
                         map[callerPath] = sha256
                         UserDefaults.standard.set(map, forKey: Self.authorizedCallersDefaultsKey)
-                    case .allowOnce:
+                    case .allowUntilQuit:
                         self.stateLock.withLock {
                             _ = self.allowOnceCallers.insert(key)
                         }

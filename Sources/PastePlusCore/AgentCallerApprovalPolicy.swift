@@ -1,14 +1,14 @@
 import Foundation
 
-/// 外部 CLI / Agent 请求访问时的授权弹窗规则。按钮顺序固定：始终允许、允许一次、拒绝。
+/// 外部 CLI / Agent 请求访问时的授权弹窗规则。按钮顺序固定：始终允许、允许到退出、拒绝。
 public enum AgentCallerApprovalPolicy {
     public enum Decision: Equatable, Sendable {
         case allowAlways
-        case allowOnce
+        case allowUntilQuit
         case deny
     }
 
-    /// 回车只对应「允许一次」，长期授权必须明确点击。
+    /// 「允许到退出」在 PastePlus 退出前一直有效。回车只对应它，长期授权必须明确点击。
     public static let defaultButtonIndex = 1
 
     /// 弹窗刚出现或刚轮到前台时，忽略确认键这么久，连按回车不会顺带放行后面的请求。
@@ -18,7 +18,7 @@ public enum AgentCallerApprovalPolicy {
     public static func decision(buttonIndex: Int) -> Decision {
         switch buttonIndex {
         case 0: .allowAlways
-        case 1: .allowOnce
+        case 1: .allowUntilQuit
         default: .deny
         }
     }

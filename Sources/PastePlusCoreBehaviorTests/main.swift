@@ -2879,9 +2879,9 @@ struct PastePlusCoreBehaviorTests {
     }
 
     private static func agentCallerApprovalDefaultsAreFailSafe() {
-        expectEqual(AgentCallerApprovalPolicy.defaultButtonIndex, 1, "回车只能是允许一次")
+        expectEqual(AgentCallerApprovalPolicy.defaultButtonIndex, 1, "回车只能是允许到退出")
         expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 0), .allowAlways)
-        expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 1), .allowOnce)
+        expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 1), .allowUntilQuit)
         expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: 2), .deny)
         // `.abort`（关窗、被替换、应用退出）相对第一个按钮是负数。
         expectEqual(AgentCallerApprovalPolicy.decision(buttonIndex: -2001), .deny)
