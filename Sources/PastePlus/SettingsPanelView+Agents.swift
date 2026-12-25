@@ -380,7 +380,7 @@ private struct AgentSettingsSectionView: View {
     private dynamic var outboundGroup: ViewPart<some View> { ViewPart {
         SettingsGroup(
             title: L("外发到 AI 应用", "Send to AI Apps"),
-            help: L("从历史卡片、贴图或快捷规则一键发送到桌面 AI 应用或 CLI。", "Send items from history, pins, or quick actions to desktop AI apps or CLIs.")
+            help: L("从历史卡片、贴图或自定义快捷键一键发送到桌面 AI 应用或 CLI。", "Send items from history, pins, or custom shortcuts to desktop AI apps or CLIs.")
         ) {
             SettingsRow(
                 title: L("默认目标", "Default Target"),

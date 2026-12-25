@@ -1061,6 +1061,601 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         }
     }
 
+    public struct BackupSnapshotSummary: Equatable, Sendable {
+        public let recordCount: Int
+        public let favoriteCount: Int
+        public let groupCount: Int
+        public let todoCount: Int
+        public let qrCodeCount: Int
+        public let referencedImagePaths: [String]
+        public let referencedQRCodePaths: [String]
+    }
+
+    public struct BackupDatabaseRestoreResult: Equatable, Sendable {
+        public let importedRecordCount: Int
+        public let mergedDuplicateRecordCount: Int
+        public let importedGroupCount: Int
+        public let importedTodoCount: Int
+        public let importedQRCodeCount: Int
+        public let safetyBackupPath: String?
+    }
+
+    /// 使用 SQLite 在线备份 API 生成一致性单文件快照（合并 WAL），清除 `settings` 表，
+    /// 并规范化快照内所有媒体相对路径。
+    public func exportBackupSnapshot(to destinationURL: URL) throws -> BackupSnapshotSummary {
+        try requireOpen()
+        let recordCount = try queryInt("SELECT COUNT(*) FROM clipboard_records")
+        let favoriteCount = try queryInt("SELECT COUNT(*) FROM clipboard_records WHERE favorited_at IS NOT NULL")
+        let groupCount = try queryInt("SELECT COUNT(*) FROM clipboard_groups")
+        let todoCount = try queryInt("SELECT COUNT(*) FROM todos")
+        let qrCodeCount = try queryInt("SELECT COUNT(*) FROM qr_codes")
+        let imagePaths = Array(try referencedImagePaths())
+        let qrCodePaths = Array(try referencedQRCodePaths())
+
+        try writeOnlineBackupSnapshot(to: destinationURL)
+
+        var snapshotHandle: OpaquePointer?
+        let openResult = sqlite3_open_v2(
+            destinationURL.path,
+            &snapshotHandle,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+            nil
+        )
+        guard openResult == SQLITE_OK, let snapshotHandle else {
+            let message = snapshotHandle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let snapshotHandle { sqlite3_close(snapshotHandle) }
+            throw SQLiteDatabaseError.openFailed(message)
+        }
+        defer {
+            sqlite3_close(snapshotHandle)
+            let fm = FileManager.default
+            try? fm.removeItem(at: URL(fileURLWithPath: destinationURL.path + "-wal"))
+            try? fm.removeItem(at: URL(fileURLWithPath: destinationURL.path + "-shm"))
+        }
+
+        try Self.executeRaw(snapshotHandle, sql: "PRAGMA journal_mode = DELETE")
+        try Self.executeRaw(snapshotHandle, sql: "BEGIN IMMEDIATE")
+        do {
+            // 绝不把本机路径、快捷键、同步密钥等 settings 打包进跨设备备份。
+            try Self.executeRaw(snapshotHandle, sql: "DELETE FROM settings")
+            let rawImages = try Self.queryRowsRaw(
+                snapshotHandle,
+                sql: "SELECT id, image_path FROM clipboard_records WHERE image_path IS NOT NULL"
+            ) { ($0.text(at: 0), $0.text(at: 1)) }
+            for (id, rawPath) in rawImages {
+                if let normalized = ClipboardBackupArchive.normalizeAssetFileName(rawPath), normalized != rawPath {
+                    try Self.executeRaw(
+                        snapshotHandle,
+                        sql: "UPDATE clipboard_records SET image_path = ? WHERE id = ?",
+                        bindings: [.text(normalized), .text(id)]
+                    )
+                }
+            }
+            let rawQRs = try Self.queryRowsRaw(
+                snapshotHandle,
+                sql: "SELECT id, image_path FROM qr_codes"
+            ) { ($0.text(at: 0), $0.text(at: 1)) }
+            for (id, rawPath) in rawQRs {
+                if let normalized = ClipboardBackupArchive.normalizeAssetFileName(rawPath), normalized != rawPath {
+                    try Self.executeRaw(
+                        snapshotHandle,
+                        sql: "UPDATE qr_codes SET image_path = ? WHERE id = ?",
+                        bindings: [.text(normalized), .text(id)]
+                    )
+                }
+            }
+            try Self.executeRaw(snapshotHandle, sql: "COMMIT")
+        } catch {
+            try? Self.executeRaw(snapshotHandle, sql: "ROLLBACK")
+            throw error
+        }
+
+        try? setOwnerOnlyPermissions(at: destinationURL)
+        return BackupSnapshotSummary(
+            recordCount: recordCount,
+            favoriteCount: favoriteCount,
+            groupCount: groupCount,
+            todoCount: todoCount,
+            qrCodeCount: qrCodeCount,
+            referencedImagePaths: imagePaths,
+            referencedQRCodePaths: qrCodePaths
+        )
+    }
+
+    /// 使用 SQLite 在线备份 API（`sqlite3_backup_*`）把当前库原子写入指定路径。
+    public func writeOnlineBackupSnapshot(to destinationURL: URL) throws {
+        try requireOpen()
+        guard let sourceDB = database else {
+            throw SQLiteDatabaseError.openFailed(L("数据库尚未打开", "Database is not open"))
+        }
+        let fm = FileManager.default
+        let folder = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let temporary = destinationURL.appendingPathExtension("tmp-\(UUID().uuidString)")
+        try? fm.removeItem(at: temporary)
+        defer {
+            try? fm.removeItem(at: temporary)
+            try? fm.removeItem(at: URL(fileURLWithPath: temporary.path + "-wal"))
+            try? fm.removeItem(at: URL(fileURLWithPath: temporary.path + "-shm"))
+        }
+
+        var destDB: OpaquePointer?
+        let openResult = sqlite3_open_v2(
+            temporary.path,
+            &destDB,
+            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+            nil
+        )
+        guard openResult == SQLITE_OK, let destDB else {
+            let message = destDB.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let destDB { sqlite3_close(destDB) }
+            throw SQLiteDatabaseError.openFailed(message)
+        }
+        defer { sqlite3_close(destDB) }
+
+        guard let backup = sqlite3_backup_init(destDB, "main", sourceDB, "main") else {
+            throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(destDB)))
+        }
+        let stepResult = sqlite3_backup_step(backup, -1)
+        let finishResult = sqlite3_backup_finish(backup)
+        guard stepResult == SQLITE_DONE, finishResult == SQLITE_OK else {
+            throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(destDB)))
+        }
+        try? Self.executeRaw(destDB, sql: "PRAGMA journal_mode = DELETE")
+        try setOwnerOnlyPermissions(at: temporary)
+        if fm.fileExists(atPath: destinationURL.path) {
+            try fm.removeItem(at: destinationURL)
+        }
+        try fm.moveItem(at: temporary, to: destinationURL)
+        try? setOwnerOnlyPermissions(at: destinationURL)
+    }
+
+    /// 从已解压并校验的备份 SQLite 数据库导入数据（支持 `merge` 合并与 `replace` 覆盖，绝不修改本机 `settings`）。
+    public func restoreFromBackupDatabase(
+        at backupDatabaseURL: URL,
+        mode: ClipboardBackupImportMode,
+        now: Date = Date()
+    ) throws -> BackupDatabaseRestoreResult {
+        try requireOpen()
+        let payload = try Self.readBackupDatabasePayload(at: backupDatabaseURL)
+
+        var safetyBackupPath: String?
+        if mode == .replace {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let stamp = formatter.string(from: now)
+            let safetyURL = databaseURL.appendingPathExtension("pre-restore-\(stamp).bak")
+            try writeOnlineBackupSnapshot(to: safetyURL)
+            safetyBackupPath = safetyURL.path
+        }
+
+        var importedRecordCount = 0
+        var mergedDuplicateRecordCount = 0
+        var importedGroupCount = 0
+        var importedTodoCount = 0
+        var importedQRCodeCount = 0
+
+        try transaction {
+            switch mode {
+            case .replace:
+                try execute("DELETE FROM clipboard_group_members")
+                try execute("DELETE FROM clipboard_groups")
+                try execute("DELETE FROM clipboard_records")
+                try execute("DELETE FROM todos")
+                try execute("DELETE FROM qr_codes")
+
+                var insertedRecordIDs = Set<UUID>()
+                for record in payload.records {
+                    try insertOrReplaceRecord(record)
+                    insertedRecordIDs.insert(record.id)
+                    importedRecordCount += 1
+                }
+                var insertedGroupIDs = Set<UUID>()
+                for group in payload.groups {
+                    try execute(
+                        "INSERT INTO clipboard_groups(id, name, color_index, created_at, updated_at) VALUES(?,?,?,?,?) "
+                            + "ON CONFLICT(id) DO UPDATE SET name=excluded.name, color_index=excluded.color_index, created_at=excluded.created_at, updated_at=excluded.updated_at",
+                        bindings: [
+                            .text(group.id.uuidString),
+                            .text(group.name),
+                            .int(ClipboardGroupPalette.normalized(group.colorIndex)),
+                            .double(group.createdAt.timeIntervalSince1970),
+                            .double(group.updatedAt.timeIntervalSince1970)
+                        ]
+                    )
+                    insertedGroupIDs.insert(group.id)
+                    importedGroupCount += 1
+                }
+                for member in payload.groupMembers {
+                    guard insertedGroupIDs.contains(member.groupID),
+                          insertedRecordIDs.contains(member.recordID) else {
+                        continue
+                    }
+                    try execute(
+                        "INSERT INTO clipboard_group_members(group_id, record_id, added_at) VALUES(?,?,?) "
+                            + "ON CONFLICT(group_id, record_id) DO NOTHING",
+                        bindings: [
+                            .text(member.groupID.uuidString),
+                            .text(member.recordID.uuidString),
+                            .double(member.addedAt.timeIntervalSince1970)
+                        ]
+                    )
+                    try execute(
+                        "UPDATE clipboard_records SET favorited_at = ? WHERE id = ? AND favorited_at IS NULL",
+                        bindings: [.double(member.addedAt.timeIntervalSince1970), .text(member.recordID.uuidString)]
+                    )
+                }
+                for todo in payload.todos {
+                    try upsertTodo(todo)
+                    importedTodoCount += 1
+                }
+                for qr in payload.qrCodes {
+                    try upsertQRCode(qr)
+                    importedQRCodeCount += 1
+                }
+                try recordChange()
+
+            case .merge:
+                var recordIDMap: [UUID: UUID] = [:]
+                for incoming in payload.records {
+                    let existing: ClipboardRecord?
+                    if let byID = try fetchRecord(id: incoming.id) {
+                        existing = byID
+                    } else {
+                        existing = try fetchRecordByHash(incoming.contentHash)
+                    }
+                    if let existing {
+                        recordIDMap[incoming.id] = existing.id
+                        var merged = existing
+                        merged.createdAt = max(existing.createdAt, incoming.createdAt)
+                        merged.lastUsedAt = Self.laterDate(existing.lastUsedAt, incoming.lastUsedAt)
+                        merged.favoritedAt = existing.favoritedAt ?? incoming.favoritedAt
+                        if merged.imagePath == nil { merged.imagePath = incoming.imagePath }
+                        if (merged.ocrText ?? "").isEmpty, let ocr = incoming.ocrText, !ocr.isEmpty {
+                            merged.ocrText = ocr
+                            merged.ocrIndexedAt = incoming.ocrIndexedAt
+                        } else if merged.ocrIndexedAt == nil {
+                            merged.ocrIndexedAt = incoming.ocrIndexedAt
+                        }
+                        merged.hasRichText = existing.hasRichText || incoming.hasRichText
+                        if merged.source == ClipboardSource() {
+                            merged.source = incoming.source
+                        }
+                        try insertOrReplaceRecord(merged)
+                        mergedDuplicateRecordCount += 1
+                    } else {
+                        recordIDMap[incoming.id] = incoming.id
+                        try insertOrReplaceRecord(incoming)
+                        importedRecordCount += 1
+                    }
+                }
+
+                for group in payload.groups {
+                    let exists = try queryInt(
+                        "SELECT COUNT(*) FROM clipboard_groups WHERE id = ?",
+                        bindings: [.text(group.id.uuidString)]
+                    ) > 0
+                    if exists {
+                        try touchGroup(id: group.id, date: group.updatedAt)
+                    } else {
+                        try execute(
+                            "INSERT INTO clipboard_groups(id, name, color_index, created_at, updated_at) VALUES(?,?,?,?,?)",
+                            bindings: [
+                                .text(group.id.uuidString),
+                                .text(group.name),
+                                .int(ClipboardGroupPalette.normalized(group.colorIndex)),
+                                .double(group.createdAt.timeIntervalSince1970),
+                                .double(group.updatedAt.timeIntervalSince1970)
+                            ]
+                        )
+                        importedGroupCount += 1
+                    }
+                }
+
+                for member in payload.groupMembers {
+                    let targetRecordID = recordIDMap[member.recordID] ?? member.recordID
+                    let groupExists = try queryInt(
+                        "SELECT COUNT(*) FROM clipboard_groups WHERE id = ?",
+                        bindings: [.text(member.groupID.uuidString)]
+                    ) > 0
+                    let recordExists = try queryInt(
+                        "SELECT COUNT(*) FROM clipboard_records WHERE id = ?",
+                        bindings: [.text(targetRecordID.uuidString)]
+                    ) > 0
+                    guard groupExists && recordExists else { continue }
+                    try execute(
+                        "INSERT INTO clipboard_group_members(group_id, record_id, added_at) VALUES(?,?,?) "
+                            + "ON CONFLICT(group_id, record_id) DO NOTHING",
+                        bindings: [
+                            .text(member.groupID.uuidString),
+                            .text(targetRecordID.uuidString),
+                            .double(member.addedAt.timeIntervalSince1970)
+                        ]
+                    )
+                    try execute(
+                        "UPDATE clipboard_records SET favorited_at = ? WHERE id = ? AND favorited_at IS NULL",
+                        bindings: [.double(member.addedAt.timeIntervalSince1970), .text(targetRecordID.uuidString)]
+                    )
+                }
+
+                for rawTodo in payload.todos {
+                    let exists = try queryInt(
+                        "SELECT COUNT(*) FROM todos WHERE id = ?",
+                        bindings: [.text(rawTodo.id.uuidString)]
+                    ) > 0
+                    guard !exists else { continue }
+                    var todo = rawTodo
+                    if let sourceID = todo.sourceRecordID, let mapped = recordIDMap[sourceID] {
+                        todo.sourceRecordID = mapped
+                    }
+                    try insertTodo(todo)
+                    importedTodoCount += 1
+                }
+
+                for rawQR in payload.qrCodes {
+                    let exists = try queryInt(
+                        "SELECT COUNT(*) FROM qr_codes WHERE id = ?",
+                        bindings: [.text(rawQR.id.uuidString)]
+                    ) > 0
+                    guard !exists else { continue }
+                    var qr = rawQR
+                    if let sourceID = qr.sourceRecordID, let mapped = recordIDMap[sourceID] {
+                        qr.sourceRecordID = mapped
+                    }
+                    try insertQRCode(qr)
+                    importedQRCodeCount += 1
+                }
+
+                try recordChange()
+            }
+        }
+
+        try? makeBackup()
+        return BackupDatabaseRestoreResult(
+            importedRecordCount: importedRecordCount,
+            mergedDuplicateRecordCount: mergedDuplicateRecordCount,
+            importedGroupCount: importedGroupCount,
+            importedTodoCount: importedTodoCount,
+            importedQRCodeCount: importedQRCodeCount,
+            safetyBackupPath: safetyBackupPath
+        )
+    }
+
+    private struct BackupGroupMemberRow {
+        let groupID: UUID
+        let recordID: UUID
+        let addedAt: Date
+    }
+
+    private struct BackupDatabasePayload {
+        let records: [ClipboardRecord]
+        let groups: [ClipboardGroup]
+        let groupMembers: [BackupGroupMemberRow]
+        let todos: [TodoItem]
+        let qrCodes: [QRCodeRecord]
+    }
+
+    private static func laterDate(_ lhs: Date?, _ rhs: Date?) -> Date? {
+        switch (lhs, rhs) {
+        case let (l?, r?): max(l, r)
+        case let (l?, nil): l
+        case let (nil, r?): r
+        case (nil, nil): nil
+        }
+    }
+
+    private static func readBackupDatabasePayload(at url: URL) throws -> BackupDatabasePayload {
+        var db: OpaquePointer?
+        let openResult = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+        guard openResult == SQLITE_OK, let db else {
+            let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let db { sqlite3_close(db) }
+            throw ClipboardBackupError.corruptDatabase(message)
+        }
+        defer { sqlite3_close(db) }
+
+        let integrity = try queryRowsRaw(db, sql: "PRAGMA integrity_check") { $0.text(at: 0) }.first
+        guard integrity == "ok" else {
+            throw ClipboardBackupError.corruptDatabase(integrity ?? "integrity_check failed")
+        }
+        let userVersion = try queryRowsRaw(db, sql: "PRAGMA user_version") { $0.int(at: 0) }.first ?? 0
+        guard userVersion <= maximumReadableSchemaVersion else {
+            throw ClipboardBackupError.unsupportedSchemaVersion(userVersion)
+        }
+
+        let tables = Set(try queryRowsRaw(
+            db,
+            sql: "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ) { $0.text(at: 0) })
+        guard tables.contains("clipboard_records") else {
+            throw ClipboardBackupError.corruptDatabase(L("缺少 clipboard_records 数据表", "Missing clipboard_records table"))
+        }
+
+        let recordCols = Set(try queryRowsRaw(db, sql: "PRAGMA table_info(clipboard_records)") { $0.text(at: 1) })
+        let colExpr: (String) -> String = { name in recordCols.contains(name) ? name : "NULL" }
+        let recordSQL =
+            "SELECT id, kind, preview, text, url_string, image_path, source_name, source_bundle, "
+            + "content_hash, created_at, last_used_at, "
+            + "\(colExpr("favorited_at")), \(colExpr("ocr_text")), \(colExpr("ocr_indexed_at")), "
+            + "\(colExpr("has_rich_text")), \(colExpr("source_device_id")), \(colExpr("source_device_name")) "
+            + "FROM clipboard_records"
+
+        let records: [ClipboardRecord] = try queryRowsRaw(db, sql: recordSQL) { row in
+            guard let id = UUID(uuidString: row.text(at: 0)),
+                  let kind = ClipboardKind(rawValue: row.text(at: 1)) else {
+                throw ClipboardBackupError.corruptDatabase("invalid clipboard_records row")
+            }
+            let normalizedImagePath = row.optionalText(at: 5).flatMap { ClipboardBackupArchive.normalizeAssetFileName($0) }
+            return ClipboardRecord(
+                id: id,
+                kind: kind,
+                preview: row.text(at: 2),
+                text: row.optionalText(at: 3),
+                urlString: row.optionalText(at: 4),
+                imagePath: normalizedImagePath,
+                sourceApplicationName: row.optionalText(at: 6),
+                sourceApplicationBundleIdentifier: row.optionalText(at: 7),
+                sourceDevice: Self.sourceDevice(row, at: 15),
+                contentHash: row.text(at: 8),
+                createdAt: row.date(at: 9),
+                lastUsedAt: row.optionalDate(at: 10),
+                favoritedAt: row.optionalDate(at: 11),
+                ocrText: row.optionalText(at: 12),
+                ocrIndexedAt: row.optionalDate(at: 13),
+                hasRichText: row.int64(at: 14) != 0
+            )
+        }
+
+        var groups: [ClipboardGroup] = []
+        if tables.contains("clipboard_groups") {
+            groups = try queryRowsRaw(
+                db,
+                sql: "SELECT id, name, color_index, created_at, updated_at FROM clipboard_groups"
+            ) { row in
+                guard let id = UUID(uuidString: row.text(at: 0)) else {
+                    throw ClipboardBackupError.corruptDatabase("invalid clipboard_groups row")
+                }
+                return ClipboardGroup(
+                    id: id,
+                    name: row.text(at: 1),
+                    colorIndex: ClipboardGroupPalette.normalized(row.int(at: 2)),
+                    createdAt: row.date(at: 3),
+                    updatedAt: row.date(at: 4)
+                )
+            }
+        }
+
+        var groupMembers: [BackupGroupMemberRow] = []
+        if tables.contains("clipboard_group_members") {
+            groupMembers = try queryRowsRaw(
+                db,
+                sql: "SELECT group_id, record_id, added_at FROM clipboard_group_members"
+            ) { row in
+                guard let groupID = UUID(uuidString: row.text(at: 0)),
+                      let recordID = UUID(uuidString: row.text(at: 1)) else {
+                    throw ClipboardBackupError.corruptDatabase("invalid clipboard_group_members row")
+                }
+                return BackupGroupMemberRow(groupID: groupID, recordID: recordID, addedAt: row.date(at: 2))
+            }
+        }
+
+        var todos: [TodoItem] = []
+        if tables.contains("todos") {
+            todos = try queryRowsRaw(
+                db,
+                sql: "SELECT id, title, detail, is_completed, category_path, external_link, priority, due_date, source_record_id, created_at FROM todos"
+            ) { row in
+                guard let id = UUID(uuidString: row.text(at: 0)) else {
+                    throw ClipboardBackupError.corruptDatabase("invalid todos row")
+                }
+                let priority = TodoPriority(rawValue: row.text(at: 6)) ?? .normal
+                return TodoItem(
+                    id: id,
+                    title: row.text(at: 1),
+                    detail: row.text(at: 2),
+                    isCompleted: row.int(at: 3) != 0,
+                    categoryPath: row.text(at: 4),
+                    externalLinkString: row.optionalText(at: 5),
+                    priority: priority,
+                    dueDate: row.optionalDate(at: 7),
+                    sourceRecordID: row.optionalText(at: 8).flatMap(UUID.init(uuidString:)),
+                    createdAt: row.date(at: 9)
+                )
+            }
+        }
+
+        var qrCodes: [QRCodeRecord] = []
+        if tables.contains("qr_codes") {
+            qrCodes = try queryRowsRaw(
+                db,
+                sql: "SELECT id, content, image_path, source_record_id, created_at FROM qr_codes"
+            ) { row in
+                guard let id = UUID(uuidString: row.text(at: 0)),
+                      let normalizedPath = ClipboardBackupArchive.normalizeAssetFileName(row.text(at: 2)) else {
+                    throw ClipboardBackupError.corruptDatabase("invalid qr_codes row")
+                }
+                return QRCodeRecord(
+                    id: id,
+                    content: row.text(at: 1),
+                    imagePath: normalizedPath,
+                    sourceRecordID: row.optionalText(at: 3).flatMap(UUID.init(uuidString:)),
+                    createdAt: row.date(at: 4)
+                )
+            }
+        }
+
+        return BackupDatabasePayload(
+            records: records,
+            groups: groups,
+            groupMembers: groupMembers,
+            todos: todos,
+            qrCodes: qrCodes
+        )
+    }
+
+    private static func executeRaw(_ db: OpaquePointer, sql: String, bindings: [SQLiteBinding] = []) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(statement) }
+        try bindRaw(db, bindings: bindings, to: statement)
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            if step == SQLITE_ROW { continue }
+            throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    private static func queryRowsRaw<T>(
+        _ db: OpaquePointer,
+        sql: String,
+        bindings: [SQLiteBinding] = [],
+        transform: (SQLiteRow) throws -> T
+    ) throws -> [T] {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(statement) }
+        try bindRaw(db, bindings: bindings, to: statement)
+        var values: [T] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW, let statement else {
+                throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            values.append(try transform(SQLiteRow(statement: statement)))
+        }
+        return values
+    }
+
+    private static func bindRaw(_ db: OpaquePointer, bindings: [SQLiteBinding], to statement: OpaquePointer?) throws {
+        for (index, binding) in bindings.enumerated() {
+            let position = Int32(index + 1)
+            let result: Int32
+            switch binding {
+            case let .text(value): result = value.withCString { sqlite3_bind_text(statement, position, $0, -1, sqliteTransient) }
+            case let .optionalText(value):
+                if let value { result = value.withCString { sqlite3_bind_text(statement, position, $0, -1, sqliteTransient) } }
+                else { result = sqlite3_bind_null(statement, position) }
+            case let .int(value): result = sqlite3_bind_int64(statement, position, sqlite3_int64(value))
+            case let .int64(value): result = sqlite3_bind_int64(statement, position, sqlite3_int64(value))
+            case let .double(value): result = sqlite3_bind_double(statement, position, value)
+            case let .optionalDouble(value): result = value.map { sqlite3_bind_double(statement, position, $0) } ?? sqlite3_bind_null(statement, position)
+            case let .blob(value): result = value.withUnsafeBytes { sqlite3_bind_blob(statement, position, $0.baseAddress, Int32(value.count), sqliteTransient) }
+            }
+            guard result == SQLITE_OK else {
+                throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+            }
+        }
+    }
+
     public func makeBackup() throws {
         try requireOpen()
         try execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1320,15 +1915,17 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         )
     }
 
-    private func fetchTodos() throws -> [TodoItem] {
-        try queryRows("SELECT id,title,detail,is_completed,category_path,external_link,priority,due_date,source_record_id,created_at FROM todos ORDER BY created_at DESC, id DESC") { row in
+    public func fetchTodos() throws -> [TodoItem] {
+        try requireOpen()
+        return try queryRows("SELECT id,title,detail,is_completed,category_path,external_link,priority,due_date,source_record_id,created_at FROM todos ORDER BY created_at DESC, id DESC") { row in
             guard let id = UUID(uuidString: row.text(at: 0)), let priority = TodoPriority(rawValue: row.text(at: 6)) else { throw SQLiteDatabaseError.invalidRow("todo") }
             return TodoItem(id: id, title: row.text(at: 1), detail: row.text(at: 2), isCompleted: row.int(at: 3) != 0, categoryPath: row.text(at: 4), externalLinkString: row.optionalText(at: 5), priority: priority, dueDate: row.optionalDate(at: 7), sourceRecordID: row.optionalText(at: 8).flatMap(UUID.init(uuidString:)), createdAt: row.date(at: 9))
         }
     }
 
-    private func fetchQRCodes() throws -> [QRCodeRecord] {
-        try queryRows("SELECT id,content,image_path,source_record_id,created_at FROM qr_codes ORDER BY created_at DESC, id DESC") { row in
+    public func fetchQRCodes() throws -> [QRCodeRecord] {
+        try requireOpen()
+        return try queryRows("SELECT id,content,image_path,source_record_id,created_at FROM qr_codes ORDER BY created_at DESC, id DESC") { row in
             guard let id = UUID(uuidString: row.text(at: 0)) else { throw SQLiteDatabaseError.invalidRow("qr") }
             return QRCodeRecord(id: id, content: row.text(at: 1), imagePath: row.text(at: 2), sourceRecordID: row.optionalText(at: 3).flatMap(UUID.init(uuidString:)), createdAt: row.date(at: 4))
         }

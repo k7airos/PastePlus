@@ -271,6 +271,28 @@ public sealed class HistoryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task PasteKeepsPositionAndCreatedAtWhenAsked()
+    {
+        _settings.Update(settings => settings with { KeepHistoryOrderAfterPaste = true });
+        foreach (var text in new[] { "first", "second" })
+        {
+            _clipboard.Next = new ClipboardPayload.Text(text);
+            await _service.IngestCurrentAsync(null);
+            _clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        var before = _service.Query(new HistoryQuery()).Records;
+        var first = before.Single(r => r.Text == "first");
+
+        await _service.PasteAsync(first, new WindowHandle(42));
+
+        var after = _service.Query(new HistoryQuery()).Records;
+        Assert.Equal(["second", "first"], after.Select(r => r.Text));
+        Assert.Equal(first.CreatedAt, after[1].CreatedAt);
+        Assert.Equal(_clock.GetUtcNow(), after[1].LastUsedAt);
+        Assert.Equal("first", _clipboard.LastWrittenText);
+    }
+
+    [Fact]
     public async Task ClipboardEventsAreDebouncedAndIngested()
     {
         var clock = TimeProvider.System; // 这里需要真实计时器驱动防抖

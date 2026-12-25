@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
 using PastePlus.Native.Capture;
+using PastePlus.Native.Input;
 using PastePlus.Native.Recording;
 using PastePlus.Native.Windowing;
 using Windows.Graphics;
@@ -19,8 +20,8 @@ namespace PastePlus.App.Views;
 /// 长截图（mac ScrollingCaptureHUDView + ScrollingCapturePreviewView）：截图遮罩关掉后，用户滚动选区里的内容，
 /// 屏幕顶部的浮条显示已捕获的段数和“完成”，选区旁边的小窗显示拼接预览，选区外侧有强调色细框。
 /// 完成后长图进入标注（与 mac 一样），在那里复制、保存或钉图。浮条、预览和细框都不会被截进去。
-/// 抓帧在后台线程上约 15 帧 / 秒（DXGI 桌面复制，画面没变时不拷贝），拼接规则与 mac 相同（<see cref="ScrollingCaptureSession"/>）：
-/// 滚太快对不上时不硬接，提示往回滚一点，重新对上后继续；固定的底栏只保留一份。
+/// 抓帧在后台线程上约 30 帧 / 秒（DXGI 桌面复制，画面没变时不拷贝），拼接规则与 mac 相同（<see cref="ScrollingCaptureSession"/>）：
+/// 滚太快对不上时不硬接，提示往回滚一点，重新对上后继续；固定的顶栏、底栏只保留一份。
 /// </summary>
 internal sealed class ScrollingCaptureWindow : Window
 {
@@ -33,12 +34,22 @@ internal sealed class ScrollingCaptureWindow : Window
     private readonly Func<ScreenFrame, Task> _edit;
     private readonly TextBlock _label;
     private readonly TextBlock _hint;
+    private readonly Border _autoScroll;
+    private readonly FontIcon _autoScrollGlyph;
+    private readonly TextBlock _autoScrollLabel;
     private readonly SurfaceButton _finish;
     private readonly Border _capsule;
     private readonly RectInt32 _workArea;
     private SizeInt32 _size;
-    private const double SampleInterval = 1.0 / 15;
-    private static string DefaultHint => L("请向下滚动；太快时会提示回滚，让画面保持重叠", "Scroll down slowly; scroll back slightly if prompted to keep overlap");
+    private readonly nint _hwnd;
+    private readonly double _scale;
+    private readonly ScrollingAutoScrollStateMachine _autoScrollMachine = new();
+    private readonly ScrollInjector _scrollInjector = new();
+    private UiTimer? _initialPulseTimer;
+    private UiTimer? _autoScrollTimer;
+    private const double SampleInterval = 1.0 / ScrollingCapturePolicy.TargetFps;
+    private static string DefaultHint => L("请向下滚动，或点「自动滚动」自动采集；太快时会提示回滚", "Scroll down or click Auto Scroll; scroll back slightly if prompted");
+    private const string PlayGlyph = "\uE768";
     private ScrollPreviewWindow? _preview;
     private RegionFrame? _frame;
     private ScrollingCaptureSession? _session;
@@ -59,6 +70,27 @@ internal sealed class ScrollingCaptureWindow : Window
         _label.VerticalAlignment = VerticalAlignment.Center;
         _hint = Label(DefaultHint, 10, Color.FromArgb(166, 255, 255, 255));
         _hint.HorizontalAlignment = HorizontalAlignment.Center;
+        _autoScrollGlyph = Glyph(PlayGlyph, 10, White);
+        _autoScrollLabel = Label(L("自动滚动", "Auto Scroll"), 11, White, Microsoft.UI.Text.FontWeights.SemiBold);
+        var autoScrollRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        autoScrollRow.Children.Add(_autoScrollGlyph);
+        autoScrollRow.Children.Add(_autoScrollLabel);
+        _autoScroll = new Border
+        {
+            Padding = new Thickness(10, 5, 10, 5),
+            CornerRadius = new CornerRadius(12),
+            Background = Palette.Brush(Color.FromArgb(32, 255, 255, 255)),
+            BorderBrush = Palette.Brush(Color.FromArgb(46, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Child = autoScrollRow,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(_autoScroll, L("开启自动向下滚动（任意操作可随时暂停）", "Start auto-scrolling down (any user input pauses immediately)"));
+        _autoScroll.Tapped += (_, args) =>
+        {
+            args.Handled = true;
+            ToggleAutoScroll();
+        };
         _finish = InteractiveSurfaceButton(palette, Label(L("完成", "Finish"), 11, palette.AccentForeground, Microsoft.UI.Text.FontWeights.SemiBold), async () =>
         {
             try { await FinishAsync(); }
@@ -67,9 +99,10 @@ internal sealed class ScrollingCaptureWindow : Window
         _finish.VerticalAlignment = VerticalAlignment.Center;
         // 浮条不抢焦点，回车和 Esc 在滚动中的应用里到不了这里，所以按钮上不标快捷键。
         var cancel = RecordingWindow.HudCloseButton(palette, L("取消长截图", "Cancel long screenshot"), Close);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
         row.Children.Add(Glyph("", 12, palette.Accent));
         row.Children.Add(_label);
+        row.Children.Add(_autoScroll);
         row.Children.Add(_finish);
         row.Children.Add(cancel);
         var stack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
@@ -100,18 +133,29 @@ internal sealed class ScrollingCaptureWindow : Window
         AppWindow.SetPresenter(presenter);
         WindowChrome.HideFromSwitchers(this);
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+        _hwnd = hwnd;
         FloatingWindow.Prepare(this);
         CaptureExclusion.Exclude(hwnd);
         WindowHelper.PreventActivation(hwnd);
         _workArea = DisplayArea.GetFromPoint(new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2), DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new PointInt32(_workArea.X, _workArea.Y));
         var scale = WindowHelper.ScaleFor(hwnd);
-        var size = new SizeInt32((int)(360 * scale), (int)(64 * scale));
+        _scale = Math.Max(scale, 0.5);
+        var size = new SizeInt32((int)(468 * scale), (int)(68 * scale));
         AppWindow.MoveAndResize(new RectInt32(_workArea.X + (_workArea.Width - size.Width) / 2, _workArea.Y + (int)(24 * scale), size.Width, size.Height));
+
+        _initialPulseTimer = new UiTimer(DispatcherQueue, ScrollingAutoScrollPolicy.InitialPulseDelay, OnInitialAutoScrollTick, repeating: false);
+        _autoScrollTimer = new UiTimer(DispatcherQueue, ScrollingAutoScrollPolicy.PulseInterval, OnAutoScrollPulseTick, repeating: true);
 
         this.WhenClosed(() =>
         {
             _closed = true;
+            StopAutoScroll(resetMachine: true);
+            _initialPulseTimer?.Dispose();
+            _initialPulseTimer = null;
+            _autoScrollTimer?.Dispose();
+            _autoScrollTimer = null;
+            _scrollInjector.Dispose();
             StopCapture();
             _frame?.Dispose();
             _frame = null;
@@ -132,7 +176,7 @@ internal sealed class ScrollingCaptureWindow : Window
         var desired = _capsule.DesiredSize.Width;
         _capsule.InvalidateMeasure();
         var width = Math.Clamp(Math.Ceiling(desired), 360, Math.Max(360, _workArea.Width / scale - 48));
-        var size = new SizeInt32((int)(width * scale), (int)(64 * scale));
+        var size = new SizeInt32((int)(width * scale), (int)(68 * scale));
         if (size.Width == _size.Width && size.Height == _size.Height) return;
         _size = size;
         var outer = WindowHelper.OuterRectForClient(hwnd, _workArea.X + (_workArea.Width - size.Width) / 2, _workArea.Y + (int)(24 * scale), size.Width, size.Height);
@@ -190,7 +234,7 @@ internal sealed class ScrollingCaptureWindow : Window
                     strips = session.Strips;
                     height = session.Height;
                     gap = session.CoverageGap;
-                    if (strips != _previewStrips && clock.ElapsedMilliseconds - Interlocked.Read(ref _lastPreview) >= 250)
+                    if (strips != _previewStrips && (step == ScrollingStep.Limit || clock.ElapsedMilliseconds - Interlocked.Read(ref _lastPreview) >= 250))
                     {
                         preview = session.Preview();
                         _previewStrips = strips;
@@ -219,9 +263,40 @@ internal sealed class ScrollingCaptureWindow : Window
         {
             if (_closed) return;
             _label.Text = strips <= 1 ? L("长截图 · 滚动内容", "Long Screenshot · Scroll content") : L($"已捕获 {strips} 段 · 约 {height}px", $"{strips} strips · ~{height}px");
-            _hint.Text = step == ScrollingStep.Limit ? L("已达到长截图大小上限，请完成保存", "Maximum long screenshot size reached. Finish to save")
-                : gap ? L("滚动太快，请往回滚一点，让画面重新对上", "Scrolling too fast — scroll back slightly to realign")
-                : DefaultHint;
+            if (step is ScrollingStep.Kept or ScrollingStep.Limit)
+                _autoScrollMachine.RecordStripProgress(strips);
+
+            if (step == ScrollingStep.Limit)
+            {
+                if (_autoScrollMachine.RecordLimitReached() == ScrollingAutoScrollAction.StopInjecting)
+                    StopAutoScroll(resetMachine: false);
+                UpdateAutoScrollButton();
+                _hint.Text = L("已达到长截图大小上限，请完成保存", "Maximum long screenshot size reached. Finish to save");
+            }
+            else if (gap)
+            {
+                var action = _autoScrollMachine.RecordCoverageGap(true);
+                if (action == ScrollingAutoScrollAction.StopInjecting)
+                {
+                    StopAutoScroll(resetMachine: false);
+                    UpdateAutoScrollButton();
+                    _hint.Text = L("检测到内容缺口，已暂停自动滚动 — 请往回滚一点对齐后再继续", "Content gap detected, auto-scroll paused — scroll back slightly to realign");
+                }
+                else
+                {
+                    _hint.Text = L("滚动太快，请往回滚一点，让画面重新对上", "Scrolling too fast — scroll back slightly to realign");
+                }
+            }
+            else if (step == ScrollingStep.GapCleared)
+            {
+                _autoScrollMachine.RecordCoverageGap(false);
+                UpdateAutoScrollButton();
+                _hint.Text = L("重叠已恢复，可继续手动滚动或点击自动滚动", "Overlap restored — continue manually or resume auto-scroll");
+            }
+            else if (!_autoScrollMachine.IsRunning && _autoScrollMachine.State is ScrollingAutoScrollState.Manual)
+            {
+                _hint.Text = DefaultHint;
+            }
             FitToContent();
             if (preview is { } image && _preview is not null)
             {
@@ -231,6 +306,143 @@ internal sealed class ScrollingCaptureWindow : Window
             }
         }
         catch (Exception error) { Log.Error("更新长截图进度失败", error); }
+    }
+
+    private void ToggleAutoScroll()
+    {
+        if (_closed || _busy) return;
+        if (_autoScrollMachine.IsRunning)
+        {
+            _autoScrollMachine.PauseByUser();
+            StopAutoScroll(resetMachine: false);
+            UpdateAutoScrollButton();
+            _hint.Text = L("已暂停自动滚动 — 可手动滚动、回滚补缺口，或再次点击继续", "Auto-scroll paused — scroll manually, rewind gaps, or click Auto Scroll to resume");
+            FitToContent();
+            return;
+        }
+
+        bool hasGap = false;
+        if (_session is { } session)
+        {
+            lock (session) hasGap = session.CoverageGap;
+        }
+        if (hasGap || _autoScrollMachine.HasUnresolvedGap)
+        {
+            _autoScrollMachine.RecordCoverageGap(true);
+            UpdateAutoScrollButton();
+            _hint.Text = L("仍有内容缺口 — 请往回滚一点对齐后再开启自动滚动", "Content gap unresolved — scroll back slightly to realign before starting auto-scroll");
+            FitToContent();
+            return;
+        }
+
+        var action = _autoScrollMachine.Start();
+        if (action != ScrollingAutoScrollAction.StartInjecting) return;
+
+        try
+        {
+            _scrollInjector.StartSession(_region, _hwnd, _scale, OnUserInterruptionFromHook);
+            _initialPulseTimer?.Restart();
+            UpdateAutoScrollButton();
+            _hint.Text = L("正在自动向下滚动… 移动鼠标、点击或按键可随时暂停", "Auto-scrolling down… Move mouse, click, or press any key to pause");
+            FitToContent();
+        }
+        catch (Exception error)
+        {
+            Log.Error("启动自动滚动失败", error);
+            _autoScrollMachine.PauseByUser();
+            StopAutoScroll(resetMachine: false);
+            UpdateAutoScrollButton();
+            _hint.Text = L("无法启动自动滚动，请改为手动滚动", "Unable to start auto-scroll — please scroll manually");
+            FitToContent();
+        }
+    }
+
+    private void OnInitialAutoScrollTick()
+    {
+        if (_closed || !_autoScrollMachine.IsRunning) return;
+        OnAutoScrollPulseTick();
+        if (!_closed && _autoScrollMachine.IsRunning)
+            _autoScrollTimer?.Start();
+    }
+
+    private void OnAutoScrollPulseTick()
+    {
+        if (_closed || _busy) { StopAutoScroll(resetMachine: false); return; }
+        var action = _autoScrollMachine.RecordPulseTick();
+        switch (action)
+        {
+            case ScrollingAutoScrollAction.InjectPulse:
+                var delta = ScrollingAutoScrollPolicy.WindowsWheelDelta(_region.Height / _scale);
+                ScrollInjector.ScrollDown(delta);
+                break;
+
+            case ScrollingAutoScrollAction.StopAndFinish:
+                StopAutoScroll(resetMachine: false);
+                UpdateAutoScrollButton();
+                _hint.Text = L("已滚动到底部，正在完成拼接…", "Reached bottom — finishing stitch…");
+                FitToContent();
+                _ = FinishFromAutoScrollAsync();
+                break;
+
+            case ScrollingAutoScrollAction.StopInjecting:
+                StopAutoScroll(resetMachine: false);
+                UpdateAutoScrollButton();
+                _hint.Text = _autoScrollMachine.State == ScrollingAutoScrollState.PausedNotScrollable
+                    ? L("未检测到内容滚动 — 请确认选区可滚动，或改为手动滚动", "No scrolling detected — check the scroll area or scroll manually")
+                    : L("检测到内容缺口，已暂停自动滚动 — 请往回滚一点对齐后再继续", "Content gap detected, auto-scroll paused — scroll back slightly to realign");
+                FitToContent();
+                break;
+        }
+    }
+
+    private async Task FinishFromAutoScrollAsync()
+    {
+        try { await FinishAsync(); }
+        catch (Exception error) { Log.Error("自动滚动触底完成长截图失败", error); }
+    }
+
+    private void OnUserInterruptionFromHook()
+    {
+        if (_closed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            var action = _autoScrollMachine.RecordUserInterruption();
+            StopAutoScroll(resetMachine: false);
+            UpdateAutoScrollButton();
+            if (action == ScrollingAutoScrollAction.StopInjecting)
+            {
+                _hint.Text = L("已暂停自动滚动 — 可手动滚动、回滚补缺口，或再次点击继续", "Auto-scroll paused — scroll manually, rewind gaps, or click Auto Scroll to resume");
+                FitToContent();
+            }
+        });
+    }
+
+    private void StopAutoScroll(bool resetMachine)
+    {
+        _initialPulseTimer?.Stop();
+        _autoScrollTimer?.Stop();
+        _scrollInjector.StopMonitoring();
+        if (resetMachine) _autoScrollMachine.Reset();
+    }
+
+    private void UpdateAutoScrollButton()
+    {
+        if (_closed) return;
+        var running = _autoScrollMachine.IsRunning;
+        _autoScrollGlyph.Glyph = running ? Icons.Pause : PlayGlyph;
+        _autoScrollGlyph.Foreground = Palette.Brush(running ? _palette.Accent : White);
+        _autoScrollLabel.Text = running ? L("暂停", "Pause") : L("自动滚动", "Auto Scroll");
+        _autoScrollLabel.Foreground = Palette.Brush(running ? _palette.Accent : White);
+        _autoScroll.Background = running
+            ? Palette.Brush(_palette.Accent, 0.2)
+            : Palette.Brush(Color.FromArgb(32, 255, 255, 255));
+        _autoScroll.BorderBrush = running
+            ? Palette.Brush(_palette.Accent, 0.55)
+            : Palette.Brush(Color.FromArgb(46, 255, 255, 255));
+        ToolTipService.SetToolTip(_autoScroll, running
+            ? L("暂停自动滚动（移动鼠标、点击或按键也会立即暂停）", "Pause auto-scroll (moving mouse, clicking, or pressing a key also pauses)")
+            : L("开启自动向下滚动（任意操作可随时暂停）", "Start auto-scrolling down (any user input pauses immediately)"));
     }
 
     private void StopCapture()
@@ -246,10 +458,33 @@ internal sealed class ScrollingCaptureWindow : Window
             var session = _session;
             if (_busy || session is null || _closed) return;
             int strips;
-            lock (session) strips = session.Strips;
-            if (strips <= 1) { _hint.Text = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet. Scroll down first"); FitToContent(); return; }
+            bool gap;
+            bool truncated;
+            lock (session) (strips, gap, truncated) = (session.Strips, session.CoverageGap, session.Truncated);
+            if (!truncated && strips <= 1)
+            {
+                if (_autoScrollMachine.PauseByUser() == ScrollingAutoScrollAction.StopInjecting)
+                {
+                    StopAutoScroll(resetMachine: false);
+                    UpdateAutoScrollButton();
+                }
+                _hint.Text = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet. Scroll down first");
+                FitToContent();
+                return;
+            }
+            if (!truncated && gap)
+            {
+                _autoScrollMachine.RecordCoverageGap(true);
+                StopAutoScroll(resetMachine: false);
+                UpdateAutoScrollButton();
+                _hint.Text = L("仍有内容缺口 — 请往回滚一点，重新对上后再完成", "Content gap still unresolved — scroll back slightly to realign before finishing");
+                FitToContent();
+                return;
+            }
+            StopAutoScroll(resetMachine: false);
             _busy = true;
             _label.Text = L("正在拼接…", "Stitching…");
+            _autoScroll.Visibility = Visibility.Collapsed;
             _finish.Visibility = Visibility.Collapsed;
             await Task.Run(StopCapture);
             if (_closed) return;
@@ -262,7 +497,12 @@ internal sealed class ScrollingCaptureWindow : Window
         catch (Exception error)
         {
             Log.Error("长截图导出失败", error);
-            if (!_closed) { _hint.Text = L("无法拼接，请重试", "Could not stitch. Please try again"); _finish.Visibility = Visibility.Visible; }
+            if (!_closed)
+            {
+                _hint.Text = L("无法拼接，请重试", "Could not stitch. Please try again");
+                _autoScroll.Visibility = Visibility.Visible;
+                _finish.Visibility = Visibility.Visible;
+            }
         }
         finally { _busy = false; }
     }

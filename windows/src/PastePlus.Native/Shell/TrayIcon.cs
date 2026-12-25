@@ -17,6 +17,8 @@ public sealed unsafe class TrayIcon : IDisposable
 {
     private const uint IconId = 1;
     private const uint CallbackMessage = PInvoke.WM_APP + 1;
+    // 气泡收起、超时、被点击（shellapi.h 的 NIN_BALLOON*）。
+    private const uint BalloonHide = 0x403, BalloonTimeout = 0x404, BalloonClick = 0x405;
 
     private readonly MessageWindow _window;
     private HICON _icon;
@@ -24,8 +26,10 @@ public sealed unsafe class TrayIcon : IDisposable
     // 资源管理器重启后会广播这个消息，需要重新添加图标。
     private readonly uint _taskbarCreated = PInvoke.RegisterWindowMessage("TaskbarCreated");
     private bool _disposed;
+    private bool _visible;
+    private bool _added;
 
-    public TrayIcon(MessageWindow window, string iconPath, string tooltip)
+    public TrayIcon(MessageWindow window, string iconPath, string tooltip, bool visible = true)
     {
         _window = window;
         _tooltip = tooltip;
@@ -35,7 +39,17 @@ public sealed unsafe class TrayIcon : IDisposable
                 IMAGE_FLAGS.LR_LOADFROMFILE | IMAGE_FLAGS.LR_DEFAULTSIZE).Value;
         }
         _window.Message += OnMessage;
-        Add();
+        SetVisible(visible);
+    }
+
+    /// <summary>按设置显示或隐藏图标。</summary>
+    public void SetVisible(bool visible)
+    {
+        // 没有变化就不动：隐藏状态下为气泡临时加的图标不能被其他设置改动顺手删掉。
+        if (_disposed || visible == _visible) return;
+        _visible = visible;
+        if (visible) Add();
+        else Remove();
     }
 
     /// <summary>左键单击图标。</summary>
@@ -80,9 +94,11 @@ public sealed unsafe class TrayIcon : IDisposable
         }
     }
 
-    /// <summary>弹出系统通知（Windows 10/11 上显示为通知中心的消息）。</summary>
+    /// <summary>弹出系统通知（Windows 10/11 上显示为通知中心的消息）。图标隐藏时临时加回来，气泡结束后再移除。</summary>
     public void ShowNotification(string title, string text)
     {
+        if (_disposed) return;
+        Add();
         var data = CreateData();
         data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_INFO;
         data.dwInfoFlags = NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO;
@@ -95,7 +111,8 @@ public sealed unsafe class TrayIcon : IDisposable
     {
         if (_taskbarCreated != 0 && message == _taskbarCreated)
         {
-            Add();
+            _added = false;
+            if (_visible) Add();
             return false;
         }
         if (message != CallbackMessage) return false;
@@ -109,12 +126,24 @@ public sealed unsafe class TrayIcon : IDisposable
             case PInvoke.WM_CONTEXTMENU:
                 MenuRequested?.Invoke(this, EventArgs.Empty);
                 break;
+            case BalloonHide or BalloonTimeout or BalloonClick when !_visible:
+                Remove();
+                break;
         }
         return true;
     }
 
+    /// <summary>无条件删除：添加偶尔会超时返回失败但图标实际已经加上，删不存在的图标没有副作用。</summary>
+    private void Remove()
+    {
+        var data = CreateData();
+        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, in data);
+        _added = false;
+    }
+
     private void Add()
     {
+        if (_added) return;
         var data = CreateData();
         data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_MESSAGE | NOTIFY_ICON_DATA_FLAGS.NIF_TIP | NOTIFY_ICON_DATA_FLAGS.NIF_SHOWTIP;
         if (!_icon.IsNull)
@@ -124,7 +153,7 @@ public sealed unsafe class TrayIcon : IDisposable
         }
         data.uCallbackMessage = CallbackMessage;
         _tooltip.AsSpan(0, Math.Min(_tooltip.Length, data.szTip.Length - 1)).CopyTo(data.szTip.AsSpan());
-        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data);
+        _added = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data);
 
         data.uVersion = PInvoke.NOTIFYICON_VERSION_4;
         PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_SETVERSION, in data);
@@ -141,8 +170,7 @@ public sealed unsafe class TrayIcon : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        var data = CreateData();
-        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, in data);
+        Remove();
         if (!_icon.IsNull)
         {
             PInvoke.DestroyIcon(_icon);

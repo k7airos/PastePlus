@@ -428,7 +428,7 @@ private struct ScreenshotSelectionChromeView: View {
                 switch interactionState.hoverTarget {
                 case .selection, .resize:
                     return true
-                case .none, .annotation:
+                case .none, .annotation, .annotationResize:
                     return false
                 }
             }()
@@ -778,6 +778,7 @@ private final class ScreenshotAnnotationRenderCache: ObservableObject {
         let cornerRadius: CGFloat
         let mosaicBlockSize: Double?
         let mosaicPreviewID: ObjectIdentifier?
+        let blurPreviewID: ObjectIdentifier?
         let restoreSourceID: ObjectIdentifier?
         let isScopedRestoreSource: Bool
         let scale: CGFloat
@@ -931,6 +932,7 @@ private struct ScreenshotAnnotationLayerView: View {
     let isDraggingMove: Bool
     let isScopedRestoreSource: Bool
     let mosaicPreview: NSImage?
+    let blurPreview: NSImage?
     let mosaicBlockSize: Double
     let restoreSource: NSImage
     let displayScale: CGFloat
@@ -950,24 +952,37 @@ private struct ScreenshotAnnotationLayerView: View {
         let committed = annotations.filter { $0.id != textDraftAnnotationID }
         let draft = interactionState.draftAnnotation
         let hoveredID: UUID? = {
-            if case let .annotation(id) = interactionState.hoverTarget { return id }
-            return nil
+            switch interactionState.hoverTarget {
+            case let .annotation(id), let .annotationResize(id, _):
+                return id
+            default:
+                return nil
+            }
         }()
         let isPulsing = selectedAnnotationID != nil && selectionPulseOpacity < 0.999
         let hasActiveHover = hoveredID != nil && hoveredID != selectedAnnotationID
-        let usesMosaicOrRestore = committed.contains { $0.kind == .mosaic || $0.kind == .eraser }
+        let hasSelectedSpotlight = selectedAnnotationID.flatMap { id in
+            committed.first(where: { $0.id == id && $0.kind == .spotlight })
+        } != nil
+        let isDrawingSpotlight = draft?.kind == .spotlight
+        let usesMosaicOrRestore = committed.contains { $0.kind == .mosaic || $0.kind == .eraser || $0.kind == .spotlight }
         let shouldBake = !isPulsing
             && !hasActiveHover
+            && !hasSelectedSpotlight
+            && !isDrawingSpotlight
             && (committed.count >= 12 || (usesMosaicOrRestore && committed.count >= 4))
         let _ = committed.isEmpty ? cache.invalidateBakedImage() : ()
+        let hasPixelateMosaic = committed.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate }
+        let hasBlurMosaic = committed.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur }
         let bakeKey = ScreenshotAnnotationRenderCache.BakeKey(
             annotations: committed,
             localSize: local.size,
             localOriginIfSpatialSourcesUsed: (usesMosaicOrRestore && !isScopedRestoreSource) ? local.origin : nil,
             canvasSize: canvasSize,
             cornerRadius: cornerRadius,
-            mosaicBlockSize: committed.contains(where: { $0.kind == .mosaic }) ? mosaicBlockSize : nil,
-            mosaicPreviewID: committed.contains(where: { $0.kind == .mosaic }) ? mosaicPreview.map(ObjectIdentifier.init) : nil,
+            mosaicBlockSize: (hasPixelateMosaic || hasBlurMosaic) ? mosaicBlockSize : nil,
+            mosaicPreviewID: hasPixelateMosaic ? mosaicPreview.map(ObjectIdentifier.init) : nil,
+            blurPreviewID: hasBlurMosaic ? blurPreview.map(ObjectIdentifier.init) : nil,
             restoreSourceID: committed.contains(where: { $0.kind == .eraser }) ? ObjectIdentifier(restoreSource) : nil,
             isScopedRestoreSource: isScopedRestoreSource,
             scale: max(displayScale, 1)
@@ -1049,103 +1064,308 @@ private struct ScreenshotAnnotationLayerView: View {
         applySelectionPulse: Bool
     ) -> some View {
         let segments = ScreenshotAnnotationLayering.segments(from: all)
-        ZStack {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                if let mosaicPreview, !segment.mosaics.isEmpty {
-                    mosaicSegmentOverlay(
-                        segment.mosaics,
-                        preview: mosaicPreview,
-                        canvasSize: canvasSize,
-                        local: local
-                    )
+        let spotlights = ScreenshotAnnotationLayering.spotlights(in: all)
+        if spotlights.isEmpty {
+            ZStack {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    let pixelateMosaics = segment.mosaics.filter { $0.resolvedMosaicStyle == .pixelate }
+                    let blurMosaics = segment.mosaics.filter { $0.resolvedMosaicStyle == .gaussianBlur }
+                    if let mosaicPreview, !pixelateMosaics.isEmpty {
+                        mosaicSegmentOverlay(
+                            pixelateMosaics,
+                            preview: mosaicPreview,
+                            interpolation: .none,
+                            canvasSize: canvasSize,
+                            local: local
+                        )
+                    }
+                    if let blurPreview, !blurMosaics.isEmpty {
+                        mosaicSegmentOverlay(
+                            blurMosaics,
+                            preview: blurPreview,
+                            interpolation: .high,
+                            canvasSize: canvasSize,
+                            local: local
+                        )
+                    }
+
+                    Canvas { context, _ in
+                        let localBounds = CGRect(origin: .zero, size: local.size)
+
+                        for annotation in segment.mosaics {
+                            drawMosaicSelectionChrome(
+                                annotation,
+                                local: local,
+                                hoveredID: hoveredID,
+                                applySelectionPulse: applySelectionPulse,
+                                context: &context
+                            )
+                        }
+
+                        drawSegmentForeground(
+                            segment,
+                            localBounds: localBounds,
+                            hoveredID: hoveredID,
+                            applySelectionPulse: applySelectionPulse,
+                            context: &context
+                        )
+
+                        if let restoreMask = segment.restoreMask {
+                            drawRestoreMask(
+                                restoreMask,
+                                restoreSource: restoreSource,
+                                local: local,
+                                canvasSize: canvasSize,
+                                context: &context
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            ZStack {
+                // 1. 隐私层（马赛克/高斯模糊 + 还原橡皮擦）
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    let pixelateMosaics = segment.mosaics.filter { $0.resolvedMosaicStyle == .pixelate }
+                    let blurMosaics = segment.mosaics.filter { $0.resolvedMosaicStyle == .gaussianBlur }
+                    if let mosaicPreview, !pixelateMosaics.isEmpty {
+                        mosaicSegmentOverlay(
+                            pixelateMosaics,
+                            preview: mosaicPreview,
+                            interpolation: .none,
+                            canvasSize: canvasSize,
+                            local: local
+                        )
+                    }
+                    if let blurPreview, !blurMosaics.isEmpty {
+                        mosaicSegmentOverlay(
+                            blurMosaics,
+                            preview: blurPreview,
+                            interpolation: .high,
+                            canvasSize: canvasSize,
+                            local: local
+                        )
+                    }
+                    if segment.restoreMask != nil || !segment.mosaics.isEmpty {
+                        Canvas { context, _ in
+                            for annotation in segment.mosaics {
+                                drawMosaicSelectionChrome(
+                                    annotation,
+                                    local: local,
+                                    hoveredID: hoveredID,
+                                    applySelectionPulse: applySelectionPulse,
+                                    context: &context
+                                )
+                            }
+                            if let restoreMask = segment.restoreMask {
+                                drawRestoreMask(
+                                    restoreMask,
+                                    restoreSource: restoreSource,
+                                    local: local,
+                                    canvasSize: canvasSize,
+                                    context: &context
+                                )
+                            }
+                        }
+                    }
                 }
 
+                // 2. 单一统一聚光灯暗色蒙版 + 3. 前景标注（位于聚光灯之上）
                 Canvas { context, _ in
                     let localBounds = CGRect(origin: .zero, size: local.size)
-
-                    for annotation in segment.mosaics {
-                        let selected = annotation.id == selectedAnnotationID
-                        let highlighted = !selected && annotation.id == hoveredID
-                        if selected || highlighted {
-                            let bounds = CGRect(
-                                x: min(annotation.startX, annotation.endX) * local.width,
-                                y: min(annotation.startY, annotation.endY) * local.height,
-                                width: abs(annotation.endX - annotation.startX) * local.width,
-                                height: abs(annotation.endY - annotation.startY) * local.height
-                            )
-                            if highlighted {
-                                context.stroke(Path(bounds), with: .color(PanelDesign.accent), lineWidth: 2)
-                            }
-                            if selected && applySelectionPulse {
-                                context.fill(
-                                    Path(bounds),
-                                    with: .color(.white.opacity(0.3 * (1 - selectionPulseOpacity)))
-                                )
-                            }
-                        }
-                    }
-
-                    for annotation in segment.highlighters {
-                        let selected = annotation.id == selectedAnnotationID
-                        let needsPulseLayer = applySelectionPulse && selected && selectionPulseOpacity < 0.999
-                        let isCacheable = annotation.id != interactionState.draftAnnotation?.id
-                        if needsPulseLayer {
-                            context.drawLayer { layerCtx in
-                                layerCtx.opacity = selectionPulseOpacity
-                                drawAnnotation(
-                                    annotation,
-                                    in: localBounds,
-                                    context: &layerCtx,
-                                    highlighted: !selected && annotation.id == hoveredID,
-                                    isCacheable: isCacheable
-                                )
-                            }
-                        } else {
-                            drawAnnotation(
-                                annotation,
-                                in: localBounds,
-                                context: &context,
-                                highlighted: !selected && annotation.id == hoveredID,
-                                isCacheable: isCacheable
-                            )
-                        }
-                    }
-
-                    for annotation in segment.foregrounds {
-                        let selected = annotation.id == selectedAnnotationID
-                        let needsPulseLayer = applySelectionPulse && selected && selectionPulseOpacity < 0.999
-                        let isCacheable = annotation.id != interactionState.draftAnnotation?.id
-                        if needsPulseLayer {
-                            context.drawLayer { layerCtx in
-                                layerCtx.opacity = selectionPulseOpacity
-                                drawAnnotation(
-                                    annotation,
-                                    in: localBounds,
-                                    context: &layerCtx,
-                                    highlighted: !selected && annotation.id == hoveredID,
-                                    isCacheable: isCacheable
-                                )
-                            }
-                        } else {
-                            drawAnnotation(
-                                annotation,
-                                in: localBounds,
-                                context: &context,
-                                highlighted: !selected && annotation.id == hoveredID,
-                                isCacheable: isCacheable
-                            )
-                        }
-                    }
-
-                    if let restoreMask = segment.restoreMask {
-                        drawRestoreMask(
-                            restoreMask,
-                            restoreSource: restoreSource,
-                            local: local,
-                            canvasSize: canvasSize,
+                    drawUnifiedSpotlightOverlay(
+                        spotlights,
+                        in: localBounds,
+                        hoveredID: hoveredID,
+                        applySelectionPulse: applySelectionPulse,
+                        context: &context
+                    )
+                    for segment in segments {
+                        drawSegmentForeground(
+                            segment,
+                            localBounds: localBounds,
+                            hoveredID: hoveredID,
+                            applySelectionPulse: applySelectionPulse,
                             context: &context
                         )
                     }
+                }
+            }
+        }
+    }
+
+    private func drawMosaicSelectionChrome(
+        _ annotation: ScreenshotAnnotation,
+        local: CGRect,
+        hoveredID: UUID?,
+        applySelectionPulse: Bool,
+        context: inout GraphicsContext
+    ) {
+        let selected = annotation.id == selectedAnnotationID
+        let highlighted = !selected && annotation.id == hoveredID
+        if selected || highlighted {
+            let bounds = CGRect(
+                x: min(annotation.startX, annotation.endX) * local.width,
+                y: min(annotation.startY, annotation.endY) * local.height,
+                width: abs(annotation.endX - annotation.startX) * local.width,
+                height: abs(annotation.endY - annotation.startY) * local.height
+            )
+            if highlighted {
+                context.stroke(Path(bounds), with: .color(PanelDesign.accent), lineWidth: 2)
+            }
+            if selected && applySelectionPulse {
+                context.fill(
+                    Path(bounds),
+                    with: .color(.white.opacity(0.3 * (1 - selectionPulseOpacity)))
+                )
+            }
+        }
+    }
+
+    private func drawSegmentForeground(
+        _ segment: ScreenshotAnnotationRenderSegment,
+        localBounds: CGRect,
+        hoveredID: UUID?,
+        applySelectionPulse: Bool,
+        context: inout GraphicsContext
+    ) {
+        for annotation in segment.highlighters {
+            let selected = annotation.id == selectedAnnotationID
+            let needsPulseLayer = applySelectionPulse && selected && selectionPulseOpacity < 0.999
+            let isCacheable = annotation.id != interactionState.draftAnnotation?.id
+            if needsPulseLayer {
+                context.drawLayer { layerCtx in
+                    layerCtx.opacity = selectionPulseOpacity
+                    drawAnnotation(
+                        annotation,
+                        in: localBounds,
+                        context: &layerCtx,
+                        highlighted: !selected && annotation.id == hoveredID,
+                        isCacheable: isCacheable
+                    )
+                }
+            } else {
+                drawAnnotation(
+                    annotation,
+                    in: localBounds,
+                    context: &context,
+                    highlighted: !selected && annotation.id == hoveredID,
+                    isCacheable: isCacheable
+                )
+            }
+        }
+
+        for annotation in segment.foregrounds {
+            let selected = annotation.id == selectedAnnotationID
+            let needsPulseLayer = applySelectionPulse && selected && selectionPulseOpacity < 0.999
+            let isCacheable = annotation.id != interactionState.draftAnnotation?.id
+            if needsPulseLayer {
+                context.drawLayer { layerCtx in
+                    layerCtx.opacity = selectionPulseOpacity
+                    drawAnnotation(
+                        annotation,
+                        in: localBounds,
+                        context: &layerCtx,
+                        highlighted: !selected && annotation.id == hoveredID,
+                        isCacheable: isCacheable
+                    )
+                }
+            } else {
+                drawAnnotation(
+                    annotation,
+                    in: localBounds,
+                    context: &context,
+                    highlighted: !selected && annotation.id == hoveredID,
+                    isCacheable: isCacheable
+                )
+            }
+        }
+    }
+
+    private func drawUnifiedSpotlightOverlay(
+        _ spotlights: [ScreenshotAnnotation],
+        in localBounds: CGRect,
+        hoveredID: UUID?,
+        applySelectionPulse: Bool,
+        context: inout GraphicsContext
+    ) {
+        guard !spotlights.isEmpty, localBounds.width > 0, localBounds.height > 0 else { return }
+        let opacity = ScreenshotPrivacyRenderer.resolvedSpotlightOpacity(for: spotlights)
+        let shorter = Double(min(localBounds.width, localBounds.height))
+
+        func spotlightRect(_ annotation: ScreenshotAnnotation) -> CGRect {
+            CGRect(
+                x: min(annotation.startX, annotation.endX) * localBounds.width,
+                y: min(annotation.startY, annotation.endY) * localBounds.height,
+                width: abs(annotation.endX - annotation.startX) * localBounds.width,
+                height: abs(annotation.endY - annotation.startY) * localBounds.height
+            )
+        }
+
+        func spotlightPath(_ annotation: ScreenshotAnnotation, rect: CGRect) -> Path {
+            let radius = CGFloat(annotation.resolvedCornerRadius(
+                selectionShortSide: shorter,
+                rectWidth: Double(rect.width),
+                rectHeight: Double(rect.height)
+            ))
+            return radius > 0.25
+                ? Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+                : Path(rect)
+        }
+
+        // 单一透明度层：先铺暗色，再以 destinationOut 统一挖空全部焦点，严禁叠加变黑。
+        context.drawLayer { layerCtx in
+            layerCtx.fill(Path(localBounds), with: .color(.black.opacity(opacity)))
+            layerCtx.blendMode = .destinationOut
+            for spotlight in spotlights {
+                let rect = spotlightRect(spotlight)
+                guard rect.width > 0.5, rect.height > 0.5 else { continue }
+                layerCtx.fill(spotlightPath(spotlight, rect: rect), with: .color(.white))
+            }
+        }
+
+        // 选中 / 悬停焦点交互提示与 8 点缩放手柄（仅浮层交互绘制，导出不包含）。
+        for spotlight in spotlights {
+            let rect = spotlightRect(spotlight)
+            guard rect.width > 0.5, rect.height > 0.5 else { continue }
+            let selected = spotlight.id == selectedAnnotationID
+            let highlighted = !selected && spotlight.id == hoveredID
+            let isDraft = spotlight.id == interactionState.draftAnnotation?.id
+            let path = spotlightPath(spotlight, rect: rect)
+            if selected || isDraft {
+                context.stroke(
+                    path,
+                    with: .color(PanelDesign.accent.opacity(applySelectionPulse ? selectionPulseOpacity : 1)),
+                    lineWidth: 1.5
+                )
+            } else if highlighted {
+                context.stroke(
+                    path,
+                    with: .color(PanelDesign.accent.opacity(0.85)),
+                    style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
+                )
+            }
+            if selected && !isDraft {
+                let handleRadius: CGFloat = 3.5
+                let points: [CGPoint] = [
+                    CGPoint(x: rect.minX, y: rect.minY),
+                    CGPoint(x: rect.midX, y: rect.minY),
+                    CGPoint(x: rect.maxX, y: rect.minY),
+                    CGPoint(x: rect.maxX, y: rect.midY),
+                    CGPoint(x: rect.maxX, y: rect.maxY),
+                    CGPoint(x: rect.midX, y: rect.maxY),
+                    CGPoint(x: rect.minX, y: rect.maxY),
+                    CGPoint(x: rect.minX, y: rect.midY),
+                ]
+                for pt in points {
+                    let dot = CGRect(
+                        x: pt.x - handleRadius,
+                        y: pt.y - handleRadius,
+                        width: handleRadius * 2,
+                        height: handleRadius * 2
+                    )
+                    context.fill(Path(ellipseIn: dot), with: .color(.white))
+                    context.stroke(Path(ellipseIn: dot), with: .color(PanelDesign.accent), lineWidth: 1.5)
                 }
             }
         }
@@ -1157,21 +1377,34 @@ private struct ScreenshotAnnotationLayerView: View {
         context: inout GraphicsContext
     ) {
         let localBounds = CGRect(origin: .zero, size: local.size)
-        if draft.kind == .mosaic, let mosaicPreview {
-            let minX = min(draft.startX, draft.endX) * local.width
-            let maxX = max(draft.startX, draft.endX) * local.width
-            let minY = min(draft.startY, draft.endY) * local.height
-            let maxY = max(draft.startY, draft.endY) * local.height
-            let rect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-            if rect.width > 0, rect.height > 0 {
-                context.drawLayer { layerCtx in
-                    layerCtx.clip(to: Path(rect))
-                    let imageRect = isScopedRestoreSource
-                        ? CGRect(origin: .zero, size: local.size)
-                        : CGRect(x: -local.minX, y: -local.minY, width: canvasSize.width, height: canvasSize.height)
-                    layerCtx.draw(Image(nsImage: mosaicPreview), in: imageRect)
+        if draft.kind == .mosaic {
+            let preview = draft.resolvedMosaicStyle == .gaussianBlur ? blurPreview : mosaicPreview
+            if let preview {
+                let minX = min(draft.startX, draft.endX) * local.width
+                let maxX = max(draft.startX, draft.endX) * local.width
+                let minY = min(draft.startY, draft.endY) * local.height
+                let maxY = max(draft.startY, draft.endY) * local.height
+                let rect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                if rect.width > 0, rect.height > 0 {
+                    context.drawLayer { layerCtx in
+                        layerCtx.clip(to: Path(rect))
+                        let imageRect = isScopedRestoreSource
+                            ? CGRect(origin: .zero, size: local.size)
+                            : CGRect(x: -local.minX, y: -local.minY, width: canvasSize.width, height: canvasSize.height)
+                        layerCtx.draw(Image(nsImage: preview), in: imageRect)
+                    }
                 }
             }
+            return
+        }
+        if draft.kind == .spotlight {
+            drawUnifiedSpotlightOverlay(
+                [draft],
+                in: localBounds,
+                hoveredID: nil,
+                applySelectionPulse: false,
+                context: &context
+            )
             return
         }
         if draft.kind == .eraser {
@@ -1197,13 +1430,14 @@ private struct ScreenshotAnnotationLayerView: View {
     private func mosaicSegmentOverlay(
         _ mosaics: [ScreenshotAnnotation],
         preview: NSImage,
+        interpolation: Image.Interpolation,
         canvasSize: CGSize,
         local: CGRect
     ) -> some View {
         if !mosaics.isEmpty {
             Image(nsImage: preview)
                 .resizable()
-                .interpolation(.none)
+                .interpolation(interpolation)
                 .frame(
                     width: isScopedRestoreSource ? local.width : canvasSize.width,
                     height: isScopedRestoreSource ? local.height : canvasSize.height
@@ -1436,7 +1670,7 @@ private struct ScreenshotAnnotationLayerView: View {
         isCacheable: Bool
     ) {
         switch annotation.kind {
-        case .mosaic, .pen, .eraser:
+        case .mosaic, .spotlight, .pen, .eraser:
             break
 
         case .line:
@@ -1811,6 +2045,7 @@ struct ScreenshotOverlayView: View {
                         isDraggingMove: controller.isDraggingMove,
                         isScopedRestoreSource: controller.isLongImageSession || controller.isEditingPin,
                         mosaicPreview: controller.mosaicPreviewImage(for: displayID),
+                        blurPreview: controller.blurPreviewImage(for: displayID),
                         mosaicBlockSize: controller.mosaicBlockSize,
                         restoreSource: restoreSource,
                         displayScale: displayScale,
@@ -2531,7 +2766,8 @@ struct ScreenshotOverlayView: View {
             toolButton(.ellipse, icon: .ellipse, title: L("椭圆标注", "Ellipse"), tooltipID: .ellipse)
             toolButton(.arrow, icon: .arrow, title: L("箭头标注", "Arrow"), tooltipID: .arrow)
             toolButton(.highlighter, icon: .highlighter, title: L("荧光笔", "Highlighter"), tooltipID: .highlighter)
-            toolButton(.mosaic, icon: .mosaic, title: L("马赛克", "Mosaic"), tooltipID: .mosaic)
+            toolButton(.mosaic, icon: .mosaic, title: L("遮挡", "Redact"), tooltipID: .mosaic)
+            toolButton(.spotlight, icon: .spotlight, title: L("聚光灯", "Spotlight"), tooltipID: .spotlight)
             toolButton(.text, icon: .text, title: L("文字", "Text"), tooltipID: .text)
             toolButton(.stepStamp, icon: .stepStamp, title: L("步骤序号", "Step Stamp"), tooltipID: .stepStamp)
             toolButton(.eraser, icon: .eraser, title: L("橡皮擦", "Eraser"), tooltipID: .eraser)
@@ -2705,7 +2941,14 @@ struct ScreenshotOverlayView: View {
                 }
             } else if controller.isMosaicTool {
                 HStack(alignment: .center, spacing: 5) {
-                    sliderChip(title: L("颗粒", "Block"), icon: .particle) {
+                    mosaicStyleChip
+                    sliderChip(
+                        title: controller.mosaicStyle == .gaussianBlur
+                            ? L("强度", "Blur")
+                            : L("颗粒", "Block"),
+                        icon: controller.mosaicStyle == .gaussianBlur ? .blur : .particle,
+                        value: "\(Int(controller.mosaicBlockSize.rounded()))"
+                    ) {
                         ScreenshotCompactSlider(
                             value: Binding(
                                 get: { controller.mosaicBlockSize },
@@ -2713,6 +2956,37 @@ struct ScreenshotOverlayView: View {
                             ),
                             range: ScreenshotCaptureController.mosaicBlockSizeRange,
                             width: 48
+                        )
+                    }
+                }
+            } else if controller.isSpotlightTool {
+                HStack(alignment: .center, spacing: 5) {
+                    sliderChip(
+                        title: L("压暗", "Dim"),
+                        icon: .opacity,
+                        value: "\(Int((controller.spotlightOpacity * 100).rounded()))%"
+                    ) {
+                        ScreenshotCompactSlider(
+                            value: Binding(
+                                get: { controller.spotlightOpacity },
+                                set: { controller.updateSpotlightOpacity($0) }
+                            ),
+                            range: ScreenshotCaptureController.spotlightOpacityRange,
+                            width: 48
+                        )
+                    }
+                    sliderChip(
+                        title: L("圆角", "Radius"),
+                        icon: .rectangleCorner,
+                        value: "\(Int(controller.spotlightCornerRadius.rounded()))"
+                    ) {
+                        ScreenshotCompactSlider(
+                            value: Binding(
+                                get: { controller.spotlightCornerRadius },
+                                set: { controller.updateSpotlightCornerRadius($0) }
+                            ),
+                            range: ScreenshotCaptureController.spotlightCornerRadiusRange,
+                            width: 44
                         )
                     }
                 }
@@ -2870,6 +3144,40 @@ struct ScreenshotOverlayView: View {
         }
         .zIndex(125)
         .position(x: centerX, y: centerY)
+    } }
+
+    @ViewBuilder
+    private dynamic var mosaicStyleChip: ViewPart<some View> { ViewPart {
+        HStack(spacing: 3) {
+            Text(L("模式", "Mode"))
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(ScreenshotToolbarChrome.label)
+                .lineLimit(1)
+            ForEach(ScreenshotMosaicStyle.allCases) { style in
+                let isSelected = controller.mosaicStyle == style
+                Button {
+                    controller.updateMosaicStyle(style)
+                } label: {
+                    Text(style.title)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(
+                            isSelected ? PanelDesign.accentForeground : ScreenshotToolbarChrome.label
+                        )
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            PanelChromeShape(role: .capsule, corner: 4)
+                                .fill(isSelected ? PanelDesign.accent : Color.clear)
+                        )
+                }
+                .buttonStyle(ScreenshotPlainButtonStyle())
+                .help(style.title)
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .screenshotChipSurface()
     } }
 
     @ViewBuilder
@@ -3633,6 +3941,7 @@ private enum ScreenshotToolbarIcon {
     case arrow
     case highlighter
     case mosaic
+    case spotlight
     case text
     case stepStamp
     case eraser
@@ -3650,6 +3959,7 @@ private enum ScreenshotToolbarIcon {
     case cancel
     case fontSize
     case particle
+    case blur
     case stroke
     case opacity
     case corner
@@ -3670,6 +3980,8 @@ private enum ScreenshotToolbarIcon {
         case .arrow: "arrow.up.right"
         case .highlighter: "highlighter"
         case .mosaic, .particle: "square.grid.3x3.fill"
+        case .blur: "shadow"
+        case .spotlight: "viewfinder.circle"
         case .text, .fontSize: "textformat"
         case .stepStamp: "1.circle"
         case .eraser: "eraser"

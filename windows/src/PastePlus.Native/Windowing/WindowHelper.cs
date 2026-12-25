@@ -30,6 +30,8 @@ public static unsafe partial class WindowHelper
         return PInvoke.GetDpiForMonitor(monitor, Windows.Win32.UI.HiDpi.MONITOR_DPI_TYPE.MDT_EFFECTIVE_DPI, out var dpi, out _).Succeeded ? dpi : 96;
     }
 
+    public static bool IsForeground(nint window) => PInvoke.GetForegroundWindow() == (HWND)(void*)window;
+
     /// <summary>
     /// 把窗口切到前台，让它接收键盘输入。系统的前台锁有时会拒绝直接切换（例如面板从没被激活过，
     /// 或设置窗口开着时），这时临时把输入队列挂到当前前台窗口的线程上再切。

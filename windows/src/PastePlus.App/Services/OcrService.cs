@@ -156,8 +156,11 @@ public static class OcrService
         }
     }
 
-    public static async Task<(string Text, IReadOnlyList<StructuredOcrBlock> Blocks)> RecognizeDetailedAsync(byte[] png)
+    public static async Task<(string Text, IReadOnlyList<StructuredOcrBlock> Blocks)> RecognizeDetailedAsync(
+        byte[] png,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _foregroundRequests);
         try
         {
@@ -165,15 +168,23 @@ public static class OcrService
             if (settings is { OcrEnginePreference: OcrEngineKind.PpOcrV6 } && IsSupportedArchitecture)
             {
                 var variant = settings.OcrModelVariant;
-                var ready = await Task.Run(() => IsOfflineReady(variant)).ConfigureAwait(false);
+                var ready = await Task.Run(() => IsOfflineReady(variant), cancellationToken).ConfigureAwait(false);
                 if (ready)
                 {
                     try
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         Log.Info($"离线识别：{OcrPackLayout.Label(variant)}");
                         var decoded = await PixelImages.DecodeAsync(png).ConfigureAwait(false);
                         if (decoded.Width <= 0 || decoded.Height <= 0) return ("", []);
-                        return await Task.Run(() => RecognizeOfflineDetailedDecoded(decoded.Pixels, decoded.Width, decoded.Height, variant)).ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return await Task.Run(
+                            () => RecognizeOfflineDetailedDecoded(decoded.Pixels, decoded.Width, decoded.Height, variant, cancellationToken),
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
                     }
                     catch (Exception error)
                     {
@@ -185,6 +196,7 @@ public static class OcrService
                     Log.Info("离线识别组件未安装，改用系统 OCR");
                 }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return await PixelImages.RecognizeDetailedAsync(png).ConfigureAwait(false);
         }
         finally
@@ -220,12 +232,15 @@ public static class OcrService
         byte[] bgra,
         int width,
         int height,
-        OcrModelVariant variant)
+        OcrModelVariant variant,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // 整个识别都在锁里：空闲计时器要释放引擎，必须等这次识别结束，不能在用着的时候 Dispose。
         IReadOnlyList<PpOcrDetailedLine> detailedLines;
         lock (Gate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var engine = EnsureEngine(variant);
             try
             {

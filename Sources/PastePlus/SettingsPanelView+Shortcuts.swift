@@ -277,10 +277,10 @@ extension SettingsPanelView {
     private var quickActionsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsGroupHeader(
-                title: L("快速操作", "Quick Actions"),
+                title: L("自定义快捷键", "Custom Shortcuts"),
                 help: L(
-                    "全局可用；文本含链接，按历史顺序取第 1–5 项（收藏按最近收藏），下载存至「通用 › 文件保存」中的位置。",
-                    "Global; Text includes links. Picks #1–5 from history (Favorites by newest). Downloads save to the folder in General › File Saving."
+                    "按一下快捷键，直接粘贴、贴图、下载或发送最近第 1–5 条记录。全局可用；文本含链接，按历史顺序取值（收藏按最近收藏），下载存至「通用 › 文件保存」中的位置。",
+                    "Press a shortcut to paste, pin, save, or send any of the latest 1–5 items. Global; Text includes links, ordered by history (Favorites by newest), and downloads save to the folder in General › File Saving."
                 )
             ) {
                 Button {
@@ -528,7 +528,7 @@ extension SettingsPanelView {
         guard let index = next.quickActions.firstIndex(where: { $0.id == binding.id }) else { return }
         next.quickActions.remove(at: index)
         applyDraftHotKeys(next)
-        undoAction = SettingsUndo(message: L("已删除快速操作规则", "Quick action rule deleted")) {
+        undoAction = SettingsUndo(message: L("已删除自定义快捷键规则", "Custom shortcut rule deleted")) {
             var restored = draftAssignmentSet
             restored.quickActions.insert(binding, at: min(index, restored.quickActions.count))
             applyDraftHotKeys(restored)

@@ -227,9 +227,9 @@ enum SettingsSearchCatalog {
                 id: "key.quick_actions",
                 section: .shortcuts,
                 groupTitle: L("高级设置", "Advanced"),
-                title: L("快速操作规则（直接粘贴/贴图/下载第 1–5 项）", "Quick Action Rules (#1–#5 Paste / Pin / Download)"),
-                summary: L("绑定全局快捷键直接处理指定分类的前 5 条记录", "Bind hotkeys to paste, pin, or download items #1–#5"),
-                keywords: "quick action paste第1项 快速操作 直接粘贴 发送到设备 send to device",
+                title: L("自定义快捷键（直接粘贴/贴图/下载/发送第 1–5 项）", "Custom Shortcuts (#1–#5 Paste / Pin / Save / Send)"),
+                summary: L("按一下快捷键，直接粘贴、贴图、下载或发送指定分类的最近 1–5 条记录", "Press a shortcut to paste, pin, save, or send items #1–#5"),
+                keywords: "custom shortcut custom shortcuts quick action paste第1项 自定义快捷键 全局快捷键 快速操作 直接粘贴 发送到设备 send to device",
                 expandAdvanced: true,
                 targetID: "quick_actions"
             ),
@@ -318,6 +318,15 @@ enum SettingsSearchCatalog {
                 summary: L("设置 7 天 / 30 天 / 90 天 / 永久保留及最大记录条数", "Keep items for 7d, 30d, 90d, Forever, or custom limits"),
                 keywords: "retention days limit count 保留 天数 条数 容量 上限",
                 targetID: "history_retention"
+            ),
+            SettingsSearchEntry(
+                id: "his.backup",
+                section: .history,
+                groupTitle: L("备份与恢复", "Backup & Restore"),
+                title: L("本地备份与恢复（导出 / 导入）", "Local Backup & Restore (Export / Import)"),
+                summary: L("一键导出或导入剪贴板历史、收藏夹、待办、二维码与图片，macOS 与 Windows 互通", "Export or import history, collections, todos, QR codes, and images across macOS and Windows"),
+                keywords: "backup restore export import ppbackup zip migrate 备份 恢复 导出 导入 迁移 归档 跨平台",
+                targetID: "history_backup_restore"
             ),
             SettingsSearchEntry(
                 id: "his.clear",

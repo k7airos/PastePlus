@@ -57,6 +57,10 @@ public class SettingsSearchCatalogTests
     }
 
     [Theory]
+    [InlineData("自定义快捷键", "hotkeys")]
+    [InlineData("custom shortcuts", "hotkeys")]
+    [InlineData("快速操作", "hotkeys")]
+    [InlineData("quick action", "hotkeys")]
     [InlineData("PP-OCRv6", "screenshot")]
     [InlineData("ollama", "agents")]
     [InlineData("claude 引擎", "agents")]

@@ -450,6 +450,8 @@ public sealed record AppSettings
     public string ScreenshotSizesByDisplay { get; init; } = "{}";
     public ClipboardHistoryLimits HistoryLimits { get; init; } = ClipboardHistoryLimits.Default;
     public bool IsMonitoringPaused { get; init; }
+    /// <summary>粘贴历史记录后保持列表原位（与 mac keepHistoryOrderAfterPaste 同键，默认关闭）。</summary>
+    public bool KeepHistoryOrderAfterPaste { get; init; }
     public bool AutoHidePanels { get; init; } = true;
 
     /// <summary>用 Win+V 打开历史面板，代替系统剪贴板历史。默认关闭，由用户自行打开。</summary>
@@ -471,6 +473,8 @@ public sealed record AppSettings
     public bool ScreenshotRenumber { get; init; } = true;
     public bool ScreenshotHdrToneMapping { get; init; } = true;
     public bool ScreenshotCaptureOccludedWindows { get; init; }
+    /// <summary>截图里画上开始截图时的鼠标指针（工具条开关与设置页是同一项，记住上次选择）。</summary>
+    public bool ScreenshotShowsCursor { get; init; }
     public int ScreenshotElementSnapDelayMs { get; init; } = Presentation.CaptureElementPolicy.DefaultSnapDelayMs;
     public ScreenshotPostSelectionAction ScreenshotPostSelectionAction { get; init; } = ScreenshotPostSelectionAction.Annotate;
     public IReadOnlyList<ScreenshotQuickPreset> ScreenshotQuickPresets { get; init; } = Array.Empty<ScreenshotQuickPreset>();
@@ -480,6 +484,9 @@ public sealed record AppSettings
     public Presentation.HighlighterStyle ScreenshotHighlighterStyle { get; init; } = Presentation.HighlighterStyle.Freehand;
     public double ScreenshotHighlighterOpacity { get; init; } = Presentation.CaptureAnnotation.DefaultHighlighterOpacity;
     public Presentation.EraserMode ScreenshotEraserMode { get; init; } = Presentation.EraserMode.Vector;
+    public Presentation.MosaicStyle ScreenshotMosaicStyle { get; init; } = Presentation.MosaicStyle.Pixelate;
+    public double ScreenshotSpotlightOpacity { get; init; } = Presentation.CaptureAnnotation.DefaultSpotlightOpacity;
+    public double ScreenshotSpotlightCornerRadius { get; init; } = Presentation.CaptureAnnotation.DefaultSpotlightCornerRadius;
     public uint ScreenshotBackground { get; init; }
     public double ScreenshotStrokeSize { get; init; } = 4.8;
     public double ScreenshotTextSize { get; init; } = 18;
@@ -672,6 +679,10 @@ public sealed record AppSettings
     public HotKey PasteQueueNextHotKey { get; init; } = HotKey.Unset;
     /// <summary>将当前系统剪贴板去除格式后直接粘贴为纯文本的全局快捷键（与 mac pastePlainTextHotKey 键对齐）。</summary>
     public HotKey PastePlainTextHotKey { get; init; } = HotKey.Unset;
+    /// <summary>「打开设置」全局快捷键（与 mac openSettingsHotKey 同键，默认未设）。</summary>
+    public HotKey OpenSettingsHotKey { get; init; } = HotKey.Unset;
+    /// <summary>显示托盘图标（与 mac showMenuBarIcon 同键，默认显示；见 <see cref="NormalizeTrayIcon"/>）。</summary>
+    public bool ShowTrayIcon { get; init; } = true;
     /// <summary>自定义 AI Agent 描述列表（与 mac customAgentDescriptors 键对齐）。</summary>
     public IReadOnlyList<AgentDescriptor> CustomAgentDescriptors { get; init; } = Array.Empty<AgentDescriptor>();
     /// <summary>默认外发目标 AI Agent ID（与 mac preferredOutboundAgentID 键对齐）。</summary>
@@ -692,6 +703,13 @@ public sealed record AppSettings
     public bool HasAcceptedRemoteAgentPrivacyNotice { get; init; }
     public IReadOnlyList<QuickActionBinding> QuickActions { get; init; } = Array.Empty<QuickActionBinding>();
     public SettingsGuidance Guidance { get; init; } = new();
+
+    /// <summary>
+    /// 与 mac normalizeMenuBarIcon 相同：没有「打开设置」快捷键时图标一定显示，避免隐藏后找不到设置。
+    /// 快捷键被清空、恢复默认或被其他功能占用时图标随之恢复，之后重新设快捷键不会自动再隐藏。
+    /// </summary>
+    public AppSettings NormalizeTrayIcon() =>
+        ShowTrayIcon || OpenSettingsHotKey.IsAssigned ? this : this with { ShowTrayIcon = true };
 
     public AppSettings NormalizeHistoryTabs()
     {

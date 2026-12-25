@@ -208,7 +208,8 @@ public sealed partial class SettingsWindow
         var tips = new StackPanel { Spacing = 8 };
         tips.Children.Add(TipLine(Icons.History, historyKey, L("呼出剪贴板历史，支持搜索与收藏", "Open clipboard history to search and star items")));
         tips.Children.Add(TipLine(Icons.Image, screenshotKey, L("框选截图、标注、OCR 识别与录屏", "Capture a region, annotate, OCR, or record screen")));
-        tips.Children.Add(TipLine(Icons.Info, "", L("点击系统托盘图标可打开紧凑面板；选择记录后将自动粘贴回原窗口。", "Click the tray icon for the compact panel; selecting an item auto-pastes into your active window.")));
+        if (current.ShowTrayIcon)
+            tips.Children.Add(TipLine(Icons.Info, "", L("点击系统托盘图标可打开紧凑面板；选择记录后将自动粘贴回原窗口。", "Click the tray icon for the compact panel; selecting an item auto-pastes into your active window.")));
 
         var stack = new StackPanel { Spacing = 10 };
         stack.Children.Add(header);

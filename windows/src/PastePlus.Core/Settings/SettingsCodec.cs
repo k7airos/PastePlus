@@ -84,6 +84,7 @@ public static class SettingsCodec
             AutoInstallUpdates = ReadBool(root, "windowsAutoInstallUpdates") ?? defaults.AutoInstallUpdates,
             ReceiveBetaUpdates = ReadBool(root, "windowsReceiveBetaUpdates") ?? defaults.ReceiveBetaUpdates,
             IsMonitoringPaused = ReadBool(root, "isMonitoringPaused") ?? defaults.IsMonitoringPaused,
+            KeepHistoryOrderAfterPaste = ReadBool(root, "keepHistoryOrderAfterPaste") ?? defaults.KeepHistoryOrderAfterPaste,
             AutoHidePanels = ReadBool(root, "autoHidePanels") ?? defaults.AutoHidePanels,
             TakeOverWinV = ReadBool(root, "windowsTakeOverWinV") ?? defaults.TakeOverWinV,
             RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
@@ -102,6 +103,7 @@ public static class SettingsCodec
             ScreenshotHdrToneMapping = screenshot is null ? defaults.ScreenshotHdrToneMapping : ReadBool(screenshot, "hdrToneMappingEnabled") ?? defaults.ScreenshotHdrToneMapping,
             ScreenshotCaptureOccludedWindows = screenshot is not null && ReadBool(screenshot, "captureOccludedWindows") == true,
             ScreenshotElementSnapDelayMs = DecodeElementSnapDelayMs(screenshot),
+            ScreenshotShowsCursor = screenshot is not null && ReadBool(screenshot, "showsCursor") == true,
             ScreenshotPostSelectionAction = DecodePostSelectionAction(screenshot is null ? null : ReadString(screenshot, "postSelectionAction")),
             ScreenshotQuickPresets = DecodeQuickPresets(root["screenshotQuickPresets"] as JsonArray),
             ScreenshotLastAnnotationTool = DecodeAnnotationTool(screenshot is null ? null : ReadString(screenshot, "lastAnnotationTool")),
@@ -113,6 +115,15 @@ public static class SettingsCodec
                 : ReadDoubleFlexible(screenshot, "highlighterOpacity", Presentation.CaptureAnnotation.DefaultHighlighterOpacity,
                     Presentation.CaptureAnnotation.MinHighlighterOpacity, Presentation.CaptureAnnotation.MaxHighlighterOpacity),
             ScreenshotEraserMode = DecodeEraserMode(screenshot is null ? null : ReadString(screenshot, "eraserMode")),
+            ScreenshotMosaicStyle = DecodeMosaicStyle(screenshot is null ? null : ReadString(screenshot, "mosaicStyle")),
+            ScreenshotSpotlightOpacity = screenshot is null
+                ? Presentation.CaptureAnnotation.DefaultSpotlightOpacity
+                : ReadDoubleFlexible(screenshot, "spotlightOpacity", Presentation.CaptureAnnotation.DefaultSpotlightOpacity,
+                    Presentation.CaptureAnnotation.MinSpotlightOpacity, Presentation.CaptureAnnotation.MaxSpotlightOpacity),
+            ScreenshotSpotlightCornerRadius = screenshot is null
+                ? Presentation.CaptureAnnotation.DefaultSpotlightCornerRadius
+                : ReadDoubleFlexible(screenshot, "spotlightCornerRadius", Presentation.CaptureAnnotation.DefaultSpotlightCornerRadius,
+                    Presentation.CaptureAnnotation.MinSpotlightCornerRadius, Presentation.CaptureAnnotation.MaxSpotlightCornerRadius),
             ScreenshotBackground = (uint)Math.Clamp(ReadLong(root, "windowsScreenshotBackground") ?? 0, 0, uint.MaxValue),
             ScreenshotStrokeSize = ReadDouble(root, "windowsScreenshotStrokeSize", 4.8, 1, 20),
             ScreenshotTextSize = ReadDouble(root, "windowsScreenshotTextSize", 18, 10, 72),
@@ -155,6 +166,8 @@ public static class SettingsCodec
             IndexClipboardImagesWithOcr = ReadBool(root, "indexClipboardImagesWithOCR") ?? defaults.IndexClipboardImagesWithOcr,
             PasteQueueNextHotKey = DecodeHotKey(root["pasteQueueNextHotKey"] as JsonObject) ?? defaults.PasteQueueNextHotKey,
             PastePlainTextHotKey = DecodeHotKey(root["pastePlainTextHotKey"] as JsonObject) ?? defaults.PastePlainTextHotKey,
+            OpenSettingsHotKey = DecodeHotKey(root["openSettingsHotKey"] as JsonObject) ?? defaults.OpenSettingsHotKey,
+            ShowTrayIcon = ReadBool(root, "showMenuBarIcon") ?? defaults.ShowTrayIcon,
             CustomAgentDescriptors = DecodeCustomAgentDescriptors(root["customAgentDescriptors"] as JsonArray),
             PreferredOutboundAgentID = ReadNonEmptyString(root, "preferredOutboundAgentID") ?? defaults.PreferredOutboundAgentID,
             AgentImageMaxPixelEdge = Math.Clamp(ReadInt(root, "agentImageMaxPixelEdge") ?? defaults.AgentImageMaxPixelEdge, 640, 4096),
@@ -167,7 +180,7 @@ public static class SettingsCodec
             TodoPanelOnLeft = ReadString(root, "todoPanelPlacement") == "left",
             QuickActions = DecodeQuickActions(root["quickActions"] as JsonArray),
             Guidance = DecodeGuidance(root["settingsGuidance"] as JsonObject),
-        }.NormalizeHistoryTabs();
+        }.NormalizeHistoryTabs().NormalizeTrayIcon();
     }
 
     /// <summary>把设置写回 <paramref name="original"/> 的副本，未知键原样保留。</summary>
@@ -205,6 +218,7 @@ public static class SettingsCodec
         root["windowsAutoInstallUpdates"] = settings.AutoInstallUpdates;
         root["windowsReceiveBetaUpdates"] = settings.ReceiveBetaUpdates;
         root["isMonitoringPaused"] = settings.IsMonitoringPaused;
+        root["keepHistoryOrderAfterPaste"] = settings.KeepHistoryOrderAfterPaste;
         root["autoHidePanels"] = settings.AutoHidePanels;
         root["windowsTakeOverWinV"] = settings.TakeOverWinV;
         root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;
@@ -224,6 +238,7 @@ public static class SettingsCodec
         screenshot["renumberNumberedTextOnDelete"] = settings.ScreenshotRenumber;
         screenshot["hdrToneMappingEnabled"] = settings.ScreenshotHdrToneMapping;
         screenshot["captureOccludedWindows"] = settings.ScreenshotCaptureOccludedWindows;
+        screenshot["showsCursor"] = settings.ScreenshotShowsCursor;
         screenshot["elementSnapDelayMilliseconds"] = Presentation.CaptureElementPolicy.ClampSnapDelayMs(settings.ScreenshotElementSnapDelayMs);
         screenshot["postSelectionAction"] = EncodePostSelectionAction(settings.ScreenshotPostSelectionAction);
         screenshot["lastAnnotationTool"] = EncodeAnnotationTool(settings.ScreenshotLastAnnotationTool);
@@ -232,6 +247,9 @@ public static class SettingsCodec
         screenshot["highlighterStyle"] = EncodeHighlighterStyle(settings.ScreenshotHighlighterStyle);
         screenshot["highlighterOpacity"] = Presentation.CaptureAnnotation.ClampHighlighterOpacity(settings.ScreenshotHighlighterOpacity);
         screenshot["eraserMode"] = EncodeEraserMode(settings.ScreenshotEraserMode);
+        screenshot["mosaicStyle"] = EncodeMosaicStyle(settings.ScreenshotMosaicStyle);
+        screenshot["spotlightOpacity"] = Presentation.CaptureAnnotation.ClampSpotlightOpacity(settings.ScreenshotSpotlightOpacity);
+        screenshot["spotlightCornerRadius"] = Presentation.CaptureAnnotation.ClampSpotlightCornerRadius(settings.ScreenshotSpotlightCornerRadius);
         screenshot["backdropPreset"] = DecodeBackdropPreset(settings.ScreenshotBackdropPreset);
         screenshot["windowChrome"] = DecodeWindowChrome(settings.ScreenshotWindowChrome);
         root["screenshotQuickPresets"] = EncodeQuickPresets(settings.ScreenshotQuickPresets);
@@ -281,6 +299,8 @@ public static class SettingsCodec
         root["indexClipboardImagesWithOCR"] = settings.IndexClipboardImagesWithOcr;
         root["pasteQueueNextHotKey"] = EncodeHotKey(settings.PasteQueueNextHotKey);
         root["pastePlainTextHotKey"] = EncodeHotKey(settings.PastePlainTextHotKey);
+        root["openSettingsHotKey"] = EncodeHotKey(settings.OpenSettingsHotKey);
+        root["showMenuBarIcon"] = settings.NormalizeTrayIcon().ShowTrayIcon;
         root["customAgentDescriptors"] = EncodeCustomAgentDescriptors(settings.CustomAgentDescriptors);
         root["preferredOutboundAgentID"] = string.IsNullOrWhiteSpace(settings.PreferredOutboundAgentID) ? "claude-desktop" : settings.PreferredOutboundAgentID.Trim();
         root["agentImageMaxPixelEdge"] = Math.Clamp(settings.AgentImageMaxPixelEdge, 640, 4096);
@@ -464,6 +484,7 @@ public static class SettingsCodec
         "ellipse" => Presentation.CaptureTool.Ellipse,
         "arrow" => Presentation.CaptureTool.Arrow,
         "mosaic" => Presentation.CaptureTool.Mosaic,
+        "spotlight" => Presentation.CaptureTool.Spotlight,
         "text" => Presentation.CaptureTool.Text,
         "stepStamp" => Presentation.CaptureTool.StepStamp,
         "highlighter" => Presentation.CaptureTool.Highlighter,
@@ -478,6 +499,7 @@ public static class SettingsCodec
         Presentation.CaptureTool.Ellipse => "ellipse",
         Presentation.CaptureTool.Arrow => "arrow",
         Presentation.CaptureTool.Mosaic => "mosaic",
+        Presentation.CaptureTool.Spotlight => "spotlight",
         Presentation.CaptureTool.Text => "text",
         Presentation.CaptureTool.StepStamp => "stepStamp",
         Presentation.CaptureTool.Highlighter => "highlighter",
@@ -496,6 +518,18 @@ public static class SettingsCodec
 
     private static string EncodeEraserMode(Presentation.EraserMode mode) =>
         mode == Presentation.EraserMode.RestoreMask ? "restoreMask" : "vector";
+
+    private static Presentation.MosaicStyle DecodeMosaicStyle(string? value) => value switch
+    {
+        "gaussianBlur" => Presentation.MosaicStyle.GaussianBlur,
+        _ => Presentation.MosaicStyle.Pixelate,
+    };
+
+    private static string EncodeMosaicStyle(Presentation.MosaicStyle style) => style switch
+    {
+        Presentation.MosaicStyle.GaussianBlur => "gaussianBlur",
+        _ => "pixelate",
+    };
 
     private static string DecodeBackdropPreset(string? value) => value?.Trim() switch
     {

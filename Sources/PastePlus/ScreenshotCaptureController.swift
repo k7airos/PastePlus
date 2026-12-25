@@ -23,6 +23,7 @@ private struct ScreenshotDisplaySnapshot: @unchecked Sendable {
     let cgImage: CGImage
     let previewImage: NSImage
     var mosaicPreviewImage: NSImage?
+    var blurPreviewImage: NSImage? = nil
 }
 
 private struct ScreenshotRenderSnapshot: @unchecked Sendable {
@@ -237,6 +238,7 @@ final class ScreenshotCaptureController: ObservableObject {
         case selection
         case resize(ScreenshotResizeHandle)
         case annotation(UUID)
+        case annotationResize(UUID, ScreenshotResizeHandle)
     }
 
     private enum DragSession {
@@ -263,6 +265,7 @@ final class ScreenshotCaptureController: ObservableObject {
             handle: ScreenshotResizeHandle
         )
         case movingAnnotation(id: UUID, origin: ScreenshotAnnotation, start: (x: Double, y: Double))
+        case resizingAnnotation(id: UUID, origin: ScreenshotAnnotation, handle: ScreenshotResizeHandle)
     }
 
     /// 文字草稿只在提交时写回；编辑取消时保留原标注。
@@ -310,7 +313,14 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published var textFontNormalized: Double = ScreenshotStyle.defaultTextFontNormalized
     /// Shared mosaic block size for the current screenshot, in screen points.
     @Published var mosaicBlockSize: Double = ScreenshotStyle.defaultMosaicBlockSize
+    /// 遮挡工具模式：像素马赛克 / 高斯模糊。
+    @Published var mosaicStyle: ScreenshotMosaicStyle = .pixelate
+    /// 聚光灯压暗强度（0.2…0.85）。
+    @Published var spotlightOpacity: Double = ScreenshotStyle.defaultSpotlightOpacity
+    /// 聚光灯焦点圆角半径（屏幕点，0…40）。
+    @Published var spotlightCornerRadius: Double = ScreenshotStyle.defaultSpotlightCornerRadius
     @Published private(set) var mosaicPreviewImage: NSImage?
+    @Published private(set) var blurPreviewImage: NSImage?
     @Published private(set) var screenPreviewImage: NSImage?
     /// Active stroke / text color for new annotations.
     @Published var annotationColor: ScreenshotAnnotationColor = .default
@@ -536,6 +546,7 @@ final class ScreenshotCaptureController: ObservableObject {
     @Published private(set) var scrollStripCount = 0
     @Published private(set) var scrollEstimatedHeight = 0
     @Published private(set) var scrollStatusHint: String?
+    @Published private(set) var scrollAutoScrollState: ScrollingCaptureAutoScrollState = .manual
     /// Complete stitched image at thumbnail resolution; its height grows with captured content.
     @Published private(set) var scrollComposePreviewImage: NSImage?
 
@@ -573,6 +584,8 @@ final class ScreenshotCaptureController: ObservableObject {
     private var modalOverlaySuspensionDepth = 0
     private var scrollingSession: ScrollingCaptureSession?
     private var scrollingSessionID = UUID()
+    private var scrollAutoScrollMachine = ScrollingCaptureAutoScrollStateMachine()
+    private let scrollAutoScroller = ScrollingCaptureAutoScroller()
     /// Snapshot restored when long-capture is cancelled or fails.
     private var preScrollScreenImage: CGImage?
     private var preScrollScreenFrame: CGRect = .zero
@@ -631,6 +644,7 @@ final class ScreenshotCaptureController: ObservableObject {
     var isEditingText: Bool { textDraft != nil || isAgentDockPresented }
     var isTextTool: Bool { annotationTool == .text }
     var isMosaicTool: Bool { annotationTool == .mosaic }
+    var isSpotlightTool: Bool { annotationTool == .spotlight }
     var isHighlighterTool: Bool { annotationTool == .highlighter }
     var isEraserTool: Bool { annotationTool == .eraser }
     var isStepStampTool: Bool { annotationTool == .stepStamp }
@@ -771,6 +785,8 @@ final class ScreenshotCaptureController: ObservableObject {
     static let cornerRadiusRange: ClosedRange<Double> = 0...120
     static let rectangleCornerRadiusRange: ClosedRange<Double> = ScreenshotStyle.rectangleCornerRadiusRange
     static let highlighterOpacityRange: ClosedRange<Double> = ScreenshotStyle.highlighterOpacityRange
+    static let spotlightOpacityRange: ClosedRange<Double> = ScreenshotStyle.spotlightOpacityRange
+    static let spotlightCornerRadiusRange: ClosedRange<Double> = ScreenshotStyle.spotlightCornerRadiusRange
     static let contentPaddingRange: ClosedRange<Double> = 0...120
     static let defaultTextFontNormalized: Double = ScreenshotStyle.defaultTextFontNormalized
     private var configuredElementSnapDelayMilliseconds: Int {
@@ -1081,6 +1097,7 @@ final class ScreenshotCaptureController: ObservableObject {
         screenImage = primarySnapshot.cgImage
         baselineScreenImage = primarySnapshot.cgImage
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         captureSessionID = UUID()
         imageRenderTask?.cancel()
         imageRenderTask = nil
@@ -1161,6 +1178,9 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollStripCount = 0
         scrollEstimatedHeight = 0
         scrollStatusHint = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
 
         var createdPanels: [ScreenshotOverlayPanel] = []
@@ -1232,6 +1252,9 @@ final class ScreenshotCaptureController: ObservableObject {
         savePrerenderTask?.cancel()
         savePrerenderTask = nil
         scrollingSessionID = UUID()
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         if phase == .scrollingCapture || scrollingSession != nil {
             scrollingSession?.cancel()
             scrollingSession = nil
@@ -1953,9 +1976,13 @@ final class ScreenshotCaptureController: ObservableObject {
         pickedPreview = nil
         pickLoupePixels = []
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         isLongImageSession = false
         phase = .annotating
         restoreAnnotationTool()
+        if annotations.contains(where: { $0.kind == .mosaic }) {
+            ensureMosaicPreviewReady()
+        }
 
         let overlay = ScreenshotOverlayPanel(screen: targetScreen)
         overlay.setContent(
@@ -3113,6 +3140,66 @@ final class ScreenshotCaptureController: ObservableObject {
         persistSessionStyle()
     }
 
+    func updateMosaicStyle(_ style: ScreenshotMosaicStyle) {
+        mosaicStyle = style
+        persistSessionStyle()
+        if style == .gaussianBlur {
+            if blurPreviewImage == nil {
+                _ = rebuildBlurPreviews(intensity: mosaicBlockSize)
+            }
+        } else {
+            if mosaicPreviewImage == nil {
+                _ = rebuildMosaicPreviews(blockSize: mosaicBlockSize)
+            }
+        }
+        guard phase == .annotating,
+              let selectedAnnotationID,
+              let index = annotations.firstIndex(where: { $0.id == selectedAnnotationID }),
+              annotations[index].kind == .mosaic,
+              annotations[index].resolvedMosaicStyle != style else {
+            return
+        }
+        recordUndoCheckpoint()
+        annotations[index].mosaicStyle = style
+        persistActiveRegionState()
+    }
+
+    func updateSpotlightOpacity(_ value: Double) {
+        let clamped = ScreenshotStyle.clampedSpotlightOpacity(value)
+        spotlightOpacity = clamped
+        persistSessionStyle()
+        guard phase == .annotating else { return }
+        var changed = false
+        for index in annotations.indices where annotations[index].kind == .spotlight {
+            if abs(annotations[index].resolvedSpotlightOpacity - clamped) > 0.001 {
+                annotations[index].spotlightOpacity = clamped
+                changed = true
+            }
+        }
+        if changed {
+            persistActiveRegionState()
+        }
+    }
+
+    func updateSpotlightCornerRadius(_ value: Double) {
+        let clamped = ScreenshotStyle.clampedSpotlightCornerRadius(value)
+        spotlightCornerRadius = clamped
+        persistSessionStyle()
+        guard phase == .annotating,
+              let selection,
+              let selectedAnnotationID,
+              let index = annotations.firstIndex(where: { $0.id == selectedAnnotationID }),
+              annotations[index].kind == .spotlight else {
+            return
+        }
+        let shorter = min(selection.width, selection.height)
+        let normalized = ScreenshotStyle.annotationCornerRadius(radius: clamped, selectionShortSide: shorter)
+        if abs(annotations[index].cornerRadiusNormalized - normalized) > 0.0001 {
+            annotations[index].cornerRadiusNormalized = normalized
+            persistActiveRegionState()
+        }
+    }
+
 
     private func rememberToolSizes() {
         guard let toolSizeDisplayKey else { return }
@@ -3142,9 +3229,27 @@ final class ScreenshotCaptureController: ObservableObject {
             max(value, Self.mosaicBlockSizeRange.lowerBound),
             Self.mosaicBlockSizeRange.upperBound
         )
-        guard rebuildMosaicPreviews(blockSize: clamped) else {
-            statusMessage = L("无法生成马赛克预览。", "Unable to generate mosaic preview.")
-            return
+        let needsPixelate = mosaicStyle == .pixelate
+            || annotations.contains(where: { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate })
+        let needsBlur = mosaicStyle == .gaussianBlur
+            || annotations.contains(where: { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur })
+        if needsPixelate {
+            guard rebuildMosaicPreviews(blockSize: clamped) else {
+                statusMessage = L("无法生成马赛克预览。", "Unable to generate mosaic preview.")
+                return
+            }
+        } else {
+            mosaicPreviewImage = nil
+            clearDisplayMosaicPreviews()
+        }
+        if needsBlur {
+            guard rebuildBlurPreviews(intensity: clamped) else {
+                statusMessage = L("无法生成高斯模糊预览。", "Unable to generate Gaussian blur preview.")
+                return
+            }
+        } else {
+            blurPreviewImage = nil
+            clearDisplayBlurPreviews()
         }
         mosaicBlockSize = clamped
         persistSessionStyle()
@@ -3155,10 +3260,19 @@ final class ScreenshotCaptureController: ObservableObject {
         if isOCRPresented {
             closeOCR()
         }
-        if kind == .mosaic, mosaicPreviewImage == nil {
-            guard rebuildMosaicPreviews(blockSize: mosaicBlockSize) else {
-                statusMessage = L("无法生成马赛克预览。", "Unable to generate mosaic preview.")
-                return
+        if kind == .mosaic {
+            if mosaicStyle == .gaussianBlur {
+                if blurPreviewImage == nil {
+                    guard rebuildBlurPreviews(intensity: mosaicBlockSize) else {
+                        statusMessage = L("无法生成高斯模糊预览。", "Unable to generate Gaussian blur preview.")
+                        return
+                    }
+                }
+            } else if mosaicPreviewImage == nil {
+                guard rebuildMosaicPreviews(blockSize: mosaicBlockSize) else {
+                    statusMessage = L("无法生成马赛克预览。", "Unable to generate mosaic preview.")
+                    return
+                }
             }
         }
         annotationTool = kind
@@ -3168,11 +3282,15 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
-    /// 进入标注时选中工具：按设置沿用上次的工具或用默认工具；马赛克预览生成失败时退回矩形。
+    /// 进入标注时选中工具：按设置沿用上次的工具或用默认工具；遮挡预览生成失败时退回矩形。
     private func restoreAnnotationTool() {
         annotationTool = currentSessionStyle.startingAnnotationTool
-        guard annotationTool == .mosaic, mosaicPreviewImage == nil else { return }
-        if !rebuildMosaicPreviews(blockSize: mosaicBlockSize) {
+        guard annotationTool == .mosaic else { return }
+        if mosaicStyle == .gaussianBlur {
+            if blurPreviewImage == nil, !rebuildBlurPreviews(intensity: mosaicBlockSize) {
+                annotationTool = .rectangle
+            }
+        } else if mosaicPreviewImage == nil, !rebuildMosaicPreviews(blockSize: mosaicBlockSize) {
             annotationTool = .rectangle
         }
     }
@@ -3561,9 +3679,35 @@ final class ScreenshotCaptureController: ObservableObject {
                     return
                 }
             }
+            if let selectedAnnotationID,
+               let selectedAnnotation = annotations.first(where: { $0.id == selectedAnnotationID }),
+               let resizeHandle = ScreenshotAnnotationResize.handle(
+                   atScreenX: x,
+                   y: y,
+                   for: selectedAnnotation,
+                   in: selection
+               ) {
+                dragSession = .resizingAnnotation(
+                    id: selectedAnnotation.id,
+                    origin: selectedAnnotation,
+                    handle: resizeHandle
+                )
+                hoverTarget = .annotationResize(selectedAnnotation.id, resizeHandle)
+                isDraggingMove = true
+                updateToolbarDimmingForActiveDrag(active: true)
+                applyCursor(for: hoverTarget, dragging: true)
+                return
+            }
             if let hit = hitAnnotation(atScreenX: x, y: y, selection: selection) {
                 selectedAnnotationID = hit.id
                 annotationSelectionFeedbackID = UUID()
+                if hit.kind == .mosaic, annotationTool == .mosaic {
+                    mosaicStyle = hit.resolvedMosaicStyle
+                } else if hit.kind == .spotlight, annotationTool == .spotlight {
+                    spotlightOpacity = hit.resolvedSpotlightOpacity
+                    let shorter = min(selection.width, selection.height)
+                    spotlightCornerRadius = ScreenshotStyle.clampedSpotlightCornerRadius(hit.cornerRadiusNormalized * shorter)
+                }
                 dragSession = .movingAnnotation(id: hit.id, origin: hit, start: (x, y))
                 hoverTarget = .annotation(hit.id)
                 isDraggingMove = true
@@ -3808,6 +3952,25 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             isDraggingMove = true
 
+        case let .resizingAnnotation(id, origin, handle):
+            guard let selection else { return }
+            updateToolbarDimmingForActiveDrag(active: true)
+            let norm = normalizedPoint(x: x, y: y, in: selection)
+            let minW = min(0.5, max(0.01, 16.0 / max(selection.width, 1)))
+            let minH = min(0.5, max(0.01, 16.0 / max(selection.height, 1)))
+            let resized = ScreenshotAnnotationResize.resized(
+                origin,
+                handle: handle,
+                toNormalizedX: norm.x,
+                y: norm.y,
+                minimumNormalizedWidth: minW,
+                minimumNormalizedHeight: minH
+            )
+            if let index = annotations.firstIndex(where: { $0.id == id }) {
+                annotations[index] = resized
+            }
+            isDraggingMove = true
+
         case nil:
             break
         }
@@ -3934,8 +4097,21 @@ final class ScreenshotCaptureController: ObservableObject {
 
         case let .movingAnnotation(id, origin, _):
             // Commit move into undo history only when position changed.
-            if let current = annotations.first(where: { $0.id == id }), current != origin {
+            if let current = annotations.firstIndex(where: { $0.id == id }).map({ annotations[$0] }), current != origin {
                 // Snapshot was not taken at drag start; rebuild checkpoint from pre-move state.
+                var before = annotations
+                if let index = before.firstIndex(where: { $0.id == id }) {
+                    before[index] = origin
+                    undoStack.append(before)
+                    redoStack.removeAll()
+                    if undoStack.count > 50 {
+                        undoStack.removeFirst(undoStack.count - 50)
+                    }
+                }
+            }
+
+        case let .resizingAnnotation(id, origin, _):
+            if let current = annotations.first(where: { $0.id == id }), current != origin {
                 var before = annotations
                 if let index = before.firstIndex(where: { $0.id == id }) {
                     before[index] = origin
@@ -4256,6 +4432,7 @@ final class ScreenshotCaptureController: ObservableObject {
         case 17: .text          // T
         case 11: .pen           // B
         case 46: .mosaic        // M
+        case 3: .spotlight      // F
         case 45: .stepStamp     // N
         case 14: .eraser        // E
         default: nil
@@ -4322,7 +4499,8 @@ final class ScreenshotCaptureController: ObservableObject {
         case let .resizingSelection(origin, originAnnotations, _):
             selection = origin
             annotations = originAnnotations
-        case let .movingAnnotation(id, origin, _):
+        case let .movingAnnotation(id, origin, _),
+             let .resizingAnnotation(id, origin, _):
             if let index = annotations.firstIndex(where: { $0.id == id }) {
                 annotations[index] = origin
             }
@@ -4736,10 +4914,13 @@ final class ScreenshotCaptureController: ObservableObject {
         dragSession = nil
         draftAnnotation = nil
         statusMessage = nil
-        scrollStatusHint = L("请向下滚动；若速度过快，检测会暂停并提示回滚恢复重叠", "Scroll down steadily. If too fast, detection pauses and prompts you to scroll back to restore overlap.")
+        scrollStatusHint = L("请向下滚动，或点「自动滚动」自动采集；速度过快时会暂停并提示回滚", "Scroll down steadily or click Auto Scroll; if too fast, detection pauses and prompts you to rewind.")
         scrollStripCount = 0
         scrollEstimatedHeight = 0
         scrollComposePreviewImage = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
 
         preScrollScreenImage = screenImage
         preScrollScreenFrame = screenFrame
@@ -4771,30 +4952,49 @@ final class ScreenshotCaptureController: ObservableObject {
                         guard let self, self.scrollingSessionID == sessionID else { return }
                         self.scrollStripCount = count
                         self.scrollEstimatedHeight = height
+                        self.scrollAutoScrollMachine.recordStripProgress(stripCount: count)
+                        self.scrollAutoScrollState = self.scrollAutoScrollMachine.state
                         if let compose {
                             self.updateScrollComposePreview(from: compose)
                         }
-                        // Clear a recovered coverage warning once trusted progress resumes.
-                        let hintLower = self.scrollStatusHint?.lowercased() ?? ""
-                        if self.scrollStatusHint?.contains("缺口") == true
-                            || self.scrollStatusHint?.contains("已恢复") == true
-                            || self.scrollStatusHint?.contains("已還原") == true
-                            || self.scrollStatusHint?.contains("已恢復") == true
-                            || hintLower.contains("gap")
-                            || hintLower.contains("restored") {
-                            self.scrollStatusHint = L("请均匀向下滚动，保持选区重叠", "Scroll down steadily to keep overlap")
+                        if !self.scrollAutoScrollMachine.isRunning {
+                            // Clear a recovered coverage warning once trusted progress resumes.
+                            let hintLower = self.scrollStatusHint?.lowercased() ?? ""
+                            if self.scrollStatusHint?.contains("缺口") == true
+                                || self.scrollStatusHint?.contains("已恢复") == true
+                                || self.scrollStatusHint?.contains("已還原") == true
+                                || self.scrollStatusHint?.contains("已恢復") == true
+                                || hintLower.contains("gap")
+                                || hintLower.contains("restored") {
+                                self.scrollStatusHint = L("请均匀向下滚动，保持选区重叠", "Scroll down steadily to keep overlap")
+                            }
                         }
                         self.refreshScrollingChrome()
                     },
                     onCoverageGapChanged: { [weak self] hasGap in
                         guard let self, self.scrollingSessionID == sessionID else { return }
-                        self.scrollStatusHint = hasGap
-                            ? L("检测到内容缺口 — 请向上回滚到刚才位置，重合后再慢一些向下", "Content gap detected — scroll back up to overlap, then continue more slowly")
-                            : L("重叠已恢复，可以继续向下滚动", "Overlap restored — continue scrolling down")
+                        let action = self.scrollAutoScrollMachine.recordCoverageGap(hasGap)
+                        self.scrollAutoScrollState = self.scrollAutoScrollMachine.state
+                        if action == .stopInjecting {
+                            self.scrollAutoScroller.stop()
+                            self.scrollStatusHint = L(
+                                "检测到内容缺口，已暂停自动滚动 — 请向上回滚对齐后再继续",
+                                "Content gap detected, auto-scroll paused — scroll back up to realign before continuing"
+                            )
+                        } else {
+                            self.scrollStatusHint = hasGap
+                                ? L("检测到内容缺口 — 请向上回滚到刚才位置，重合后再慢一些向下", "Content gap detected — scroll back up to overlap, then continue more slowly")
+                                : L("重叠已恢复，可继续手动滚动或点击自动滚动", "Overlap restored — continue manually or resume auto-scroll")
+                        }
                         self.refreshScrollingChrome()
                     },
                     onLimit: { [weak self] in
                         guard let self, self.scrollingSessionID == sessionID else { return }
+                        let action = self.scrollAutoScrollMachine.recordLimitReached()
+                        if action == .stopInjecting {
+                            self.scrollAutoScroller.stop()
+                        }
+                        self.scrollAutoScrollState = self.scrollAutoScrollMachine.state
                         self.finishScrollingCapture(triggeredByLimit: true)
                     },
                     onFailure: { [weak self] error in
@@ -4809,18 +5009,143 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
+    func toggleScrollingAutoScroll() {
+        guard phase == .scrollingCapture, let selection else { return }
+
+        if scrollAutoScrollMachine.isRunning {
+            _ = scrollAutoScrollMachine.pauseByUser()
+            scrollAutoScroller.stop()
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "已暂停自动滚动 — 可手动滚动、回滚补缺口，或再次点击继续",
+                "Auto-scroll paused — scroll manually, rewind gaps, or click Auto Scroll to resume"
+            )
+            refreshScrollingChrome()
+            return
+        }
+
+        if scrollingSession?.hasUnresolvedGap == true || scrollAutoScrollMachine.hasUnresolvedGap {
+            _ = scrollAutoScrollMachine.recordCoverageGap(true)
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "仍有内容缺口 — 请向上回滚对齐后再开启自动滚动",
+                "Content gap unresolved — scroll back up to realign before starting auto-scroll"
+            )
+            refreshScrollingChrome()
+            return
+        }
+
+        let sessionID = scrollingSessionID
+        let result = scrollAutoScroller.start(
+            selection: selection,
+            hudFrameProvider: { [weak self] in self?.recordHUDPanel?.frame },
+            onPulse: { [weak self] in
+                self?.handleScrollingAutoScrollPulse(sessionID: sessionID)
+            },
+            onUserInterruption: { [weak self] in
+                self?.handleScrollingAutoScrollUserInterruption(sessionID: sessionID)
+            }
+        )
+
+        switch result {
+        case .started:
+            let action = scrollAutoScrollMachine.start()
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            if action != .startInjecting {
+                scrollAutoScroller.stop()
+                return
+            }
+            scrollStatusHint = L(
+                "正在自动向下滚动… 移动鼠标、点击或按键可随时暂停",
+                "Auto-scrolling down… Move mouse, click, or press any key to pause"
+            )
+        case .missingAccessibilityPermission:
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "自动滚动需要辅助功能权限，请在系统设置中授权后重试（仍可手动滚动）",
+                "Auto-scroll needs Accessibility permission in System Settings (manual scroll still works)"
+            )
+        case .failedToStart:
+            scrollAutoScrollState = scrollAutoScrollMachine.state
+            scrollStatusHint = L(
+                "无法启动自动滚动，请改为手动滚动",
+                "Unable to start auto-scroll — please scroll manually"
+            )
+        }
+        refreshScrollingChrome()
+    }
+
+    private func handleScrollingAutoScrollPulse(sessionID: UUID) {
+        guard phase == .scrollingCapture, scrollingSessionID == sessionID, let selection else {
+            scrollAutoScroller.stop()
+            return
+        }
+        let action = scrollAutoScrollMachine.recordPulseTick()
+        scrollAutoScrollState = scrollAutoScrollMachine.state
+        switch action {
+        case .injectPulse:
+            scrollAutoScroller.injectScrollDownPulse(viewportPoints: selection.standardized.height)
+        case .stopAndFinish:
+            scrollAutoScroller.stop()
+            scrollStatusHint = L("已滚动到底部，正在完成拼接…", "Reached bottom — finishing stitch…")
+            finishScrollingCapture()
+        case .stopInjecting:
+            scrollAutoScroller.stop()
+            if scrollAutoScrollMachine.state == .pausedNotScrollable {
+                scrollStatusHint = L(
+                    "未检测到内容滚动 — 请确认选区可滚动，或改为手动滚动",
+                    "No scrolling detected — check the scroll area or scroll manually"
+                )
+            } else if scrollAutoScrollMachine.state == .pausedByGap {
+                scrollStatusHint = L(
+                    "检测到内容缺口，已暂停自动滚动 — 请向上回滚对齐后再继续",
+                    "Content gap detected, auto-scroll paused — scroll back up to realign before continuing"
+                )
+            }
+            refreshScrollingChrome()
+        case .none, .startInjecting:
+            break
+        }
+    }
+
+    private func handleScrollingAutoScrollUserInterruption(sessionID: UUID) {
+        guard phase == .scrollingCapture, scrollingSessionID == sessionID else {
+            scrollAutoScroller.stop()
+            return
+        }
+        let action = scrollAutoScrollMachine.recordUserInterruption()
+        scrollAutoScroller.stop()
+        scrollAutoScrollState = scrollAutoScrollMachine.state
+        if action == .stopInjecting {
+            scrollStatusHint = L(
+                "已暂停自动滚动 — 可手动滚动、回滚补缺口，或再次点击继续",
+                "Auto-scroll paused — scroll manually, rewind gaps, or click Auto Scroll to resume"
+            )
+            refreshScrollingChrome()
+        }
+    }
+
     func finishScrollingCapture(triggeredByLimit: Bool = false) {
         guard phase == .scrollingCapture else { return }
         if !triggeredByLimit, scrollStripCount <= 1 {
+            scrollAutoScroller.stop()
+            if scrollAutoScrollMachine.isRunning {
+                _ = scrollAutoScrollMachine.pauseByUser()
+                scrollAutoScrollState = scrollAutoScrollMachine.state
+            }
             scrollStatusHint = L("还没有捕获到新增内容，请先向下滚动", "No new content captured yet — scroll down first")
             refreshScrollingChrome()
             return
         }
         if !triggeredByLimit, scrollingSession?.hasUnresolvedGap == true {
+            scrollAutoScroller.stop()
+            _ = scrollAutoScrollMachine.recordCoverageGap(true)
+            scrollAutoScrollState = scrollAutoScrollMachine.state
             scrollStatusHint = L("仍有内容缺口 — 请向上回滚到刚才位置，重合后再完成", "Content gap still unresolved — scroll back up to overlap before finishing")
             refreshScrollingChrome()
             return
         }
+        scrollAutoScroller.stop()
         let sessionID = scrollingSessionID
         phase = .exporting
         statusMessage = L("正在拼接长图…", "Stitching long screenshot…")
@@ -4859,6 +5184,9 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         scrollingSessionID = UUID()
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         scrollingSession?.cancel()
         scrollingSession = nil
         restorePreScrollSession(message: L("已取消长截图", "Scrolling capture canceled"))
@@ -4866,6 +5194,9 @@ final class ScreenshotCaptureController: ObservableObject {
 
     private func failScrollingCapture(message: String) {
         scrollingSessionID = UUID()
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         Task { @MainActor [weak self] in
             guard let self else { return }
             _ = await self.scrollingSession?.stop(export: false)
@@ -4889,10 +5220,14 @@ final class ScreenshotCaptureController: ObservableObject {
         draftAnnotation = nil
         textDraft = nil
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         scrollStripCount = 0
         scrollEstimatedHeight = 0
         scrollStatusHint = nil
         scrollComposePreviewImage = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
         phase = .annotating
         statusMessage = message
@@ -4933,6 +5268,7 @@ final class ScreenshotCaptureController: ObservableObject {
         draftAnnotation = nil
         textDraft = nil
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         hoverTarget = .none
         isDraggingMove = false
         annotationInteractionState.isToolbarDimmedForInteraction = false
@@ -4945,6 +5281,9 @@ final class ScreenshotCaptureController: ObservableObject {
         scrollEstimatedHeight = 0
         scrollStatusHint = nil
         scrollComposePreviewImage = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
         phase = .annotating
         statusMessage = truncated ? L("已达最大高度，已截取当前内容", "Maximum height reached; captured content up to this point") : nil
@@ -4987,6 +5326,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func leaveClickThroughScrollingChrome(restoreAnnotating: Bool) {
+        scrollAutoScroller.stop()
         recordFramePanel?.orderOut(nil)
         recordFramePanel?.close()
         recordFramePanel = nil
@@ -5017,7 +5357,7 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDPanel?.orderOut(nil)
         recordHUDPanel?.close()
 
-        let hudSize = NSSize(width: 360, height: 68)
+        let hudSize = NSSize(width: 468, height: 84)
         let screen = activeScreen(for: selection) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let origin = NSPoint(
@@ -6471,6 +6811,7 @@ final class ScreenshotCaptureController: ObservableObject {
             )
         ]
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         refreshOverlayContent()
         windowCandidates = []
         windows = []
@@ -6878,6 +7219,18 @@ final class ScreenshotCaptureController: ObservableObject {
             return
         }
         if annotationTool != .eraser,
+           let selectedAnnotationID,
+           let selectedAnnotation = annotations.first(where: { $0.id == selectedAnnotationID }),
+           let resizeHandle = ScreenshotAnnotationResize.handle(
+               atScreenX: x,
+               y: y,
+               for: selectedAnnotation,
+               in: selection
+           ) {
+            hoverTarget = .annotationResize(selectedAnnotation.id, resizeHandle)
+            return
+        }
+        if annotationTool != .eraser,
            let hit = hitAnnotation(atScreenX: x, y: y, selection: selection) {
             hoverTarget = .annotation(hit.id)
             return
@@ -6955,7 +7308,7 @@ final class ScreenshotCaptureController: ObservableObject {
             switch target {
             case .selection, .annotation:
                 setCursor(dragging ? .closedHand : .openHand)
-            case let .resize(handle):
+            case let .resize(handle), let .annotationResize(_, handle):
                 switch handle {
                 case .left, .right:
                     setCursor(.resizeLeftRight)
@@ -7102,6 +7455,9 @@ final class ScreenshotCaptureController: ObservableObject {
             strokeWidthNormalized: strokeWidthNormalized,
             textFontNormalized: textFontNormalized,
             mosaicBlockSize: mosaicBlockSize,
+            mosaicStyle: mosaicStyle,
+            spotlightOpacity: spotlightOpacity,
+            spotlightCornerRadius: spotlightCornerRadius,
             numberedTextEnabled: numberedTextEnabled,
             renumberNumberedTextOnDelete: appState?.settings.screenshotStyle.renumberNumberedTextOnDelete ?? true,
             arrowCurved: arrowCurved,
@@ -7139,6 +7495,9 @@ final class ScreenshotCaptureController: ObservableObject {
         liveCardBorderEnabled = style.cardBorderEnabled
         liveBackdropAspectRatio = style.backdropAspectRatio
         mosaicBlockSize = style.mosaicBlockSize
+        mosaicStyle = style.mosaicStyle
+        spotlightOpacity = style.spotlightOpacity
+        spotlightCornerRadius = style.spotlightCornerRadius
         numberedTextEnabled = style.numberedTextEnabled
         arrowCurved = style.arrowCurved
         lineStyle = style.lineStyle
@@ -7156,14 +7515,50 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     private func ensureMosaicPreviewReady() {
-        let needsRebuild: Bool
-        if isEditingPin || isLongImageSession || displaySnapshots.isEmpty {
-            needsRebuild = mosaicPreviewImage == nil
-        } else {
-            needsRebuild = mosaicPreviewImage == nil || displaySnapshots.contains(where: { $0.mosaicPreviewImage == nil })
+        let needsPixelate = annotations.contains(where: { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate })
+            || (annotationTool == .mosaic && mosaicStyle == .pixelate)
+        let needsBlur = annotations.contains(where: { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur })
+            || (annotationTool == .mosaic && mosaicStyle == .gaussianBlur)
+
+        if needsPixelate {
+            let needsRebuild: Bool
+            if isEditingPin || isLongImageSession || displaySnapshots.isEmpty {
+                needsRebuild = mosaicPreviewImage == nil
+            } else {
+                needsRebuild = mosaicPreviewImage == nil || displaySnapshots.contains(where: { $0.mosaicPreviewImage == nil })
+            }
+            if needsRebuild {
+                _ = rebuildMosaicPreviews(blockSize: mosaicBlockSize)
+            }
         }
-        if needsRebuild {
-            _ = rebuildMosaicPreviews(blockSize: mosaicBlockSize)
+        if needsBlur {
+            let needsRebuild: Bool
+            if isEditingPin || isLongImageSession || displaySnapshots.isEmpty {
+                needsRebuild = blurPreviewImage == nil
+            } else {
+                needsRebuild = blurPreviewImage == nil || displaySnapshots.contains(where: { $0.blurPreviewImage == nil })
+            }
+            if needsRebuild {
+                _ = rebuildBlurPreviews(intensity: mosaicBlockSize)
+            }
+        }
+    }
+
+    private func clearDisplayMosaicPreviews() {
+        guard !displaySnapshots.isEmpty else { return }
+        displaySnapshots = displaySnapshots.map { snap in
+            var copy = snap
+            copy.mosaicPreviewImage = nil
+            return copy
+        }
+    }
+
+    private func clearDisplayBlurPreviews() {
+        guard !displaySnapshots.isEmpty else { return }
+        displaySnapshots = displaySnapshots.map { snap in
+            var copy = snap
+            copy.blurPreviewImage = nil
+            return copy
         }
     }
 
@@ -7202,6 +7597,41 @@ final class ScreenshotCaptureController: ObservableObject {
         return true
     }
 
+    @discardableResult
+    private func rebuildBlurPreviews(intensity: Double) -> Bool {
+        if isEditingPin, let baseImage = editingBaseCGImage, let selection {
+            let logical = CGRect(x: 0, y: 0, width: selection.width, height: selection.height)
+            guard let preview = ScreenshotRenderer.blurPreviewImage(
+                source: baseImage,
+                screenFrame: logical,
+                intensityPoints: intensity
+            ) else { return false }
+            blurPreviewImage = preview
+            return true
+        }
+        if isLongImageSession || displaySnapshots.isEmpty {
+            guard let preview = makeBlurPreview(intensity: intensity) else { return false }
+            blurPreviewImage = preview
+            return true
+        }
+        var updated: [ScreenshotDisplaySnapshot] = []
+        updated.reserveCapacity(displaySnapshots.count)
+        for var snap in displaySnapshots {
+            guard let preview = ScreenshotRenderer.blurPreviewImage(
+                source: snap.cgImage,
+                screenFrame: snap.frame,
+                intensityPoints: intensity
+            ) else {
+                return false
+            }
+            snap.blurPreviewImage = preview
+            updated.append(snap)
+        }
+        displaySnapshots = updated
+        blurPreviewImage = updated.first?.blurPreviewImage
+        return true
+    }
+
     func previewImage(for displayID: CGDirectDisplayID) -> NSImage? {
         if isLongImageSession {
             return screenPreviewImage
@@ -7216,6 +7646,14 @@ final class ScreenshotCaptureController: ObservableObject {
         }
         return displaySnapshots.first(where: { $0.displayID == displayID })?.mosaicPreviewImage
             ?? mosaicPreviewImage
+    }
+
+    func blurPreviewImage(for displayID: CGDirectDisplayID) -> NSImage? {
+        if isLongImageSession || isEditingPin {
+            return blurPreviewImage
+        }
+        return displaySnapshots.first(where: { $0.displayID == displayID })?.blurPreviewImage
+            ?? blurPreviewImage
     }
 
     private func displayDescriptors() -> [ScreenshotDisplayDescriptor] {
@@ -7313,6 +7751,23 @@ final class ScreenshotCaptureController: ObservableObject {
         )
     }
 
+    private func makeBlurPreview(intensity: Double) -> NSImage? {
+        guard let screenImage, screenFrame.width > 0, screenFrame.height > 0 else { return nil }
+        if isLongImageSession, let selection {
+            let logical = CGRect(x: 0, y: 0, width: selection.width, height: selection.height)
+            return ScreenshotRenderer.blurPreviewImage(
+                source: screenImage,
+                screenFrame: logical,
+                intensityPoints: intensity
+            )
+        }
+        return ScreenshotRenderer.blurPreviewImage(
+            source: screenImage,
+            screenFrame: screenFrame,
+            intensityPoints: intensity
+        )
+    }
+
     @discardableResult
     private static func writePNGToPasteboard(_ data: Data) -> Bool {
         ClipboardCoordinator.shared.writePNG(
@@ -7342,7 +7797,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 endY: endY * h
             )
             : 0
-        let lineWidth = kind == .mosaic
+        let lineWidth = (kind == .mosaic || kind == .spotlight)
             ? ScreenshotStyle.defaultStrokeWidthNormalized
             : ScreenshotStyle.annotationLineWidth(
                 strokeWidth: kind == .highlighter ? strokeWidthNormalized * 2.5 : strokeWidthNormalized,
@@ -7357,6 +7812,22 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             return nil
         }()
+        let cornerRadiusNorm: Double = {
+            switch kind {
+            case .rectangle:
+                return ScreenshotStyle.annotationCornerRadius(
+                    radius: rectangleCornerRadius,
+                    selectionShortSide: min(w, h)
+                )
+            case .spotlight:
+                return ScreenshotStyle.annotationCornerRadius(
+                    radius: spotlightCornerRadius,
+                    selectionShortSide: min(w, h)
+                )
+            default:
+                return 0
+            }
+        }()
         return ScreenshotAnnotation(
             kind: kind,
             startX: startX,
@@ -7369,14 +7840,11 @@ final class ScreenshotCaptureController: ObservableObject {
             sequenceNumber: sequence,
             lineStyle: (kind == .line || kind == .ellipse) ? lineStyle : .solid,
             curvature: curvature,
-            cornerRadiusNormalized: kind == .rectangle
-                ? ScreenshotStyle.annotationCornerRadius(
-                    radius: rectangleCornerRadius,
-                    selectionShortSide: min(w, h)
-                )
-                : 0,
+            cornerRadiusNormalized: cornerRadiusNorm,
             highlighterStyle: kind == .highlighter ? highlighterStyle : .freehand,
-            highlighterOpacity: highlighterOpacity
+            highlighterOpacity: highlighterOpacity,
+            mosaicStyle: kind == .mosaic ? mosaicStyle : nil,
+            spotlightOpacity: kind == .spotlight ? spotlightOpacity : nil
         )
     }
 
@@ -7957,6 +8425,7 @@ final class ScreenshotCaptureController: ObservableObject {
             } else {
                 var cleanSnap = snap
                 cleanSnap.mosaicPreviewImage = nil
+                cleanSnap.blurPreviewImage = nil
                 updated.append(cleanSnap)
             }
         }
@@ -7968,9 +8437,14 @@ final class ScreenshotCaptureController: ObservableObject {
             screenPreviewImage = updated.count == 1 ? primarySnap.previewImage : nil
         }
         let hadMosaic = mosaicPreviewImage != nil
+        let hadBlur = blurPreviewImage != nil
         mosaicPreviewImage = nil
-        if hadMosaic || annotationTool == .mosaic || annotations.contains(where: { $0.kind == .mosaic }) {
+        blurPreviewImage = nil
+        if hadMosaic || (annotationTool == .mosaic && mosaicStyle == .pixelate) || annotations.contains(where: { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate }) {
             rebuildMosaicPreviews(blockSize: mosaicBlockSize)
+        }
+        if hadBlur || (annotationTool == .mosaic && mosaicStyle == .gaussianBlur) || annotations.contains(where: { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur }) {
+            rebuildBlurPreviews(intensity: mosaicBlockSize)
         }
         displaySnapshotRevision &+= 1
     }
@@ -8364,6 +8838,9 @@ final class ScreenshotCaptureController: ObservableObject {
         recordHUDHostingView = nil
         scrollingSession?.cancel()
         scrollingSession = nil
+        scrollAutoScroller.resetSession()
+        scrollAutoScrollMachine.reset()
+        scrollAutoScrollState = .manual
         clearPreScrollSnapshot()
         isLongImageSession = false
         scrollStripCount = 0
@@ -8406,6 +8883,7 @@ final class ScreenshotCaptureController: ObservableObject {
         baselineDisplayUUID = nil
         currentDisplayUUID = nil
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         windowCandidates = []
         windows = []
         spatialIndex.reset()
@@ -8803,6 +9281,43 @@ struct ScrollingCaptureHUDView: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if !isExporting {
+                    let isAutoScrolling = controller.scrollAutoScrollState == .running
+                    Button {
+                        controller.toggleScrollingAutoScroll()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(appSymbol: isAutoScrolling ? "pause.fill" : "play.fill", pointSize: 9)
+                            Text(isAutoScrolling ? L("暂停", "Pause") : L("自动滚动", "Auto Scroll"))
+                        }
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isAutoScrolling ? PanelDesign.accent : ScreenshotToolbarChrome.label)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule().fill(
+                                isAutoScrolling
+                                    ? PanelDesign.accent.opacity(0.18)
+                                    : ScreenshotToolbarChrome.chipFill
+                            )
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isAutoScrolling
+                                    ? PanelDesign.accent.opacity(0.55)
+                                    : ScreenshotToolbarChrome.panelStroke,
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(
+                        isAutoScrolling
+                            ? L("暂停自动滚动（移动鼠标、点击或按键也会立即暂停）", "Pause auto-scroll (moving mouse, clicking, or pressing a key also pauses)")
+                            : L("开启自动向下滚动（任意操作可随时暂停）", "Start auto-scrolling down (any user input pauses immediately)")
+                    )
+
                     Button(L("完成", "Done")) {
                         controller.finishScrollingCapture()
                     }
@@ -9067,6 +9582,7 @@ extension ScreenshotCaptureController {
         screenImage = cgImage
         baselineScreenImage = cgImage
         mosaicPreviewImage = nil
+        blurPreviewImage = nil
         captureSessionID = UUID()
         demoCaptureSessionID = captureSessionID
         screenFrame = screen.frame

@@ -5,7 +5,8 @@ using PastePlus.Core.Presentation;
 
 namespace PastePlus.App.Services;
 
-public sealed record CaptureSnapshot(string Display, CaptureRegion Region, CaptureAnnotation[] Annotations, string Image);
+/// <remarks>Image 是不带指针的整屏画面；Cursor 是指针补丁，旧记录没有这一项。</remarks>
+public sealed record CaptureSnapshot(string Display, CaptureRegion Region, CaptureAnnotation[] Annotations, string Image, CursorPatch? Cursor = null);
 
 [JsonSerializable(typeof(List<CaptureSnapshot>))]
 [JsonSerializable(typeof(JsonObject))]

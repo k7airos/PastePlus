@@ -32,6 +32,7 @@ internal sealed partial class ScreenshotWindow
         public const string Arrow = ""; // 向右箭头，旋转 -45° 后是 mac 的 arrow.up.right
         public const string Highlighter = "\uE7E6";
         public const string Mosaic = "";
+        public const string Spotlight = "\uEA80";
         public const string Text = "";
         public const string Eraser = "\uE75C";
         public const string Record = "";
@@ -52,6 +53,7 @@ internal sealed partial class ScreenshotWindow
     private CaptureButton _undoButton = null!;
     private CaptureButton _redoButton = null!;
     private CaptureButton _pickButton = null!;
+    private CaptureButton? _cursorButton;
     private CaptureButton _ocrButton = null!;
     private CaptureButton _translateButton = null!;
     private CaptureButton _recordButton = null!;
@@ -100,7 +102,8 @@ internal sealed partial class ScreenshotWindow
             (CaptureTool.Ellipse, CaptureIcons.Ellipse, L("椭圆：绘制椭圆或圆圈标注（O）", "Ellipse: draw oval or circle annotations (O)")),
             (CaptureTool.Arrow, CaptureIcons.Arrow, L("箭头：用箭头指向重点（A）", "Arrow: point to details with an arrow (A)")),
             (CaptureTool.Highlighter, CaptureIcons.Highlighter, L("荧光笔：半透明高亮重点内容，按住 Shift 画直线（H）", "Highlighter: translucent highlight; hold Shift for straight line (H)")),
-            (CaptureTool.Mosaic, CaptureIcons.Mosaic, L("马赛克：涂抹遮挡敏感信息（M）", "Mosaic: pixelate sensitive content (M)")),
+            (CaptureTool.Mosaic, CaptureIcons.Mosaic, L("遮挡：马赛克或高斯模糊遮挡敏感信息（M）", "Redact: mosaic or gaussian blur sensitive content (M)")),
+            (CaptureTool.Spotlight, CaptureIcons.Spotlight, L("聚光灯：框选一个或多个高亮焦点，统一压暗其余背景（F）", "Spotlight: highlight one or more focus areas and dim the rest (F)")),
             (CaptureTool.Text, CaptureIcons.Text, L("文字：在截图上添加文字说明（T）", "Text: add text labels to the capture (T)")),
             (CaptureTool.StepStamp, "①", L("步数图章：单击放置编号圆标（N）", "Step Stamp: click to place numbered badges (N)")),
             (CaptureTool.Eraser, CaptureIcons.Eraser, L("橡皮擦：擦除已有标注或局部还原原图（E）", "Eraser: remove annotations or restore original pixels (E)")),
@@ -120,6 +123,13 @@ internal sealed partial class ScreenshotWindow
         var hotKeys = _settings.Current;
         _pickButton = _chrome.ToolButton(Icons.Palette, PickerTooltip(active: false), TogglePicker);
         annotate.Children.Add(_pickButton.Element);
+        // 长截图和钉图标注是另外拿到的图，没有指针可显示；跨屏合成图带着指针补丁时才给开关。
+        if (_pinEdit is null && (!_imageMode || _cursorPatch is not null))
+        {
+            _cursorButton = _chrome.PointerButton(CursorTooltip(_settings.Current.ScreenshotShowsCursor), ToggleCursor);
+            RefreshCursorButton();
+            annotate.Children.Add(_cursorButton.Element);
+        }
 
         var history = Group();
         _undoButton = _chrome.ToolButton(Icons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText()) { _document.Undo(); Redraw(); } });
@@ -138,7 +148,7 @@ internal sealed partial class ScreenshotWindow
         var longButton = _chrome.ToolButton(CaptureIcons.LongScreenshot, LongCaptureTooltip(hotKeys.ScreenshotLongCaptureHotKey), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
         longButton.Enabled = !_imageMode;
         capture.Children.Add(longButton.Element);
-        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), ShowRecordSettings);
+        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), () => { ExitOcrMode(); ShowRecordSettings(); });
         _recordButton.Enabled = !_imageMode;
         capture.Children.Add(_recordButton.Element);
 
@@ -309,7 +319,63 @@ internal sealed partial class ScreenshotWindow
                 _options.Children.Add(NumberChip());
                 break;
             case CaptureTool.Mosaic:
-                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Mosaic, L("颗粒", "Block"), 6, 40, _mosaicBlock, 56, value => _mosaicBlock = Math.Round(value)));
+                _options.Children.Add(_chrome.Chip(
+                    _chrome.Text(L("模式", "Mode"), 10, _chrome.LabelColor),
+                    _chrome.Choices([L("马赛克", "Mosaic"), L("模糊", "Blur")], _mosaicStyle == MosaicStyle.GaussianBlur ? 1 : 0, index =>
+                    {
+                        var nextStyle = index == 1 ? MosaicStyle.GaussianBlur : MosaicStyle.Pixelate;
+                        _mosaicStyle = nextStyle;
+                        SaveAnnotationPreferences();
+                        if (_selectedId is { } selectedId
+                            && _document.Annotations.FirstOrDefault(item => item.Id == selectedId) is { Tool: CaptureTool.Mosaic } selectedMosaic
+                            && selectedMosaic.MosaicStyle != nextStyle)
+                        {
+                            _document.Replace(selectedMosaic with { MosaicStyle = nextStyle });
+                            Redraw();
+                        }
+                        BuildOptions();
+                    }, horizontalPadding: 7).Element));
+                _options.Children.Add(_chrome.SliderChip(
+                    CaptureIcons.Mosaic,
+                    _mosaicStyle == MosaicStyle.GaussianBlur ? L("强度", "Blur") : L("颗粒", "Block"),
+                    6,
+                    36,
+                    Math.Clamp(_mosaicBlock, 6, 36),
+                    56,
+                    value => _mosaicBlock = Math.Round(value),
+                    value => $"{Math.Round(value):0}"));
+                break;
+            case CaptureTool.Spotlight:
+                _options.Children.Add(_chrome.SliderChip(
+                    CaptureIcons.Shadow,
+                    L("压暗", "Dim"),
+                    20,
+                    85,
+                    _spotlightOpacity * 100,
+                    52,
+                    value =>
+                    {
+                        _spotlightOpacity = CaptureAnnotation.ClampSpotlightOpacity(value / 100.0);
+                        _annotationPrefsDirty = true;
+                        _annotationPrefsDebouncer.Restart();
+                        UpdateExistingSpotlightsOpacity(_spotlightOpacity);
+                    },
+                    value => $"{Math.Round(value):0}%"));
+                _options.Children.Add(_chrome.SliderChip(
+                    CaptureIcons.Corner,
+                    L("圆角", "Radius"),
+                    0,
+                    40,
+                    _spotlightCornerRadius,
+                    48,
+                    value =>
+                    {
+                        _spotlightCornerRadius = CaptureAnnotation.ClampSpotlightCornerRadius(Math.Round(value));
+                        _annotationPrefsDirty = true;
+                        _annotationPrefsDebouncer.Restart();
+                        UpdateSelectedSpotlightCornerRadius(_spotlightCornerRadius);
+                    },
+                    value => $"{Math.Round(value):0}"));
                 break;
             case CaptureTool.StepStamp:
                 _options.Children.Add(_chrome.SliderChip(CaptureIcons.Stroke, L("大小", "Size"), 1, 20, _size, 56, value =>
@@ -402,6 +468,7 @@ internal sealed partial class ScreenshotWindow
         if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText() || _appearanceButton.Element.XamlRoot is null) return;
         CloseRecordSettings();
         HideAgentBubble();
+        ExitOcrMode();
 
         var rows = new StackPanel { Width = 236, Spacing = 8, RequestedTheme = _palette.ElementTheme };
         Grid Row(string title, FrameworkElement control, FrameworkElement? trailing)
@@ -687,6 +754,7 @@ internal sealed partial class ScreenshotWindow
     private void TogglePicker()
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText()) return;
+        ExitOcrMode();
         CloseRecordSettings();
         CloseAppearance();
         _picking = !_picking;
@@ -702,6 +770,18 @@ internal sealed partial class ScreenshotWindow
             ? L($"取色：吸取屏幕像素颜色（{key} · 单击复制，Shift 切换格式）", $"Color Picker: sample screen colors ({key} · Click to copy, Shift to switch format)")
             : L("取色：吸取屏幕像素颜色（单击复制，Shift 切换格式）", "Color Picker: sample screen colors (Click to copy, Shift to switch format)");
     }
+
+    private void RefreshCursorButton()
+    {
+        if (_cursorButton is null) return;
+        var shown = _settings.Current.ScreenshotShowsCursor;
+        _cursorButton.Selected = shown;
+        _cursorButton.SetTooltip(CursorTooltip(shown));
+    }
+
+    private static string CursorTooltip(bool shown) => shown
+        ? L("隐藏鼠标指针", "Hide Mouse Pointer")
+        : L("显示鼠标指针：把开始截图时的指针画进画面", "Show Mouse Pointer: include the pointer from when the capture started");
 
     private static string SaveTooltip(HotKey key) => key.IsAssigned
         ? L($"保存：导出图片（{key}）", $"Save: export image ({key})")
@@ -725,9 +805,11 @@ internal sealed partial class ScreenshotWindow
 
     private void RefreshToolButtons()
     {
-        foreach (var (tool, button) in _toolButtons) button.Selected = tool == _tool && !_picking;
+        foreach (var (tool, button) in _toolButtons) button.Selected = tool == _tool && !_picking && !_ocrActive && !_ocrRecognizing;
         _pickButton.Selected = _picking;
         _pickButton.SetTooltip(PickerTooltip(_picking));
+        _ocrButton.Selected = _ocrActive || _ocrRecognizing;
+        _ocrButton.SetTooltip(OcrButtonTooltip());
         _recordButton.Selected = _recordPanel is not null;
         _agentButton.Selected = _agentDock is not null;
         _appearanceButton.Selected = _appearance is not null;
@@ -897,7 +979,7 @@ internal sealed partial class ScreenshotWindow
         _selection.RadiusX = _selection.RadiusY = radius;
         _selection.StrokeThickness = _locked ? 1.5 : 2;
 
-        var showHandles = visible && _locked;
+        var showHandles = visible && _locked && !_ocrActive && !_ocrRecognizing;
         if (showHandles)
         {
             var centerX = content.Left + content.Width / 2;
@@ -916,7 +998,7 @@ internal sealed partial class ScreenshotWindow
                 _handles[index].Visibility = (index % 2 == 0 ? showHandles : showMidHandles) ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        var labelVisibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        var labelVisibility = visible && !_ocrActive ? Visibility.Visible : Visibility.Collapsed;
         if (_sizeLabel.Visibility != labelVisibility) _sizeLabel.Visibility = labelVisibility;
         if (visible)
         {

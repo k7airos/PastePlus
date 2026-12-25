@@ -46,7 +46,6 @@ public static partial class ScreenCapture
         int y,
         int width,
         int height,
-        bool cursor = false,
         string? keyLabel = null,
         bool enableHdrToneMapping = true)
     {
@@ -60,8 +59,8 @@ public static partial class ScreenCapture
                 var hdrPixels = HdrScreenCapture.TryCapture(x, y, width, height, colorInfo);
                 if (hdrPixels is not null)
                 {
-                    if (cursor || !string.IsNullOrEmpty(keyLabel))
-                        OverlayCursorAndKeyLabel(hdrPixels, x, y, width, height, cursor, keyLabel);
+                    if (!string.IsNullOrEmpty(keyLabel))
+                        OverlayKeyLabel(hdrPixels, x, y, width, height, keyLabel);
                     return new ScreenFrame(x, y, width, height, hdrPixels);
                 }
             }
@@ -82,7 +81,7 @@ public static partial class ScreenCapture
             previous = SelectObject(memory, bitmap);
             if (previous == 0 || previous == -1) throw new Win32Exception();
             if (!BitBlt(memory, 0, 0, width, height, desktop, x, y, 0x40CC0020)) throw new Win32Exception();
-            DrawOverlays(memory, x, y, width, height, cursor, keyLabel);
+            DrawKeyLabel(memory, width, height, keyLabel);
             SelectObject(memory, previous);
             previous = 0;
             var info = CreateBgraBitmapInfo(width, height);
@@ -107,26 +106,15 @@ public static partial class ScreenCapture
         BitCount = 32,
     };
 
-    private static void DrawOverlays(nint memory, int x, int y, int width, int height, bool cursor, string? keyLabel)
+    private static void DrawKeyLabel(nint memory, int width, int height, string? keyLabel)
     {
-        if (cursor)
-        {
-            var cursorInfo = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
-            if (GetCursorInfo(ref cursorInfo) && cursorInfo.Flags == 1 && GetIconInfo(cursorInfo.Cursor, out var icon))
-            {
-                try { DrawIconEx(memory, cursorInfo.X - x - (int)icon.HotspotX, cursorInfo.Y - y - (int)icon.HotspotY, cursorInfo.Cursor, 0, 0, 0, 0, 3); }
-                finally { if (icon.Mask != 0) DeleteObject(icon.Mask); if (icon.Color != 0) DeleteObject(icon.Color); }
-            }
-        }
-        if (!string.IsNullOrEmpty(keyLabel))
-        {
-            var bounds = new TextRect { Left = Math.Max(0, width / 2 - 160), Top = Math.Max(0, height - 64), Right = Math.Min(width, width / 2 + 160), Bottom = height - 12 };
-            SetBkMode(memory, 2); SetBkColor(memory, 0x00221712); SetTextColor(memory, 0x00F8F2EE);
-            DrawText(memory, keyLabel, keyLabel.Length, ref bounds, 0x0001 | 0x0004 | 0x0020);
-        }
+        if (string.IsNullOrEmpty(keyLabel)) return;
+        var bounds = new TextRect { Left = Math.Max(0, width / 2 - 160), Top = Math.Max(0, height - 64), Right = Math.Min(width, width / 2 + 160), Bottom = height - 12 };
+        SetBkMode(memory, 2); SetBkColor(memory, 0x00221712); SetTextColor(memory, 0x00F8F2EE);
+        DrawText(memory, keyLabel, keyLabel.Length, ref bounds, 0x0001 | 0x0004 | 0x0020);
     }
 
-    private static void OverlayCursorAndKeyLabel(byte[] pixels, int x, int y, int width, int height, bool cursor, string? keyLabel)
+    private static void OverlayKeyLabel(byte[] pixels, int x, int y, int width, int height, string keyLabel)
     {
         var desktop = GetDC(0);
         if (desktop == 0) return;
@@ -143,7 +131,7 @@ public static partial class ScreenCapture
             if (SetDIBits(memory, bitmap, 0, (uint)height, pixels, ref info, 0) != height) return;
             previous = SelectObject(memory, bitmap);
             if (previous == 0 || previous == -1) return;
-            DrawOverlays(memory, x, y, width, height, cursor, keyLabel);
+            DrawKeyLabel(memory, width, height, keyLabel);
             SelectObject(memory, previous);
             previous = 0;
             GetDIBits(memory, bitmap, 0, (uint)height, pixels, ref info, 0);

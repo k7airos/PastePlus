@@ -32,7 +32,7 @@ public sealed partial class SettingsWindow
         var rows = _settings.Current.QuickActions.Select(binding => BuildQuickActionRule(binding, status)).ToList();
         if (rows.Count == 0) rows.Add(Row(L("还没有规则", "No rules yet"), null, new Grid()));
 
-        var group = GroupWithAccessory(L("快速操作", "Quick Actions"), footnote, add, [.. rows]);
+        var group = GroupWithAccessory(L("自定义快捷键", "Custom Shortcuts"), footnote, add, [.. rows]);
         group.Children.Add(status);
         RegisterSearchTarget("quick_actions", group);
         page.Children.Add(group);
@@ -83,7 +83,7 @@ public sealed partial class SettingsWindow
             _expandedAdvancedSections.Add("hotkeys");
             _settings.Update(settings => settings with { QuickActions = settings.QuickActions.Where(item => item.Id != binding.Id).ToArray() });
             RebuildSectionKeepingScroll();
-            ShowUndo(L("已删除快速操作规则", "Quick action removed"), () =>
+            ShowUndo(L("已删除自定义快捷键规则", "Custom shortcut removed"), () =>
             {
                 _expandedAdvancedSections.Add("hotkeys");
                 _settings.Update(settings =>

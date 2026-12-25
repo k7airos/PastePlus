@@ -85,7 +85,7 @@ public struct QuickActionBinding: Codable, Equatable, Identifiable, Sendable {
         deviceID = try container.decodeIfPresent(String.self, forKey: .deviceID)
         guard (1...5).contains(position) else {
             throw DecodingError.dataCorruptedError(
-                forKey: .position, in: container, debugDescription: L("快速操作序号必须在 1–5 之间", "Quick action position must be between 1 and 5")
+                forKey: .position, in: container, debugDescription: L("自定义快捷键序号必须在 1–5 之间", "Custom shortcut position must be between 1 and 5")
             )
         }
     }

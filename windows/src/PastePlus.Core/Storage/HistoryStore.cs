@@ -292,15 +292,20 @@ public sealed partial class HistoryStore : IDisposable
         }
     }
 
-    /// <summary>粘贴后把记录移回列表顶部（与 mac 一致：同时更新 created_at 和 last_used_at）。</summary>
-    public void MarkUsed(Guid id, DateTimeOffset at)
+    /// <summary>
+    /// 记下这次使用。默认把记录移到列表顶部（与 mac 一致：同时更新 created_at 和 last_used_at）；
+    /// <paramref name="preserveOrder"/> 为真时只更新 last_used_at，位置和 created_at 不变。
+    /// </summary>
+    public void MarkUsed(Guid id, DateTimeOffset at, bool preserveOrder = false)
     {
         lock (_gate)
         {
             ThrowIfDisposed();
             InTransaction(() =>
             {
-                Execute("UPDATE clipboard_records SET created_at = $at, last_used_at = $at WHERE id = $id",
+                Execute(preserveOrder
+                        ? "UPDATE clipboard_records SET last_used_at = $at WHERE id = $id"
+                        : "UPDATE clipboard_records SET created_at = $at, last_used_at = $at WHERE id = $id",
                     ("$at", UnixTime.ToSeconds(at)), ("$id", Key(id)));
                 RecordChange();
             });
@@ -646,6 +651,553 @@ public sealed partial class HistoryStore : IDisposable
     }
 
     // ───────────────────────── 备份 ─────────────────────────
+
+    public sealed record BackupSnapshotSummary(
+        int RecordCount,
+        int FavoriteCount,
+        int GroupCount,
+        int TodoCount,
+        int QrCodeCount,
+        IReadOnlyList<string> ReferencedImagePaths,
+        IReadOnlyList<string> ReferencedQrCodePaths);
+
+    public sealed record BackupDatabaseRestoreResult(
+        int ImportedRecordCount,
+        int MergedDuplicateRecordCount,
+        int ImportedGroupCount,
+        int ImportedTodoCount,
+        int ImportedQrCodeCount,
+        string? SafetyBackupPath);
+
+    /// <summary>
+    /// 使用 SQLite 在线备份接口导出一致性单文件快照，清除 <c>settings</c> 表并规范化媒体相对路径。
+    /// </summary>
+    public BackupSnapshotSummary ExportBackupSnapshot(string destinationPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            var recordCount = (int)Scalar<long>("SELECT COUNT(*) FROM clipboard_records");
+            var favoriteCount = (int)Scalar<long>("SELECT COUNT(*) FROM clipboard_records WHERE favorited_at IS NOT NULL");
+            var groupCount = (int)Scalar<long>("SELECT COUNT(*) FROM clipboard_groups");
+            var todoCount = (int)Scalar<long>("SELECT COUNT(*) FROM todos");
+            var qrCodeCount = (int)Scalar<long>("SELECT COUNT(*) FROM qr_codes");
+
+            var imagePaths = new List<string>();
+            using (var cmd = Command("SELECT DISTINCT image_path FROM clipboard_records WHERE image_path IS NOT NULL"))
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read()) imagePaths.Add(reader.GetString(0));
+            }
+            var qrPaths = new List<string>();
+            using (var cmd = Command("SELECT DISTINCT image_path FROM qr_codes"))
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read()) qrPaths.Add(reader.GetString(0));
+            }
+
+            var fullDestination = Path.GetFullPath(destinationPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullDestination)!);
+            var temporary = $"{fullDestination}.tmp-{Guid.NewGuid():N}";
+            try
+            {
+                WriteOnlineBackupUnlocked(temporary);
+
+                using (var snapshotConn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temporary, Pooling = false }.ToString()))
+                {
+                    snapshotConn.Open();
+                    ExecuteOn(snapshotConn, null, "PRAGMA journal_mode = DELETE");
+                    using var tx = snapshotConn.BeginTransaction(deferred: false);
+                    // 绝不将本机 settings（快捷键、路径、同步密钥等）打包进跨端备份。
+                    ExecuteOn(snapshotConn, tx, "DELETE FROM settings");
+
+                    var recordUpdates = new List<(string Id, string Normalized)>();
+                    using (var cmd = CreateCommand(snapshotConn, tx, "SELECT id, image_path FROM clipboard_records WHERE image_path IS NOT NULL"))
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            var id = reader.GetString(0);
+                            var rawPath = reader.GetString(1);
+                            var normalized = BackupArchive.NormalizeAssetFileName(rawPath);
+                            if (normalized is not null && !string.Equals(normalized, rawPath, StringComparison.Ordinal))
+                            {
+                                recordUpdates.Add((id, normalized));
+                            }
+                        }
+                    }
+                    foreach (var (id, normalized) in recordUpdates)
+                    {
+                        ExecuteOn(snapshotConn, tx, "UPDATE clipboard_records SET image_path = $path WHERE id = $id",
+                            ("$path", normalized), ("$id", id));
+                    }
+
+                    var qrUpdates = new List<(string Id, string Normalized)>();
+                    using (var cmd = CreateCommand(snapshotConn, tx, "SELECT id, image_path FROM qr_codes"))
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            var id = reader.GetString(0);
+                            var rawPath = reader.GetString(1);
+                            var normalized = BackupArchive.NormalizeAssetFileName(rawPath);
+                            if (normalized is not null && !string.Equals(normalized, rawPath, StringComparison.Ordinal))
+                            {
+                                qrUpdates.Add((id, normalized));
+                            }
+                        }
+                    }
+                    foreach (var (id, normalized) in qrUpdates)
+                    {
+                        ExecuteOn(snapshotConn, tx, "UPDATE qr_codes SET image_path = $path WHERE id = $id",
+                            ("$path", normalized), ("$id", id));
+                    }
+
+                    tx.Commit();
+                }
+
+                DeleteIfExists(temporary + "-wal");
+                DeleteIfExists(temporary + "-shm");
+                File.Move(temporary, fullDestination, overwrite: true);
+            }
+            finally
+            {
+                DeleteIfExists(temporary);
+                DeleteIfExists(temporary + "-wal");
+                DeleteIfExists(temporary + "-shm");
+            }
+
+            return new BackupSnapshotSummary(recordCount, favoriteCount, groupCount, todoCount, qrCodeCount, imagePaths, qrPaths);
+        }
+    }
+
+    /// <summary>
+    /// 从已校验的备份 SQLite 数据库恢复数据（支持 <see cref="BackupImportMode.Merge"/> 与 <see cref="BackupImportMode.Replace"/>，绝不修改本机 <c>settings</c>）。
+    /// </summary>
+    public BackupDatabaseRestoreResult RestoreFromBackupDatabase(string backupDatabasePath, BackupImportMode mode, DateTimeOffset? now = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupDatabasePath);
+        var payload = ReadBackupDatabasePayload(backupDatabasePath);
+        var timestamp = (now ?? _clock.GetUtcNow()).ToUniversalTime();
+
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+
+            string? safetyBackupPath = null;
+            if (mode == BackupImportMode.Replace)
+            {
+                safetyBackupPath = $"{DatabasePath}.pre-restore-{timestamp:yyyyMMdd-HHmmss}.bak";
+                var tempSafety = $"{safetyBackupPath}.tmp-{Guid.NewGuid():N}";
+                try
+                {
+                    WriteOnlineBackupUnlocked(tempSafety);
+                    File.Move(tempSafety, safetyBackupPath, overwrite: true);
+                }
+                finally
+                {
+                    DeleteIfExists(tempSafety);
+                    DeleteIfExists(tempSafety + "-wal");
+                    DeleteIfExists(tempSafety + "-shm");
+                }
+            }
+
+            var importedRecords = 0;
+            var mergedDuplicates = 0;
+            var importedGroups = 0;
+            var importedTodos = 0;
+            var importedQrs = 0;
+
+            InTransaction(() =>
+            {
+                if (mode == BackupImportMode.Replace)
+                {
+                    Execute("DELETE FROM clipboard_group_members");
+                    Execute("DELETE FROM clipboard_groups");
+                    Execute("DELETE FROM clipboard_records");
+                    Execute("DELETE FROM todos");
+                    Execute("DELETE FROM qr_codes");
+
+                    var insertedRecordIds = new HashSet<Guid>();
+                    foreach (var record in payload.Records)
+                    {
+                        var textBytes = Encoding.UTF8.GetByteCount(record.Text ?? "");
+                        var imageBytes = record.ImagePath is null ? 0 : _images.SizeOf(record.ImagePath);
+                        InsertOrReplace(record, textBytes, imageBytes);
+                        insertedRecordIds.Add(record.Id);
+                        importedRecords++;
+                    }
+
+                    var insertedGroupIds = new HashSet<Guid>();
+                    foreach (var group in payload.Groups)
+                    {
+                        Execute(
+                            "INSERT INTO clipboard_groups(id, name, color_index, created_at, updated_at) VALUES($id, $name, $color, $created, $updated) " +
+                            "ON CONFLICT(id) DO UPDATE SET name = excluded.name, color_index = excluded.color_index, created_at = excluded.created_at, updated_at = excluded.updated_at",
+                            ("$id", Key(group.Id)),
+                            ("$name", group.Name),
+                            ("$color", ClipboardGroupPalette.Normalize(group.ColorIndex)),
+                            ("$created", UnixTime.ToSeconds(group.CreatedAt)),
+                            ("$updated", UnixTime.ToSeconds(group.UpdatedAt)));
+                        insertedGroupIds.Add(group.Id);
+                        importedGroups++;
+                    }
+
+                    foreach (var member in payload.GroupMembers)
+                    {
+                        if (!insertedGroupIds.Contains(member.GroupId) || !insertedRecordIds.Contains(member.RecordId))
+                            continue;
+                        var addedSeconds = UnixTime.ToSeconds(member.AddedAt);
+                        Execute(
+                            "INSERT INTO clipboard_group_members(group_id, record_id, added_at) VALUES($gid, $rid, $added) " +
+                            "ON CONFLICT(group_id, record_id) DO NOTHING",
+                            ("$gid", Key(member.GroupId)),
+                            ("$rid", Key(member.RecordId)),
+                            ("$added", addedSeconds));
+                        Execute(
+                            "UPDATE clipboard_records SET favorited_at = $at WHERE id = $id AND favorited_at IS NULL",
+                            ("$at", addedSeconds), ("$id", Key(member.RecordId)));
+                    }
+
+                    foreach (var todo in payload.Todos)
+                    {
+                        UpsertTodoInTransaction(todo);
+                        importedTodos++;
+                    }
+
+                    foreach (var qr in payload.QrCodes)
+                    {
+                        UpsertQrInTransaction(qr);
+                        importedQrs++;
+                    }
+
+                    RecordChange();
+                }
+                else
+                {
+                    var recordIdMap = new Dictionary<Guid, Guid>();
+                    foreach (var incoming in payload.Records)
+                    {
+                        var existing = FindByIdUnlocked(incoming.Id) ?? FindByHash(incoming.ContentHash);
+                        if (existing is not null)
+                        {
+                            recordIdMap[incoming.Id] = existing.Id;
+                            var mergedSource = existing is { SourceName: null, SourceBundle: null, SourceDevice: null }
+                                ? incoming.Source
+                                : existing.Source;
+                            var mergedOcrText = !string.IsNullOrEmpty(existing.OcrText) ? existing.OcrText : incoming.OcrText;
+                            var mergedOcrIndexed = !string.IsNullOrEmpty(existing.OcrText)
+                                ? existing.OcrIndexedAt
+                                : (existing.OcrIndexedAt ?? incoming.OcrIndexedAt);
+                            var merged = existing with
+                            {
+                                CreatedAt = incoming.CreatedAt > existing.CreatedAt ? incoming.CreatedAt : existing.CreatedAt,
+                                LastUsedAt = LaterTime(existing.LastUsedAt, incoming.LastUsedAt),
+                                FavoritedAt = existing.FavoritedAt ?? incoming.FavoritedAt,
+                                ImagePath = existing.ImagePath ?? incoming.ImagePath,
+                                OcrText = mergedOcrText,
+                                OcrIndexedAt = mergedOcrIndexed,
+                                HasRichText = existing.HasRichText || incoming.HasRichText,
+                                Source = mergedSource,
+                            };
+                            var textBytes = Encoding.UTF8.GetByteCount(merged.Text ?? "");
+                            var imageBytes = merged.ImagePath is null ? 0 : _images.SizeOf(merged.ImagePath);
+                            InsertOrReplace(merged, textBytes, imageBytes);
+                            mergedDuplicates++;
+                        }
+                        else
+                        {
+                            recordIdMap[incoming.Id] = incoming.Id;
+                            var textBytes = Encoding.UTF8.GetByteCount(incoming.Text ?? "");
+                            var imageBytes = incoming.ImagePath is null ? 0 : _images.SizeOf(incoming.ImagePath);
+                            InsertOrReplace(incoming, textBytes, imageBytes);
+                            importedRecords++;
+                        }
+                    }
+
+                    foreach (var group in payload.Groups)
+                    {
+                        var exists = Scalar<long>("SELECT COUNT(*) FROM clipboard_groups WHERE id = $id", ("$id", Key(group.Id))) > 0;
+                        if (exists)
+                        {
+                            TouchGroup(group.Id, group.UpdatedAt);
+                        }
+                        else
+                        {
+                            Execute(
+                                "INSERT INTO clipboard_groups(id, name, color_index, created_at, updated_at) VALUES($id, $name, $color, $created, $updated)",
+                                ("$id", Key(group.Id)),
+                                ("$name", group.Name),
+                                ("$color", ClipboardGroupPalette.Normalize(group.ColorIndex)),
+                                ("$created", UnixTime.ToSeconds(group.CreatedAt)),
+                                ("$updated", UnixTime.ToSeconds(group.UpdatedAt)));
+                            importedGroups++;
+                        }
+                    }
+
+                    foreach (var member in payload.GroupMembers)
+                    {
+                        var targetRecordId = recordIdMap.TryGetValue(member.RecordId, out var mapped) ? mapped : member.RecordId;
+                        var groupExists = Scalar<long>("SELECT COUNT(*) FROM clipboard_groups WHERE id = $id", ("$id", Key(member.GroupId))) > 0;
+                        var recordExists = Scalar<long>("SELECT COUNT(*) FROM clipboard_records WHERE id = $id", ("$id", Key(targetRecordId))) > 0;
+                        if (!groupExists || !recordExists) continue;
+                        var addedSeconds = UnixTime.ToSeconds(member.AddedAt);
+                        Execute(
+                            "INSERT INTO clipboard_group_members(group_id, record_id, added_at) VALUES($gid, $rid, $added) " +
+                            "ON CONFLICT(group_id, record_id) DO NOTHING",
+                            ("$gid", Key(member.GroupId)),
+                            ("$rid", Key(targetRecordId)),
+                            ("$added", addedSeconds));
+                        Execute(
+                            "UPDATE clipboard_records SET favorited_at = $at WHERE id = $id AND favorited_at IS NULL",
+                            ("$at", addedSeconds), ("$id", Key(targetRecordId)));
+                    }
+
+                    foreach (var rawTodo in payload.Todos)
+                    {
+                        if (Scalar<long>("SELECT COUNT(*) FROM todos WHERE id = $id", ("$id", Key(rawTodo.Id))) > 0)
+                            continue;
+                        var todo = rawTodo.SourceId is { } src && recordIdMap.TryGetValue(src, out var mapped)
+                            ? rawTodo with { SourceId = mapped }
+                            : rawTodo;
+                        UpsertTodoInTransaction(todo);
+                        importedTodos++;
+                    }
+
+                    foreach (var rawQr in payload.QrCodes)
+                    {
+                        if (Scalar<long>("SELECT COUNT(*) FROM qr_codes WHERE id = $id", ("$id", Key(rawQr.Id))) > 0)
+                            continue;
+                        var qr = rawQr.SourceId is { } src && recordIdMap.TryGetValue(src, out var mapped)
+                            ? rawQr with { SourceId = mapped }
+                            : rawQr;
+                        UpsertQrInTransaction(qr);
+                        importedQrs++;
+                    }
+
+                    RecordChange();
+                }
+            });
+
+            try { Backup(); }
+            catch (Exception error) { Log.Warn($"恢复后刷新数据库备份失败：{error.Message}"); }
+
+            return new BackupDatabaseRestoreResult(importedRecords, mergedDuplicates, importedGroups, importedTodos, importedQrs, safetyBackupPath);
+        }
+    }
+
+    private sealed record BackupGroupMemberRow(Guid GroupId, Guid RecordId, DateTimeOffset AddedAt);
+
+    private sealed record BackupDatabasePayload(
+        List<ClipboardRecord> Records,
+        List<ClipboardGroup> Groups,
+        List<BackupGroupMemberRow> GroupMembers,
+        List<TodoRecord> Todos,
+        List<QrRecord> QrCodes);
+
+    private static DateTimeOffset? LaterTime(DateTimeOffset? left, DateTimeOffset? right) => (left, right) switch
+    {
+        ({ } l, { } r) => l >= r ? l : r,
+        ({ } l, null) => l,
+        (null, { } r) => r,
+        _ => null,
+    };
+
+    private static BackupDatabasePayload ReadBackupDatabasePayload(string backupDatabasePath)
+    {
+        var cs = new SqliteConnectionStringBuilder
+        {
+            DataSource = backupDatabasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString();
+        using var conn = new SqliteConnection(cs);
+        conn.Open();
+
+        using (var check = CreateCommand(conn, null, "PRAGMA integrity_check"))
+        {
+            if (!string.Equals(check.ExecuteScalar() as string, "ok", StringComparison.OrdinalIgnoreCase))
+                throw new BackupArchiveException(L("备份数据库完整性检查失败。", "Backup database integrity check failed."));
+        }
+        using (var version = CreateCommand(conn, null, "PRAGMA user_version"))
+        {
+            var userVersion = Convert.ToInt32(version.ExecuteScalar(), CultureInfo.InvariantCulture);
+            if (userVersion > MaximumReadableSchemaVersion)
+                throw new BackupArchiveException(L($"备份数据库版本 {userVersion} 不受支持。", $"Backup database schema version {userVersion} is not supported."));
+        }
+
+        var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = CreateCommand(conn, null, "SELECT name FROM sqlite_master WHERE type = 'table'"))
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read()) tables.Add(reader.GetString(0));
+        }
+        if (!tables.Contains("clipboard_records"))
+            throw new BackupArchiveException(L("备份数据库缺少 clipboard_records 数据表。", "Backup database is missing clipboard_records table."));
+
+        var recordCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = CreateCommand(conn, null, "PRAGMA table_info(clipboard_records)"))
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read()) recordCols.Add(reader.GetString(1));
+        }
+        string Col(string name) => recordCols.Contains(name) ? name : "NULL";
+
+        var records = new List<ClipboardRecord>();
+        using (var cmd = CreateCommand(conn, null,
+            $"SELECT id, kind, preview, text, url_string, image_path, source_name, source_bundle, content_hash, created_at, last_used_at, " +
+            $"{Col("favorited_at")}, {Col("ocr_text")}, {Col("ocr_indexed_at")}, {Col("has_rich_text")}, {Col("source_device_id")}, {Col("source_device_name")} " +
+            "FROM clipboard_records"))
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var record = ReadRecord(reader, offset: 0);
+                var normalizedImage = record.ImagePath is null ? null : BackupArchive.NormalizeAssetFileName(record.ImagePath);
+                records.Add(record with { ImagePath = normalizedImage });
+            }
+        }
+
+        var groups = new List<ClipboardGroup>();
+        if (tables.Contains("clipboard_groups"))
+        {
+            using var cmd = CreateCommand(conn, null, "SELECT id, name, color_index, created_at, updated_at FROM clipboard_groups");
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                groups.Add(new ClipboardGroup
+                {
+                    Id = Guid.Parse(reader.GetString(0)),
+                    Name = reader.GetString(1),
+                    ColorIndex = ClipboardGroupPalette.Normalize(reader.GetInt32(2)),
+                    CreatedAt = UnixTime.FromSeconds(reader.GetDouble(3)),
+                    UpdatedAt = UnixTime.FromSeconds(reader.GetDouble(4)),
+                });
+            }
+        }
+
+        var groupMembers = new List<BackupGroupMemberRow>();
+        if (tables.Contains("clipboard_group_members"))
+        {
+            using var cmd = CreateCommand(conn, null, "SELECT group_id, record_id, added_at FROM clipboard_group_members");
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                groupMembers.Add(new BackupGroupMemberRow(
+                    Guid.Parse(reader.GetString(0)),
+                    Guid.Parse(reader.GetString(1)),
+                    UnixTime.FromSeconds(reader.GetDouble(2))));
+            }
+        }
+
+        var todos = new List<TodoRecord>();
+        if (tables.Contains("todos"))
+        {
+            using var cmd = CreateCommand(conn, null,
+                "SELECT id, title, detail, is_completed, category_path, external_link, priority, due_date, source_record_id, created_at FROM todos");
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var priority = reader.GetString(6);
+                if (priority is not ("low" or "normal" or "high")) priority = "normal";
+                todos.Add(new TodoRecord
+                {
+                    Id = Guid.Parse(reader.GetString(0)),
+                    Title = reader.GetString(1),
+                    Detail = reader.GetString(2),
+                    Completed = reader.GetInt64(3) != 0,
+                    Category = reader.GetString(4),
+                    Link = reader.IsDBNull(5) ? null : reader.GetString(5),
+                    Priority = priority,
+                    Due = reader.IsDBNull(7) ? null : UnixTime.FromSeconds(reader.GetDouble(7)),
+                    SourceId = reader.IsDBNull(8) ? null : Guid.Parse(reader.GetString(8)),
+                    Created = UnixTime.FromSeconds(reader.GetDouble(9)),
+                });
+            }
+        }
+
+        var qrCodes = new List<QrRecord>();
+        if (tables.Contains("qr_codes"))
+        {
+            using var cmd = CreateCommand(conn, null, "SELECT id, content, image_path, source_record_id, created_at FROM qr_codes");
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var normalizedPath = BackupArchive.NormalizeAssetFileName(reader.GetString(2));
+                if (normalizedPath is null) continue;
+                qrCodes.Add(new QrRecord(
+                    Guid.Parse(reader.GetString(0)),
+                    reader.GetString(1),
+                    normalizedPath,
+                    reader.IsDBNull(3) ? null : Guid.Parse(reader.GetString(3)),
+                    UnixTime.FromSeconds(reader.GetDouble(4))));
+            }
+        }
+
+        return new BackupDatabasePayload(records, groups, groupMembers, todos, qrCodes);
+    }
+
+    private void UpsertTodoInTransaction(TodoRecord todo)
+    {
+        Execute(
+            "INSERT INTO todos(id,title,detail,is_completed,category_path,external_link,priority,due_date,source_record_id,created_at) " +
+            "VALUES($id,$title,$detail,$completed,$category,$link,$priority,$due,$source,$created) " +
+            "ON CONFLICT(id) DO UPDATE SET title=excluded.title,detail=excluded.detail,is_completed=excluded.is_completed,category_path=excluded.category_path,external_link=excluded.external_link,priority=excluded.priority,due_date=excluded.due_date,source_record_id=excluded.source_record_id",
+            ("$id", Key(todo.Id)),
+            ("$title", string.IsNullOrWhiteSpace(todo.Title) ? "Untitled" : todo.Title.Trim()),
+            ("$detail", todo.Detail),
+            ("$completed", todo.Completed ? 1 : 0),
+            ("$category", string.IsNullOrWhiteSpace(todo.Category) ? "最近待办" : todo.Category.Trim()),
+            ("$link", todo.Link),
+            ("$priority", todo.Priority is ("low" or "normal" or "high") ? todo.Priority : "normal"),
+            ("$due", todo.Due is { } due ? UnixTime.ToSeconds(due) : null),
+            ("$source", todo.SourceId is { } source ? Key(source) : null),
+            ("$created", UnixTime.ToSeconds(todo.Created)));
+    }
+
+    private void UpsertQrInTransaction(QrRecord record)
+    {
+        Execute(
+            "INSERT INTO qr_codes(id,content,image_path,source_record_id,created_at) VALUES($id,$content,$path,$source,$created) " +
+            "ON CONFLICT(id) DO UPDATE SET content=excluded.content,image_path=excluded.image_path,source_record_id=excluded.source_record_id,created_at=excluded.created_at",
+            ("$id", Key(record.Id)),
+            ("$content", record.Content),
+            ("$path", record.ImagePath),
+            ("$source", record.SourceId is { } source ? Key(source) : null),
+            ("$created", UnixTime.ToSeconds(record.Created)));
+    }
+
+    private void WriteOnlineBackupUnlocked(string destinationPath)
+    {
+        using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = destinationPath, Pooling = false }.ToString());
+        destination.Open();
+        _connection.BackupDatabase(destination);
+    }
+
+    private static SqliteCommand CreateCommand(SqliteConnection connection, SqliteTransaction? transaction, string sql, params (string Name, object? Value)[] parameters)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Transaction = transaction;
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        }
+        return command;
+    }
+
+    private static void ExecuteOn(SqliteConnection connection, SqliteTransaction? transaction, string sql, params (string Name, object? Value)[] parameters)
+    {
+        using var command = CreateCommand(connection, transaction, sql, parameters);
+        command.ExecuteNonQuery();
+    }
+
+    private static void DeleteIfExists(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
 
     /// <summary>用 SQLite 在线备份接口复制一份完整数据库到 .bak。</summary>
     public void Backup()

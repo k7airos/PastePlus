@@ -127,6 +127,19 @@ internal sealed class SyncMemorySecrets : ISyncSecretStore
 
     public byte[]? Read() => _data;
     public void Write(byte[] data) => _data = _isReadOnly ? throw new IOException("存不进去") : data;
+
+    /// <summary>
+    /// 一次运行期间用的密码库。真实的应用退出后进程就没了；测试里旧引擎还活着，没存进去的钥匙会一直重试，
+    /// 所以重启时要收回它的写入权，免得把旧钥匙盖到新引擎存好的上面。
+    /// </summary>
+    public sealed class Session(SyncMemorySecrets secrets) : ISyncSecretStore
+    {
+        private volatile bool _hasEnded;
+
+        public void End() => _hasEnded = true;
+        public byte[]? Read() => secrets.Read();
+        public void Write(byte[] data) => secrets.Write(_hasEnded ? throw new IOException("已经退出") : data);
+    }
 }
 
 /// <summary>一台「设备」：真实的引擎加一块假剪贴板，设备之间走本机回环的真实连接。</summary>
@@ -147,6 +160,7 @@ internal sealed class SyncTestDevice : IDisposable
     private readonly SyncTestBench _bench;
     private readonly Lock _lock = new();
     private CancellationTokenSource _reading = new();
+    private SyncMemorySecrets.Session? _session;
     private Snapshot _now = Snapshot.Empty;
 
     public SyncTestDevice(
@@ -207,7 +221,8 @@ internal sealed class SyncTestDevice : IDisposable
 
     private SyncEngine Open()
     {
-        var engine = new SyncEngine(Configuration);
+        _session = new SyncMemorySecrets.Session(Secrets);
+        var engine = new SyncEngine(Configuration with { Secrets = _session });
         _reading = new CancellationTokenSource();
         _ = ReadAsync(engine, _reading.Token);
         return engine;
@@ -264,6 +279,7 @@ internal sealed class SyncTestDevice : IDisposable
     public Task RestartAsync()
     {
         Engine.Stop();
+        _session?.End();
         _reading.Cancel();
         Update(now => Snapshot.Empty with { Clipboard = now.Clipboard });
         Engine = Open();

@@ -84,6 +84,7 @@ internal sealed partial class ScreenshotWindow
     private async Task BeginScrollingCaptureAsync()
     {
         if (_closing || _imageMode || _saving || _modalDialogOpen || !CommitText() || !_locked) return;
+        ExitOcrMode();
         CloseRecordSettings();
         if (_region.Width < 8 || _region.Height < 16)
         {
@@ -220,13 +221,16 @@ internal sealed partial class ScreenshotWindow
                 if (_closing) return;
                 if (decoded.Width == _frame.Width && decoded.Height == _frame.Height)
                 {
-                    var nextBackground = await ImageRendering.FromPixelsAsync(decoded.Pixels, decoded.Width, decoded.Height);
+                    var visible = CursorPatch.Compose(decoded.Pixels, decoded.Width, decoded.Height, entry.Cursor, _settings.Current.ScreenshotShowsCursor);
+                    var nextBackground = await ImageRendering.FromPixelsAsync(visible, decoded.Width, decoded.Height);
                     if (_closing)
                     {
                         (nextBackground as IDisposable)?.Dispose();
                         return;
                     }
-                    _frame = _frame with { Pixels = decoded.Pixels };
+                    _plainPixels = decoded.Pixels;
+                    _cursorPatch = entry.Cursor;
+                    _frame = _frame with { Pixels = visible };
                     var previous = _background;
                     _background = nextBackground;
                     if (_root.Children.Count > 0 && _root.Children[0] is Image background) background.Source = _background;
@@ -245,6 +249,7 @@ internal sealed partial class ScreenshotWindow
         _lockedOccludedWindow = 0;
         _backgroundRefreshEpoch++;
         _region = entry.Region;
+        ExitOcrMode();
         ResetAgent();
         _document.Clear();
         foreach (var annotation in entry.Annotations) _document.Add(annotation);
@@ -277,7 +282,9 @@ internal sealed partial class ScreenshotWindow
         var outputPadding = _outputPadding;
         var outputShadow = _outputShadow;
         var defaultExportDir = ExportPaths.ResolveExportDirectory(settingsSnapshot);
-        var memoryFrame = settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0 ? frame : null;
+        var memoryFrame = settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0
+            ? new CaptureMemoryFrame(frame with { Pixels = _plainPixels }, _cursorPatch)
+            : null;
         var copy = _copy;
         var copyText = _copyText;
         var pin = _pin;
@@ -323,7 +330,7 @@ internal sealed partial class ScreenshotWindow
         int outputPadding,
         bool outputShadow,
         string defaultExportDir,
-        ScreenFrame? memoryFrame,
+        CaptureMemoryFrame? memoryFrame,
         long copyGeneration,
         Func<byte[], Task> copy,
         Func<string, Task> copyText,
@@ -443,13 +450,14 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
-    private Task RecognizeAsync() => OpenTextResultAsync(autoTranslate: false);
+    private Task RecognizeAsync() => StartInteractiveOcrAsync();
 
-    private Task TranslateAsync() => OpenTextResultAsync(autoTranslate: true);
+    private Task TranslateAsync() => _ocrActive ? TranslateOcrSelectionAsync() : OpenTextResultAsync(autoTranslate: true);
 
     private async Task OpenTextResultAsync(bool autoTranslate)
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || _frame.Pixels.Length == 0 || !CommitText()) return;
+        ExitOcrMode();
         CloseRecordSettings();
         if (_root.XamlRoot is not { } xamlRoot) return;
         var frame = _frame;
@@ -504,25 +512,44 @@ internal sealed partial class ScreenshotWindow
         var pixelHeight = y1 - y0;
         if (pixelWidth <= 0 || pixelHeight <= 0) return;
 
-        var buffer = new byte[checked(pixelWidth * pixelHeight * 4)];
-        var bgraPixels = MemoryMarshal.Cast<byte, uint>(buffer.AsSpan());
-        var source = _frame.Pixels;
-        for (var row = top; row < bottom; row += block)
-        for (var column = left; column < right; column += block)
+        byte[] buffer;
+        if (annotation.MosaicStyle == MosaicStyle.GaussianBlur)
         {
-            var sampleRow = Math.Clamp(_region.Y + (int)(row + block / 2), 0, _frame.Height - 1);
-            var sampleColumn = Math.Clamp(_region.X + (int)(column + block / 2), 0, _frame.Width - 1);
-            var offset = (sampleRow * _frame.Width + sampleColumn) * 4;
-            if (offset < 0 || offset + 2 >= source.Length) continue;
-            var bgra = (uint)(source[offset] | (source[offset + 1] << 8) | (source[offset + 2] << 16) | (255u << 24));
-            var by0 = Math.Clamp((int)Math.Floor(row) - y0, 0, pixelHeight);
-            var by1 = Math.Clamp((int)Math.Ceiling(Math.Min(bottom, row + block)) - y0, by0, pixelHeight);
-            var bx0 = Math.Clamp((int)Math.Floor(column) - x0, 0, pixelWidth);
-            var bx1 = Math.Clamp((int)Math.Ceiling(Math.Min(right, column + block)) - x0, bx0, pixelWidth);
-            var spanWidth = bx1 - bx0;
-            if (spanWidth <= 0) continue;
-            for (var py = by0; py < by1; py++)
-                bgraPixels.Slice(py * pixelWidth + bx0, spanWidth).Fill(bgra);
+            var sigma = Math.Max(0.5, block * 0.5);
+            buffer = CaptureAnnotationRenderer.RenderGaussianBlurRegion(
+                _frame.Pixels,
+                _frame.Width,
+                _frame.Height,
+                _region.X,
+                _region.Y,
+                x0,
+                y0,
+                x1,
+                y1,
+                sigma);
+        }
+        else
+        {
+            buffer = new byte[checked(pixelWidth * pixelHeight * 4)];
+            var bgraPixels = MemoryMarshal.Cast<byte, uint>(buffer.AsSpan());
+            var source = _frame.Pixels;
+            for (var row = top; row < bottom; row += block)
+            for (var column = left; column < right; column += block)
+            {
+                var sampleRow = Math.Clamp(_region.Y + (int)(row + block / 2), 0, _frame.Height - 1);
+                var sampleColumn = Math.Clamp(_region.X + (int)(column + block / 2), 0, _frame.Width - 1);
+                var offset = (sampleRow * _frame.Width + sampleColumn) * 4;
+                if (offset < 0 || offset + 2 >= source.Length) continue;
+                var bgra = (uint)(source[offset] | (source[offset + 1] << 8) | (source[offset + 2] << 16) | (255u << 24));
+                var by0 = Math.Clamp((int)Math.Floor(row) - y0, 0, pixelHeight);
+                var by1 = Math.Clamp((int)Math.Ceiling(Math.Min(bottom, row + block)) - y0, by0, pixelHeight);
+                var bx0 = Math.Clamp((int)Math.Floor(column) - x0, 0, pixelWidth);
+                var bx1 = Math.Clamp((int)Math.Ceiling(Math.Min(right, column + block)) - x0, bx0, pixelWidth);
+                var spanWidth = bx1 - bx0;
+                if (spanWidth <= 0) continue;
+                for (var py = by0; py < by1; py++)
+                    bgraPixels.Slice(py * pixelWidth + bx0, spanWidth).Fill(bgra);
+            }
         }
 
         var bitmap = new WriteableBitmap(pixelWidth, pixelHeight);
@@ -542,6 +569,156 @@ internal sealed partial class ScreenshotWindow
         Canvas.SetLeft(image, x0 / Scale);
         Canvas.SetTop(image, y0 / Scale);
         layer.Children.Add(image);
+    }
+
+    /// <summary>
+    /// 统一渲染 1 个或多个聚光灯聚焦层（单一暗色蒙版同时挖空所有焦点，不叠加变黑）。
+    /// 非重叠焦点走零分配 EvenOdd 矢量路径，重叠焦点自动切换并集位图掩码保证无反黑伪影。
+    /// </summary>
+    private Canvas DrawSpotlight(IReadOnlyList<CaptureAnnotation> spotlights, Guid? selectedId, CaptureAnnotation? draft)
+    {
+        var widthDip = _region.Width / Scale;
+        var heightDip = _region.Height / Scale;
+        var layer = new Canvas { Width = widthDip, Height = heightDip, UseLayoutRounding = false, IsHitTestVisible = false };
+        if (_closing || spotlights.Count == 0 || widthDip <= 0 || heightDip <= 0) return layer;
+
+        var opacity = CaptureAnnotationRenderer.ResolveSpotlightOpacity(spotlights);
+        if (!CaptureAnnotationRenderer.HasOverlappingSpotlights(spotlights))
+        {
+            var geometry = new PathGeometry { FillRule = FillRule.EvenOdd };
+            var outer = new PathFigure { StartPoint = new Point(0, 0), IsClosed = true, IsFilled = true };
+            outer.Segments.Add(new LineSegment { Point = new Point(widthDip, 0) });
+            outer.Segments.Add(new LineSegment { Point = new Point(widthDip, heightDip) });
+            outer.Segments.Add(new LineSegment { Point = new Point(0, heightDip) });
+            geometry.Figures.Add(outer);
+
+            foreach (var spotlight in spotlights)
+            {
+                var left = Math.Min(spotlight.Start.X, spotlight.End.X) * widthDip;
+                var top = Math.Min(spotlight.Start.Y, spotlight.End.Y) * heightDip;
+                var right = Math.Max(spotlight.Start.X, spotlight.End.X) * widthDip;
+                var bottom = Math.Max(spotlight.Start.Y, spotlight.End.Y) * heightDip;
+                var rectW = right - left;
+                var rectH = bottom - top;
+                if (rectW <= 0.5 || rectH <= 0.5) continue;
+                var r = Math.Clamp(spotlight.SpotlightRadius(_region.Width, _region.Height) / Scale, 0, Math.Min(rectW, rectH) * 0.5);
+                geometry.Figures.Add(BuildRoundedRectFigure(left, top, right, bottom, r));
+            }
+
+            var alpha = (byte)Math.Clamp((int)Math.Round(opacity * 255.0), 0, 255);
+            layer.Children.Add(new Microsoft.UI.Xaml.Shapes.Path
+            {
+                Data = geometry,
+                Fill = Palette.Brush(Windows.UI.Color.FromArgb(alpha, 0, 0, 0)),
+                IsHitTestVisible = false,
+            });
+        }
+        else
+        {
+            var maxEdge = Math.Max(_region.Width, _region.Height);
+            var previewRatio = maxEdge > 960 ? 960.0 / maxEdge : 1.0;
+            var bmpW = Math.Max(1, (int)Math.Round(_region.Width * previewRatio));
+            var bmpH = Math.Max(1, (int)Math.Round(_region.Height * previewRatio));
+            var overlay = CaptureAnnotationRenderer.RenderSpotlightOverlayBgra(bmpW, bmpH, spotlights, previewRatio);
+            var bitmap = new WriteableBitmap(bmpW, bmpH);
+            using (var stream = bitmap.PixelBuffer.AsStream())
+            {
+                stream.Write(overlay, 0, overlay.Length);
+            }
+            bitmap.Invalidate();
+            layer.Children.Add(new Image
+            {
+                Source = bitmap,
+                Width = widthDip,
+                Height = heightDip,
+                Stretch = Stretch.Fill,
+                IsHitTestVisible = false,
+            });
+        }
+
+        // 交互辅助：为选中的聚光灯或草稿绘制强调色描边和 8 个缩放手柄（导出不走此处）。
+        foreach (var spotlight in spotlights)
+        {
+            var isDraft = draft is not null && ReferenceEquals(spotlight, draft);
+            var isSelected = !isDraft && selectedId is { } sid && spotlight.Id == sid;
+            if (!isDraft && !isSelected) continue;
+
+            var left = Math.Min(spotlight.Start.X, spotlight.End.X) * widthDip;
+            var top = Math.Min(spotlight.Start.Y, spotlight.End.Y) * heightDip;
+            var right = Math.Max(spotlight.Start.X, spotlight.End.X) * widthDip;
+            var bottom = Math.Max(spotlight.Start.Y, spotlight.End.Y) * heightDip;
+            var rectW = right - left;
+            var rectH = bottom - top;
+            if (rectW <= 0.5 || rectH <= 0.5) continue;
+
+            var r = Math.Clamp(spotlight.SpotlightRadius(_region.Width, _region.Height) / Scale, 0, Math.Min(rectW, rectH) * 0.5);
+            var outline = new Rectangle
+            {
+                Width = rectW,
+                Height = rectH,
+                RadiusX = r,
+                RadiusY = r,
+                Stroke = Palette.Brush(_palette.Accent),
+                StrokeThickness = 1.5,
+                IsHitTestVisible = false,
+            };
+            Canvas.SetLeft(outline, left);
+            Canvas.SetTop(outline, top);
+            layer.Children.Add(outline);
+
+            if (isSelected)
+            {
+                var midX = (left + right) * 0.5;
+                var midY = (top + bottom) * 0.5;
+                ReadOnlySpan<(double X, double Y)> handles =
+                [
+                    (left, top), (midX, top), (right, top),
+                    (right, midY), (right, bottom), (midX, bottom),
+                    (left, bottom), (left, midY),
+                ];
+                foreach (var (hx, hy) in handles)
+                {
+                    var dot = new Ellipse
+                    {
+                        Width = 7,
+                        Height = 7,
+                        Fill = Palette.Brush(Windows.UI.Color.FromArgb(255, 255, 255, 255)),
+                        Stroke = Palette.Brush(_palette.Accent),
+                        StrokeThickness = 1.5,
+                        IsHitTestVisible = false,
+                    };
+                    Canvas.SetLeft(dot, hx - 3.5);
+                    Canvas.SetTop(dot, hy - 3.5);
+                    layer.Children.Add(dot);
+                }
+            }
+        }
+
+        return layer;
+    }
+
+    private static PathFigure BuildRoundedRectFigure(double left, double top, double right, double bottom, double r)
+    {
+        if (r <= 0.25)
+        {
+            var rect = new PathFigure { StartPoint = new Point(left, top), IsClosed = true, IsFilled = true };
+            rect.Segments.Add(new LineSegment { Point = new Point(right, top) });
+            rect.Segments.Add(new LineSegment { Point = new Point(right, bottom) });
+            rect.Segments.Add(new LineSegment { Point = new Point(left, bottom) });
+            return rect;
+        }
+
+        var figure = new PathFigure { StartPoint = new Point(left + r, top), IsClosed = true, IsFilled = true };
+        var arcSize = new Size(r, r);
+        figure.Segments.Add(new LineSegment { Point = new Point(right - r, top) });
+        figure.Segments.Add(new ArcSegment { Point = new Point(right, top + r), Size = arcSize, SweepDirection = SweepDirection.Clockwise });
+        figure.Segments.Add(new LineSegment { Point = new Point(right, bottom - r) });
+        figure.Segments.Add(new ArcSegment { Point = new Point(right - r, bottom), Size = arcSize, SweepDirection = SweepDirection.Clockwise });
+        figure.Segments.Add(new LineSegment { Point = new Point(left + r, bottom) });
+        figure.Segments.Add(new ArcSegment { Point = new Point(left, bottom - r), Size = arcSize, SweepDirection = SweepDirection.Clockwise });
+        figure.Segments.Add(new LineSegment { Point = new Point(left, top + r) });
+        figure.Segments.Add(new ArcSegment { Point = new Point(left + r, top), Size = arcSize, SweepDirection = SweepDirection.Clockwise });
+        return figure;
     }
 
     private void DrawRestoreMask(CaptureAnnotation annotation, Canvas layer)

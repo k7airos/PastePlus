@@ -36,11 +36,285 @@ public static class CaptureAnnotationRenderer
         if (annotations.Count == 0)
             return working;
 
-        var ordered = CaptureExportLayout.OrderAnnotationsForRender(annotations);
-        foreach (var annotation in ordered)
+        var spotlights = new List<CaptureAnnotation>();
+        foreach (var item in annotations)
+        {
+            if (item.Tool == CaptureTool.Spotlight)
+                spotlights.Add(item);
+        }
+
+        if (spotlights.Count == 0)
+        {
+            var ordered = CaptureExportLayout.OrderAnnotationsForRender(annotations);
+            foreach (var annotation in ordered)
+                RenderAnnotation(working, originalPixels, width, height, annotation);
+            return working;
+        }
+
+        // 1. 隐私层（马赛克 / 高斯模糊 + 还原橡皮擦）
+        foreach (var annotation in annotations)
+        {
+            if (annotation.Tool == CaptureTool.Mosaic)
+                DrawMosaic(working, originalPixels, width, height, annotation);
+            else if (annotation.Tool == CaptureTool.Eraser && annotation.EraserMode == EraserMode.RestoreMask)
+                DrawRestoreMask(working, originalPixels, width, height, annotation);
+        }
+
+        // 2. 单一统一聚光灯暗色蒙版（位于原图与马赛克/模糊之上、前景标注之下）
+        RenderSpotlights(working, width, height, spotlights);
+
+        // 3. 荧光笔与前景标注叠在聚光灯之上
+        var foregrounds = CaptureExportLayout.OrderAnnotationsForRender(
+            annotations,
+            annotation => annotation.Tool is CaptureTool.Mosaic or CaptureTool.Spotlight or CaptureTool.Eraser
+                ? null
+                : annotation);
+        foreach (var annotation in foregrounds)
             RenderAnnotation(working, originalPixels, width, height, annotation);
 
         return working;
+    }
+
+    /// <summary>多个聚光灯共享同一暗色蒙版时的有效压暗强度（以最新一条为准）。</summary>
+    public static double ResolveSpotlightOpacity(IReadOnlyList<CaptureAnnotation> spotlights) =>
+        spotlights.Count == 0
+            ? CaptureAnnotation.DefaultSpotlightOpacity
+            : CaptureAnnotation.ClampSpotlightOpacity(spotlights[^1].SpotlightOpacity);
+
+    /// <summary>判断一组聚光灯焦点是否存在重叠（用于决定实时预览是否走位图并集路径）。</summary>
+    public static bool HasOverlappingSpotlights(IReadOnlyList<CaptureAnnotation> spotlights)
+    {
+        for (var i = 0; i < spotlights.Count; i++)
+        {
+            var a = spotlights[i];
+            var aMinX = Math.Min(a.Start.X, a.End.X);
+            var aMaxX = Math.Max(a.Start.X, a.End.X);
+            var aMinY = Math.Min(a.Start.Y, a.End.Y);
+            var aMaxY = Math.Max(a.Start.Y, a.End.Y);
+            for (var j = i + 1; j < spotlights.Count; j++)
+            {
+                var b = spotlights[j];
+                var bMinX = Math.Min(b.Start.X, b.End.X);
+                var bMaxX = Math.Max(b.Start.X, b.End.X);
+                var bMinY = Math.Min(b.Start.Y, b.End.Y);
+                var bMaxY = Math.Max(b.Start.Y, b.End.Y);
+                if (aMinX < bMaxX && aMaxX > bMinX && aMinY < bMaxY && aMaxY > bMinY)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private readonly record struct SpotlightGeometry(
+        double CenterX,
+        double CenterY,
+        double HalfW,
+        double HalfH,
+        double Radius,
+        int BboxX0,
+        int BboxY0,
+        int BboxX1,
+        int BboxY1,
+        int InnerX0,
+        int InnerY0,
+        int InnerX1,
+        int InnerY1);
+
+    private static List<SpotlightGeometry> BuildSpotlightGeometries(
+        IReadOnlyList<CaptureAnnotation> spotlights,
+        int width,
+        int height,
+        double radiusScale = 1.0)
+    {
+        var list = new List<SpotlightGeometry>(spotlights.Count);
+        foreach (var annotation in spotlights)
+        {
+            if (annotation.Tool != CaptureTool.Spotlight) continue;
+            var left = Math.Min(annotation.Start.X, annotation.End.X) * width;
+            var top = Math.Min(annotation.Start.Y, annotation.End.Y) * height;
+            var right = Math.Max(annotation.Start.X, annotation.End.X) * width;
+            var bottom = Math.Max(annotation.Start.Y, annotation.End.Y) * height;
+            if (!double.IsFinite(left) || !double.IsFinite(top) || !double.IsFinite(right) || !double.IsFinite(bottom))
+                continue;
+            var rectW = right - left;
+            var rectH = bottom - top;
+            if (rectW <= 0 || rectH <= 0) continue;
+
+            var halfW = rectW * 0.5;
+            var halfH = rectH * 0.5;
+            var cx = left + halfW;
+            var cy = top + halfH;
+            var radius = Math.Clamp(annotation.CornerRadius * radiusScale, 0, Math.Min(halfW, halfH));
+
+            var bboxX0 = Math.Clamp((int)Math.Floor(left - 1.5), 0, width);
+            var bboxY0 = Math.Clamp((int)Math.Floor(top - 1.5), 0, height);
+            var bboxX1 = Math.Clamp((int)Math.Ceiling(right + 1.5), bboxX0, width);
+            var bboxY1 = Math.Clamp((int)Math.Ceiling(bottom + 1.5), bboxY0, height);
+
+            // 严格位于圆角矩形内部的矩形（跳过圆角和 1.5px 抗锯齿边），像素覆盖率必为 1.0。
+            var inset = radius + 1.5;
+            var innerX0 = Math.Clamp((int)Math.Ceiling(left + inset), 0, width);
+            var innerX1 = Math.Clamp((int)Math.Floor(right - inset), innerX0, width);
+            var innerY0 = Math.Clamp((int)Math.Ceiling(top + inset), 0, height);
+            var innerY1 = Math.Clamp((int)Math.Floor(bottom - inset), innerY0, height);
+
+            list.Add(new SpotlightGeometry(
+                cx, cy, halfW, halfH, radius,
+                bboxX0, bboxY0, bboxX1, bboxY1,
+                innerX0, innerY0, innerX1, innerY1));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 在 BGRA8 工作缓冲上渲染单一统一聚光灯暗色蒙版，同时挖空全部焦点圆角矩形（含任意焦点重叠并集）。
+    /// 焦点内像素保持原色不变，焦点外统一按单一不透明度压暗，绝不叠加变黑。
+    /// </summary>
+    public static void RenderSpotlights(
+        byte[] workingPixels,
+        int width,
+        int height,
+        IReadOnlyList<CaptureAnnotation> spotlights)
+    {
+        ArgumentNullException.ThrowIfNull(workingPixels);
+        ArgumentNullException.ThrowIfNull(spotlights);
+        if (width < 1 || height < 1 || spotlights.Count == 0) return;
+
+        var rects = BuildSpotlightGeometries(spotlights, width, height);
+        if (rects.Count == 0) return;
+
+        var opacity = ResolveSpotlightOpacity(spotlights);
+        var keepScale = 1.0 - opacity;
+        Span<byte> dimmedLut = stackalloc byte[256];
+        for (var v = 0; v < 256; v++)
+            dimmedLut[v] = (byte)Math.Clamp((int)Math.Round(v * keepScale), 0, 255);
+
+        for (var py = 0; py < height; py++)
+        {
+            var cy = py + 0.5;
+            var rowBase = py * width;
+            for (var px = 0; px < width; px++)
+            {
+                var insideClear = false;
+                var inAnyBbox = false;
+                for (var i = 0; i < rects.Count; i++)
+                {
+                    var r = rects[i];
+                    if (px >= r.InnerX0 && px < r.InnerX1 && py >= r.InnerY0 && py < r.InnerY1)
+                    {
+                        insideClear = true;
+                        break;
+                    }
+                    if (px >= r.BboxX0 && px < r.BboxX1 && py >= r.BboxY0 && py < r.BboxY1)
+                    {
+                        inAnyBbox = true;
+                    }
+                }
+                if (insideClear) continue;
+
+                var offset = (rowBase + px) * 4;
+                if (!inAnyBbox)
+                {
+                    workingPixels[offset] = dimmedLut[workingPixels[offset]];
+                    workingPixels[offset + 1] = dimmedLut[workingPixels[offset + 1]];
+                    workingPixels[offset + 2] = dimmedLut[workingPixels[offset + 2]];
+                    workingPixels[offset + 3] = 255;
+                    continue;
+                }
+
+                var cx = px + 0.5;
+                var focusCov = 0.0;
+                for (var i = 0; i < rects.Count; i++)
+                {
+                    var r = rects[i];
+                    if (px < r.BboxX0 || px >= r.BboxX1 || py < r.BboxY0 || py >= r.BboxY1)
+                        continue;
+                    var sdf = RoundedBoxSdf(cx - r.CenterX, cy - r.CenterY, r.HalfW, r.HalfH, r.Radius);
+                    var cov = Math.Clamp(0.5 - sdf, 0.0, 1.0);
+                    if (cov > focusCov)
+                    {
+                        focusCov = cov;
+                        if (focusCov >= 1.0) break;
+                    }
+                }
+                if (focusCov >= 1.0) continue;
+                var dimAlpha = (1.0 - focusCov) * opacity;
+                if (dimAlpha > 0)
+                    BlendPixel(workingPixels, offset, 0, 0, 0, dimAlpha);
+            }
+        }
+    }
+
+    /// <summary>生成预乘透明黑色聚光灯蒙版（BGRA8），供 WinUI 重叠焦点实时预览使用。</summary>
+    public static byte[] RenderSpotlightOverlayBgra(
+        int width,
+        int height,
+        IReadOnlyList<CaptureAnnotation> spotlights,
+        double radiusScale = 1.0)
+    {
+        ArgumentNullException.ThrowIfNull(spotlights);
+        if (width < 1 || height < 1)
+            throw new ArgumentOutOfRangeException(nameof(width));
+        var buffer = new byte[checked(width * height * 4)];
+        if (spotlights.Count == 0) return buffer;
+
+        var rects = BuildSpotlightGeometries(spotlights, width, height, radiusScale);
+        if (rects.Count == 0) return buffer;
+
+        var opacity = ResolveSpotlightOpacity(spotlights);
+        var fullAlpha = (byte)Math.Clamp((int)Math.Round(opacity * 255.0), 0, 255);
+
+        for (var py = 0; py < height; py++)
+        {
+            var cy = py + 0.5;
+            var rowBase = py * width;
+            for (var px = 0; px < width; px++)
+            {
+                var insideClear = false;
+                var inAnyBbox = false;
+                for (var i = 0; i < rects.Count; i++)
+                {
+                    var r = rects[i];
+                    if (px >= r.InnerX0 && px < r.InnerX1 && py >= r.InnerY0 && py < r.InnerY1)
+                    {
+                        insideClear = true;
+                        break;
+                    }
+                    if (px >= r.BboxX0 && px < r.BboxX1 && py >= r.BboxY0 && py < r.BboxY1)
+                    {
+                        inAnyBbox = true;
+                    }
+                }
+                if (insideClear) continue;
+
+                var offset = (rowBase + px) * 4;
+                if (!inAnyBbox)
+                {
+                    buffer[offset + 3] = fullAlpha;
+                    continue;
+                }
+
+                var cx = px + 0.5;
+                var focusCov = 0.0;
+                for (var i = 0; i < rects.Count; i++)
+                {
+                    var r = rects[i];
+                    if (px < r.BboxX0 || px >= r.BboxX1 || py < r.BboxY0 || py >= r.BboxY1)
+                        continue;
+                    var sdf = RoundedBoxSdf(cx - r.CenterX, cy - r.CenterY, r.HalfW, r.HalfH, r.Radius);
+                    var cov = Math.Clamp(0.5 - sdf, 0.0, 1.0);
+                    if (cov > focusCov)
+                    {
+                        focusCov = cov;
+                        if (focusCov >= 1.0) break;
+                    }
+                }
+                if (focusCov >= 1.0) continue;
+                var dimAlpha = (1.0 - focusCov) * opacity;
+                buffer[offset + 3] = (byte)Math.Clamp((int)Math.Round(dimAlpha * 255.0), 0, 255);
+            }
+        }
+        return buffer;
     }
 
     public static void RenderAnnotation(
@@ -60,6 +334,9 @@ public static class CaptureAnnotationRenderer
         {
             case CaptureTool.Mosaic:
                 DrawMosaic(workingPixels, originalPixels, width, height, annotation);
+                break;
+            case CaptureTool.Spotlight:
+                // 多个聚光灯必须通过 RenderSpotlights 统一合并挖空渲染，不在单条入口叠加。
                 break;
             case CaptureTool.Eraser when annotation.EraserMode == EraserMode.RestoreMask:
                 DrawRestoreMask(workingPixels, originalPixels, width, height, annotation);
@@ -101,6 +378,21 @@ public static class CaptureAnnotationRenderer
         var y1 = Math.Clamp((int)Math.Ceiling(bottom), y0, height);
         if (x1 <= x0 || y1 <= y0) return;
 
+        if (annotation.MosaicStyle == MosaicStyle.GaussianBlur)
+        {
+            var sigma = Math.Max(0.5, block * 0.5);
+            var blurred = RenderGaussianBlurRegion(originalPixels, width, height, 0, 0, x0, y0, x1, y1, sigma);
+            var patchWidth = x1 - x0;
+            var patchHeight = y1 - y0;
+            var rowBytes = patchWidth * 4;
+            for (var py = 0; py < patchHeight; py++)
+            {
+                var dstOffset = ((y0 + py) * width + x0) * 4;
+                Buffer.BlockCopy(blurred, py * rowBytes, workingPixels, dstOffset, rowBytes);
+            }
+            return;
+        }
+
         for (var row = top; row < bottom; row += block)
         for (var column = left; column < right; column += block)
         {
@@ -126,6 +418,200 @@ public static class CaptureAnnotationRenderer
                     workingPixels[dst + 2] = r;
                     workingPixels[dst + 3] = 255;
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 纯托管 C# 3-pass 可分离滑动窗口盒式滤波近似高斯模糊（O(1)/像素，与模糊半径无关；边缘 Clamp-to-edge 无黑边晕）。
+    /// 返回目标局部矩形 [x0..x1, y0..y1) 的不透明 BGRA8 像素缓冲，供导出与实时预览共用。
+    /// </summary>
+    public static byte[] RenderGaussianBlurRegion(
+        byte[] sourcePixels,
+        int sourceWidth,
+        int sourceHeight,
+        int regionOffsetX,
+        int regionOffsetY,
+        int x0,
+        int y0,
+        int x1,
+        int y1,
+        double sigmaPixels)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePixels);
+        if (sourceWidth < 1 || sourceHeight < 1)
+            throw new ArgumentOutOfRangeException(nameof(sourceWidth));
+        var patchW = x1 - x0;
+        var patchH = y1 - y0;
+        if (patchW < 1 || patchH < 1)
+            return [];
+
+        var sigma = double.IsFinite(sigmaPixels) ? Math.Clamp(sigmaPixels, 0.5, 80.0) : 7.0;
+        var wIdeal = Math.Sqrt(4.0 * sigma * sigma + 1.0);
+        var wl = Math.Max(1, (int)Math.Floor(wIdeal));
+        if ((wl & 1) == 0) wl = Math.Max(1, wl - 1);
+        var wu = wl + 2;
+        var mIdeal = (12.0 * sigma * sigma - 3.0 * wl * wl - 12.0 * wl - 9.0) / (-4.0 * wl - 4.0);
+        var m = Math.Clamp((int)Math.Round(mIdeal), 0, 3);
+        var r0 = (0 < m ? wl : wu) / 2;
+        var r1 = (1 < m ? wl : wu) / 2;
+        var r2 = (2 < m ? wl : wu) / 2;
+        if (r0 == 0 && r1 == 0 && r2 == 0) r0 = 1;
+
+        var pad = r0 + r1 + r2;
+        var absX0 = Math.Clamp(regionOffsetX + x0, 0, sourceWidth);
+        var absY0 = Math.Clamp(regionOffsetY + y0, 0, sourceHeight);
+        var absX1 = Math.Clamp(regionOffsetX + x1, absX0, sourceWidth);
+        var absY1 = Math.Clamp(regionOffsetY + y1, absY0, sourceHeight);
+
+        var roiX0 = Math.Max(0, absX0 - pad);
+        var roiY0 = Math.Max(0, absY0 - pad);
+        var roiX1 = Math.Min(sourceWidth, absX1 + pad);
+        var roiY1 = Math.Min(sourceHeight, absY1 + pad);
+        var roiW = Math.Max(1, roiX1 - roiX0);
+        var roiH = Math.Max(1, roiY1 - roiY0);
+
+        var roiBytes = checked(roiW * roiH * 4);
+        var bufA = ArrayPool<byte>.Shared.Rent(roiBytes);
+        var bufB = ArrayPool<byte>.Shared.Rent(roiBytes);
+        try
+        {
+            var roiRowBytes = roiW * 4;
+            for (var py = 0; py < roiH; py++)
+            {
+                var srcRow = Math.Clamp(roiY0 + py, 0, sourceHeight - 1);
+                var srcOffset = (srcRow * sourceWidth + roiX0) * 4;
+                if (srcOffset >= 0 && srcOffset + roiRowBytes <= sourcePixels.Length)
+                    Buffer.BlockCopy(sourcePixels, srcOffset, bufA, py * roiRowBytes, roiRowBytes);
+            }
+
+            if (r0 > 0)
+            {
+                BoxBlurHorizontalClamp(bufA, bufB, roiW, roiH, r0);
+                BoxBlurVerticalClamp(bufB, bufA, roiW, roiH, r0);
+            }
+            if (r1 > 0)
+            {
+                BoxBlurHorizontalClamp(bufA, bufB, roiW, roiH, r1);
+                BoxBlurVerticalClamp(bufB, bufA, roiW, roiH, r1);
+            }
+            if (r2 > 0)
+            {
+                BoxBlurHorizontalClamp(bufA, bufB, roiW, roiH, r2);
+                BoxBlurVerticalClamp(bufB, bufA, roiW, roiH, r2);
+            }
+
+            var output = new byte[checked(patchW * patchH * 4)];
+            for (var py = 0; py < patchH; py++)
+            {
+                var sy = Math.Clamp(regionOffsetY + y0 + py - roiY0, 0, roiH - 1);
+                var srcRowBase = sy * roiW;
+                var dstRowBase = py * patchW;
+                for (var px = 0; px < patchW; px++)
+                {
+                    var sx = Math.Clamp(regionOffsetX + x0 + px - roiX0, 0, roiW - 1);
+                    var s = (srcRowBase + sx) * 4;
+                    var d = (dstRowBase + px) * 4;
+                    output[d] = bufA[s];
+                    output[d + 1] = bufA[s + 1];
+                    output[d + 2] = bufA[s + 2];
+                    output[d + 3] = 255;
+                }
+            }
+            return output;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bufA);
+            ArrayPool<byte>.Shared.Return(bufB);
+        }
+    }
+
+    private static void BoxBlurHorizontalClamp(byte[] src, byte[] dst, int width, int height, int radius)
+    {
+        var window = 2 * radius + 1;
+        var half = radius;
+        var lastX = width - 1;
+        for (var y = 0; y < height; y++)
+        {
+            var rowOffset = y * width * 4;
+            var firstB = src[rowOffset];
+            var firstG = src[rowOffset + 1];
+            var firstR = src[rowOffset + 2];
+            var sumB = firstB * (radius + 1);
+            var sumG = firstG * (radius + 1);
+            var sumR = firstR * (radius + 1);
+            for (var k = 1; k <= radius; k++)
+            {
+                var sx = k < lastX ? k : lastX;
+                var idx = rowOffset + sx * 4;
+                sumB += src[idx];
+                sumG += src[idx + 1];
+                sumR += src[idx + 2];
+            }
+
+            for (var x = 0; x < width; x++)
+            {
+                var dstIdx = rowOffset + x * 4;
+                dst[dstIdx] = (byte)((sumB + half) / window);
+                dst[dstIdx + 1] = (byte)((sumG + half) / window);
+                dst[dstIdx + 2] = (byte)((sumR + half) / window);
+                dst[dstIdx + 3] = 255;
+
+                var remX = x - radius;
+                if (remX < 0) remX = 0;
+                var addX = x + radius + 1;
+                if (addX > lastX) addX = lastX;
+                var remIdx = rowOffset + remX * 4;
+                var addIdx = rowOffset + addX * 4;
+                sumB += src[addIdx] - src[remIdx];
+                sumG += src[addIdx + 1] - src[remIdx + 1];
+                sumR += src[addIdx + 2] - src[remIdx + 2];
+            }
+        }
+    }
+
+    private static void BoxBlurVerticalClamp(byte[] src, byte[] dst, int width, int height, int radius)
+    {
+        var window = 2 * radius + 1;
+        var half = radius;
+        var stride = width * 4;
+        var lastY = height - 1;
+        for (var x = 0; x < width; x++)
+        {
+            var colOffset = x * 4;
+            var firstB = src[colOffset];
+            var firstG = src[colOffset + 1];
+            var firstR = src[colOffset + 2];
+            var sumB = firstB * (radius + 1);
+            var sumG = firstG * (radius + 1);
+            var sumR = firstR * (radius + 1);
+            for (var k = 1; k <= radius; k++)
+            {
+                var sy = k < lastY ? k : lastY;
+                var idx = sy * stride + colOffset;
+                sumB += src[idx];
+                sumG += src[idx + 1];
+                sumR += src[idx + 2];
+            }
+
+            for (var y = 0; y < height; y++)
+            {
+                var dstIdx = y * stride + colOffset;
+                dst[dstIdx] = (byte)((sumB + half) / window);
+                dst[dstIdx + 1] = (byte)((sumG + half) / window);
+                dst[dstIdx + 2] = (byte)((sumR + half) / window);
+                dst[dstIdx + 3] = 255;
+
+                var remY = y - radius;
+                if (remY < 0) remY = 0;
+                var addY = y + radius + 1;
+                if (addY > lastY) addY = lastY;
+                var remIdx = remY * stride + colOffset;
+                var addIdx = addY * stride + colOffset;
+                sumB += src[addIdx] - src[remIdx];
+                sumG += src[addIdx + 1] - src[remIdx + 1];
+                sumR += src[addIdx + 2] - src[remIdx + 2];
             }
         }
     }
