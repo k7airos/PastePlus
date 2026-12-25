@@ -198,7 +198,10 @@ struct PastePlusCoreBehaviorTests {
         screenshotSnapMorphSpringContinuityAndReduceMotion()
         screenshotSnapHierarchyBuildDedupAndStep()
         screenshotSnapScrollAccumulatorDetentsAndTrackpad()
-        scrollingCaptureStitchAlignsKnownScrollDelta()
+        scrollingCaptureAlignmentMatchesSharedVectors()
+        scrollingCaptureStitchesEachPageTypeExactly()
+        scrollingCaptureNeverSkipsContentSilently()
+        scrollingCaptureKeepsAnchorLimitAndRewindRules()
         ScrollingCaptureScenarioTests.runAll()
         collageTemplateCatalogCoversCommonLayouts()
         collageCatalogKeepsLayoutAcrossAspectRatios()
@@ -6600,343 +6603,377 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(edgeClamped.width, 200)
     }
 
-    private static func scrollingCaptureStitchAlignsKnownScrollDelta() {
-        // Content is a tall vertical gradient; viewport strips share known overlap.
-        let contentWidth = 64
-        let contentHeight = 400
-        let viewport = 100
-        let scrollA = 0
-        let scrollB = 40
-        let scrollC = 80
+    // MARK: Long screenshot
 
-        let stripA = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: scrollA
-        )
-        let stripB = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: scrollB
-        )
-        let stripC = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: scrollC
-        )
+    /// 合成页面：全部用整数公式画出来，Windows 的 ScrollingCaptureTests 用同样的公式，所以两端比对的是同一组画面。
+    private final class LongPage: Sendable {
+        enum Kind: String, CaseIterable { case article, table, rows, chat, code, blank, photo }
+        struct Extras: OptionSet, Sendable {
+            let rawValue: Int
+            static let header = Extras(rawValue: 1)
+            /// 第一帧之后才出现的顶栏
+            static let lateHeader = Extras(rawValue: 2)
+            /// 第一帧之后变矮的顶栏
+            static let shrinkingHeader = Extras(rawValue: 4)
+            static let glassHeader = Extras(rawValue: 8)
+            static let footer = Extras(rawValue: 16)
+            static let lateFooter = Extras(rawValue: 32)
+            static let sidebar = Extras(rawValue: 64)
+            static let video = Extras(rawValue: 128)
+            static let button = Extras(rawValue: 256)
 
-        let delta = ScrollingCaptureOverlap.bestDownwardScrollDelta(previous: stripA, next: stripB)
-        expectEqual(delta, scrollB - scrollA)
-
-        // A fast frame still succeeds as long as the documented 16% overlap remains.
-        let fastStrip = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: 84
-        )
-        expectEqual(
-            ScrollingCaptureOverlap.bestDownwardScrollDelta(previous: stripA, next: fastStrip),
-            84
-        )
-
-        let tallA = makeVerticalContentStrip(
-            contentWidth: ScrollingCapturePolicy.featureDownsampleWidth,
-            contentHeight: 3_000,
-            viewportHeight: 1_200,
-            scrollY: 0
-        )
-        let tallB = makeVerticalContentStrip(
-            contentWidth: ScrollingCapturePolicy.featureDownsampleWidth,
-            contentHeight: 3_000,
-            viewportHeight: 1_200,
-            scrollY: 900
-        )
-        expectEqual(
-            ScrollingCaptureOverlap.bestDownwardScrollDelta(previous: tallA, next: tallB),
-            900
-        )
-
-        let cumulativeAnchor = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: 200,
-            scrollY: 0
-        )
-        let subThresholdMove = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: 200,
-            scrollY: 1
-        )
-        let accumulatedMove = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: 200,
-            scrollY: 3
-        )
-        expectNil(
-            ScrollingCaptureOverlap.bestDownwardScrollDelta(
-                previous: cumulativeAnchor,
-                next: subThresholdMove
-            )
-        )
-        expectEqual(
-            ScrollingCaptureOverlap.bestDownwardScrollDelta(
-                previous: cumulativeAnchor,
-                next: accumulatedMove
-            ),
-            3
-        )
-
-        // Fixed top/bottom chrome must not overpower the moving document region.
-        let fixedA = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: 0,
-            fixedTopRows: 10,
-            fixedBottomRows: 10
-        )
-        let fixedB = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: 40,
-            fixedTopRows: 10,
-            fixedBottomRows: 10
-        )
-        expectEqual(
-            ScrollingCaptureOverlap.bestDownwardScrollDelta(previous: fixedA, next: fixedB),
-            40
-        )
-        let fixedFooterRows = ScrollingCaptureDiff.stationaryBottomRowCount(fixedA, fixedB)
-        expectEqual(fixedFooterRows, 10)
-        let blankBottomA = replacingBottomRows(stripA, rowCount: 12, value: 245)
-        let blankBottomB = replacingBottomRows(stripB, rowCount: 12, value: 245)
-        expectEqual(
-            ScrollingCaptureDiff.stationaryBottomRowCount(blankBottomA, blankBottomB),
-            0,
-            "blank scrollable margins must not be mistaken for a fixed footer"
-        )
-        let fixedBody = ScrollingCaptureStitcher.extractTopRows(
-            fixedA,
-            rowCount: viewport - fixedFooterRows
-        )
-        let fixedNovel = ScrollingCaptureStitcher.extractRows(
-            fixedB,
-            startRow: viewport - fixedFooterRows - 40,
-            rowCount: 40
-        )
-        let fixedFooter = ScrollingCaptureStitcher.extractBottomRows(
-            fixedB,
-            rowCount: fixedFooterRows
-        )
-        let fixedAssembly = try! ScrollingCaptureStitcher.assembleTrustedParts(
-            [fixedBody, fixedNovel, fixedFooter]
-        ).image
-        expectEqual(fixedAssembly.height, viewport + 40)
-        expectEqual(
-            ScrollingCaptureStitcher.extractBottomRows(fixedAssembly, rowCount: fixedFooterRows),
-            fixedFooter
-        )
-        expectFalse(
-            ScrollingCaptureStitcher.extractRows(
-                fixedAssembly,
-                startRow: viewport - fixedFooterRows,
-                rowCount: fixedFooterRows
-            ) == fixedFooter,
-            "fixed footer must not be repeated at the first seam"
-        )
-
-        let result = try! ScrollingCaptureStitcher.stitchVertical([stripA, stripB, stripC])
-        expectEqual(result.image.width, contentWidth)
-        expectEqual(result.image.height, viewport + (scrollC - scrollA))
-        expectFalse(result.truncated)
-        expectEqual(result.stripCountUsed, 3)
-
-        // Dense intermediate steps (simulates continuous capture while scrolling).
-        var dense: [ScrollingCapturePixelBuffer] = []
-        for y in stride(from: 0, through: 80, by: 12) {
-            dense.append(
-                makeVerticalContentStrip(
-                    contentWidth: contentWidth,
-                    contentHeight: contentHeight,
-                    viewportHeight: viewport,
-                    scrollY: y
-                )
-            )
-        }
-        let denseResult = try! ScrollingCaptureStitcher.stitchVertical(dense)
-        // Continuous capture may drop 1px-level rounding per seam; require full coverage ± small tolerance.
-        expectTrue(
-            denseResult.image.height >= viewport + 80 - 8
-                && denseResult.image.height <= viewport + 80 + 2,
-            "dense stitch height \(denseResult.image.height), expected ~\(viewport + 80)"
-        )
-        expectTrue(denseResult.stripCountUsed >= 2)
-
-        // Capture-time deltas become non-overlapping parts. Final assembly must concatenate them
-        // exactly, without a second registration pass or seam pixels being blended together.
-        let novelB = ScrollingCaptureStitcher.extractBottomRows(stripB, rowCount: scrollB - scrollA)
-        let trustedAssembly = try! ScrollingCaptureStitcher.assembleTrustedParts([stripA, novelB])
-        let expectedAssembly = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport + scrollB - scrollA,
-            scrollY: scrollA
-        )
-        expectEqual(trustedAssembly.image, expectedAssembly)
-
-        let red = makeSolidStrip(width: 8, height: 2, r: 220, g: 20, b: 20)
-        let blue = makeSolidStrip(width: 8, height: 2, r: 20, g: 20, b: 220)
-        expectEqual(
-            ScrollingCaptureStitcher.concatenateVertical(red, blue, feather: true),
-            try! ScrollingCaptureStitcher.assembleTrustedParts([red, blue]).image
-        )
-
-        // Duplicate strip is skipped, not fatal.
-        let withDup = try! ScrollingCaptureStitcher.stitchVertical([stripA, stripA, stripB])
-        expectEqual(withDup.image.height, viewport + (scrollB - scrollA))
-        expectTrue(withDup.stripsSkipped >= 1)
-
-        // Reverse scroll after progress: later upward strip must not re-append content.
-        let stripBack = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: scrollA
-        )
-        let withReverse = try! ScrollingCaptureStitcher.stitchVertical(
-            [stripA, stripB, stripC, stripBack]
-        )
-        expectEqual(withReverse.image.height, viewport + (scrollC - scrollA))
-        expectTrue(withReverse.stripsSkipped >= 1)
-
-        // Single strip succeeds.
-        let single = try! ScrollingCaptureStitcher.stitchVertical([stripA])
-        expectEqual(single.image.height, viewport)
-        expectEqual(single.stripCountUsed, 1)
-
-        // Unrelated frames are skipped (no hard append), keep first strip only.
-        let noise = makeSolidStrip(width: contentWidth, height: viewport, r: 10, g: 200, b: 30)
-        let withNoise = try! ScrollingCaptureStitcher.stitchVertical([stripA, noise])
-        expectEqual(withNoise.image.height, viewport)
-        expectEqual(withNoise.stripCountUsed, 1)
-        expectTrue(withNoise.stripsSkipped >= 1)
-
-        // Empty fails.
-        do {
-            _ = try ScrollingCaptureStitcher.stitchVertical([])
-            expectTrue(false, "expected emptyInput")
-        } catch let error as ScrollingCaptureStitchError {
-            expectEqual(error, .emptyInput)
-        } catch {
-            expectTrue(false, "unexpected error \(error)")
-        }
-
-        // Truncation when max height is small.
-        let truncated = try! ScrollingCaptureStitcher.stitchVertical(
-            [stripA, stripB, stripC],
-            maxOutputHeight: viewport + 20
-        )
-        expectTrue(truncated.truncated)
-        expectEqual(truncated.image.height, viewport + 20)
-
-        // Align: reverse is contained.
-        let canvasAfterDown = try! ScrollingCaptureStitcher.stitchVertical([stripA, stripB]).image
-        switch ScrollingCaptureOverlap.align(canvas: canvasAfterDown, next: stripA) {
-        case .contained, .identical:
-            break
-        default:
-            expectTrue(false, "scroll-back should be contained/identical, not extend")
-        }
-
-        // Jump larger than max novel fraction → unmatched (no hard stitch).
-        let stripJump = makeVerticalContentStrip(
-            contentWidth: contentWidth,
-            contentHeight: contentHeight,
-            viewportHeight: viewport,
-            scrollY: 90
-        )
-        switch ScrollingCaptureOverlap.pairwiseAlignment(previous: stripA, next: stripJump) {
-        case .unmatched, .extendDown:
-            // 90% may be unmatched (preferred) or clamped; must not invent content via hard append.
-            break
-        case .extendUp, .contained, .identical:
-            expectTrue(false, "large jump should not look like reverse/identical")
-        }
-
-    }
-
-    /// Viewport into a tall synthetic document where each content row has a unique RGB fingerprint.
-    private static func makeVerticalContentStrip(
-        contentWidth: Int,
-        contentHeight: Int,
-        viewportHeight: Int,
-        scrollY: Int,
-        fixedTopRows: Int = 0,
-        fixedBottomRows: Int = 0
-    ) -> ScrollingCapturePixelBuffer {
-        var rgba = [UInt8](repeating: 0, count: contentWidth * viewportHeight * 4)
-        for y in 0..<viewportHeight {
-            let isFixed = y < fixedTopRows || y >= viewportHeight - fixedBottomRows
-            let contentY = isFixed
-                ? contentHeight + y
-                : min(contentHeight - 1, scrollY + y)
-            // Avoid modular wrap collisions; add horizontal variation for non-zero row variance.
-            let r = UInt8(min(255, contentY % 200 + 20))
-            let g = UInt8(min(255, (contentY * 2) % 180 + 30))
-            let b = UInt8(min(255, contentY / 2 + 40))
-            for x in 0..<contentWidth {
-                let i = (y * contentWidth + x) * 4
-                let xBoost = UInt8(min(40, x % 41))
-                rgba[i] = UInt8(min(255, Int(r) + Int(xBoost / 4)))
-                rgba[i + 1] = g
-                rgba[i + 2] = UInt8(min(255, Int(b) + Int(xBoost / 5)))
-                rgba[i + 3] = 255
+            static func parse(_ text: Substring) -> Extras {
+                let names: [(Substring, Extras)] = [
+                    ("header", .header), ("lateHeader", .lateHeader), ("shrinkingHeader", .shrinkingHeader),
+                    ("glassHeader", .glassHeader), ("footer", .footer), ("lateFooter", .lateFooter),
+                    ("sidebar", .sidebar), ("video", .video), ("button", .button)
+                ]
+                return text.split(separator: "+").reduce(into: []) { result, name in
+                    if let extra = names.first(where: { $0.0 == name }) { result.insert(extra.1) }
+                }
             }
         }
-        return ScrollingCapturePixelBuffer(width: contentWidth, height: viewportHeight, rgba: rgba)
-    }
 
-    private static func makeSolidStrip(
-        width: Int,
-        height: Int,
-        r: UInt8,
-        g: UInt8,
-        b: UInt8
-    ) -> ScrollingCapturePixelBuffer {
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        for i in stride(from: 0, to: rgba.count, by: 4) {
-            rgba[i] = r
-            rgba[i + 1] = g
-            rgba[i + 2] = b
-            rgba[i + 3] = 255
+        static let width = 384, view = 400, height = 2_400, headerRows = 36, footerRows = 30, sidebarColumns = 110
+        let rgba: [UInt8]
+
+        static func mix(_ a: Int, _ b: Int, _ c: Int) -> Int {
+            var h = UInt32(truncatingIfNeeded: a) &* 0x9E37_79B1 ^ UInt32(truncatingIfNeeded: b) &* 0x85EB_CA77 ^ UInt32(truncatingIfNeeded: c) &* 0xC2B2_AE3D
+            h ^= h >> 15
+            h = h &* 0x2C1B_3C6D
+            h ^= h >> 12
+            h = h &* 0x297A_2D39
+            return Int((h ^ (h >> 15)) & 0x7FFF_FFFF)
         }
-        return ScrollingCapturePixelBuffer(width: width, height: height, rgba: rgba)
-    }
 
-    private static func replacingBottomRows(
-        _ source: ScrollingCapturePixelBuffer,
-        rowCount: Int,
-        value: UInt8
-    ) -> ScrollingCapturePixelBuffer {
-        var rgba = source.rgba
-        let startRow = max(0, source.height - rowCount)
-        for y in startRow..<source.height {
-            for x in 0..<source.width {
-                let index = (y * source.width + x) * 4
-                rgba[index] = value
-                rgba[index + 1] = value
-                rgba[index + 2] = value
-                rgba[index + 3] = 255
+        /// 8 像素宽的“字”：`x`、`y` 从这行字的左上角算起。
+        static func ink(_ x: Int, _ y: Int, line: Int, count: Int, size: Int = 12) -> Bool {
+            guard x >= 0, x < count * 8, x % 8 < 6, y >= 0, y < size else { return false }
+            return mix(mix(line, x / 8, 1) % 64, x % 8 / 2, y / 2) % 4 != 0
+        }
+
+        static func triangle(_ value: Int, _ period: Int) -> Int {
+            let v = value % period
+            return v * 2 < period ? v : period - v
+        }
+
+        static func pixel(_ kind: Kind, _ x: Int, _ y: Int) -> (Int, Int, Int) {
+            func gray(_ dark: Bool, _ page: Int = 250) -> (Int, Int, Int) { dark ? (40, 44, 52) : (page, page, page) }
+            switch kind {
+            case .article, .blank:
+                if kind == .blank, y % 1_000 >= 340 { return gray(false) }
+                let line = y / 20
+                return gray(line % 9 != 8 && ink(x - 124, y % 20, line: line, count: 10 + mix(line, 2, 0) % 20))
+            case .table, .rows:
+                let line = y / 28
+                if y % 28 == 27 { return (214, 214, 220) }
+                if ink(x - 124, y % 28 - 8, line: 900, count: 6) || ink(x - 290, y % 28 - 8, line: 901, count: 5) { return gray(true) }
+                guard kind == .table, x >= 200, x < 224 else { return gray(false) }
+                let digit = [line / 100, line / 10 % 10, line % 10][(x - 200) / 8]
+                let glyphX = (x - 200) % 8, glyphY = y % 28 - 8
+                return gray(glyphX < 6 && glyphY >= 0 && glyphY < 12 && mix(1_000 + digit, glyphX / 2, glyphY / 2) % 2 == 0)
+            case .chat:
+                let item = y / 84, seed = mix(item, 3, 0), size = 5 + seed % 11
+                let left = seed / 16 % 2 == 0 ? 124 : 368 - size * 8
+                guard seed / 32 % 4 != 0, y % 84 >= 10, y % 84 < 40, x >= left - 8, x < left + size * 8 + 8 else { return gray(false) }
+                return gray(ink(x - left, y % 84 - 19, line: item, count: size), 222)
+            case .code:
+                let line = y / 18, seed = mix(line, 4, 0)
+                return gray(line % 7 != 6 && ink(x - 124 - seed % 5 * 16, y % 18, line: line, count: 2 + seed / 8 % 18, size: 10))
+            case .photo:
+                // 渐变上叠着大小不一的明暗块，像照片里的物体。
+                let light = triangle(x * 2 + y, 620) / 4 + triangle(y * 3 + 1_200 - x, 910) / 8
+                let shade = light + mix(x / 24, y / 17, 7) % 60 + mix(x / 9, y / 11, 8) % 16
+                return (30 + shade / 2, 24 + shade, 60 + shade / 3)
             }
         }
-        return ScrollingCapturePixelBuffer(width: source.width, height: source.height, rgba: rgba)
+
+        init(_ kind: Kind) {
+            rgba = [UInt8](unsafeUninitializedCapacity: Self.width * Self.height * 4) { buffer, count in
+                var index = 0
+                for y in 0..<Self.height {
+                    for x in 0..<Self.width {
+                        let color = Self.pixel(kind, x, y)
+                        buffer[index] = UInt8(color.0)
+                        buffer[index + 1] = UInt8(color.1)
+                        buffer[index + 2] = UInt8(color.2)
+                        buffer[index + 3] = 255
+                        index += 4
+                    }
+                }
+                count = index
+            }
+        }
+
+        /// The view scrolled to `top`. `tick` 是第几帧，影响视频内容和中途出现的栏。
+        func frame(_ top: Int, _ extras: Extras = [], tick: Int = 0) -> ScrollingCapturePixelBuffer {
+            let width = Self.width, view = Self.view
+            var out = Array(rgba[(top * width * 4)..<((top + view) * width * 4)])
+            func set(_ x: Int, _ y: Int, _ value: Int) {
+                let index = (y * width + x) * 4
+                out[index] = UInt8(value)
+                out[index + 1] = UInt8(value)
+                out[index + 2] = UInt8(value)
+            }
+            if extras.contains(.video) {
+                for y in 0..<view where (top + y) % 700 >= 160 && (top + y) % 700 < 260 {
+                    for x in 200..<320 { set(x, y, Self.mix(x / 8, (top + y) / 8, 50 + tick) % 256) }
+                }
+            }
+            if extras.contains(.sidebar) {
+                for y in 0..<view { for x in 0..<Self.sidebarColumns { set(x, y, Self.ink(x - 8, y % 24 - 6, line: 2_000 + y / 24, count: 9) ? 60 : 236) } }
+            }
+            let header = extras.contains(.header) || (extras.contains(.lateHeader) && tick > 0) || extras.contains(.glassHeader)
+                ? Self.headerRows : extras.contains(.shrinkingHeader) ? (tick > 0 ? Self.headerRows / 2 : Self.headerRows) : 0
+            for y in 0..<header {
+                for x in 0..<width {
+                    if Self.ink(x - 16, y - header / 3, line: 3_000, count: 26) { set(x, y, 235) }
+                    else if extras.contains(.glassHeader) { set(x, y, (60 * 7 + Int(out[(y * width + x) * 4])) / 8) }
+                    else { set(x, y, 45) }
+                }
+            }
+            if extras.contains(.footer) || (extras.contains(.lateFooter) && tick > 0) {
+                for y in 0..<Self.footerRows { for x in 0..<width { set(x, view - Self.footerRows + y, Self.ink(x - 30, y - 9, line: 4_000, count: 30) ? 250 : 70) } }
+            }
+            if extras.contains(.button) {
+                for y in 0..<32 { for x in 0..<32 where (x - 16) * (x - 16) + (y - 16) * (y - 16) < 256 { set(width - 48 + x, view - 90 + y, 90) } }
+            }
+            return ScrollingCapturePixelBuffer(width: width, height: view, rgba: out)
+        }
+
+        /// 一整张从 `start` 拼到 `end`（最后一屏的顶部）应有的样子：顶栏只在最上面，底栏只在最下面。
+        func ideal(_ start: Int, _ end: Int, _ extras: Extras) -> [UInt8] {
+            var result = Array(rgba[(start * Self.width * 4)..<((end + Self.view) * Self.width * 4)])
+            let first = frame(start, extras).rgba, last = frame(end, extras, tick: 1).rgba
+            let header = extras.intersection([.header, .glassHeader, .shrinkingHeader]).isEmpty ? 0 : Self.headerRows
+            let footer = extras.intersection([.footer, .lateFooter]).isEmpty ? 0 : Self.footerRows
+            result.replaceSubrange(0..<(header * Self.width * 4), with: first[0..<(header * Self.width * 4)])
+            result.removeLast(footer * Self.width * 4)
+            result += last[((Self.view - footer) * Self.width * 4)...]
+            return result
+        }
+    }
+
+    private static let longPages: [LongPage.Kind: LongPage] = {
+        let kinds = LongPage.Kind.allCases
+        return Dictionary(uniqueKeysWithValues: zip(kinds, longPagesInParallel(kinds.count) { LongPage(kinds[$0]) }))
+    }()
+
+    /// 未优化的构建里逐像素的代码很慢，互不相关的画面分到各个核上跑。
+    private static func longPagesInParallel<T>(_ count: Int, _ body: (Int) -> T) -> [T] {
+        nonisolated(unsafe) let results = UnsafeMutablePointer<T?>.allocate(capacity: count), body = body
+        results.initialize(repeating: nil, count: count)
+        defer { results.deinitialize(count: count); results.deallocate() }
+        DispatchQueue.concurrentPerform(iterations: count) { results[$0] = body($0) }
+        return (0..<count).map { results[$0]! }
+    }
+
+    /// 隔 7 个像素取一个的 32 位 FNV-1a，只看颜色。证明两端比对的是同一组画面。
+    private static func longPageHash(_ rgba: [UInt8]) -> String {
+        var hash: UInt32 = 2_166_136_261
+        for pixel in stride(from: 0, to: rgba.count, by: 28) {
+            for channel in 0..<3 { hash = (hash ^ UInt32(rgba[pixel + channel])) &* 16_777_619 }
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// 每行：页面、附加元素、起点、位移 | 结果位移（gap 表示对不上）、底部没动的行数、顶栏、底栏、后一帧的校验值。
+    /// Windows 的 ScrollingCaptureTests 里有同一张表，改一边必须同时改另一边。
+    private static let scrollingCaptureVectors = """
+    article - 100 0 | 0 0 0 0 462339a7
+    article - 100 1 | 1 0 0 0 e916945f
+    article - 100 2 | 2 0 0 0 92ccbeed
+    article - 100 3 | 3 0 0 0 7c1b3e7d
+    article - 100 5 | 5 0 0 0 9c5b62d
+    article - 100 60 | 60 0 0 0 1d76073d
+    article - 100 237 | 237 0 0 0 9e13c3e5
+    article - 100 336 | 336 0 0 0 54ed2807
+    article - 100 337 | gap 0 0 0 632f6405
+    article - 100 1200 | gap 0 0 0 ff4c5c4d
+    article - 900 -60 | -60 0 0 0 1ccb1025
+    article - 900 -300 | -300 0 0 0 a3ae5ca5
+    article - 900 -340 | gap 0 0 0 7e38a33d
+    article header 100 60 | 60 0 40 0 1849c19e
+    article header 100 260 | 260 0 40 0 f9dd839c
+    article header 100 700 | gap 0 40 0 9e1ebb8a
+    article header+footer 100 60 | 60 30 40 30 889972ee
+    article header+footer 100 260 | 260 30 40 30 55d6e97c
+    article header+footer 100 900 | gap 0 40 30 1bc19ed8
+    article header+footer 900 -200 | -200 30 40 30 62974652
+    article lateHeader 100 60 | 60 0 0 0 1849c19e
+    article shrinkingHeader 100 60 | 60 0 0 0 163e74fb
+    article lateFooter 100 60 | 60 0 0 0 20eeea75
+    article glassHeader 100 60 | 60 0 40 0 cc687992
+    article glassHeader 100 200 | 200 0 40 0 af2b3e2e
+    article sidebar 100 60 | 60 0 0 0 6374f88d
+    article sidebar 100 230 | 230 0 0 0 9c65114d
+    article sidebar 100 800 | gap 0 0 0 4fdc0afd
+    article video 100 0 | 0 0 60 240 f26393d4
+    article video 100 30 | 30 0 0 0 117a82ed
+    article video 100 640 | gap 0 0 0 9bc43b17
+    article button 100 45 | 45 0 0 0 12ac8d55
+    table - 100 1 | 1 0 0 0 8ac32415
+    table - 100 2 | 2 0 0 0 ea42ec9f
+    table - 100 10 | 10 0 0 0 bfa7de5b
+    table - 100 56 | 56 0 0 0 1b0a764d
+    table - 100 140 | 140 0 0 0 1bf56ced
+    table - 100 300 | 300 0 0 0 1d596cef
+    table - 100 560 | gap 0 0 0 657b18c7
+    table header+footer 100 84 | 84 32 48 32 abea6d36
+    table header+footer 100 1120 | gap 0 48 32 430c8f94
+    rows - 100 60 | gap 0 0 0 4aaeca3
+    chat - 100 30 | 30 0 0 0 b2b5f905
+    chat - 100 90 | 90 49 0 49 e2552065
+    chat - 100 588 | gap 0 0 49 1d1c35ff
+    chat header+footer 200 40 | 40 30 36 30 eb273e6
+    code - 100 54 | 54 0 0 0 bd1d0f9d
+    code - 100 250 | 250 0 0 0 813db4af
+    code header 100 90 | 90 0 44 0 3bee3222
+    code header 100 756 | gap 0 44 0 cb44030c
+    code button 200 40 | 40 0 0 0 beade095
+    blank - 100 60 | 60 0 0 0 72582a4d
+    blank - 100 150 | 150 0 0 0 3a57d105
+    blank - 100 1000 | gap 0 0 0 f68f9195
+    blank header 280 90 | gap 0 40 0 ebd018de
+    photo - 100 7 | 7 80 14 80 f48e347e
+    photo - 100 90 | 90 0 0 0 e5ed33b3
+    photo - 100 280 | 280 0 0 0 d40c474a
+    photo - 100 910 | gap 0 0 0 106eea98
+    photo header 100 60 | 60 0 36 0 e0a0433e
+    photo footer 100 60 | 60 30 0 30 d4985d4c
+    """
+
+    private static func scrollingCaptureAlignmentMatchesSharedVectors() {
+        let lines = scrollingCaptureVectors.split(separator: "\n")
+        let actual = longPagesInParallel(lines.count) { index -> String in
+            let line = lines[index], input = line.split(separator: "|")[0].split(separator: " ")
+            let kind = String(input[0]), extras = LongPage.Extras.parse(input[1])
+            let top = Int(input[2])!, shift = Int(input[3])!
+            let page = longPages[LongPage.Kind(rawValue: kind)!]!
+            let next = page.frame(top + shift, extras, tick: 1)
+            let match = ScrollingCaptureAligner.align(
+                previous: ScrollingCaptureFrameFeatures(page.frame(top, extras)),
+                next: ScrollingCaptureFrameFeatures(next)
+            )
+            let result = match.shift.map(String.init) ?? "gap"
+            if abs(shift) > ScrollingCapturePolicy.maximumShift(viewHeight: LongPage.view) {
+                expectEqual(result, "gap", "\(line): no overlap left, must not be stitched")
+            } else {
+                expectTrue(match.shift == nil || match.shift == shift, "\(line): got \(result)")
+            }
+            return "\(input.joined(separator: " ")) | \(result) \(match.footerRows) \(match.bars.top) \(match.bars.bottom) \(longPageHash(next.rgba))"
+        }
+        expectEqual(actual.joined(separator: "\n"), scrollingCaptureVectors)
+    }
+
+    /// Feeds a scroll path to the accumulator.
+    private static func stitch(
+        _ page: LongPage,
+        _ extras: LongPage.Extras = [],
+        _ tops: [Int],
+        maxOutputHeight: Int = ScrollingCapturePolicy.maxOutputHeight
+    ) -> (steps: [ScrollingCaptureStep], accumulator: ScrollingCaptureAccumulator) {
+        let accumulator = ScrollingCaptureAccumulator(width: LongPage.width, height: LongPage.view, maxOutputHeight: maxOutputHeight)
+        let steps = tops.enumerated().map { accumulator.accept(page.frame($0.element, extras, tick: $0.offset)) }
+        return (steps, accumulator)
+    }
+
+    private static func scrollingCaptureStitchesEachPageTypeExactly() {
+        // 未优化的构建里比对很慢，这里每种页面只滚几屏；Windows 端用同样的页面跑更长的路径。
+        let slowAndFast = [100, 112, 262, 440]
+        let cases: [(LongPage.Kind, LongPage.Extras)] = [
+            (.article, []), (.article, .header), (.article, [.header, .footer]), (.article, .lateHeader),
+            (.article, .shrinkingHeader), (.article, .lateFooter), (.article, .sidebar), (.article, [.sidebar, .header, .footer]),
+            (.table, []), (.table, [.header, .footer]), (.code, [.header]), (.photo, [.footer])
+        ]
+        _ = longPagesInParallel(cases.count) { index in
+            let (kind, extras) = cases[index], page = longPages[kind]!
+            let (steps, accumulator) = stitch(page, extras, slowAndFast)
+            let label = "\(kind) \(extras.rawValue)"
+            expectFalse(steps.contains(.coverageGap), "\(label): \(steps)")
+            // 侧栏停在每一屏的同一位置，只能比较右边的内容。
+            let from = extras.contains(.sidebar) ? LongPage.sidebarColumns : 0
+            let result = accumulator.compose()!.image, ideal = page.ideal(slowAndFast[0], slowAndFast.last!, extras)
+            expectEqual(result.rgba.count, ideal.count, label)
+            let differs = (0..<min(result.height, ideal.count / LongPage.width / 4)).first { y in
+                let row = y * LongPage.width * 4
+                return result.rgba[(row + from * 4)..<(row + LongPage.width * 4)] != ideal[(row + from * 4)..<(row + LongPage.width * 4)]
+            }
+            expectTrue(differs == nil, "\(label): row \(differs ?? -1) differs")
+        }
+
+        // 稀疏聊天、正在播放的视频、悬浮按钮：小步滚动时高度必须准确。
+        let moving: [(LongPage.Kind, LongPage.Extras)] = [(.chat, .header), (.article, .video), (.code, .button), (.article, .glassHeader)]
+        _ = longPagesInParallel(moving.count) { index in
+            let (kind, extras) = moving[index]
+            let path = [200, 212, 240, 300, 340]
+            let (steps, accumulator) = stitch(longPages[kind]!, extras, path)
+            expectFalse(steps.contains(.coverageGap), "\(kind) \(extras.rawValue): \(steps)")
+            expectEqual(accumulator.estimatedHeight, LongPage.view + 140, "\(kind) \(extras.rawValue)")
+            expectEqual(accumulator.compose()!.image.height, accumulator.estimatedHeight)
+        }
+    }
+
+    private static func scrollingCaptureNeverSkipsContentSilently() {
+        // 每一种页面：跳过一屏以上必须提示，提示期间不拼；滚回重叠处后接着拼，结果和慢慢滚一样。
+        let jumps: [(LongPage.Kind, LongPage.Extras)] = [
+            (.article, .header), (.article, .sidebar), (.table, [.header, .footer]), (.chat, .header), (.code, [.header, .footer]), (.photo, .header)
+        ]
+        _ = longPagesInParallel(jumps.count) { index in
+            let (kind, extras) = jumps[index]
+            let (steps, accumulator) = stitch(longPages[kind]!, extras, [100, 700, 160])
+            expectEqual(steps, [.kept, .coverageGap, .kept], "\(kind) \(extras.rawValue)")
+            expectEqual(accumulator.estimatedHeight, LongPage.view + 60, "\(kind) \(extras.rawValue)")
+            expectFalse(accumulator.hasCoverageGap)
+        }
+        // 每一行都一样的表格、滚过大片空白：分不清移动了多少，必须提示。
+        expectEqual(stitch(longPages[.rows]!, [], [100, 160]).steps, [.kept, .coverageGap])
+        expectEqual(stitch(longPages[.blank]!, .header, [100, 500]).steps, [.kept, .coverageGap])
+        // 滚到 84% 以外时，纯色画面不能被当作没滚动。
+        let page = longPages[.article]!
+        let accumulator = ScrollingCaptureAccumulator(width: LongPage.width, height: LongPage.view)
+        _ = accumulator.accept(page.frame(100))
+        let green = [UInt8]([10, 200, 30, 255])
+        let solid = ScrollingCapturePixelBuffer(
+            width: LongPage.width, height: LongPage.view,
+            rgba: (0..<(LongPage.width * LongPage.view)).flatMap { _ in green }
+        )
+        expectEqual(accumulator.accept(solid), .coverageGap)
+        expectEqual(accumulator.accept(solid), .waiting)
+        expectEqual(accumulator.estimatedHeight, LongPage.view)
+        expectEqual(accumulator.accept(page.frame(100)), .gapCleared)
+    }
+
+    private static func scrollingCaptureKeepsAnchorLimitAndRewindRules() {
+        let page = longPages[.article]!
+        // 向上回滚：不动已拼内容，翻回去多远都不误报；回到原处以后接着拼。
+        let rewind = stitch(page, .header, [900, 960, 800, 600, 400, 200, 400, 600, 800, 960, 1_000])
+        expectEqual(rewind.steps, [.kept, .kept] + Array(repeating: .waiting, count: 8) + [.kept])
+        expectEqual(rewind.accumulator.compose()!.image.rgba, page.ideal(900, 1_000, .header))
+
+        // 小于 1%（400 行里是 4 行）的移动先攒着，不会每帧丢几行。
+        let creep = stitch(page, [], Array(100...112))
+        expectEqual(creep.steps.filter { $0 == .kept }.count, 4)
+        expectEqual(creep.accumulator.compose()!.image.rgba, page.ideal(100, 112, []))
+
+        // 页面停着、视频在放：不算滚动，也不算缺口。
+        let paused = stitch(page, .video, [100, 100, 100, 130, 130, 130])
+        expectFalse(paused.steps.contains(.coverageGap), "\(paused.steps)")
+        expectEqual(paused.accumulator.estimatedHeight, LongPage.view + 30)
+
+        // 高度上限：取新内容最上面的几行，保持连续；之后的画面不再改变结果，也不报缺口。
+        let limited = stitch(page, .footer, [0, 100, 200, 300, 1_500], maxOutputHeight: LongPage.view + 150)
+        expectEqual(limited.steps, [.kept, .kept, .limit, .waiting, .waiting])
+        expectTrue(limited.accumulator.truncated)
+        expectFalse(limited.accumulator.hasCoverageGap)
+        let image = limited.accumulator.compose()!.image
+        expectEqual(image.height, LongPage.view + 150)
+        let contentBytes = (LongPage.view + 150 - LongPage.footerRows) * LongPage.width * 4
+        expectEqual(Array(image.rgba[0..<contentBytes]), Array(page.rgba[0..<contentBytes]))
+
+        let preview = limited.accumulator.preview()!
+        expectEqual(preview.width, ScrollingCapturePolicy.previewWidth)
+        expectEqual(preview.height, (LongPage.view + 150) * preview.width / LongPage.width)
     }
 
     private static func collageCatalogKeepsLayoutAcrossAspectRatios() {

@@ -27,11 +27,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
     private(set) var stripCount = 0
     /// Estimated stitched height in pixels (viewport + appended deltas, approximate).
     private(set) var estimatedOutputHeight = 0
-    var hasUnresolvedGap: Bool {
-        buffer.lock.lock()
-        defer { buffer.lock.unlock() }
-        return buffer.coverageGapActive
-    }
+    private(set) var hasUnresolvedGap = false
 
     private var stream: SCStream?
     private var selection: ScreenshotRect = ScreenshotRect(x: 0, y: 0, width: 1, height: 1)
@@ -49,26 +45,8 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         var captureHeight = 2
         var minInterval: TimeInterval = 0.1
         var lastSampleTime: TimeInterval = -1
-        /// Registration image for the last frame that extended the output without a gap.
-        var trustedRegistration: ScrollingCapturePixelBuffer?
-        var trustedAnchor: ScrollingCaptureVisionAligner.Anchor?
-        var stripCount = 0
-        var estimatedHeight = 0
-        var maxStrips = ScrollingCapturePolicy.maxStrips
-        var maxHeight = ScrollingCapturePolicy.maxOutputHeight
-        /// First viewport followed by trusted, non-overlapping content strips.
-        var trustedParts: [ScrollingCapturePixelBuffer] = []
-        var didEvaluateFixedFooter = false
-        var fixedBottomRows = 0
-        var footerPart: ScrollingCapturePixelBuffer?
-        /// Mutable byte accumulator for the side preview; avoids O(N^2) concatenations.
-        var previewWidth = 0
-        var previewHeight = 0
-        var previewBytes: [UInt8] = []
-        var previewFooter: ScrollingCapturePixelBuffer?
-        var reachedLimit = false
-        var truncated = false
-        var coverageGapActive = false
+        /// Stitches the frames. Touched only on `sampleQueue`.
+        var accumulator: ScrollingCaptureAccumulator?
     }
 
     private let buffer = FrameBuffer()
@@ -106,6 +84,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         isRunning = true
         stripCount = 0
         estimatedOutputHeight = 0
+        hasUnresolvedGap = false
 
         let content: SCShareableContent
         do {
@@ -171,34 +150,33 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         } catch {
             self.stream = nil
             isRunning = false
-            disarmBuffer()
+            haltBuffer()
             throw SessionError.streamStartFailed(error.localizedDescription)
         }
     }
 
-    /// Stop the stream and assemble the trusted, already-aligned strips exactly once.
+    /// Stop the stream and assemble the already-aligned strips exactly once.
     func stop(export: Bool) async -> ScrollingCaptureStitchResult? {
-        let snapshot = snapshotAndStop(export: export)
-
+        haltBuffer()
         if let stream {
             self.stream = nil
             try? await stream.stopCapture()
         }
-        disarmBuffer()
         isRunning = false
         onStrip = nil
         onCoverageGapChanged = nil
         onLimit = nil
         onFailure = nil
-        guard export, !snapshot.parts.isEmpty else { return nil }
 
-        let assembled = await Task.detached(priority: .userInitiated) {
-            try? ScrollingCaptureStitcher.assembleTrustedParts(snapshot.parts)
-        }.value
-        guard var assembled else { return nil }
-        assembled.truncated = assembled.truncated || snapshot.truncated
-        assembled.stripCountUsed = snapshot.stripCount
-        return assembled
+        let buffer = buffer
+        return await withCheckedContinuation { continuation in
+            // 排在最后一帧之后，拼接和释放都不占主线程。
+            sampleQueue.async {
+                let accumulator = buffer.accumulator
+                buffer.accumulator = nil
+                continuation.resume(returning: export ? accumulator?.compose() : nil)
+            }
+        }
     }
 
     func cancel() {
@@ -242,300 +220,46 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         let lastSample = buffer.lastSampleTime
         let captureW = buffer.captureWidth
         let captureH = buffer.captureHeight
+        let isDue = lastSample < 0 || now - lastSample >= minInterval * 0.75
+        if running, expected == streamID, isDue { buffer.lastSampleTime = now }
         buffer.lock.unlock()
 
-        guard running, expected == streamID else { return }
-        if lastSample >= 0, now - lastSample < minInterval * 0.75 {
-            return
-        }
+        guard running, expected == streamID, isDue else { return }
 
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA,
               CVPixelBufferGetWidth(pixelBuffer) == captureW,
               CVPixelBufferGetHeight(pixelBuffer) == captureH,
-              let registration = Self.makeRegistrationBuffer(from: pixelBuffer) else {
+              let accumulator = buffer.accumulator,
+              let features = Self.makeFeatures(from: pixelBuffer) else {
             return
         }
 
-        var fullCandidate: ScrollingCapturePixelBuffer?
-        func loadFullCandidate() -> ScrollingCapturePixelBuffer? {
-            if let fullCandidate { return fullCandidate }
-            guard let rgba = Self.makeRGBA(from: pixelBuffer) else { return nil }
-            let candidate = ScrollingCapturePixelBuffer(width: captureW, height: captureH, rgba: rgba)
-            fullCandidate = candidate
-            return candidate
-        }
-
-        buffer.lock.lock()
-        guard buffer.running, buffer.streamID == streamID else {
-            buffer.lock.unlock()
-            return
-        }
-        buffer.lastSampleTime = now
-        let currentTrusted = buffer.trustedRegistration
-        let currentAnchor = buffer.trustedAnchor
-        buffer.lock.unlock()
-
-        let precomputedAlignment: ScrollingCaptureAlignment?
-        if let currentTrusted {
-            if let anchor = currentAnchor {
-                precomputedAlignment = ScrollingCaptureVisionAligner.alignment(
-                    anchor: anchor,
-                    previous: currentTrusted,
-                    next: registration
-                ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: currentTrusted, next: registration)
-            } else {
-                precomputedAlignment = ScrollingCaptureVisionAligner.alignment(
-                    previous: currentTrusted,
-                    next: registration
-                ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: currentTrusted, next: registration)
-            }
-        } else {
-            precomputedAlignment = nil
-        }
-
-        // Only decode full-res RGBA before acquiring the lock when we already know we need it.
-        if currentTrusted == nil {
-            _ = loadFullCandidate()
-        } else if case .extendDown = precomputedAlignment {
-            _ = loadFullCandidate()
-        }
-
-        buffer.lock.lock()
-        guard buffer.running, buffer.streamID == streamID else {
-            buffer.lock.unlock()
-            return
-        }
-
-        var progress: (
-            count: Int,
-            height: Int,
-            preview: ScrollingCapturePixelBuffer?
-        )?
-        var coverageGapChange: Bool?
-        var shouldLimit = false
-
-        // First strip: accept immediately.
-        if buffer.trustedRegistration == nil {
-            guard let candidate = loadFullCandidate() else {
-                buffer.lock.unlock()
-                return
-            }
-            buffer.trustedRegistration = registration
-            buffer.trustedAnchor = ScrollingCaptureVisionAligner.Anchor(buffer: registration)
-            buffer.trustedParts = [candidate]
-            let initialPreview = ScrollingCaptureOverlap.downsample(
-                candidate,
-                targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
-            )
-            buffer.previewWidth = initialPreview.width
-            buffer.previewHeight = initialPreview.height
-            buffer.previewBytes = initialPreview.rgba
-            buffer.stripCount = 1
-            buffer.estimatedHeight = captureH
-            progress = (1, captureH, initialPreview)
-        } else if let trusted = buffer.trustedRegistration {
-            let alignment: ScrollingCaptureAlignment
-            if trusted == currentTrusted, let precomputedAlignment {
-                alignment = precomputedAlignment
-            } else {
-                alignment = ScrollingCaptureVisionAligner.alignment(
-                    previous: trusted,
-                    next: registration
-                ) ?? ScrollingCaptureOverlap.pairwiseAlignment(previous: trusted, next: registration)
-            }
-
-            switch alignment {
-            case let .extendDown(novelRows):
-                guard let candidate = loadFullCandidate() else {
-                    buffer.lock.unlock()
-                    return
-                }
-                let applied = commitDown(
-                    candidate: candidate,
-                    previousRegistration: trusted,
-                    registration: registration,
-                    novelRows: novelRows
-                )
-                shouldLimit = applied.shouldLimit
-                if applied.kept {
-                    progress = (
-                        buffer.stripCount,
-                        buffer.estimatedHeight,
-                        composePreview()
-                    )
-                }
-                if applied.hasCoverageGap, !buffer.coverageGapActive {
-                    buffer.coverageGapActive = true
-                    coverageGapChange = true
-                } else if !applied.hasCoverageGap, buffer.coverageGapActive {
-                    buffer.coverageGapActive = false
-                    coverageGapChange = false
-                }
-
-            case .identical, .contained:
-                // Keep the trusted anchor. Small per-frame movement then accumulates until it is
-                // large enough to append, instead of silently dropping a few rows every frame.
-                if buffer.coverageGapActive {
-                    buffer.coverageGapActive = false
-                    coverageGapChange = false
-                }
-
-            case .extendUp:
-                // Downward capture only. Rewinding is allowed for gap recovery, but it must never
-                // prepend content or move the trusted anchor away from the output tail.
-                break
-
-            case .unmatched:
-                // Never advance the trusted anchor across an unobserved gap. Once the user rewinds
-                // into the trusted overlap, a contained/identical match clears this state.
-                if !buffer.coverageGapActive {
-                    buffer.coverageGapActive = true
-                    coverageGapChange = true
-                }
+        // Only decode full-res RGBA for frames that are going to be kept.
+        let step = accumulator.accept(features) {
+            Self.makeRGBA(from: pixelBuffer).map {
+                ScrollingCapturePixelBuffer(width: captureW, height: captureH, rgba: $0)
             }
         }
-
-        let count = buffer.stripCount
-        let height = buffer.estimatedHeight
-        buffer.lock.unlock()
+        let count = accumulator.stripCount
+        let height = accumulator.estimatedHeight
+        let hasGap = accumulator.hasCoverageGap
+        let preview = step == .kept || step == .limit ? accumulator.preview() : nil
 
         Task { @MainActor in
+            guard self.stream.map(ObjectIdentifier.init) == streamID else { return }
             self.stripCount = count
             self.estimatedOutputHeight = height
-            if let progress {
-                self.onStrip?(progress.count, progress.height, progress.preview)
+            if let preview {
+                self.onStrip?(count, height, preview)
             }
-            if let coverageGapChange {
-                self.onCoverageGapChanged?(coverageGapChange)
+            if self.hasUnresolvedGap != hasGap {
+                self.hasUnresolvedGap = hasGap
+                self.onCoverageGapChanged?(hasGap)
             }
-            if shouldLimit {
+            if step == .limit {
                 self.onLimit?()
             }
         }
-    }
-
-    private struct CommitResult {
-        var kept: Bool
-        var shouldLimit: Bool
-        var hasCoverageGap: Bool
-    }
-
-    /// Must be called with `buffer.lock` held.
-    nonisolated private func commitDown(
-        candidate: ScrollingCapturePixelBuffer,
-        previousRegistration: ScrollingCapturePixelBuffer,
-        registration: ScrollingCapturePixelBuffer,
-        novelRows: Int
-    ) -> CommitResult {
-        let remaining = buffer.maxHeight - buffer.estimatedHeight
-        guard remaining > 0 else {
-            buffer.reachedLimit = true
-            buffer.truncated = true
-            return CommitResult(
-                kept: false,
-                shouldLimit: true,
-                hasCoverageGap: false
-            )
-        }
-
-        if !buffer.didEvaluateFixedFooter {
-            buffer.didEvaluateFixedFooter = true
-            let fixedRows = ScrollingCaptureDiff.stationaryBottomRowCount(
-                previousRegistration,
-                registration
-            )
-            if fixedRows > 0,
-               fixedRows < candidate.height,
-               let first = buffer.trustedParts.first {
-                buffer.fixedBottomRows = fixedRows
-                buffer.trustedParts[0] = ScrollingCaptureStitcher.extractTopRows(
-                    first,
-                    rowCount: first.height - fixedRows
-                )
-                buffer.footerPart = ScrollingCaptureStitcher.extractBottomRows(
-                    candidate,
-                    rowCount: fixedRows
-                )
-                let trimmedPreview = ScrollingCaptureOverlap.downsample(
-                    buffer.trustedParts[0],
-                    targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
-                )
-                buffer.previewWidth = trimmedPreview.width
-                buffer.previewHeight = trimmedPreview.height
-                buffer.previewBytes = trimmedPreview.rgba
-                if let footerPart = buffer.footerPart {
-                    buffer.previewFooter = ScrollingCaptureOverlap.downsample(
-                        footerPart,
-                        targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
-                    )
-                }
-            }
-        } else if buffer.fixedBottomRows > 0 {
-            buffer.footerPart = ScrollingCaptureStitcher.extractBottomRows(
-                candidate,
-                rowCount: buffer.fixedBottomRows
-            )
-            if let footerPart = buffer.footerPart {
-                buffer.previewFooter = ScrollingCaptureOverlap.downsample(
-                    footerPart,
-                    targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
-                )
-            }
-        }
-
-        let contentEnd = candidate.height - buffer.fixedBottomRows
-        guard novelRows <= contentEnd else {
-            return CommitResult(
-                kept: false,
-                shouldLimit: false,
-                hasCoverageGap: true
-            )
-        }
-        let rows = min(novelRows, contentEnd, remaining)
-        guard rows > 0 else {
-            return CommitResult(
-                kept: false,
-                shouldLimit: false,
-                hasCoverageGap: false
-            )
-        }
-
-        let piece = ScrollingCaptureStitcher.extractRows(
-            candidate,
-            startRow: contentEnd - rows,
-            rowCount: rows
-        )
-        buffer.trustedRegistration = registration
-        buffer.trustedAnchor = ScrollingCaptureVisionAligner.Anchor(buffer: registration)
-        buffer.trustedParts.append(piece)
-        buffer.stripCount += 1
-        buffer.estimatedHeight += rows
-
-        let previewPiece = ScrollingCaptureOverlap.downsample(
-            piece,
-            targetWidth: ScrollingCapturePolicy.featureDownsampleWidth
-        )
-        if buffer.previewWidth == previewPiece.width && buffer.previewHeight > 0 {
-            buffer.previewBytes.append(contentsOf: previewPiece.rgba)
-            buffer.previewHeight += previewPiece.height
-        } else {
-            buffer.previewWidth = previewPiece.width
-            buffer.previewHeight = previewPiece.height
-            buffer.previewBytes = previewPiece.rgba
-        }
-
-        let hitStrip = buffer.stripCount >= buffer.maxStrips
-        let hitHeight = buffer.estimatedHeight >= buffer.maxHeight
-        let shouldLimit = !buffer.reachedLimit && (hitStrip || hitHeight)
-        if shouldLimit {
-            buffer.reachedLimit = true
-            buffer.truncated = novelRows > rows || hitStrip
-        }
-        return CommitResult(
-            kept: true,
-            shouldLimit: shouldLimit,
-            hasCoverageGap: false
-        )
     }
 
     nonisolated private func armBuffer(captureWidth: Int, captureHeight: Int) {
@@ -545,25 +269,12 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         buffer.captureHeight = captureHeight
         buffer.minInterval = 1.0 / Double(max(ScrollingCapturePolicy.targetFPS, 1))
         buffer.lastSampleTime = -1
-        buffer.trustedRegistration = nil
-        buffer.trustedAnchor = nil
-        buffer.stripCount = 0
-        buffer.estimatedHeight = 0
-        buffer.trustedParts = []
-        buffer.didEvaluateFixedFooter = false
-        buffer.fixedBottomRows = 0
-        buffer.footerPart = nil
-        buffer.previewWidth = 0
-        buffer.previewHeight = 0
-        buffer.previewBytes = []
-        buffer.previewFooter = nil
-        buffer.reachedLimit = false
-        buffer.truncated = false
-        buffer.coverageGapActive = false
-        buffer.maxStrips = ScrollingCapturePolicy.maxStrips
-        buffer.maxHeight = ScrollingCapturePolicy.maxOutputHeight
         buffer.streamID = nil
         buffer.lock.unlock()
+        let buffer = buffer
+        sampleQueue.sync {
+            buffer.accumulator = ScrollingCaptureAccumulator(width: captureWidth, height: captureHeight)
+        }
     }
 
     nonisolated private func setStreamID(_ id: ObjectIdentifier) {
@@ -572,61 +283,10 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         buffer.lock.unlock()
     }
 
-    private struct CaptureSnapshot: Sendable {
-        var parts: [ScrollingCapturePixelBuffer]
-        var stripCount: Int
-        var truncated: Bool
-    }
-
-    nonisolated private func snapshotAndStop(export: Bool) -> CaptureSnapshot {
-        buffer.lock.lock()
-        var parts = export ? buffer.trustedParts : []
-        if export, let footerPart = buffer.footerPart {
-            parts.append(footerPart)
-        }
-        let snapshot = CaptureSnapshot(
-            parts: parts,
-            stripCount: buffer.stripCount,
-            truncated: buffer.truncated
-        )
-        buffer.running = false
-        buffer.lock.unlock()
-        return snapshot
-    }
-
-    /// Must be called with `buffer.lock` held.
-    nonisolated private func composePreview() -> ScrollingCapturePixelBuffer? {
-        guard buffer.previewWidth > 0, buffer.previewHeight > 0 else {
-            return buffer.previewFooter
-        }
-        guard let previewFooter = buffer.previewFooter, previewFooter.width == buffer.previewWidth else {
-            return ScrollingCapturePixelBuffer(
-                width: buffer.previewWidth,
-                height: buffer.previewHeight,
-                rgba: buffer.previewBytes
-            )
-        }
-        var combined = [UInt8]()
-        combined.reserveCapacity(buffer.previewBytes.count + previewFooter.rgba.count)
-        combined.append(contentsOf: buffer.previewBytes)
-        combined.append(contentsOf: previewFooter.rgba)
-        return ScrollingCapturePixelBuffer(
-            width: buffer.previewWidth,
-            height: buffer.previewHeight + previewFooter.height,
-            rgba: combined
-        )
-    }
-
-    nonisolated private func disarmBuffer() {
+    nonisolated private func haltBuffer() {
         buffer.lock.lock()
         buffer.running = false
         buffer.streamID = nil
-        buffer.trustedRegistration = nil
-        buffer.trustedAnchor = nil
-        buffer.trustedParts.removeAll(keepingCapacity: false)
-        buffer.footerPart = nil
-        buffer.previewBytes.removeAll(keepingCapacity: false)
-        buffer.previewFooter = nil
         buffer.lock.unlock()
     }
 
@@ -640,51 +300,23 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
         return 2
     }
 
-    /// Build a narrow registration image while preserving every vertical row. This keeps motion
-    /// estimates pixel-accurate without converting a full-resolution frame unless it is accepted.
-    nonisolated private static func makeRegistrationBuffer(
+    /// Reads the frame in place; no full-resolution copy unless the frame is kept.
+    nonisolated private static func makeFeatures(
         from pixelBuffer: CVPixelBuffer
-    ) -> ScrollingCapturePixelBuffer? {
+    ) -> ScrollingCaptureFrameFeatures? {
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-        let sourceWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let sourceBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let width = min(sourceWidth, ScrollingCapturePolicy.featureDownsampleWidth)
-        guard width > 0,
-              height > 0,
-              let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            return nil
-        }
-
-        let byteCount = width * height * 4
-        var sxMap = [Int](repeating: 0, count: width)
-        for x in 0..<width {
-            sxMap[x] = min(sourceWidth - 1, x * sourceWidth / width) * 4
-        }
-        let rgba = [UInt8](unsafeUninitializedCapacity: byteCount) { dstBuf, initializedCount in
-            guard let dst = dstBuf.baseAddress else {
-                initializedCount = 0
-                return
-            }
-            var di = 0
-            for y in 0..<height {
-                let row = base.advanced(by: y * sourceBytesPerRow).assumingMemoryBound(to: UInt8.self)
-                for x in 0..<width {
-                    let source = sxMap[x]
-                    dst[di] = row[source + 2]
-                    dst[di + 1] = row[source + 1]
-                    dst[di + 2] = row[source]
-                    dst[di + 3] = row[source + 3]
-                    di += 4
-                }
-            }
-            initializedCount = byteCount
-        }
-        return ScrollingCapturePixelBuffer(width: width, height: height, rgba: rgba)
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        return ScrollingCaptureFrameFeatures(
+            base: base,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer),
+            layout: .bgra
+        )
     }
 
+    @_optimize(speed)
     nonisolated private static func makeRGBA(from pixelBuffer: CVPixelBuffer) -> [UInt8]? {
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
@@ -745,26 +377,5 @@ enum ScrollingCaptureImageBridge {
             shouldInterpolate: false,
             intent: .defaultIntent
         )
-    }
-
-    static func pixelBuffer(from image: CGImage) -> ScrollingCapturePixelBuffer? {
-        let width = image.width
-        let height = image.height
-        let bytesPerRow = width * 4
-        var data = [UInt8](repeating: 0, count: height * bytesPerRow)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: &data,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return ScrollingCapturePixelBuffer(width: width, height: height, rgba: data)
     }
 }
