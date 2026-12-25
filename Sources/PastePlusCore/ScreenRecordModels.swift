@@ -718,3 +718,91 @@ public enum ScreenRecordExitPolicy {
         }
     }
 }
+
+/// 退出应用时录屏要做的事。
+public enum ScreenRecordTerminationPolicy {
+    public enum Action: Equatable, Sendable {
+        /// 没有要保留的内容。
+        case none
+        /// 还在倒计时或尚未开始采集。
+        case discard
+        /// 录制中：先停止，再保存。
+        case stopAndSave
+        /// 已录完但还没落盘。
+        case saveRecorded
+
+        public var delaysTermination: Bool { self == .stopAndSave || self == .saveRecorded }
+    }
+
+    /// 退出最多为录像等这么久；超时的内容留给下次启动找回。
+    public static let saveTimeout: TimeInterval = 10
+
+    public static func action(
+        phase: ScreenRecordOverlayPhase,
+        hasCaptureSession: Bool,
+        hasUnsavedResult: Bool
+    ) -> Action {
+        if hasUnsavedResult { return .saveRecorded }
+        switch phase {
+        case .idle, .exporting: return .none
+        case .countdown: return .discard
+        case .recording: return hasCaptureSession ? .stopAndSave : .discard
+        }
+    }
+}
+
+/// 退出时没来得及生成成品的录屏：下次启动按这份清单找回。
+public struct ScreenRecordRecoveryManifest: Codable, Equatable, Sendable {
+    public struct Frame: Codable, Equatable, Sendable {
+        public var fileName: String
+        public var time: TimeInterval
+        public var width: Int
+        public var height: Int
+        public var bytesPerRow: Int
+        public var bitmapInfo: UInt32
+
+        public init(fileName: String, time: TimeInterval, width: Int, height: Int, bytesPerRow: Int, bitmapInfo: UInt32) {
+            self.fileName = fileName
+            self.time = time
+            self.width = width
+            self.height = height
+            self.bytesPerRow = bytesPerRow
+            self.bitmapInfo = bitmapInfo
+        }
+    }
+
+    /// 已经写完的视频文件；为空时由 `frames` 重新编码。
+    public var videoFileName: String?
+    public var frames: [Frame]
+    public var framesPerSecond: Int
+    public var outputDirectoryPath: String
+
+    public init(videoFileName: String?, frames: [Frame], framesPerSecond: Int, outputDirectoryPath: String) {
+        self.videoFileName = videoFileName
+        self.frames = frames
+        self.framesPerSecond = framesPerSecond
+        self.outputDirectoryPath = outputDirectoryPath
+    }
+
+    /// 只接受清单所在文件夹里的文件名，避免读到或移走别处的文件。
+    public var isUsable: Bool {
+        let names = videoFileName.map { [$0] } ?? frames.map(\.fileName)
+        return !names.isEmpty && names.allSatisfy { !$0.isEmpty && !$0.contains("/") && $0 != ".." && $0 != "." }
+    }
+
+    /// 帧时间归零并保证严格递增，末尾再给最后一帧留出一帧时长。
+    public static func videoTimeline(
+        for times: [TimeInterval],
+        framesPerSecond: Int
+    ) -> (frames: [TimeInterval], end: TimeInterval) {
+        let start = times.first ?? 0
+        let step = 1.0 / 600
+        var result: [TimeInterval] = []
+        result.reserveCapacity(times.count)
+        for time in times {
+            let value = max(0, time - start)
+            result.append(result.last.map { max(value, $0 + step) } ?? value)
+        }
+        return (result, (result.last ?? 0) + 1.0 / Double(max(framesPerSecond, 1)))
+    }
+}

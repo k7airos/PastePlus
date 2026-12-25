@@ -616,6 +616,9 @@ final class ScreenshotAgentSessionState: ObservableObject {
     /// 调用模型前逐行识别截图文字的耗时；识别完成后才有值。
     @Published var recognitionSeconds: Double?
     @Published var messages: [CanvasAgentChatMessage] = []
+    /// 刚清空、还能撤销的对话；5 秒后丢弃。
+    @Published private(set) var clearedMessages: [CanvasAgentChatMessage] = []
+    private var clearUndoTask: Task<Void, Never>?
     @Published var pendingPrivacyEndpoint: ModelEndpointConfiguration?
     @Published var pendingQuickAction: CanvasAgentQuickAction?
     @Published var selectedTargetID = ""
@@ -742,7 +745,28 @@ final class ScreenshotAgentSessionState: ObservableObject {
         }
     }
 
+    func clearConversation() {
+        guard !messages.isEmpty else { return }
+        clearedMessages = messages
+        messages.removeAll()
+        clearUndoTask?.cancel()
+        clearUndoTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.clearedMessages = []
+        }
+    }
+
+    func restoreClearedConversation() {
+        guard !clearedMessages.isEmpty else { return }
+        clearUndoTask?.cancel()
+        messages.insert(contentsOf: clearedMessages, at: 0)
+        clearedMessages = []
+    }
+
     func reset() {
+        clearUndoTask?.cancel()
+        clearedMessages = []
         activeTask?.cancel()
         activeTask = nil
         cliProbeTask?.cancel()
@@ -1114,6 +1138,9 @@ struct ScreenshotAgentPromptDockView: View {
                 if !session.messages.isEmpty || session.isRunning {
                     conversationArea
                 }
+                if !session.clearedMessages.isEmpty {
+                    clearedUndoBar
+                }
                 quickActionsBar
                 inputBar
                 optionsBar
@@ -1170,15 +1197,15 @@ struct ScreenshotAgentPromptDockView: View {
 
             if !session.messages.isEmpty && !session.isRunning {
                 Button {
-                    session.messages.removeAll()
+                    session.clearConversation()
                 } label: {
                     Image(appSymbol: "trash", pointSize: 11)
                         .foregroundStyle(PanelDesign.textMuted)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L("清空对话记录", "Clear Conversation"))
+                .screenshotTip(L("清空对话记录", "Clear Conversation"))
             }
 
             Button {
@@ -1186,15 +1213,36 @@ struct ScreenshotAgentPromptDockView: View {
             } label: {
                 Image(appSymbol: "xmark", pointSize: 11)
                     .foregroundStyle(PanelDesign.textSecondary)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(L("关闭（Esc）", "Close (Esc)"))
+            .screenshotTip(L("关闭（Esc）", "Close (Esc)"))
         }
         .contentShape(Rectangle())
         .gesture(headerDragGesture)
-        .help(L("拖动标题栏可移动助手位置", "Drag the title bar to move the assistant"))
+        .screenshotTip(L("拖动标题栏可移动助手位置", "Drag the title bar to move the assistant"))
+    } }
+
+    private dynamic var clearedUndoBar: ViewPart<some View> { ViewPart {
+        HStack(spacing: 8) {
+            Text(L("已清空对话", "Conversation cleared"))
+                .font(.system(size: 11))
+                .foregroundStyle(PanelDesign.textSecondary)
+            Spacer(minLength: 4)
+            Button(L("撤销", "Undo")) {
+                session.restoreClearedConversation()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(PanelDesign.accent)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 8)
+        .background(PanelDesign.bgHover)
+        .clipShape(PanelChromeShape(role: .control, corner: 6))
     } }
 
     // MARK: Engine / Model / Effort options
@@ -1219,7 +1267,7 @@ struct ScreenshotAgentPromptDockView: View {
                         .foregroundStyle(PanelDesign.textSecondary)
                 }
                 .toggleStyle(.checkbox)
-                .help(L("把当前选区截图一并发送给 AI", "Send the current selection image to the AI"))
+                .screenshotTip(L("把当前选区截图一并发送给 AI", "Send the current selection image to the AI"))
             }
         }
         .disabled(session.isRunning)
@@ -1231,7 +1279,7 @@ struct ScreenshotAgentPromptDockView: View {
             Text(title)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Image(appSymbol: "chevron.down", pointSize: 8)
+            Image(appSymbol: "chevron.down", pointSize: 10)
                 .foregroundStyle(PanelDesign.textMuted)
         }
         .font(.system(size: 11))
@@ -1268,7 +1316,7 @@ struct ScreenshotAgentPromptDockView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(L("切换 AI 引擎（会记为默认）", "Switch AI engine (saved as default)"))
+        .screenshotTip(L("切换 AI 引擎（会记为默认）", "Switch AI engine (saved as default)"))
     }
 
     private dynamic func modelMenu(target: LocalAgentTarget, preference: LocalAgentCLIPreference) -> ViewPart<some View> { ViewPart {
@@ -1297,7 +1345,7 @@ struct ScreenshotAgentPromptDockView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(L("本次截图临时使用的模型", "Model for this capture"))
+        .screenshotTip(L("本次截图临时使用的模型", "Model for this capture"))
     } }
 
     private dynamic func effortMenu(target: LocalAgentTarget, preference: LocalAgentCLIPreference) -> ViewPart<some View> { ViewPart {
@@ -1325,7 +1373,7 @@ struct ScreenshotAgentPromptDockView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(L("本次截图临时使用的思考强度", "Reasoning effort for this capture"))
+        .screenshotTip(L("本次截图临时使用的思考强度", "Reasoning effort for this capture"))
     } }
 
     @ViewBuilder
@@ -1401,7 +1449,7 @@ struct ScreenshotAgentPromptDockView: View {
                 "未检测到本机 CLI（Claude / Codex / Antigravity）或已配置模型端点，先在设置中查看即可使用。",
                 "No local CLI (Claude / Codex / Antigravity) or model endpoint found. Open Settings to configure."
             ))
-            .font(.system(size: 11.5))
+            .font(.system(size: 12))
             .foregroundStyle(PanelDesign.textMuted)
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
@@ -1440,9 +1488,9 @@ struct ScreenshotAgentPromptDockView: View {
                                                 .foregroundStyle(PanelDesign.textSecondary)
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
-                                                .help(status)
+                                                .screenshotTip(status)
                                             Text(LocalAgentTiming.liveRecognitionSummary(elapsedSeconds: elapsed))
-                                                .font(.system(size: 10.5).monospacedDigit())
+                                                .font(.system(size: 11).monospacedDigit())
                                                 .foregroundStyle(PanelDesign.textMuted)
                                                 .lineLimit(1)
                                         }
@@ -1465,7 +1513,7 @@ struct ScreenshotAgentPromptDockView: View {
                                                     isCLI: session.activeTargetIsCLI,
                                                     recognitionSeconds: recognition
                                                 ))
-                                                .font(.system(size: 10.5).monospacedDigit())
+                                                .font(.system(size: 11).monospacedDigit())
                                                 .foregroundStyle(PanelDesign.textMuted)
                                                 .lineLimit(1)
                                             }
@@ -1474,7 +1522,7 @@ struct ScreenshotAgentPromptDockView: View {
                                 }
                                 if !session.livePreviewText.isEmpty {
                                     Text(session.livePreviewText)
-                                        .font(.system(size: 11.5))
+                                        .font(.system(size: 12))
                                         .foregroundStyle(PanelDesign.textPrimary.opacity(0.88))
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -1517,7 +1565,7 @@ struct ScreenshotAgentPromptDockView: View {
                 HStack {
                     Spacer(minLength: 48)
                     Text(message.text)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(PanelDesign.textPrimary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -1527,7 +1575,7 @@ struct ScreenshotAgentPromptDockView: View {
             } else {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(message.text)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(message.isError ? PanelDesign.warning : PanelDesign.textPrimary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1537,7 +1585,7 @@ struct ScreenshotAgentPromptDockView: View {
                             "已应用 \(message.appliedActionCount) 处标注（⌘Z 撤销）",
                             "Applied \(message.appliedActionCount) annotation(s) (⌘Z to undo)"
                         ))
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(PanelDesign.accent)
                     }
 
@@ -1547,11 +1595,11 @@ struct ScreenshotAgentPromptDockView: View {
                                 let prefix = message.engineName.map { "\($0) · " } ?? ""
                                 let summary = prefix + timing.detailedSummary
                                 Text(summary)
-                                    .font(.system(size: 10.5).monospacedDigit())
+                                    .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(PanelDesign.textMuted)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                    .help(summary)
+                                    .screenshotTip(summary)
                             }
                             Spacer(minLength: 6)
                             if !message.isError && !message.text.isEmpty {
@@ -1570,7 +1618,7 @@ struct ScreenshotAgentPromptDockView: View {
                                         copiedMessageID == message.id ? L("已复制", "Copied") : L("复制回复", "Copy"),
                                         appSymbol: copiedMessageID == message.id ? "checkmark" : "doc.on.doc"
                                     )
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(PanelDesign.textSecondary)
                                 }
                                 .buttonStyle(.plain)
@@ -1615,7 +1663,7 @@ struct ScreenshotAgentPromptDockView: View {
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(action.prompt)
+                    .screenshotTip(action.prompt)
                 }
             }
         }

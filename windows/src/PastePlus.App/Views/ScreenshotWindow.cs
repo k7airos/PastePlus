@@ -86,10 +86,13 @@ internal sealed partial class ScreenshotWindow
     private readonly Canvas _scene = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Canvas _annotations = new();
     private readonly Rectangle _selection;
+    private Rectangle? _selectionGuardLight;
+    private Rectangle? _selectionGuardDark;
     private readonly CursorGrid _toolbar;
     private readonly TextBlock _hint;
     private Border? _instructions;
     private UiTimer? _statusTimer;
+    private bool _hintIsSuccess;
     /// <summary>这次截图建的计时器，关闭时全部退订（见 <see cref="UiTimer"/>）。</summary>
     private readonly List<UiTimer> _timers = [];
     private readonly PastePlus.App.Services.LiveObjects.Token _live = PastePlus.App.Services.LiveObjects.Track("截图");
@@ -265,20 +268,28 @@ internal sealed partial class ScreenshotWindow
         _overlay.Background = Palette.Brush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
         _overlay.Children.Insert(0, _scene); // 遮罩盖在选区内容上，圆角预览才看得出来
         _overlay.Children.Add(_selection);
+        _selectionGuardLight = new Rectangle { Stroke = Palette.Brush(Windows.UI.Color.FromArgb(191, 255, 255, 255)), StrokeThickness = 1, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        _selectionGuardDark = new Rectangle { Stroke = Palette.Brush(Windows.UI.Color.FromArgb(140, 0, 0, 0)), StrokeThickness = 1, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        _overlay.Children.Add(_selectionGuardLight);
+        _overlay.Children.Add(_selectionGuardDark);
         AddSelectionDecorations();
         _overlay.Children.Add(_toolbar);
         // 与 mac 的 statusMessage 一样：平时不显示（用户反馈常驻的快捷键提示会挡住工具条），
-        // 只有出错、取色等状态消息时在底部居中出现，2.5 秒后自动消失。
+        // 只有出错、取色等状态消息时在底部居中出现；成功提示 1.6 秒、错误 4 秒后消失。
         _hint.Foreground = Palette.Brush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
         _hint.FontSize = 12;
         _hint.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         _instructions = new Border { Padding = new Thickness(12, 7, 12, 7), CornerRadius = new CornerRadius(15), Background = Palette.Brush(Windows.UI.Color.FromArgb(184, 0, 0, 0)), Child = _hint, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-        _statusTimer = Timer(TimeSpan.FromSeconds(2.5), () => _instructions.Visibility = Visibility.Collapsed);
+        _statusTimer = Timer(CaptureStatusPolicy.ErrorLifetime, () => _instructions.Visibility = Visibility.Collapsed);
         _hint.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
         {
             _instructions.Visibility = _hint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             _statusTimer.Stop();
-            if (_hint.Text.Length > 0) _statusTimer.Start();
+            var success = _hintIsSuccess;
+            _hintIsSuccess = false;
+            if (CaptureStatusPolicy.Lifetime(_hint.Text, success) is not { } lifetime) return;
+            _statusTimer.Interval = lifetime;
+            _statusTimer.Start();
         });
         _instructions.SizeChanged += (_, _) => PlaceInstructions();
         _overlay.SizeChanged += (_, _) => { PlaceInstructions(); UpdateSelectionChrome(); PlaceToolbar(); };
@@ -311,6 +322,7 @@ internal sealed partial class ScreenshotWindow
             editor.PreviewKeyDown += OnKeyDown;
             _toolbar.MaxWidth = area.Width / dpi;
             _selection.Visibility = Visibility.Collapsed;
+            SyncSelectionGuards();
             _toolbar.HorizontalAlignment = HorizontalAlignment.Center;
             Title = pinEdit?.CustomTitle ?? customTitle ?? (pinEdit is not null ? L("PastePlus 钉图标注", "PastePlus Pin Annotations") : L("PastePlus 长截图标注", "PastePlus Long Screenshot"));
         }
@@ -2146,6 +2158,8 @@ internal sealed partial class ScreenshotWindow
             if (HandleAgentKey(args, ctrl, alt, shift, windows)) return;
             var focused = _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
             if (focused is TextBox focusedText && focusedText != _text || focused is PasswordBox or ComboBox or NumberBox) return;
+            // Tab 聚焦到按钮、开关或滑块时，回车和空格归控件自己，不能变成“复制截图”。
+            if (focused is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase && args.Key is VirtualKey.Enter or VirtualKey.Space) return;
             if (_text.Visibility == Visibility.Visible)
             {
                 if (_composing) return;

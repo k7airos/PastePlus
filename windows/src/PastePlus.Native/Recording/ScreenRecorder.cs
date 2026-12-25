@@ -53,7 +53,14 @@ public sealed record ScreenRecording(
     IReadOnlyList<RecordingClickPulse> Pulses,
     IReadOnlyList<RecordingKeyChip> KeyChips,
     bool OverlaysPending,
-    bool StoppedDueToLowDiskSpace = false);
+    bool StoppedDueToLowDiskSpace = false,
+    string? Interruption = null);
+
+/// <summary>录制中途出错且视频没能收尾：临时文件保留在 <see cref="KeptDirectory"/>，不要删。</summary>
+public sealed class RecordingInterruptedException(Exception cause, string keptDirectory) : Exception(cause.Message, cause)
+{
+    public string KeptDirectory { get; } = keptDirectory;
+}
 
 /// <summary>
 /// 区域录屏引擎：专用线程按目标帧率抓帧（DXGI 桌面复制 / GDI），MP4 边录边用 Media Foundation 编码，
@@ -199,6 +206,7 @@ public sealed class ScreenRecorder : IDisposable
         var bitrate = 0;
         var timer = HighResolutionTimer.Create();
         var lastTime = 0.0;
+        var finishAttempted = false;
         try
         {
             grabber = new ScreenGrabber(region.X, region.Y, region.Width, region.Height, width, height, options.UseDesktopDuplication);
@@ -318,6 +326,7 @@ public sealed class ScreenRecorder : IDisposable
             if (!_cancelled && writer is not null)
             {
                 if (mixer is not null) DrainAudio(writer, mixer, (long)Math.Round(duration * AudioMixer.SampleRate), mixed, pcm, flush: true);
+                finishAttempted = true;
                 writer.Finish();
             }
             if (_cancelled)
@@ -326,26 +335,66 @@ public sealed class ScreenRecorder : IDisposable
                 _result.TrySetCanceled();
                 return;
             }
-            var events = input?.Events() ?? [];
-            var (pulseHistory, keyHistory) = _overlays.History();
-            var telemetry = new RecordingTelemetry(cursor, events, duration, pointsWidth, pointsHeight);
-            Log.Info($"录屏结束：{_frames} 帧，{duration:F1} 秒（平均 {_frames / Math.Max(duration, 0.001):F1} fps），点击 {pulseHistory.Count}，按键 {keyHistory.Count}");
+            var recording = Recorded(duration, interruption: null);
+            Log.Info($"录屏结束：{_frames} 帧，{duration:F1} 秒（平均 {_frames / Math.Max(duration, 0.001):F1} fps），点击 {recording.Pulses.Count}，按键 {recording.KeyChips.Count}");
             Cleanup();
-            _result.TrySetResult(new ScreenRecording(options, videoPath, gifFrames, width, height, finalWidth, finalHeight, duration, _frames,
-                telemetry, pulseHistory, keyHistory, OverlaysPending: options.AutoZoom && !options.Gif, StoppedDueToLowDiskSpace: _stoppedDueToLowDiskSpace));
+            _result.TrySetResult(recording);
         }
         catch (Exception error)
         {
             Log.Error("录屏中断", error);
             if (_frames == 0) _startFailure ??= error;
-            Cleanup();
-            _result.TrySetException(error);
+            Salvage(error);
         }
         finally
         {
             _started.TrySetResult();
             timer.Dispose();
             PInvoke.CoUninitialize();
+        }
+
+        ScreenRecording Recorded(double duration, string? interruption)
+        {
+            var events = input?.Events() ?? [];
+            var (pulseHistory, keyHistory) = _overlays.History();
+            var telemetry = new RecordingTelemetry(cursor, events, duration, pointsWidth, pointsHeight);
+            // 出过错就直接保存原片：重新渲染多半会在同一处再次失败。
+            var overlaysPending = options.AutoZoom && !options.Gif && interruption is null;
+            return new ScreenRecording(options, videoPath, gifFrames, width, height, finalWidth, finalHeight, duration, _frames,
+                telemetry, pulseHistory, keyHistory, overlaysPending, _stoppedDueToLowDiskSpace, interruption);
+        }
+
+        // 中途出错不直接丢：能收尾成可播放文件就交出去保存，否则保留临时文件。
+        void Salvage(Exception cause)
+        {
+            _clock.Stop();
+            var finalized = false;
+            if (!_cancelled && _frames > 0 && writer is not null && !finishAttempted)
+            {
+                try
+                {
+                    writer.Finish();
+                    finalized = true;
+                }
+                catch (Exception error) { Log.Error("中断后收尾视频失败", error); }
+            }
+            if (_cancelled)
+            {
+                Cleanup();
+                _result.TrySetCanceled();
+                return;
+            }
+            var action = RecordingSalvagePolicy.Decide(options.Gif, _frames, finalized);
+            ScreenRecording? salvaged = null;
+            if (action == RecordingSalvage.Save)
+            {
+                var duration = _maxDuration is { } limit ? Math.Min(lastTime + interval, limit) : lastTime + interval;
+                salvaged = Recorded(duration, cause.Message);
+            }
+            Cleanup();
+            if (salvaged is not null) _result.TrySetResult(salvaged);
+            else if (action == RecordingSalvage.Keep) _result.TrySetException(new RecordingInterruptedException(cause, options.TemporaryDirectory));
+            else _result.TrySetException(cause);
         }
 
         void Cleanup()

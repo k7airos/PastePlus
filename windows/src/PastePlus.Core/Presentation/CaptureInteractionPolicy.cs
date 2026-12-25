@@ -54,3 +54,36 @@ public static class ScreenshotExitPolicy
         : discardConfirmed ? ScreenshotExitAction.Exit
         : ScreenshotExitAction.ConfirmDiscard;
 }
+
+/// <summary>录制引擎中途报错后，已经录下的内容怎么处理。</summary>
+public enum RecordingSalvage
+{
+    /// <summary>一帧都没录到。</summary>
+    Discard,
+    /// <summary>能得到可播放的文件，照常保存。</summary>
+    Save,
+    /// <summary>视频没能收尾：保留临时文件并告诉用户位置。</summary>
+    Keep,
+}
+
+public static class RecordingSalvagePolicy
+{
+    /// <param name="gif">GIF 的帧逐帧落盘，不需要收尾视频。</param>
+    public static RecordingSalvage Decide(bool gif, int frames, bool videoFinalized) =>
+        frames <= 0 ? RecordingSalvage.Discard
+        : gif || videoFinalized ? RecordingSalvage.Save
+        : RecordingSalvage.Keep;
+}
+
+/// <summary>截图浮层里的状态提示停留多久，和 mac 的 ScreenshotStatusPolicy 一致。</summary>
+public static class CaptureStatusPolicy
+{
+    public static readonly TimeSpan SuccessLifetime = TimeSpan.FromSeconds(1.6);
+    public static readonly TimeSpan ErrorLifetime = TimeSpan.FromSeconds(4);
+
+    /// <summary>null 表示不自动消失：空文字，或以省略号结尾的“进行中”提示。</summary>
+    public static TimeSpan? Lifetime(string message, bool success) =>
+        message.Length == 0 || message.EndsWith('…') || message.EndsWith("...", StringComparison.Ordinal)
+            ? null
+            : success ? SuccessLifetime : ErrorLifetime;
+}

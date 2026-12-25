@@ -155,7 +155,10 @@ final class ControlPlaneRouter {
 
         case "app.quit":
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                NSApp.terminate(nil)
+                // 从主队列块里直接终止会让“先保存录屏再退出”的任务排不上队。
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated { NSApp.terminate(nil) }
+                }
             }
             return .success(id: request.id, result: .object(["ok": .bool(true)]))
 

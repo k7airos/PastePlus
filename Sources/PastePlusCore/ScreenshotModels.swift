@@ -1610,6 +1610,11 @@ public enum ScreenshotResizeHandle: String, CaseIterable, Equatable, Hashable, S
     case topRight
     case bottomLeft
     case bottomRight
+
+    /// 短边不足 60 时只画四角：中点手柄会和角手柄挤在一起。边线仍可拖。
+    public static func visible(width: Double, height: Double) -> [ScreenshotResizeHandle] {
+        min(width, height) < 60 ? [.topLeft, .topRight, .bottomLeft, .bottomRight] : allCases
+    }
 }
 
 public enum ScreenshotSelectionResize {
@@ -1648,6 +1653,19 @@ public enum ScreenshotSelectionResize {
         }
         if let bestCorner {
             return bestCorner.handle
+        }
+
+        // 中点手柄画出来时，手柄周围 20×20 都算命中（边线其余部分仍按 tolerance）。
+        if min(selection.width, selection.height) >= 60 {
+            let midpoints: [(ScreenshotResizeHandle, Double, Double)] = [
+                (.top, selection.midX, selection.maxY),
+                (.bottom, selection.midX, selection.minY),
+                (.left, selection.minX, selection.midY),
+                (.right, selection.maxX, selection.midY),
+            ]
+            for (handle, midX, midY) in midpoints where abs(x - midX) < 10 && abs(y - midY) < 10 {
+                return handle
+            }
         }
 
         let withinX = x >= selection.minX - leftTol && x <= selection.maxX + rightTol
@@ -3846,5 +3864,17 @@ public enum ScreenshotExitPolicy: Equatable, Sendable {
         guard hasUnsavedAnnotations else { return .exit }
         if canStash { return .stashAndExit }
         return discardConfirmed ? .exit : .confirmDiscard
+    }
+}
+
+/// 截图画面底部状态提示停留多久。
+public enum ScreenshotStatusPolicy {
+    public static let successSeconds: TimeInterval = 1.6
+    public static let errorSeconds: TimeInterval = 4
+
+    /// 返回 nil 表示进行中的提示（以省略号结尾），等下一条消息替换。
+    public static func lifetime(message: String, isSuccess: Bool) -> TimeInterval? {
+        if message.hasSuffix("…") || message.hasSuffix("...") { return nil }
+        return isSuccess ? successSeconds : errorSeconds
     }
 }

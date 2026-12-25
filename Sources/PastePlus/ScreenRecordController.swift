@@ -73,9 +73,11 @@ final class ScreenRecordController: ObservableObject {
     private var countdownHosting: NSHostingView<RecordCountdownView>?
     private var activeSavePanel: NSSavePanel?
     private var localKeyMonitor: Any?
+    private var isTerminating = false
 
     func configure(appState: AppState) {
         self.appState = appState
+        recoverRecordingsFromLastQuit()
     }
 
     func startRecording(
@@ -173,6 +175,11 @@ final class ScreenRecordController: ObservableObject {
                 SoundFeedbackManager.shared.setRecordingSuppressed(false)
                 SoundFeedbackManager.shared.play(.recordingStop)
                 self.pendingRecordingResult = result
+                if self.isTerminating {
+                    // 退出流程接手落盘：不跑自动运镜，也不弹保存框。
+                    self.phase = .exporting
+                    return
+                }
                 if result.autoZoom == nil {
                     Self.logAutoZoomPlan(result.telemetry, settings: sanitized)
                 } else if let mp4Temp = result.mp4TempURL {
@@ -213,6 +220,16 @@ final class ScreenRecordController: ObservableObject {
                 self.tearDown()
             } catch {
                 guard self.recordingSessionID == sessionID else { return }
+                if self.isTerminating,
+                   case let ScreenRecordSession.SessionError.streamEndedEarly(_, path) = error,
+                   path.hasSuffix(".mp4") {
+                    ScreenRecordRecovery.stash(
+                        video: URL(fileURLWithPath: path),
+                        spool: nil,
+                        framesPerSecond: sanitized.framesPerSecond,
+                        outputDirectory: ScreenRecordExporter.resolvedOutputDirectory(settings: sanitized)
+                    )
+                }
                 let message = L("录屏失败：\(error.localizedDescription)", "Recording failed: \(error.localizedDescription)")
                 self.reportFailure(title: L("录屏失败", "Recording Failed"), message: message)
                 self.tearDown()
@@ -270,34 +287,99 @@ final class ScreenRecordController: ObservableObject {
         exportRecordedFrames(format: activeSettings.exportFormat, preferredURL: nil, sessionID: recordingSessionID)
     }
 
-    func cancelForTermination() {
-        preservePendingRecording()
+    // MARK: - Quit
+
+    private var terminationAction: ScreenRecordTerminationPolicy.Action {
+        ScreenRecordTerminationPolicy.action(
+            phase: phase,
+            hasCaptureSession: recordSession != nil,
+            hasUnsavedResult: pendingRecordingResult != nil
+        )
+    }
+
+    /// 有录像还没落盘时，应用要先保存再退出。
+    var needsSaveBeforeTermination: Bool { terminationAction.delaysTermination }
+
+    /// 停止录制并把内容写进录屏输出目录。最多等 `saveTimeout`，来不及的留给下次启动。
+    func saveBeforeTermination() async {
+        let action = terminationAction
+        guard action.delaysTermination else { return }
+        isTerminating = true
+        let deadline = Date().addingTimeInterval(ScreenRecordTerminationPolicy.saveTimeout)
+        if action == .stopAndSave {
+            statusMessage = L("正在保存录屏，完成后退出…", "Saving the recording before quitting…")
+            recordSession?.skipsAudioMixdown = true
+            recordSession?.stopAndExport()
+            // 给落盘留几秒余量。
+            while pendingRecordingResult == nil, phase != .idle, deadline.timeIntervalSinceNow > 3 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        guard let result = pendingRecordingResult else {
+            if let unmixed = recordSession?.unmixedRecordingURL {
+                stashForNextLaunch(video: unmixed, spool: nil)
+            }
+            return
+        }
+        // 让进行中的导出和保存框收手；它们看到会话已换就不再碰这份录像。
+        recordingSessionID = UUID()
+        let savePanel = activeSavePanel
+        activeSavePanel = nil
+        savePanel?.cancel(nil)
+        recordExportTask?.cancel()
+        recordExportTask = nil
+        cancelAutoZoomPrerender()
+        pendingRecordingResult = nil
+        let saved = await ScreenRecordRecovery.save(
+            video: result.mp4TempURL,
+            spool: result.gifSpool,
+            framesPerSecond: min(activeSettings.framesPerSecond, ScreenRecordSettings.gifMaxFPS),
+            outputDirectory: ScreenRecordExporter.resolvedOutputDirectory(settings: activeSettings),
+            deadline: deadline
+        )
+        if let saved {
+            notifyRecovery(title: L("录屏已在退出前保存", "Recording Saved Before Quitting"), body: saved.path)
+        }
         tearDown()
     }
 
-    /// 退出应用时已录完但还没落盘的录像不能跟着删掉：MP4 移到录屏输出目录，其余留在临时目录。
-    private func preservePendingRecording() {
-        guard let result = pendingRecordingResult else { return }
-        cancelAutoZoomPrerender()
-        pendingRecordingResult = nil
-        let kept = result.mp4TempURL?.path ?? result.gifSpool?.directory.path ?? "-"
-        guard let source = result.mp4TempURL, FileManager.default.fileExists(atPath: source.path) else {
-            DiagnosticLogger.warn(.screenshot, "record unsaved at quit kept=\(kept)")
-            return
+    /// 系统直接走到终止回调时的兜底：只做瞬间完成的移动，不在这里编码。
+    func cancelForTermination() {
+        if let result = pendingRecordingResult {
+            cancelAutoZoomPrerender()
+            pendingRecordingResult = nil
+            stashForNextLaunch(video: result.mp4TempURL, spool: result.gifSpool)
         }
-        let directory = ScreenRecordExporter.resolvedOutputDirectory(settings: activeSettings)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let destination = ScreenRecordExporter.makeOutputURL(
-                directory: directory,
-                format: .mp4,
-                timestamp: formattedTimestamp()
-            )
-            try FileManager.default.moveItem(at: source, to: destination)
-            DiagnosticLogger.info(.screenshot, "record unsaved at quit moved=\(destination.path)")
-        } catch {
-            DiagnosticLogger.warn(.screenshot, "record unsaved at quit kept=\(kept) error=\(error.localizedDescription)")
+        tearDown()
+    }
+
+    private func stashForNextLaunch(video: URL?, spool: ScreenRecordFrameSpoolResult?) {
+        ScreenRecordRecovery.stash(
+            video: video,
+            spool: spool,
+            framesPerSecond: min(activeSettings.framesPerSecond, ScreenRecordSettings.gifMaxFPS),
+            outputDirectory: ScreenRecordExporter.resolvedOutputDirectory(settings: activeSettings)
+        )
+    }
+
+    private func recoverRecordingsFromLastQuit() {
+        Task { @MainActor [weak self] in
+            for outcome in await ScreenRecordRecovery.recoverPending() {
+                switch outcome {
+                case let .saved(url):
+                    self?.notifyRecovery(title: L("已找回上次未保存的录屏", "Recovered an Unsaved Recording"), body: url.path)
+                case let .kept(folder):
+                    self?.notifyRecovery(
+                        title: L("上次的录屏没能生成视频", "Last Recording Couldn't Be Converted"),
+                        body: L("原始内容保留在 \(folder.path)", "Raw content is kept at \(folder.path)")
+                    )
+                }
+            }
         }
+    }
+
+    private func notifyRecovery(title: String, body: String) {
+        reportFailure(title: title, message: "\(title)：\(body)")
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
@@ -869,6 +951,7 @@ final class ScreenRecordController: ObservableObject {
         }
     }
 
+    /// 设置页状态行与系统通知同时告知。
     private func reportFailure(title: String, message: String) {
         appState?.permissionMessage = message
         AppNotificationCenter.shared.post(

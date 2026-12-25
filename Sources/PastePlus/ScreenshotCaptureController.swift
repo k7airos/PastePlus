@@ -392,7 +392,34 @@ final class ScreenshotCaptureController: ObservableObject {
     }
     @Published var isDraggingMove = false
     @Published private(set) var isDragging = false
-    @Published var statusMessage: String?
+    @Published var statusMessage: String? {
+        didSet { scheduleStatusDismiss() }
+    }
+    private var statusDismissTask: Task<Void, Never>?
+    private var successStatusText: String?
+
+    /// 成功类提示停 1.6 秒，其余 4 秒。
+    func showSuccessStatus(_ message: String) {
+        successStatusText = message
+        statusMessage = message
+    }
+
+    private func scheduleStatusDismiss() {
+        statusDismissTask?.cancel()
+        statusDismissTask = nil
+        guard let message = statusMessage,
+              let seconds = ScreenshotStatusPolicy.lifetime(message: message, isSuccess: message == successStatusText) else {
+            return
+        }
+        statusDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.statusMessage == message else { return }
+            // 「再按一次 Esc」的提示过期后，那次确认也随之作废。
+            self.escDiscardArmedAnnotations = nil
+            self.escDiscardArmedDraftID = nil
+            self.statusMessage = nil
+        }
+    }
 
     enum ScreenshotTranslationDisplayMode: Equatable {
         case text
@@ -571,7 +598,13 @@ final class ScreenshotCaptureController: ObservableObject {
     private var agentDockTask: Task<Void, Never>?
     private var cachedStructuredOCRBlocks: (sessionID: UUID, selection: ScreenshotRect, blocks: [StructuredOCRBlock])?
     private var translatedOverlayCGImage: CGImage?
-    private(set) var captureSessionID = UUID()
+    private(set) var captureSessionID = UUID() {
+        // 会话换了或截图关了，没点过的确认一律按未同意处理。
+        didSet { translationConsent = nil }
+    }
+    /// 首次把识别文字发给远程模型前的确认。
+    @Published private(set) var translationConsent: RemoteTranslationConsent?
+    @Published var translationConsentFocus: PanelConfirmationChoice = .cancel
     /// Single-flight state coalescing repeated screenshot triggers while capture is in progress.
     private var captureFlight = ScreenshotCaptureFlightState()
     private var captureTask: Task<Void, Never>?
@@ -2229,6 +2262,7 @@ final class ScreenshotCaptureController: ObservableObject {
     }
 
     func closeOCR() {
+        translationConsent = nil
         shouldAutoTranslateAfterOCR = false
         isOCRPresented = false
         translationTask?.cancel()
@@ -2256,7 +2290,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyOCRTranscript() {
         guard let text = ocrResult?.transcript, !text.isEmpty else { return }
         if ClipboardCoordinator.shared.writeString(text, policy: .ingestOnce(.text(text))) {
-            statusMessage = L("已复制 OCR 全文", "Copied full OCR text")
+            showSuccessStatus(L("已复制 OCR 全文", "Copied full OCR text"))
         } else {
             statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
         }
@@ -2265,7 +2299,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyOCRSelection(_ text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if ClipboardCoordinator.shared.writeString(text, policy: .ingestOnce(.text(text))) {
-            statusMessage = L("已复制所选文字", "Copied selected text")
+            showSuccessStatus(L("已复制所选文字", "Copied selected text"))
         } else {
             statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
         }
@@ -2274,7 +2308,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyTranslation() {
         guard let text = translationResult?.translatedText, !text.isEmpty else { return }
         if ClipboardCoordinator.shared.writeString(text, policy: .ingestOnce(.text(text))) {
-            statusMessage = L("已复制译文", "Copied translation")
+            showSuccessStatus(L("已复制译文", "Copied translation"))
         } else {
             statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
         }
@@ -2348,7 +2382,7 @@ final class ScreenshotCaptureController: ObservableObject {
     func copyTranslatedImage() {
         if let pngData = translatedOverlayPNGData {
             if ClipboardCoordinator.shared.writePNG(pngData, policy: .ingestOnce(.image(data: pngData, fileExtension: "png"))) {
-                statusMessage = L("已复制原位译文图", "Copied translated image")
+                showSuccessStatus(L("已复制原位译文图", "Copied translated image"))
             } else {
                 statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
             }
@@ -2395,7 +2429,7 @@ final class ScreenshotCaptureController: ObservableObject {
             )
             self.translatedOverlayPNGData = result.pngData
             if ClipboardCoordinator.shared.writePNG(result.pngData, policy: .ingestOnce(.image(data: result.pngData, fileExtension: "png"))) {
-                self.statusMessage = L("已复制原位译文图", "Copied translated image")
+                self.showSuccessStatus(L("已复制原位译文图", "Copied translated image"))
             } else {
                 self.statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
             }
@@ -2448,7 +2482,7 @@ final class ScreenshotCaptureController: ObservableObject {
         guard let snapshot = currentRenderSnapshot() else {
             guard !transcript.isEmpty else { return }
             if ClipboardCoordinator.shared.writeString(transcript, policy: .ingestOnce(.text(transcript))) {
-                statusMessage = successMessage
+                showSuccessStatus(successMessage)
             }
             return
         }
@@ -2479,12 +2513,12 @@ final class ScreenshotCaptureController: ObservableObject {
             }
             if ClipboardCoordinator.shared.writeString(formatted, policy: .ingestOnce(.text(formatted))) {
                 let timing = LocalAgentTiming(totalSeconds: 0).addingRecognition(recognition.recognitionSeconds)
-                self.statusMessage = timing.hasRecognitionDetail
+                self.showSuccessStatus(timing.hasRecognitionDetail
                     ? L(
                         "\(successMessage) · 识别 \(LocalAgentTiming.formatSeconds(recognition.recognitionSeconds))",
                         "\(successMessage) · OCR \(LocalAgentTiming.formatSeconds(recognition.recognitionSeconds))"
                     )
-                    : successMessage
+                    : successMessage)
             } else {
                 self.statusMessage = L("无法写入系统剪贴板。", "Could not write to system clipboard.")
             }
@@ -2587,7 +2621,35 @@ final class ScreenshotCaptureController: ObservableObject {
         }
     }
 
+    struct RemoteTranslationConsent: Equatable {
+        let sessionID: UUID
+        let text: String
+        let scope: ScreenshotTranslationScope
+        let endpointName: String
+        let host: String
+    }
+
+    func resolveTranslationConsent(accepted: Bool) {
+        guard let consent = translationConsent else { return }
+        translationConsent = nil
+        activeOverlayPanel?.makeKey()
+        guard consent.sessionID == captureSessionID, phase == .annotating, let appState else { return }
+        // 确认期间端点换过就不算同意这一个。
+        guard accepted,
+              case let .localAgent(.endpoint(endpoint)) = resolvedTranslationProvider,
+              URL(string: endpoint.baseURL)?.host == consent.host else {
+            translationState = .failed(L(
+                "已取消远程模型翻译：尚未确认远程隐私提示。",
+                "Remote translation canceled: privacy notice not accepted."
+            ))
+            return
+        }
+        appState.updateSettings { $0.hasAcceptedRemoteAgentPrivacyNotice = true }
+        requestTranslation(consent.text, scope: consent.scope)
+    }
+
     private func requestTranslation(_ rawText: String, scope: ScreenshotTranslationScope) {
+        guard translationConsent == nil else { return }
         guard let provider = resolvedTranslationProvider else {
             translationState = .failed(L("系统翻译需要 macOS 15 或更高版本，或在「设置 → 截图」选择已配置的 AI 模型端点。", "System Translation requires macOS 15+, or choose a model endpoint in Settings → Screenshot."))
             return
@@ -2602,31 +2664,17 @@ final class ScreenshotCaptureController: ObservableObject {
            let url = URL(string: endpoint.baseURL),
            let host = url.host,
            !ModelEndpointPolicy.isLoopbackHost(host) {
-            let sessionID = captureSessionID
-            let restoreOverlay = suspendOverlayForModalDialog()
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = L(
-                "首次使用远程模型翻译隐私提示",
-                "Remote Model Translation Privacy Notice"
+            // 确认框画在截图层里，不进模态循环；点「了解并继续」之前文字不会离开本机。
+            translationConsentFocus = .cancel
+            translationConsent = RemoteTranslationConsent(
+                sessionID: captureSessionID,
+                text: text,
+                scope: scope,
+                endpointName: endpoint.name,
+                host: host
             )
-            alert.informativeText = L(
-                "即将把截图识别到的文字发送到你配置的远程模型「\(endpoint.name)」（\(host)）进行翻译。你可以在「设置 → 截图」切换为系统离线翻译或本机 Ollama。",
-                "OCR text from this capture will be sent to your configured remote endpoint \"\(endpoint.name)\" (\(host)) for translation. You can switch to System Translation or local Ollama in Settings → Screenshot."
-            )
-            alert.addButton(withTitle: L("了解并继续", "Continue"))
-            alert.addButton(withTitle: L("取消", "Cancel"))
-            let response = alert.runModal()
-            restoreOverlay()
-            guard captureSessionID == sessionID, phase == .annotating else { return }
-            guard response == .alertFirstButtonReturn else {
-                translationState = .failed(L(
-                    "已取消远程模型翻译：尚未确认远程隐私提示。",
-                    "Remote translation canceled: privacy notice not accepted."
-                ))
-                return
-            }
-            appState.updateSettings { $0.hasAcceptedRemoteAgentPrivacyNotice = true }
+            activeOverlayPanel?.makeKey()
+            return
         }
 
         translationTask?.cancel()
@@ -3192,7 +3240,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 text,
                 policy: .ingestOnce(.text(text))
             )
-            statusMessage = L("已复制 \(text)", "Copied \(text)")
+            showSuccessStatus(L("已复制 \(text)", "Copied \(text)"))
         }
         isPickingColor = false
         pickedPreview = nil
@@ -3951,6 +3999,23 @@ final class ScreenshotCaptureController: ObservableObject {
             return true
         }
 
+        if translationConsent != nil {
+            guard event.type == .keyDown else { return true }
+            switch event.keyCode {
+            case 53: // Escape
+                resolveTranslationConsent(accepted: false)
+            case 123, 124, 48: // ← → Tab
+                translationConsentFocus = translationConsentFocus == .cancel ? .confirm : .cancel
+            case 36, 76, 49:
+                if !event.isARepeat {
+                    resolveTranslationConsent(accepted: translationConsentFocus == .confirm)
+                }
+            default:
+                break
+            }
+            return true
+        }
+
         // 框选与标注阶段的 Esc 统一走分层退出，一次只退一层（输入法组词已在上面放行）。
         if event.type == .keyDown, event.keyCode == 53,
            phase == .selecting || phase == .annotating,
@@ -4008,6 +4073,15 @@ final class ScreenshotCaptureController: ObservableObject {
            event.charactersIgnoringModifiers?.lowercased() == "k" {
             guard !event.isARepeat else { return true }
             toggleAgentDock()
+            return true
+        }
+
+        // 刚清空 AI 对话、输入框还空着时，⌘Z 找回对话。
+        if isAgentDockPresented,
+           flags.contains(.command), !flags.contains(.shift), event.keyCode == 6,
+           !agentSession.clearedMessages.isEmpty,
+           (window.firstResponder as? NSTextView)?.string.isEmpty ?? true {
+            agentSession.restoreClearedConversation()
             return true
         }
 
@@ -4214,7 +4288,7 @@ final class ScreenshotCaptureController: ObservableObject {
             cancelActiveStroke()
         case .stopAI:
             agentSession.cancel(controller: self)
-            statusMessage = L("已停止 AI 处理。", "Stopped AI processing.")
+            showSuccessStatus(L("已停止 AI 处理。", "Stopped AI processing."))
         case .closePanel:
             if showRecordPopover {
                 dismissRecordPopover()
@@ -4547,7 +4621,7 @@ final class ScreenshotCaptureController: ObservableObject {
             $0.screenRecordSettings.autoZoomEnabled = true
             $0.screenRecordSettings.autoZoomTipDismissed = true
         }
-        statusMessage = L("已开启自动运镜，可在面板里调整镜头和灵敏度", "Auto-zoom enabled. Adjust zoom and sensitivity in the panel")
+        showSuccessStatus(L("已开启自动运镜，可在面板里调整镜头和灵敏度", "Auto-zoom enabled. Adjust zoom and sensitivity in the panel"))
         fitRecordSettingsPanelHeight()
     }
 
@@ -8141,6 +8215,7 @@ final class ScreenshotCaptureController: ObservableObject {
         guard let targetPanel,
               activeSavePanel == nil,
               !showRecordPopover,
+              translationConsent == nil,
               !targetPanel.ignoresMouseEvents,
               PanelEventRouting.accepts(event, in: targetPanel) else { return event }
         if event.type == .leftMouseDown, !targetPanel.isKeyWindow {

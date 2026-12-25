@@ -27,7 +27,10 @@ internal sealed partial class ScreenshotWindow
         if (_recordPanel is not null) { CloseRecordSettings(); return; }
         var saved = _settings.Current.Recording;
         _recordDraft = saved with { Duration = Core.Recording.RecordingQuality.NormalizeDuration(saved.Duration, saved.Gif) };
-        _recordPanel = _chrome.Panel(BuildRecordSettings(), new Microsoft.UI.Xaml.Thickness(12), fill: _chrome.SettingsFill);
+        CloseAppearance();
+        // 外框跟随主题：圆角走主题的浮层圆角，底色用主题的浮起面。
+        _recordPanel = _chrome.Panel(BuildRecordSettings(), new Microsoft.UI.Xaml.Thickness(12),
+            radius: _palette.PopoverCorner, fill: Palette.Alpha(_chrome.SettingsFill, 1));
         _recordPanel.Width = RecordPanelWidth;
         // 高缩放的小屏幕放不下全部选项时，中间滚动，「开始录制」始终可见。
         if (_overlay.ActualHeight > 0) _recordPanel.MaxHeight = Math.Max(200, _overlay.ActualHeight - 24);
@@ -90,8 +93,18 @@ internal sealed partial class ScreenshotWindow
             PlaceholderText = L("不限", "Unlimited"),
             Text = _recordDraft.Duration == 0 ? "" : _recordDraft.Duration.ToString(System.Globalization.CultureInfo.InvariantCulture),
             TextAlignment = TextAlignment.Right,
-            Background = Palette.Brush(c.ButtonFill), Foreground = Palette.Brush(c.LabelColor), BorderBrush = Palette.Brush(c.PanelStroke),
+            Foreground = Palette.Brush(c.LabelColor), BorderBrush = Palette.Brush(c.PanelStroke),
         };
+        // 这个框用浮层自己的底色，全局的占位文字色（TextMuted）在墨色和深色玻璃上只有约 4:1，单独指定。
+        // 墨色的 LabelMuted 是 6.3:1；深色玻璃的只有 4.4:1，换次级文字色（6.7:1）；其余主题 ≥ 5.2:1。
+        var fieldFill = Palette.Brush(Palette.OpaqueComposite(c.ButtonFill, Palette.Alpha(c.SettingsFill, 1)));
+        var placeholder = Palette.Brush(_palette.Style == ThemeStyle.Glass && _palette.IsDark ? _palette.TextSecondary : c.LabelMuted);
+        foreach (var state in new[] { "", "PointerOver", "Focused", "Disabled" })
+        {
+            duration.Resources["TextControlBackground" + state] = fieldFill;
+            duration.Resources["TextControlPlaceholderForeground" + state] = placeholder;
+        }
+        duration.Background = fieldFill;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(duration, L("录制时长（秒）", "Recording duration (seconds)"));
         var durationUnit = c.Text("s", 12, c.LabelMuted);
         durationUnit.Visibility = _recordDraft.Duration == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -154,17 +167,18 @@ internal sealed partial class ScreenshotWindow
         var systemAudio = new CompactToggle(c, _recordDraft.SystemAudio, L("系统声音", "System Audio"));
         var autoZoom = new CompactToggle(c, _recordDraft.AutoZoom, L("自动运镜", "Auto Zoom"));
         ChoiceGroup? intensity = null, sensitivity = null;
-        StackPanel? soundRow = null, zoomRow = null;
+        var soundLabels = new List<TextBlock>();
         void RefreshAvailability()
         {
             var mp4 = !_recordDraft.Gif;
             presets.SetItemEnabled(0, mp4);
             presets.SetItemTooltip(0, mp4 ? L("手动停止前不限时长", "Record until stopped manually") : L("GIF 不支持不限时长", "Unlimited duration is not available for GIF"));
-            soundRow!.Opacity = mp4 ? 1 : 0.45; soundRow.IsHitTestVisible = mp4;
-            zoomRow!.Opacity = mp4 ? 1 : 0.45; zoomRow.IsHitTestVisible = mp4;
+            // 禁用要连键盘一起挡住：开关设 IsEnabled（自带 0.40），文字单独调淡。
+            microphone.Element.IsEnabled = systemAudio.Element.IsEnabled = autoZoom.Element.IsEnabled = mp4;
+            foreach (var label in soundLabels) label.Opacity = mp4 ? 1 : Palette.DisabledOpacity;
             var zoom = mp4 && _recordDraft.AutoZoom;
-            intensity!.Enabled = zoom; intensity.Element.IsHitTestVisible = zoom;
-            sensitivity!.Enabled = zoom; sensitivity.Element.IsHitTestVisible = zoom;
+            intensity!.Enabled = zoom;
+            sensitivity!.Enabled = zoom;
         }
         var format = c.Choices(["MP4", "GIF"], _recordDraft.Gif ? 1 : 0, index =>
         {
@@ -192,23 +206,21 @@ internal sealed partial class ScreenshotWindow
             (L("点击效果", "Click Effects"), _recordDraft.Clicks, value => _recordDraft = _recordDraft with { Clicks = value })));
         panel.Children.Add(TogglePair(c,
             (L("按键显示", "Show Keys"), _recordDraft.Keys, value => _recordDraft = _recordDraft with { Keys = value }),
-            (L("倒计时 3-2-1", "Countdown 3-2-1"), _recordDraft.Countdown, value => _recordDraft = _recordDraft with { Countdown = value })));
+            (L("倒计时 3 秒", "3s Countdown"), _recordDraft.Countdown, value => _recordDraft = _recordDraft with { Countdown = value })));
 
         // 与 mac 相同：系统声音和麦克风两个开关，同时打开时混成一条音轨，只录进 MP4。
         microphone.Changed += value => _recordDraft = _recordDraft with { Microphone = value };
         systemAudio.Changed += value => _recordDraft = _recordDraft with { SystemAudio = value };
-        soundRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
-        soundRow.Children.Add(ToggleRow(c, L("系统声音", "System Audio"), systemAudio));
-        soundRow.Children.Add(ToggleRow(c, L("麦克风（仅 MP4）", "Mic (MP4)"), microphone));
-        panel.Children.Add(soundRow);
+        panel.Children.Add(Columns(
+            ToggleRow(c, L("系统声音", "System Audio"), systemAudio, soundLabels),
+            ToggleRow(c, L("麦克风（仅 MP4）", "Mic (MP4)"), microphone, soundLabels)));
 
         autoZoom.Changed += value => { _recordDraft = _recordDraft with { AutoZoom = value }; SaveRecordDraft(); RefreshAvailability(); };
-        zoomRow = ToggleRow(c, L("自动运镜（仅 MP4）", "Auto-Zoom (MP4)"), autoZoom);
-        panel.Children.Add(zoomRow);
+        panel.Children.Add(ToggleRow(c, L("自动运镜（仅 MP4）", "Auto-Zoom (MP4)"), autoZoom, soundLabels));
         intensity = c.Choices([L("远", "Subtle"), L("标准", "Normal"), L("近", "Close")], _recordDraft.Intensity, index => { _recordDraft = _recordDraft with { Intensity = index }; SaveRecordDraft(); });
         sensitivity = c.Choices([L("低", "Low"), L("标准", "Normal"), L("高", "High")], _recordDraft.Sensitivity, index => { _recordDraft = _recordDraft with { Sensitivity = index }; SaveRecordDraft(); });
         panel.Children.Add(Row(c, L("镜头", "Zoom"), intensity.Element));
-        panel.Children.Add(Row(c, L("灵敏度", "Sens."), sensitivity.Element));
+        panel.Children.Add(Row(c, L("灵敏度", "Sensitivity"), sensitivity.Element));
 
         // 保存位置：与「设置 › 录屏 › 保存」共享同一份 RecordingPreferences.Directory。
         var directory = c.Text(DisplayDirectory(), 10, c.LabelMuted, semibold: false);
@@ -245,7 +257,7 @@ internal sealed partial class ScreenshotWindow
         var actions = new Grid { Margin = new Microsoft.UI.Xaml.Thickness(0, 12, 0, 0) };
         var cancel = c.TextButton(L("取消", "Cancel"), L("取消录屏（Esc）", "Cancel Recording (Esc)"), CloseRecordSettings);
         var start = c.TextButton(L("开始录制", "Record"), L("开始录制（回车）", "Start Recording (Enter)"), SafeAsync("开始录屏失败", StartRecordingAsync), CaptureIcons.Record);
-        start.Selected = true;
+        start.Primary = true;
         cancel.Element.HorizontalAlignment = HorizontalAlignment.Left;
         start.Element.HorizontalAlignment = HorizontalAlignment.Right;
         actions.Children.Add(cancel.Element);
@@ -265,7 +277,8 @@ internal sealed partial class ScreenshotWindow
             try
             {
                 if (args.Key == VirtualKey.Escape) { args.Handled = true; CloseRecordSettings(); }
-                else if (args.Key == VirtualKey.Enter && args.OriginalSource is not TextBox) { args.Handled = true; await StartRecordingAsync(); }
+                // 回车落在按钮或开关上时归它自己，别顺手开始录制。
+                else if (args.Key == VirtualKey.Enter && args.OriginalSource is not (TextBox or Microsoft.UI.Xaml.Controls.Primitives.ButtonBase)) { args.Handled = true; await StartRecordingAsync(); }
             }
             catch (Exception error) { Log.Error("录屏设置按键处理失败", error); }
         };
@@ -281,34 +294,46 @@ internal sealed partial class ScreenshotWindow
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var label = c.Text(title, 11, c.LabelMuted, semibold: false);
-        label.Width = IsEnglish ? 58 : 40;
+        label.Width = IsEnglish ? 66 : 40;
         row.Children.Add(label);
         foreach (var element in content) row.Children.Add(element);
         return row;
     }
 
-    private static StackPanel ToggleRow(CaptureChrome c, string title, CompactToggle toggle)
+    /// <summary>文字靠左、开关靠右；两列并排时开关右边缘对齐。</summary>
+    private static Grid ToggleRow(CaptureChrome c, string title, CompactToggle toggle, List<TextBlock>? labels = null)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new Microsoft.UI.Xaml.GridLength(1, Microsoft.UI.Xaml.GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Microsoft.UI.Xaml.GridLength.Auto });
+        var label = c.Text(title, 11, c.LabelColor, semibold: false);
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        labels?.Add(label);
+        row.Children.Add(label);
+        Grid.SetColumn(toggle.Element, 1);
         row.Children.Add(toggle.Element);
-        row.Children.Add(c.Text(title, 11, c.LabelColor, semibold: false));
         return row;
     }
 
-    private static Grid TogglePair(CaptureChrome c, params (string Title, bool Value, Action<bool> Changed)[] items)
+    private static Grid Columns(params FrameworkElement[] items)
     {
         var grid = new Grid { ColumnSpacing = 14 };
         for (var index = 0; index < items.Length; index++)
         {
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            var toggle = new CompactToggle(c, items[index].Value, items[index].Title);
-            toggle.Changed += items[index].Changed;
-            var row = ToggleRow(c, items[index].Title, toggle);
-            Grid.SetColumn(row, index);
-            grid.Children.Add(row);
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new Microsoft.UI.Xaml.GridLength(1, Microsoft.UI.Xaml.GridUnitType.Star) });
+            Grid.SetColumn(items[index], index);
+            grid.Children.Add(items[index]);
         }
         return grid;
     }
+
+    private static Grid TogglePair(CaptureChrome c, params (string Title, bool Value, Action<bool> Changed)[] items) =>
+        Columns([.. items.Select(item =>
+        {
+            var toggle = new CompactToggle(c, item.Value, item.Title);
+            toggle.Changed += item.Changed;
+            return (FrameworkElement)ToggleRow(c, item.Title, toggle);
+        })]);
 
     /// <summary>自动运镜的选择立即保存，和 mac 一样取消录屏也记得住。</summary>
     private void SaveRecordDraft()

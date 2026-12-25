@@ -97,6 +97,7 @@ internal sealed partial class ScreenshotWindow
         public bool IsStructured { get { lock (_gate) return _isStructured; } }
     }
 
+    private static readonly TimeSpan AgentBubbleDwell = TimeSpan.FromMilliseconds(250);
     private CaptureButton _agentButton = null!;
     private Grid? _agentDock;
     private StackPanel _agentConversation = null!;
@@ -151,17 +152,24 @@ internal sealed partial class ScreenshotWindow
 
     // ───────────── 工具栏按钮与快捷气泡 ─────────────
 
-    private Border BuildAgentButton()
+    private SurfaceButton BuildAgentButton()
     {
         _agentButton = _chrome.TextToolButton(SparkleGlyph, L("AI 助手（Beta）：提问，或让 AI 打码、圈重点（Ctrl+K）", "AI Assistant (Beta): ask, redact or highlight with AI (Ctrl+K)"), ToggleAgentDock);
         _agentButton.Enabled = !_imageMode;
         if (_imageMode) return _agentButton.Element;
-        // 悬停直接给出快捷气泡，再叠一个系统提示会互相遮挡；名称仍保留给屏幕阅读器。
-        ToolTipService.SetToolTip(_agentButton.Element, null);
-        _agentButton.Element.PointerEntered += (_, args) =>
+        // 悬停直接给出快捷气泡，再叠一个提示气泡会互相遮挡；名称仍保留给屏幕阅读器。
+        _agentButton.SetTooltip(null);
+        _agentButton.Element.PointerEntered += async (_, args) =>
         {
             _agentIconHovered = true;
-            if (args.Pointer.PointerDeviceType != PointerDeviceType.Touch) ShowAgentBubble();
+            if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+            try
+            {
+                // 指针停住 250ms 才弹，横向扫过去“复制”“保存”时不会挡住选区。
+                if (_agentBubble is null) await Task.Delay(AgentBubbleDwell);
+                if (_agentIconHovered) ShowAgentBubble();
+            }
+            catch (Exception error) { Log.Error("显示 AI 快捷气泡失败", error); }
         };
         _agentButton.Element.PointerExited += (_, _) => { _agentIconHovered = false; ScheduleAgentBubbleHide(BubbleLeaveIconDelay); };
         return _agentButton.Element;
@@ -262,6 +270,7 @@ internal sealed partial class ScreenshotWindow
         if (_imageMode || _closing || _saving || !_locked || !CommitText()) return;
         HideAgentBubble();
         CloseRecordSettings();
+        CloseAppearance();
         if (_agentDock is null)
         {
             _agentDock = _chrome.Panel(BuildAgentDock(), new Thickness(12), fill: _chrome.SettingsFill);
@@ -335,7 +344,7 @@ internal sealed partial class ScreenshotWindow
         var draft = _agentInput?.Text ?? "";
         _agentInput = new TextBox
         {
-            Text = draft, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 96, MinHeight = 32, FontSize = 12.5,
+            Text = draft, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 96, MinHeight = 32, FontSize = 13,
             PlaceholderText = L("提问或下达指令，例如：解释这个报错 / 给敏感信息打码", "Ask or give an instruction, e.g. explain this error / redact emails"),
             CornerRadius = new CornerRadius(_palette.ControlCorner),
         };
@@ -359,20 +368,61 @@ internal sealed partial class ScreenshotWindow
         return new StackPanel { Spacing = 8, Children = { BuildAgentHeader(), _agentNotice, _agentControls } };
     }
 
+    // ───────────── 清空对话与撤销 ─────────────
+
+    private static readonly TimeSpan AgentUndoWindow = TimeSpan.FromSeconds(5);
+    private List<AgentMessage> _agentCleared = [];
+    private int _agentClearGeneration;
+
+    private async void ClearAgentConversation()
+    {
+        if (_agentRun is not null || _agentMessages.Count == 0) return;
+        _agentCleared = [.. _agentMessages];
+        _agentMessages.Clear();
+        var generation = ++_agentClearGeneration;
+        RefreshAgentDock();
+        try
+        {
+            await Task.Delay(AgentUndoWindow);
+            if (generation != _agentClearGeneration || _closing) return;
+            _agentCleared = [];
+            RefreshAgentDock();
+        }
+        catch (Exception error) { Log.Error("收起清空对话的撤销条失败", error); }
+    }
+
+    private void RestoreAgentConversation()
+    {
+        if (_agentCleared.Count == 0) return;
+        _agentClearGeneration++;
+        _agentMessages.InsertRange(0, _agentCleared);
+        _agentCleared = [];
+        RefreshAgentDock();
+        FocusAgentInput();
+    }
+
+    private Grid AgentClearedRow()
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(_chrome.Text(L("已清空对话", "Conversation cleared"), 11, _chrome.LabelMuted, semibold: false));
+        var undo = _chrome.TextButton(L("撤销", "Undo"), L("找回刚清空的对话（Ctrl+Z）", "Restore the cleared conversation (Ctrl+Z)"), RestoreAgentConversation);
+        undo.Element.Height = 24;
+        Grid.SetColumn(undo.Element, 1);
+        row.Children.Add(undo.Element);
+        return row;
+    }
+
     private CursorGrid BuildAgentHeader()
     {
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
         title.Children.Add(_chrome.Text(SparkleGlyph, 13, _palette.Accent));
-        title.Children.Add(_chrome.Text(L("AI 助手", "AI Assistant"), 12.5, _palette.TextPrimary));
+        title.Children.Add(_chrome.Text(L("AI 助手", "AI Assistant"), 13, _palette.TextPrimary));
         title.Children.Add(AgentTag("BETA", _palette.Accent));
         title.Children.Add(AgentTag("Ctrl+K", _palette.TextMuted));
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        buttons.Children.Add(_chrome.ToolButton(Icons.Delete, L("清空对话", "Clear Conversation"), () =>
-        {
-            if (_agentRun is not null) return;
-            _agentMessages.Clear();
-            RefreshAgentDock();
-        }).Element);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(_chrome.ToolButton(Icons.Delete, L("清空对话", "Clear Conversation"), ClearAgentConversation).Element);
         buttons.Children.Add(_chrome.ToolButton(Icons.Close, L("收起（Esc）", "Close (Esc)"), CloseAgentDock).Element);
         var header = new CursorGrid { Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -381,7 +431,7 @@ internal sealed partial class ScreenshotWindow
         header.Children.Add(title);
         header.Children.Add(buttons);
         header.SetCursor(InputSystemCursorShape.SizeAll);
-        ToolTipService.SetToolTip(title, L("拖动标题栏移动 · 双击复位", "Drag to move · Double-click to reset"));
+        _chrome.Tips.Set(title, L("拖动标题栏移动 · 双击复位", "Drag to move · Double-click to reset"));
 
         Point? grab = null;
         header.PointerPressed += (_, args) =>
@@ -439,6 +489,7 @@ internal sealed partial class ScreenshotWindow
         _agentLiveRow = null;
         foreach (var message in _agentMessages) _agentConversation.Children.Add(AgentMessageRow(message));
         if (_agentRun is not null) _agentConversation.Children.Add(_agentLiveRow = AgentLiveRow());
+        if (_agentCleared.Count > 0) _agentNotice.Children.Add(AgentClearedRow());
         _agentScroller.Visibility = _agentConversation.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _agentQuickRow.Children.Clear();
@@ -468,7 +519,7 @@ internal sealed partial class ScreenshotWindow
     private CaptureButton PrimaryAgentButton(string text, Action action)
     {
         var button = _chrome.TextButton(text, text, action);
-        button.Selected = true;
+        button.Primary = true;
         return button;
     }
 
@@ -534,7 +585,7 @@ internal sealed partial class ScreenshotWindow
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (message.Timing is { } timing)
         {
-            var summary = Label($"{message.Engine} · {timing.DetailedSummary}", 10.5, _palette.TextMuted);
+            var summary = Label($"{message.Engine} · {timing.DetailedSummary}", 11, _palette.TextMuted);
             summary.VerticalAlignment = VerticalAlignment.Center;
             footer.Children.Add(summary);
         }
@@ -546,7 +597,7 @@ internal sealed partial class ScreenshotWindow
                 try
                 {
                     await _copyText(message.Text);
-                    if (copy.Element.Child is StackPanel { Children: [.., TextBlock label] }) label.Text = L("已复制", "Copied");
+                    copy.SetText(L("已复制", "Copied"));
                 }
                 catch (Exception error)
                 {
@@ -645,7 +696,7 @@ internal sealed partial class ScreenshotWindow
         var toggle = new CompactToggle(_chrome, _settings.Current.SendImageToAgent, L("附带画面", "Include Image"));
         toggle.Changed += value => _settings.Update(settings => settings with { SendImageToAgent = value });
         var include = _chrome.Chip(_chrome.Text(L("附带画面", "Include Image"), 11, _chrome.LabelColor), toggle.Element);
-        ToolTipService.SetToolTip(include, L("把当前选区的截图一起发给 AI；关闭后只发送识别出的文字", "Send the selected capture to the AI; when off, only recognized text is sent"));
+        _chrome.Tips.Set(include, L("把当前选区的截图一起发给 AI；关闭后只发送识别出的文字", "Send the selected capture to the AI; when off, only recognized text is sent"));
         Grid.SetColumn(include, 1);
         _agentOptions.Children.Add(include);
     }
@@ -654,10 +705,10 @@ internal sealed partial class ScreenshotWindow
     {
         var label = _chrome.Text(title, 11, _chrome.LabelColor, semibold: false);
         label.MaxWidth = 150;
-        var chip = _chrome.Chip(label, Glyph(Icons.ChevronDown, 8, _chrome.LabelMuted));
-        ToolTipService.SetToolTip(chip, tooltip);
+        var chip = _chrome.Chip(label, Glyph(Icons.ChevronDown, 10, _chrome.LabelMuted));
+        _chrome.Tips.Set(chip, tooltip);
         AutomationProperties.SetName(chip, $"{tooltip}：{title}");
-        if (disabled) { chip.Opacity = 0.5; return chip; }
+        if (disabled) { chip.Opacity = Palette.DisabledOpacity; return chip; }
         chip.Tapped += (_, args) =>
         {
             args.Handled = true;
@@ -949,6 +1000,13 @@ internal sealed partial class ScreenshotWindow
         for (var element = FocusManager.GetFocusedElement(root) as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
         {
             if (!ReferenceEquals(element, dock)) continue;
+            // 刚清空对话、输入框还空着时，Ctrl+Z 找回对话。
+            if (ctrl && !alt && !shift && args.Key == VirtualKey.Z && _agentCleared.Count > 0 && _agentInput is { Text.Length: 0, CanUndo: false })
+            {
+                args.Handled = true;
+                RestoreAgentConversation();
+                return true;
+            }
             // 输入框空着时，Ctrl+Z / Ctrl+Y 直接撤销、重做画面上的标注。
             if (ctrl && !alt && args.Key is VirtualKey.Z or VirtualKey.Y && _agentInput is { Text.Length: 0, CanUndo: false })
             {
@@ -1105,16 +1163,13 @@ internal sealed partial class ScreenshotWindow
     private Grid BuildAgentBadge()
     {
         _agentBadgeText = _chrome.Text("", 11, _chrome.LabelColor);
-        _agentBadgeTime = _chrome.Text("", 10.5, _chrome.LabelMuted, semibold: false);
+        _agentBadgeTime = _chrome.Text("", 11, _chrome.LabelMuted, semibold: false);
         var body = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Children = { AgentSpinner(12), _chrome.Text(SparkleGlyph, 11, _palette.Accent), _agentBadgeText, _agentBadgeTime } };
         body.Tapped += (_, args) => { args.Handled = true; OpenAgentDock(); };
-        ToolTipService.SetToolTip(body, L("点击查看 AI 助手详情", "Click to open AI Assistant"));
-        var stop = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(_palette.CardCorner == 0 ? 0 : 9), Background = Palette.Brush(_chrome.ButtonFill), Child = Glyph(Icons.Close, 8, _chrome.LabelMuted) };
-        stop.Tapped += (_, args) => { args.Handled = true; CancelAgentRun(announce: true); };
-        var title = L("停止 AI 处理（Esc）", "Stop AI processing (Esc)");
-        ToolTipService.SetToolTip(stop, title);
-        AutomationProperties.SetName(stop, title);
-        var badge = _chrome.Panel(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { body, stop } }, new Thickness(10, 3, 5, 3), radius: 12, fill: _chrome.SettingsFill);
+        _chrome.Tips.Set(body, L("点击查看 AI 助手详情", "Click to open AI Assistant"));
+        var stop = _chrome.ToolButton(Icons.Close, L("停止 AI 处理（Esc）", "Stop AI processing (Esc)"), () => CancelAgentRun(announce: true));
+        stop.Element.Width = stop.Element.MinWidth = stop.Element.Height = 24;
+        var badge = _chrome.Panel(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { body, stop.Element } }, new Thickness(10, 2, 4, 2), radius: 12, fill: _chrome.SettingsFill);
         BlockCanvasInput(badge);
         badge.SizeChanged += (_, _) => PlaceAgentBadge();
         return badge;

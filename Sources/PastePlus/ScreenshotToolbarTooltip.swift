@@ -24,6 +24,9 @@ enum ScreenshotToolbarTooltipID: Hashable {
     case pin
     case copy
     case cancel
+    case appearance
+    /// 主工具栏之外的纯图标控件：气泡只显示动作名和快捷键。
+    case custom(title: String, shortcut: String?)
 }
 
 struct ScreenshotToolbarHotKeys: Equatable {
@@ -50,6 +53,14 @@ struct ScreenshotToolbarTooltipContent: Equatable {
         hotKeys: ScreenshotToolbarHotKeys
     ) -> ScreenshotToolbarTooltipContent {
         switch id {
+        case let .custom(title, shortcut):
+            return ScreenshotToolbarTooltipContent(title: title, detail: "", shortcut: shortcut)
+        case .appearance:
+            return ScreenshotToolbarTooltipContent(
+                title: L("外观与边框", "Frame & Style"),
+                detail: L("背景、窗口顶栏、比例、圆角、留白、阴影与描边", "Backdrop, window bar, ratio, radius, padding, shadow and border"),
+                shortcut: nil
+            )
         case .line:
             return ScreenshotToolbarTooltipContent(
                 title: L("直线标注", "Line"),
@@ -215,12 +226,12 @@ final class ScreenshotToolbarTooltipState: ObservableObject {
     private var lastDismissedAt: TimeInterval?
     private var showTask: Task<Void, Never>?
 
-    /// Continuous dwell before showing a tooltip from idle.
-    static let dwellDelayNanoseconds: UInt64 = 550_000_000
-    /// Brief beat when sliding directly between adjacent Row 1 buttons.
-    static let switchDelayNanoseconds: UInt64 = 120_000_000
-    /// Grace interval to bridge the narrow gap/divider when sliding horizontally across Row 1.
-    static let slideGraceInterval: TimeInterval = 0.20
+    /// Continuous dwell (pointer or keyboard focus) before showing a tooltip from idle.
+    static let dwellDelayNanoseconds: UInt64 = 500_000_000
+    /// Brief beat when moving directly between adjacent buttons.
+    static let switchDelayNanoseconds: UInt64 = 100_000_000
+    /// Grace interval to bridge the narrow gap/divider between buttons.
+    static let slideGraceInterval: TimeInterval = 0.30
 
     func hoverChanged(id: ScreenshotToolbarTooltipID, hovering: Bool) {
         if hovering {
@@ -327,11 +338,11 @@ struct ScreenshotToolbarTooltipView: View {
 
                 if let shortcut = content.shortcut, !shortcut.isEmpty {
                     Text(shortcut)
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
                         .lineLimit(1)
                         .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
+                        .padding(.vertical, 2)
                         .background(
                             PanelChromeShape(role: .capsule, corner: 4)
                                 .fill(ScreenshotToolbarChrome.chipFill)
@@ -349,10 +360,12 @@ struct ScreenshotToolbarTooltipView: View {
                 }
             }
 
-            Text(content.detail)
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
-                .lineLimit(1)
+            if !content.detail.isEmpty {
+                Text(content.detail)
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(ScreenshotToolbarChrome.labelMuted)
+                    .lineLimit(1)
+            }
         }
         .fixedSize()
         .padding(.horizontal, 10)
@@ -401,8 +414,10 @@ struct ScreenshotToolbarTooltipView: View {
             ? min(max(buttonFrame.midX, minX), maxX)
             : canvasSize.width / 2
 
-        let anchorTop = toolbarFrame.height > 0 ? toolbarFrame.minY : buttonFrame.minY
-        let anchorBottom = toolbarFrame.height > 0 ? toolbarFrame.maxY : buttonFrame.maxY
+        // 工具栏里的按钮让开整条工具栏；其他位置的按钮贴着自身显示。
+        let insideToolbar = toolbarFrame.contains(CGPoint(x: buttonFrame.midX, y: buttonFrame.midY))
+        let anchorTop = insideToolbar ? toolbarFrame.minY : buttonFrame.minY
+        let anchorBottom = insideToolbar ? toolbarFrame.maxY : buttonFrame.maxY
 
         let aboveTop = anchorTop - verticalGap - height
         let centerY: CGFloat
@@ -417,12 +432,13 @@ struct ScreenshotToolbarTooltipView: View {
     }
 }
 
-extension View {
-    func screenshotToolbarTooltip(
-        _ id: ScreenshotToolbarTooltipID,
-        state: ScreenshotToolbarTooltipState
-    ) -> some View {
-        self
+private struct ScreenshotTooltipAnchor: ViewModifier {
+    let id: ScreenshotToolbarTooltipID
+    let state: ScreenshotToolbarTooltipState
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
             .onGeometryChange(for: CGRect.self) { geometry in
                 geometry.frame(in: .named("screenshotOverlay"))
             } action: { frame in
@@ -431,5 +447,54 @@ extension View {
             .onHover { hovering in
                 state.hoverChanged(id: id, hovering: hovering)
             }
+            .focused($isFocused)
+            .onChange(of: isFocused) { _, focused in
+                state.hoverChanged(id: id, hovering: focused)
+            }
+            .onDisappear {
+                state.hoverChanged(id: id, hovering: false)
+            }
+    }
+}
+
+private struct ScreenshotTooltipStateKey: EnvironmentKey {
+    static let defaultValue: ScreenshotToolbarTooltipState? = nil
+}
+
+extension EnvironmentValues {
+    /// 截图层里可用；为 nil 时（独立窗口）退回系统提示。
+    var screenshotTooltipState: ScreenshotToolbarTooltipState? {
+        get { self[ScreenshotTooltipStateKey.self] }
+        set { self[ScreenshotTooltipStateKey.self] = newValue }
+    }
+}
+
+private struct ScreenshotTip: ViewModifier {
+    let title: String
+    let shortcut: String?
+    @Environment(\.screenshotTooltipState) private var state
+
+    func body(content: Content) -> some View {
+        if let state {
+            content
+                .modifier(ScreenshotTooltipAnchor(id: .custom(title: title, shortcut: shortcut), state: state))
+                .accessibilityHint(title)
+        } else {
+            content.help(shortcut.map { "\(title) (\($0))" } ?? title)
+        }
+    }
+}
+
+extension View {
+    func screenshotToolbarTooltip(
+        _ id: ScreenshotToolbarTooltipID,
+        state: ScreenshotToolbarTooltipState
+    ) -> some View {
+        modifier(ScreenshotTooltipAnchor(id: id, state: state))
+    }
+
+    /// 纯图标控件的提示：截图层画应用内气泡，系统 `.help()` 在遮罩下看不见。
+    func screenshotTip(_ title: String, shortcut: String? = nil) -> some View {
+        modifier(ScreenshotTip(title: title, shortcut: shortcut))
     }
 }

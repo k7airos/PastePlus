@@ -361,6 +361,22 @@ internal sealed class RecordingWindow : Window
             SetRecordingActive(false);
             if (!_closed) RecordingStopped?.Invoke();
         }
+        catch (RecordingInterruptedException error)
+        {
+            SetRecordingActive(false);
+            Log.Error("录屏中断，保留临时文件", error);
+            _recorder = null;
+            recorder.Dispose();
+            _stopping = false;
+            if (!_closed)
+            {
+                _temporary = ""; // 关浮条时不删：里面是用户录下的内容
+                _notice(L($"录屏中断，视频没能收尾。临时文件保留在 {error.KeptDirectory}",
+                    $"Recording interrupted and the video couldn't be finalized. Temporary files are kept in {error.KeptDirectory}"));
+                Discard();
+            }
+            return;
+        }
         catch (Exception error)
         {
             SetRecordingActive(false);
@@ -430,7 +446,9 @@ internal sealed class RecordingWindow : Window
             _recording = null;
             DeleteTemporaryDirectory();
             if (_closed) return;
-            _notice((recording.StoppedDueToLowDiskSpace
+            _notice((recording.Interruption is not null
+                ? L("录屏中途出错，已保存录下的部分：", "Recording hit an error; saved what was captured: ")
+                : recording.StoppedDueToLowDiskSpace
                 ? L("磁盘空间不足 500 MB，已自动停止录屏并保存：", "Disk space fell below 500 MB; recording stopped and saved: ")
                 : L("录屏已保存：", "Recording saved: ")) + destination);
             _allowClose = true;

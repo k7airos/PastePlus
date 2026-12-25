@@ -220,7 +220,7 @@ internal sealed class PinWindow : Window
             Background = Palette.Brush(Color.FromArgb(158, 0, 0, 0)),
             BorderBrush = Palette.Brush(Color.FromArgb(64, 255, 255, 255)),
             BorderThickness = new Thickness(1),
-            Child = Glyph(Icons.Close, 8, Color.FromArgb(255, 255, 255, 255)),
+            Child = Glyph(Icons.Close, 10, Color.FromArgb(255, 255, 255, 255)),
             Visibility = Visibility.Collapsed,
         };
         ToolTipService.SetToolTip(_closeButton, L("关闭钉图（Esc）", "Close Pin (Esc)"));
