@@ -63,6 +63,11 @@ struct SettingsPanelView: View {
     @State var clearHistoryMessage: String?
     @State var clearHistorySucceeded = false
     @State var isClearingHistory = false
+    @State var isRunningBackupOperation = false
+    @State var backupStatusMessage: String?
+    @State var backupStatusSucceeded = false
+    @State var pendingBackupImportURL: URL?
+    @State var pendingBackupInspection: ClipboardBackupInspection?
 
     @State var diagnosticsMessage: String?
     @State var diagnosticsSucceeded = false

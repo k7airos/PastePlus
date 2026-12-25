@@ -326,6 +326,15 @@ public static class SettingsSearchCatalog
             Keywords: "history storage 历史 存储 data location folder move path 数据目录 位置 迁移 c盘",
             TargetId: "history_data_location"),
         new(
+            Id: "his.backup",
+            SectionId: "storage",
+            SectionTitle: SectionTitle("storage"),
+            GroupTitle: L("备份与恢复", "Backup & Restore"),
+            Title: L("本地备份与恢复（导出 / 导入）", "Local Backup & Restore (Export / Import)"),
+            Summary: L("一键导出或导入剪贴板历史、收藏夹、待办、二维码与图片，macOS 与 Windows 互通", "Export or import history, collections, todos, QR codes, and images across macOS and Windows"),
+            Keywords: "history storage 历史 存储 backup restore export import ppbackup zip migrate 备份 恢复 导出 导入 迁移 归档 跨平台",
+            TargetId: "history_backup_restore"),
+        new(
             Id: "his.clear",
             SectionId: "storage",
             SectionTitle: SectionTitle("storage"),

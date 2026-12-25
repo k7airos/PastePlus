@@ -307,6 +307,15 @@ enum SettingsSearchCatalog {
                 keywords: "retention days limit count 保留 天数 条数 容量 上限"
             ),
             SettingsSearchEntry(
+                id: "his.backup",
+                section: .history,
+                groupTitle: L("备份与恢复", "Backup & Restore"),
+                title: L("本地备份与恢复（导出 / 导入）", "Local Backup & Restore (Export / Import)"),
+                summary: L("一键导出或导入剪贴板历史、收藏夹、待办、二维码与图片，macOS 与 Windows 互通", "Export or import history, collections, todos, QR codes, and images across macOS and Windows"),
+                keywords: "backup restore export import ppbackup zip migrate 备份 恢复 导出 导入 迁移 归档 跨平台",
+                targetID: "history_backup_restore"
+            ),
+            SettingsSearchEntry(
                 id: "his.clear",
                 section: .history,
                 groupTitle: L("清空", "Clear"),

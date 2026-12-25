@@ -753,6 +753,68 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         }
     }
 
+    struct BackupRestoreCoordinatorResult: Sendable {
+        let importResult: ClipboardBackupImportResult
+        let todos: [TodoItem]
+        let qrCodes: [QRCodeRecord]
+    }
+
+    func exportLocalBackup(to destinationURL: URL, appVersion: String) async throws -> ClipboardBackupExportResult {
+        try await onQueue { [self] in
+            guard let backend else {
+                throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized"))
+            }
+            guard case let .sqlite(store) = backend else {
+                throw SQLiteDatabaseError.transactionFailed(
+                    L("数据库处于兜底模式，暂不支持本地备份", "Local backup is unavailable in fallback database mode")
+                )
+            }
+            return try ClipboardBackupArchive.exportBackup(
+                from: store,
+                imagesDirectory: AppPaths.imagesDirectory,
+                qrCodesDirectory: AppPaths.qrCodesDirectory,
+                to: destinationURL,
+                appVersion: appVersion
+            )
+        }
+    }
+
+    func inspectLocalBackup(at archiveURL: URL) async throws -> ClipboardBackupInspection {
+        try await Task.detached(priority: .userInitiated) {
+            try ClipboardBackupArchive.inspect(archiveURL: archiveURL)
+        }.value
+    }
+
+    func importLocalBackup(
+        from archiveURL: URL,
+        mode: ClipboardBackupImportMode
+    ) async throws -> BackupRestoreCoordinatorResult {
+        try await onQueue { [self] in
+            guard let backend else {
+                throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized"))
+            }
+            guard case let .sqlite(store) = backend else {
+                throw SQLiteDatabaseError.transactionFailed(
+                    L("数据库处于兜底模式，暂不支持本地恢复", "Local restore is unavailable in fallback database mode")
+                )
+            }
+            let result = try ClipboardBackupArchive.importBackup(
+                from: archiveURL,
+                into: store,
+                imagesDirectory: AppPaths.imagesDirectory,
+                qrCodesDirectory: AppPaths.qrCodesDirectory,
+                mode: mode
+            )
+            let todos = try store.fetchTodos()
+            let qrCodes = try store.fetchQRCodes().map(resolveSQLiteQRCodePaths)
+            return BackupRestoreCoordinatorResult(
+                importResult: result,
+                todos: todos,
+                qrCodes: qrCodes
+            )
+        }
+    }
+
     // MARK: - Backend setup
 
     private func openBackendAndLoad() throws -> PersistenceSnapshot {
