@@ -1,6 +1,7 @@
 import AppKit
 import PastePlusCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension SettingsPanelView {
     private enum RetentionPreset: Hashable {
@@ -136,6 +137,24 @@ extension SettingsPanelView {
                 Label(historyRiskMessage, appSymbol: "exclamationmark.triangle.fill")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(PanelDesign.warning)
+            }
+
+            backupRestoreSection
+
+            if let pendingBackupImportURL, let pendingBackupInspection {
+                inlineBackupImportConfirmationBanner(
+                    archiveURL: pendingBackupImportURL,
+                    inspection: pendingBackupInspection
+                )
+            }
+
+            if let backupStatusMessage {
+                Label(
+                    backupStatusMessage,
+                    appSymbol: backupStatusSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(backupStatusSucceeded ? PanelDesign.success : PanelDesign.danger)
             }
 
             SettingsGroup(title: L("清空", "Clear")) {
@@ -549,6 +568,254 @@ extension SettingsPanelView {
         if current.maximumImagePixels != defaults.maximumImagePixels { count += 1 }
         if current.maximumImageDiskBytes != defaults.maximumImageDiskBytes { count += 1 }
         return count
+    }
+
+    private dynamic var backupRestoreSection: ViewPart<some View> { ViewPart {
+        SettingsGroup(title: L("备份与恢复", "Backup & Restore")) {
+            SettingsRow(
+                title: L("导出本地备份", "Export Local Backup"),
+                detail: L(
+                    "打包剪贴板历史、收藏夹、待办、二维码及图片，支持 macOS 与 Windows 互通",
+                    "Packages history, collections, todos, QR codes, and images; interoperable across macOS and Windows"
+                ),
+                isHighlighted: highlightedTargetID == "history_backup_restore"
+            ) {
+                Button {
+                    exportLocalBackup()
+                } label: {
+                    Label(L("导出备份…", "Export Backup…"), appSymbol: "square.and.arrow.up")
+                }
+                .buttonStyle(CapsuleActionButtonStyle())
+                .disabled(isRunningBackupOperation)
+            }
+            .id("history_backup_restore")
+
+            SettingsDivider()
+
+            SettingsRow(
+                title: L("从备份恢复", "Restore from Backup"),
+                detail: L(
+                    "支持 .ppbackup 与 .zip，恢复时不会覆盖本机设置",
+                    "Supports .ppbackup and .zip; local settings are never overwritten"
+                ),
+                isHighlighted: highlightedTargetID == "history_backup_restore"
+            ) {
+                Button {
+                    pickBackupForImport()
+                } label: {
+                    Label(L("导入备份…", "Import Backup…"), appSymbol: "square.and.arrow.down")
+                }
+                .buttonStyle(CapsuleActionButtonStyle())
+                .disabled(isRunningBackupOperation)
+            }
+        }
+    } }
+
+    private dynamic func inlineBackupImportConfirmationBanner(
+        archiveURL: URL,
+        inspection: ClipboardBackupInspection
+    ) -> ViewPart<some View> { ViewPart {
+        let manifest = inspection.manifest
+        let platformLabel = manifest.platform == .macos ? "macOS" : "Windows"
+        let formattedDate = Self.backupDateFormatter.string(from: manifest.createdAt)
+        let archiveSize = ByteCountFormatter.string(fromByteCount: inspection.archiveSizeBytes, countStyle: .file)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(appSymbol: "square.and.arrow.down", pointSize: 13)
+                    .foregroundStyle(PanelDesign.accent)
+                    .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("已读取备份：\(archiveURL.lastPathComponent)", "Backup Ready: \(archiveURL.lastPathComponent)"))
+                        .font(PanelDesign.labelFont)
+                        .foregroundStyle(PanelDesign.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Text(L(
+                        "来源：\(platformLabel)（v\(manifest.appVersion)）· 时间：\(formattedDate) · 大小：\(archiveSize)",
+                        "Source: \(platformLabel) (v\(manifest.appVersion)) · Created: \(formattedDate) · Size: \(archiveSize)"
+                    ))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textSecondary)
+
+                    Text(L(
+                        "包含 \(manifest.recordCount) 条记录（收藏 \(manifest.favoriteCount)）、\(manifest.groupCount) 个收藏夹、\(manifest.todoCount) 条待办、\(manifest.qrCodeCount) 个二维码、\(manifest.imageFileCount) 个图片文件。",
+                        "Contains \(manifest.recordCount) items (\(manifest.favoriteCount) favorites), \(manifest.groupCount) collections, \(manifest.todoCount) todos, \(manifest.qrCodeCount) QR codes, and \(manifest.imageFileCount) image files."
+                    ))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+
+                    Text(L(
+                        "合并导入保留本机现有数据并按内容去重；覆盖恢复会先自动生成本机数据库备份，且均不覆盖本机设置。",
+                        "Merge keeps existing data and deduplicates by content; Replace saves a safety backup first. Neither overwrites local settings."
+                    ))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+
+                Button(L("取消", "Cancel")) {
+                    pendingBackupImportURL = nil
+                    pendingBackupInspection = nil
+                }
+                .buttonStyle(CapsuleActionButtonStyle())
+                .disabled(isRunningBackupOperation)
+
+                Button(L("覆盖恢复", "Replace")) {
+                    confirmReplaceBackupImport(archiveURL: archiveURL, inspection: inspection)
+                }
+                .buttonStyle(CapsuleActionButtonStyle())
+                .disabled(isRunningBackupOperation)
+
+                Button(L("合并导入（推荐）", "Merge (Recommended)")) {
+                    performBackupImport(archiveURL: archiveURL, mode: .merge)
+                }
+                .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+                .disabled(isRunningBackupOperation)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(PanelDesign.accent.opacity(0.08))
+        .clipShape(PanelChromeShape(role: .card))
+        .overlay(
+            PanelChromeBorder(
+                role: .card,
+                color: PanelDesign.accent.opacity(0.32),
+                calibrationColor: PanelDesign.accent
+            )
+        )
+    } }
+
+    private static let backupDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static let backupFileTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
+    private func exportLocalBackup() {
+        guard !isRunningBackupOperation else { return }
+        let panel = NSSavePanel()
+        panel.title = L("导出 PastePlus 本地备份", "Export PastePlus Backup")
+        panel.nameFieldStringValue = "PastePlus-Backup-\(Self.backupFileTimestampFormatter.string(from: Date())).ppbackup"
+        panel.canCreateDirectories = true
+        if let ppType = UTType(filenameExtension: ClipboardBackupArchive.fileExtension) {
+            panel.allowedContentTypes = [ppType]
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+
+        isRunningBackupOperation = true
+        backupStatusMessage = nil
+        Task { @MainActor in
+            defer { isRunningBackupOperation = false }
+            do {
+                let result = try await appState.exportLocalBackup(to: destinationURL)
+                let sizeText = ByteCountFormatter.string(fromByteCount: result.archiveSizeBytes, countStyle: .file)
+                backupStatusSucceeded = true
+                backupStatusMessage = L(
+                    "已导出备份至 \(destinationURL.lastPathComponent)（\(result.manifest.recordCount) 条记录、\(result.manifest.imageFileCount) 个图片文件，共 \(sizeText)）。",
+                    "Exported backup to \(destinationURL.lastPathComponent) (\(result.manifest.recordCount) items, \(result.manifest.imageFileCount) image files, \(sizeText))."
+                )
+            } catch {
+                backupStatusSucceeded = false
+                backupStatusMessage = L("导出备份失败：\(error.localizedDescription)", "Backup export failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func pickBackupForImport() {
+        guard !isRunningBackupOperation else { return }
+        let panel = NSOpenPanel()
+        panel.title = L("选择 PastePlus 备份文件", "Choose PastePlus Backup")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = [.zip]
+        if let ppType = UTType(filenameExtension: ClipboardBackupArchive.fileExtension) {
+            types.insert(ppType, at: 0)
+        }
+        panel.allowedContentTypes = types
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let archiveURL = panel.url else { return }
+
+        isRunningBackupOperation = true
+        backupStatusMessage = nil
+        Task { @MainActor in
+            defer { isRunningBackupOperation = false }
+            do {
+                let inspection = try await appState.inspectLocalBackup(at: archiveURL)
+                withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
+                    pendingBackupImportURL = archiveURL
+                    pendingBackupInspection = inspection
+                }
+            } catch {
+                pendingBackupImportURL = nil
+                pendingBackupInspection = nil
+                backupStatusSucceeded = false
+                backupStatusMessage = L("读取备份失败：\(error.localizedDescription)", "Failed to read backup: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func confirmReplaceBackupImport(archiveURL: URL, inspection: ClipboardBackupInspection) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("确认使用备份覆盖本机数据？", "Replace Local Data with Backup?")
+        alert.informativeText = L(
+            "当前历史记录、收藏夹、待办与二维码将被替换为备份中的 \(inspection.manifest.recordCount) 条记录。覆盖前会自动保存一份本机数据库安全备份，本机设置不受影响。",
+            "Current history, collections, todos, and QR codes will be replaced with \(inspection.manifest.recordCount) items from the backup. A safety backup of your current database is saved first, and local settings are kept."
+        )
+        let replaceButton = alert.addButton(withTitle: L("确认覆盖恢复", "Replace Data"))
+        replaceButton.hasDestructiveAction = true
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        performBackupImport(archiveURL: archiveURL, mode: .replace)
+    }
+
+    private func performBackupImport(archiveURL: URL, mode: ClipboardBackupImportMode) {
+        guard !isRunningBackupOperation else { return }
+        isRunningBackupOperation = true
+        backupStatusMessage = nil
+        Task { @MainActor in
+            defer { isRunningBackupOperation = false }
+            do {
+                let result = try await appState.importLocalBackup(from: archiveURL, mode: mode)
+                pendingBackupImportURL = nil
+                pendingBackupInspection = nil
+                backupStatusSucceeded = true
+                switch mode {
+                case .merge:
+                    backupStatusMessage = L(
+                        "合并导入完成：新增 \(result.importedRecordCount) 条记录（合并重复 \(result.mergedDuplicateRecordCount) 条）、\(result.importedGroupCount) 个收藏夹、\(result.importedTodoCount) 条待办、\(result.importedQRCodeCount) 个二维码，补齐 \(result.copiedImageFileCount) 个图片文件。",
+                        "Merge complete: added \(result.importedRecordCount) items (\(result.mergedDuplicateRecordCount) duplicates merged), \(result.importedGroupCount) collections, \(result.importedTodoCount) todos, \(result.importedQRCodeCount) QR codes, and \(result.copiedImageFileCount) image files."
+                    )
+                case .replace:
+                    backupStatusMessage = L(
+                        "覆盖恢复完成：已恢复 \(result.importedRecordCount) 条记录、\(result.importedGroupCount) 个收藏夹、\(result.importedTodoCount) 条待办、\(result.importedQRCodeCount) 个二维码（本机设置保持不变）。",
+                        "Replace complete: restored \(result.importedRecordCount) items, \(result.importedGroupCount) collections, \(result.importedTodoCount) todos, and \(result.importedQRCodeCount) QR codes (local settings preserved)."
+                    )
+                }
+            } catch {
+                backupStatusSucceeded = false
+                backupStatusMessage = L("导入备份失败：\(error.localizedDescription)", "Backup import failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     private func confirmClearHistory() {

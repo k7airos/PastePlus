@@ -1204,6 +1204,49 @@ final class AppState: ObservableObject {
         try? await databasePersistence.deletionCount(deletion)
     }
 
+    // MARK: - Local Backup & Restore
+
+    func exportLocalBackup(to destinationURL: URL) async throws -> ClipboardBackupExportResult {
+        let result = try await databasePersistence.exportLocalBackup(
+            to: destinationURL,
+            appVersion: SettingsGuidance.currentAppVersion()
+        )
+        DiagnosticLogger.info(
+            .persist,
+            "local backup exported records=\(result.manifest.recordCount) groups=\(result.manifest.groupCount) todos=\(result.manifest.todoCount) qrs=\(result.manifest.qrCodeCount) images=\(result.manifest.imageFileCount) bytes=\(result.archiveSizeBytes)"
+        )
+        return result
+    }
+
+    func inspectLocalBackup(at archiveURL: URL) async throws -> ClipboardBackupInspection {
+        try await databasePersistence.inspectLocalBackup(at: archiveURL)
+    }
+
+    func importLocalBackup(
+        from archiveURL: URL,
+        mode: ClipboardBackupImportMode
+    ) async throws -> ClipboardBackupImportResult {
+        guard persistenceWritesAllowed else {
+            throw SQLiteDatabaseError.transactionFailed(
+                L("数据库处于损坏保护状态，暂不允许恢复备份。", "Database is in corruption protection mode; backup restore is disabled.")
+            )
+        }
+        let restored = try await databasePersistence.importLocalBackup(from: archiveURL, mode: mode)
+        pendingTodoDeletion = nil
+        pendingQRCodeDeletion = nil
+        todos = restored.todos.stableSorted { $0.createdAt > $1.createdAt }
+        qrCodes = restored.qrCodes.stableSorted { $0.createdAt > $1.createdAt }
+        historyRevision &+= 1
+        await refreshHistoryPage()
+        imageOCRIndexer.scheduleBackfillIfEnabled()
+        let result = restored.importResult
+        DiagnosticLogger.info(
+            .persist,
+            "local backup imported mode=\(mode.rawValue) records=\(result.importedRecordCount) merged=\(result.mergedDuplicateRecordCount) groups=\(result.importedGroupCount) todos=\(result.importedTodoCount) qrs=\(result.importedQRCodeCount) images=\(result.copiedImageFileCount)"
+        )
+        return result
+    }
+
     // MARK: - Groups
 
     func refreshGroups() async {
