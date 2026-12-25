@@ -1,5 +1,9 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+#if PASTEPLUS_DEBUG_TOOLS
+using PastePlus.App.DebugTools;
+using PastePlus.Core.DebugTools;
+#endif
 using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Native.Lifecycle;
@@ -40,8 +44,38 @@ public static class Program
             // --settings <分区>：打开设置的某一页（已在运行时交给正在运行的实例）。
             var settingsIndex = Array.IndexOf(args, "--settings");
             var command = settingsIndex >= 0 ? "settings:" + (settingsIndex + 1 < args.Length ? args[settingsIndex + 1] : "") : null;
+#if PASTEPLUS_DEBUG_TOOLS
+            var debugOptions = DebugLaunchOptions.Parse(args);
+            var needsDebugSession = debugOptions.RequiresIsolatedDataDirectory
+                || debugOptions.DataDirectoryOverride is not null
+                || debugOptions.DisableHotKeys
+                || debugOptions.DisableClipboardMonitor
+                || debugOptions.DisableUpdates
+                || debugOptions.DisableTrayIcon;
+            var debugSession = needsDebugSession ? new DebugToolsSession(debugOptions) : null;
+            string? isolatedDir = null;
+            if (debugSession is not null && (debugOptions.RequiresIsolatedDataDirectory || debugOptions.DataDirectoryOverride is not null))
+            {
+                isolatedDir = debugSession.ResolveAndValidateDataDirectory(AppPaths.ProductionCandidates());
+            }
+            // 先拿到单实例锁再执行目录重置与初始化，避免重复拉起带 --reset-seed 的进程误删正在运行实例的数据。
+            using var instance = debugSession is { IsIsolatedDataDirectory: true }
+                ? SingleInstance.TryAcquire(command, debugOptions.InstanceId)
+                : SingleInstance.TryAcquire(command);
+            if (instance is null)
+            {
+                debugSession?.Dispose();
+                return 0;
+            }
+            if (isolatedDir is not null && debugSession is not null)
+            {
+                if (debugOptions.ResetSeed) debugSession.ResetIsolatedContents();
+                AppPaths.LoadIsolated(isolatedDir);
+            }
+#else
             using var instance = SingleInstance.TryAcquire(command);
             if (instance is null) return 0; // 已经有一个 PastePlus 在运行，它会自己弹出面板
+#endif
 
             WinRT.ComWrappersSupport.InitializeComWrappers();
             Application.Start(callback =>
@@ -50,7 +84,13 @@ public static class Program
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
                 // --updated：空闲时自动安装更新后由 Velopack 重新打开，和开机自启一样安静地回到托盘，再发通知说明已更新。
                 var updated = args.Contains("--updated");
+#if PASTEPLUS_DEBUG_TOOLS
+                var quietStart = args.Contains("--autostart") || updated || command is not null || debugOptions.EnableControlPlane;
+                var app = new App(instance, launchedAtLogin: quietStart, updated, command);
+                if (debugSession is not null) app.AttachDebugSession(debugSession);
+#else
                 _ = new App(instance, launchedAtLogin: args.Contains("--autostart") || updated || command is not null, updated, command);
+#endif
             });
             return 0;
         }

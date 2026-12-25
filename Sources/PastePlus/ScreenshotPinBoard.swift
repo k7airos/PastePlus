@@ -27,6 +27,7 @@ final class ScreenshotPinBoard: ObservableObject {
     /// 屏幕上是否还有贴图；自动更新重启会丢掉它们。
     var hasPins: Bool { !pins.isEmpty }
     #if PASTEPLUS_DEBUG_TOOLS
+    var debugPinWindows: [NSWindow] { pins.filter(\.isVisible) }
     var windowNumbers: [Int] { pins.compactMap { $0.isVisible ? $0.windowNumber : nil } }
     var windowFrames: [(windowNumber: Int, frame: NSRect, level: Int)] {
         pins.compactMap { pin in

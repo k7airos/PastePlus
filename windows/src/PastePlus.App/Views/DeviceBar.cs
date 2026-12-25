@@ -57,6 +57,9 @@ internal sealed class DeviceBar : IDisposable
     private readonly SyncController _sync;
     private readonly EventHandler _devicesChanged;
     private DeviceBarWindow? _window;
+#if PASTEPLUS_DEBUG_TOOLS
+    internal DeviceBarWindow? DebugWindow => _window;
+#endif
     private IDeviceBarHost? _host;
     private IDeviceBarHost? _covered;
     private RecordLift? _lift;

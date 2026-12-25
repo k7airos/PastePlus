@@ -8381,6 +8381,97 @@ extension PastePlusCoreBehaviorTests {
         let long = String(repeating: "a", count: 230) + " sk-proj-ABCDEFGHIJKLMNOPQRSTUV"
         let truncated = SecretRedactor.searchResultPreview(fullText: long, query: "", sourceApplicationName: nil, limit: 240)
         expectEqual(truncated?.text.contains("sk-proj"), false)
+
+        // 控件树选择器、裁剪、紧凑 JSON 与组合键解析（与 Windows DebugToolsTests 对齐）。
+        let labelNode = DebugUINodeSnapshot(
+            ref: "settings#3",
+            window: "settings",
+            type: "StaticText",
+            role: "text",
+            text: "外观",
+            visible: true,
+            interactive: false,
+            bounds: DebugUIBounds(x: 12, y: 48, width: 60, height: 20),
+            screenBounds: DebugUIScreenBounds(x: 112, y: 148, width: 60, height: 20)
+        )
+        let navButton = DebugUINodeSnapshot(
+            ref: "settings#2",
+            window: "settings",
+            type: "Button",
+            role: "button",
+            automationId: "settings.nav.appearance",
+            name: "外观",
+            text: "外观",
+            visible: true,
+            interactive: true,
+            actions: ["click", "focus"],
+            bounds: DebugUIBounds(x: 8, y: 40, width: 140, height: 36),
+            screenBounds: DebugUIScreenBounds(x: 108, y: 140, width: 140, height: 36),
+            children: [labelNode]
+        )
+        let hiddenButton = DebugUINodeSnapshot(
+            ref: "settings#4",
+            window: "settings",
+            type: "Button",
+            name: "隐藏按钮",
+            visible: false,
+            interactive: true
+        )
+        let wrapper = DebugUINodeSnapshot(
+            ref: "settings#1",
+            window: "settings",
+            type: "Group",
+            visible: true,
+            interactive: false,
+            children: [navButton, hiddenButton]
+        )
+        expectEqual(DebugUISelector(text: "外观").resolve([wrapper])?.ref, "settings#2")
+        expectEqual(DebugUISelector(automationId: "settings.nav.appearance").resolve([wrapper])?.ref, "settings#2")
+        expectEqual(DebugUISelector(name: "隐藏按钮").resolve([wrapper])?.ref, nil)
+        expectEqual(DebugUISelector(name: "隐藏按钮", visibleOnly: false).resolve([wrapper])?.ref, "settings#4")
+        let pruned = DebugUINodeSnapshot.pruneTree([wrapper], interactiveOnly: true, compact: false)
+        expectEqual(pruned.count, 2)
+        expectEqual(pruned[0].ref, "settings#2")
+        expectEqual(pruned[0].children.count, 0)
+
+        if case .success(let cmdF) = DebugUIKeySpec.parse("Cmd+F") {
+            expectEqual(cmdF.modifiers, .command)
+            expectEqual(cmdF.keyCode, 3)
+        } else {
+            expectTrue(false)
+        }
+        if case .success(let esc) = DebugUIKeySpec.parse("Escape") {
+            expectEqual(esc.modifiers, [])
+            expectEqual(esc.keyCode, 53)
+        } else {
+            expectTrue(false)
+        }
+        if case .failure = DebugUIKeySpec.parse("Cmd+NotARealKey") {
+            expectTrue(true)
+        } else {
+            expectTrue(false)
+        }
+
+        // ui.setText 扁平参数下忽略顶层 text 选择器；显式 selector.text 仍保留。
+        let flatSetText = DebugUISelector.parse(["name": .string("搜索设置"), "text": .string("毛玻璃")], ignoreTopLevelText: true)
+        expectEqual(flatSetText.name, "搜索设置")
+        expectEqual(flatSetText.text, nil)
+        let nestedSetText = DebugUISelector.parse([
+            "selector": .object(["text": .string("旧文案")]),
+            "text": .string("新文案")
+        ], ignoreTopLevelText: true)
+        expectEqual(nestedSetText.text, "旧文案")
+
+        // Unicode 分片：每片不超过 20 UTF-16 码元且绝不拆裂 Emoji 代理对。
+        let longEmoji = String(repeating: "😀", count: 15) + "https://pasteplus.akang.store/guide#section"
+        let chunks = DebugUIUnicodeChunker.chunk(longEmoji, maxUTF16Units: 20)
+        expectTrue(chunks.count >= 3)
+        expectEqual(chunks.joined(), longEmoji)
+        for chunk in chunks {
+            expectTrue(chunk.utf16.count <= 20)
+            // 验证无孤立 UTF-16 代理码元（拼回 UTF-8 与重新遍历 unicodeScalars 一致）
+            expectEqual(String(decoding: Array(chunk.utf8), as: UTF8.self), chunk)
+        }
         expectEqual(truncated?.text.count, 240)
 
         // 不含密钥的记录不受影响。

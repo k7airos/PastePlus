@@ -30,6 +30,9 @@ public sealed partial class HistoryWindow
     private MenuFlyout? _activeToolbarMenu;
 
     private FolderGridWindow? _folderGrid;
+#if PASTEPLUS_DEBUG_TOOLS
+    internal FolderGridWindow? DebugFolderGridWindow => _folderGrid;
+#endif
     private GroupEditorView? _groupEditor;
     private Guid? _editingGroupId;
     private IReadOnlyList<Guid> _groupDraftRecordIds = [];

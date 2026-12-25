@@ -153,7 +153,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     private void Start()
     {
+#if PASTEPLUS_DEBUG_TOOLS
+        var (paths, dataNotice, moveError, movedFrom) = _debugSession is { IsIsolatedDataDirectory: true } && AppPaths.Default is not null
+            ? (AppPaths.Default, (string?)null, (Exception?)null, (string?)null)
+            : AppPaths.Load();
+#else
         var (paths, dataNotice, moveError, movedFrom) = AppPaths.Load();
+#endif
         Log.Initialize(paths.Logs);
         Log.Info($"PastePlus {AppInfo.VersionLabel} 启动，数据位置 {paths.Root}");
         if (moveError is not null) Log.Error("移动数据位置失败", moveError);
@@ -198,7 +204,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 _ocrIndexer?.Trigger(TimeSpan.FromMilliseconds(350));
         };
         _history.PasteCompleted += (_, _) => _soundFeedback.Play(SoundFeedbackEvent.PasteCompleted);
+#if PASTEPLUS_DEBUG_TOOLS
+        if (!DebugDisableClipboardMonitor) _history.Start();
+#else
         _history.Start();
+#endif
         _ocrIndexer = Track(new BackgroundImageOcrIndexer(_store, _history, _settings));
         _ocrIndexer.Trigger(TimeSpan.FromSeconds(1.5));
         StartMaintenance();
@@ -286,7 +296,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _tray.MenuRequested += (_, _) => ShowTrayMenu();
 
         _agentHost = Track(new AgentInboundHost(_history, _settings, _dispatcher));
+#if PASTEPLUS_DEBUG_TOOLS
+        _updates = DebugDisableUpdates ? null : CreateUpdateService();
+#else
         _updates = CreateUpdateService();
+#endif
         _settings.Changed += (_, settings) => ApplySettings(settings);
         // 主题跟随系统时，系统切换深浅色要同步。事件在后台线程触发。
         _systemColors.ColorValuesChanged += (_, _) => _dispatcher.TryEnqueue(() =>
@@ -313,6 +327,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (!_launchedAtLogin) ShowHistory();
         if (_launchCommand is not null) RunCommand(_launchCommand);
         _ = _pinBoard.RestoreOnLaunchAsync(_settings.Current.RestorePinsOnLaunch, CreateRestoredPinAsync);
+#if PASTEPLUS_DEBUG_TOOLS
+        StartDebugControlPlane();
+#endif
     }
 
     /// <summary>跨设备同步。没有加入过同步的用户只多一个空的控制器，不读密钥，也不联网。</summary>
@@ -568,6 +585,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
             CreateHistoryWindow();
         }
 
+#if PASTEPLUS_DEBUG_TOOLS
+        if (!DebugDisableHotKeys)
+        {
+#endif
         if (previous is null || settings.HistoryHotKey != previous.HistoryHotKey)
         {
             if (!_hotKeys.Register(HistoryHotKeyId, settings.HistoryHotKey))
@@ -660,6 +681,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 else if (hotKey.IsAssigned) _quickPresetIds.Add(id);
             }
         }
+#if PASTEPLUS_DEBUG_TOOLS
+        }
+#endif
 
         if (previous is null || styleChanged || settings.HistoryPanelPlacement != previous.HistoryPanelPlacement)
             _historyWindow.ApplyPreferences();
@@ -1611,6 +1635,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (_shuttingDown) return;
         _shuttingDown = true;
         Log.Info("PastePlus 退出");
+#if PASTEPLUS_DEBUG_TOOLS
+        StopDebugControlPlane();
+#endif
         _winVResume?.Dispose();
         _winVResume = null;
         _winV?.Dispose();

@@ -43,7 +43,25 @@ if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) { throw '未安装 vpk
 # 2. 测试并发布
 Invoke-Checked { dotnet test (Join-Path $root 'tests\PastePlus.Tests') } '单元测试'
 if (Test-Path $publish) { Remove-Item $publish -Recurse -Force }
-Invoke-Checked { dotnet publish (Join-Path $root 'src\PastePlus.App') -c Release -r "win-$Arch" "-p:Platform=$platform" -o $publish } '发布'
+Invoke-Checked { dotnet publish (Join-Path $root 'src\PastePlus.App') -c Release -r "win-$Arch" "-p:Platform=$platform" '-p:PastePlusDebugTools=false' -o $publish } '发布'
+
+# 二进制门禁：同时扫描 UTF-8/ASCII 与 UTF-16LE，覆盖 PastePlus.exe 及所有 PastePlus*.dll，绝不允许任何自调试符号进入正式包。
+$releaseMarkers = @(
+    'DebugControlServer', 'DebugControlRouter', 'DebugUiTreeInspector', 'DebugUiInteractor',
+    'DebugLaunchOptions', 'DebugInputInjector', 'ControlPlaneProtocol', 'DebugToolsSession',
+    'PASTEPLUS_CONTROL_PLANE', 'PastePlus_DebugControl_'
+)
+$releaseTargets = @(Get-Item (Join-Path $publish 'PastePlus.exe')) + @(Get-ChildItem $publish -Filter 'PastePlus*.dll' -File -ErrorAction SilentlyContinue)
+foreach ($target in $releaseTargets) {
+    $raw = [System.IO.File]::ReadAllBytes($target.FullName)
+    $ascii = [System.Text.Encoding]::ASCII.GetString($raw)
+    $utf16 = [System.Text.Encoding]::Unicode.GetString($raw)
+    foreach ($marker in $releaseMarkers) {
+        if ($ascii.Contains($marker) -or $utf16.Contains($marker)) {
+            throw "正式版 $($target.Name) 意外包含调试标识 '$marker'，拒绝打包发布。"
+        }
+    }
+}
 
 # 3. 版本说明：HTML（应用内展示规则见 AGENTS.md）转成 vpk 需要的 Markdown
 $html = Get-Content $notesHtml -Raw -Encoding UTF8

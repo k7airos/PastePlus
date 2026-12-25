@@ -76,6 +76,30 @@ public sealed class AppPaths
     /// <summary>设置里选好新位置后调用；真正的移动在下次启动、打开数据库之前进行。</summary>
     public static void RequestMove(string target) => WriteSetting(FolderLocations.PendingDataDirectoryValue, target);
 
+#if PASTEPLUS_DEBUG_TOOLS
+    /// <summary>返回正式版数据目录候选路径（默认路径 + 注册表当前/待迁移路径），供调试目录防重叠校验使用。</summary>
+    public static IReadOnlyList<string> ProductionCandidates()
+    {
+        var list = new List<string> { DefaultRoot };
+        if (ReadSetting(FolderLocations.DataDirectoryValue) is { Length: > 0 } configured)
+        {
+            list.Add(configured);
+        }
+        if (ReadSetting(FolderLocations.PendingDataDirectoryValue) is { Length: > 0 } pending)
+        {
+            list.Add(pending);
+        }
+        return list;
+    }
+
+    /// <summary>在隔离调试目录中初始化路径，不读写正式版注册表配置，也不迁移正式数据。</summary>
+    public static AppPaths LoadIsolated(string isolatedRoot)
+    {
+        Default = new AppPaths(isolatedRoot);
+        return Default;
+    }
+#endif
+
     private static void WriteDataDirectory(string root) =>
         WriteSetting(FolderLocations.DataDirectoryValue, FolderLocations.SamePath(root, DefaultRoot) ? null : root);
 

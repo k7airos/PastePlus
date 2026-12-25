@@ -953,7 +953,7 @@ internal static class PanelControls
         double iconSize = 13)
     {
         var icon = Glyph(glyph, iconSize, active ? palette.Accent : palette.TextSecondary);
-        return InteractiveSurfaceButton(
+        var button = InteractiveSurfaceButton(
             palette,
             icon,
             action,
@@ -966,6 +966,15 @@ internal static class PanelControls
             tooltip: tooltip,
             selected: active,
             enabled: enabled);
+#if PASTEPLUS_DEBUG_TOOLS
+        PastePlus.App.DebugTools.DebugInteraction.Register(
+            button,
+            "button",
+            invoke: () => { if (button.IsEnabled && !button.IsLoading) action(); },
+            isSelected: () => button.Selected,
+            getText: () => tooltip);
+#endif
+        return button;
     }
 
     /// <summary>直接返回真实 <see cref="SurfaceButton"/> 的带底框图标按钮（默认 30×30，紧凑顶栏可传 size: 28）。</summary>
@@ -980,7 +989,7 @@ internal static class PanelControls
         bool enabled = true)
     {
         var icon = Glyph(glyph, iconSize, selected ? palette.Accent : palette.TextSecondary);
-        return InteractiveSurfaceButton(
+        var button = InteractiveSurfaceButton(
             palette,
             icon,
             action,
@@ -993,6 +1002,15 @@ internal static class PanelControls
             tooltip: tooltip,
             selected: selected,
             enabled: enabled);
+#if PASTEPLUS_DEBUG_TOOLS
+        PastePlus.App.DebugTools.DebugInteraction.Register(
+            button,
+            "button",
+            invoke: () => { if (button.IsEnabled && !button.IsLoading) action(); },
+            isSelected: () => button.Selected,
+            getText: () => tooltip);
+#endif
+        return button;
     }
 
     /// <summary>截图工具按钮支持 Tab、空格、六态与屏幕阅读器。</summary>
@@ -1078,7 +1096,6 @@ internal static class PanelControls
             };
             content.Children.Add(_dot);
             content.Children.Add(_text);
-
             Button = InteractiveSurfaceButton(
                 palette,
                 content,
@@ -1097,6 +1114,14 @@ internal static class PanelControls
                             ? p.TextPrimary
                             : (hover || pressed) ? p.TextSecondary : p.TextMuted);
                 });
+#if PASTEPLUS_DEBUG_TOOLS
+            PastePlus.App.DebugTools.DebugInteraction.Register(
+                Button,
+                "tab",
+                invoke: selected,
+                isSelected: () => Button.Selected,
+                getText: () => title);
+#endif
         }
 
         public SurfaceButton Button { get; }
@@ -1193,7 +1218,7 @@ internal static class PanelControls
         label.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(label);
 
-        return InteractiveSurfaceButton(
+        var button = InteractiveSurfaceButton(
             palette,
             row,
             action,
@@ -1205,6 +1230,14 @@ internal static class PanelControls
             pressScale: Palette.CapsulePressScale,
             automationName: text,
             enabled: enabled);
+#if PASTEPLUS_DEBUG_TOOLS
+        PastePlus.App.DebugTools.DebugInteraction.Register(
+            button,
+            "button",
+            invoke: () => { if (button.IsEnabled && !button.IsLoading) action(); },
+            getText: () => text);
+#endif
+        return button;
     }
 
     /// <summary>胶囊操作按钮（保持返回 <see cref="Border"/> 兼容既有调用方，内部承载真实可聚焦 <see cref="SurfaceButton"/>）。</summary>
@@ -1541,7 +1574,15 @@ internal static class PanelControls
                 };
                 item.Click += (_, _) => SelectFromUser(index);
                 item.PreviewKeyDown += (_, e) => OnSegmentKeyDown(e);
-
+#if PASTEPLUS_DEBUG_TOOLS
+                var segmentTitle = titles[i];
+                PastePlus.App.DebugTools.DebugInteraction.Register(
+                    item,
+                    "segment",
+                    invoke: () => SelectFromUser(index),
+                    isSelected: () => _selected == index,
+                    getText: () => segmentTitle);
+#endif
                 _items.Add(item);
                 _labels.Add(label);
                 _row.Children.Add(item);

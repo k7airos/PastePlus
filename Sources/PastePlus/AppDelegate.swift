@@ -1430,5 +1430,62 @@ extension AppDelegate {
         }
         return result
     }
+
+    func debugLiveWindows(backdropWindowNumber: Int?) -> [DebugUITreeInspector.LiveWindowEntry] {
+        var result: [DebugUITreeInspector.LiveWindowEntry] = []
+        var seen = Set<Int>()
+
+        func append(_ key: String, _ window: NSWindow, visible: Bool? = nil) {
+            let num = window.windowNumber
+            if num > 0, seen.contains(num) { return }
+            if num > 0 { seen.insert(num) }
+            result.append(.init(key: key, window: window, isVisible: visible ?? window.isVisible))
+        }
+
+        let panels: [(String, FloatingPanelController?)] = [
+            ("history", historyPanel),
+            ("todo", todoPanel),
+            ("settings", settingsPanel),
+            ("collage", collagePanel)
+        ]
+        for (key, panel) in panels {
+            guard let panel else { continue }
+            append(key, panel.debugWindow, visible: panel.isVisible)
+        }
+        if let dropdown = menuBarDropdown {
+            append("dropdown", dropdown.debugWindow, visible: dropdown.isVisible)
+        }
+        if let hud = SyncController.shared.hud.debugPanel {
+            append("syncHUD", hud)
+        }
+        if let bar = DeviceBar.shared.debugPanel {
+            append("deviceBar", bar)
+        }
+        for (idx, pin) in ScreenshotPinBoard.shared.debugPinWindows.enumerated() {
+            append("pin-\(idx)", pin, visible: pin.isVisible)
+        }
+
+        // 真实截图/录屏期间屏蔽遮罩与 OCR 浮窗，防止通过 ui.tree 读到屏幕内容或误操作真实会话。
+        var excludedWindowNumbers = Set<Int>()
+        if let backdropWindowNumber {
+            excludedWindowNumbers.insert(backdropWindowNumber)
+        }
+        if debugIsRealCaptureSessionActive {
+            for snap in screenshotController.debugWindowSnapshots() + screenRecordController.debugWindowSnapshots() {
+                excludedWindowNumbers.insert(snap.windowNumber)
+            }
+        }
+
+        var extraIndex = 0
+        for win in NSApp.windows where win.isVisible && win.windowNumber > 0 {
+            if excludedWindowNumbers.contains(win.windowNumber) { continue }
+            if seen.contains(win.windowNumber) { continue }
+            if win.frame.width < 30 || win.frame.height < 30 { continue }
+            if win.parent != nil { continue }
+            append("window-\(extraIndex)", win, visible: true)
+            extraIndex += 1
+        }
+        return result
+    }
 }
 #endif

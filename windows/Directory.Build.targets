@@ -1,0 +1,10 @@
+<Project>
+  <!--
+    放在 Directory.Build.targets 而非 Directory.Build.props：Microsoft.NET.Sdk 会在 props 之后才将未指定的
+    Configuration 默认设为 Debug。这样无论直接跑 `dotnet test` 还是通过 sln 编译，Debug 配置都会定义
+    PASTEPLUS_DEBUG_TOOLS，而正式 Release 构建（或显式 -p:PastePlusDebugTools=false）绝不定义该符号。
+  -->
+  <PropertyGroup Condition="'$(PastePlusDebugTools)' != 'false' and ('$(Configuration)' == 'Debug' or '$(PastePlusDebugTools)' == 'true')">
+    <DefineConstants>$(DefineConstants);PASTEPLUS_DEBUG_TOOLS</DefineConstants>
+  </PropertyGroup>
+</Project>
