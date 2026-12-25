@@ -450,6 +450,8 @@ public sealed record AppSettings
     public string ScreenshotSizesByDisplay { get; init; } = "{}";
     public ClipboardHistoryLimits HistoryLimits { get; init; } = ClipboardHistoryLimits.Default;
     public bool IsMonitoringPaused { get; init; }
+    /// <summary>粘贴历史记录后保持列表原位（与 mac keepHistoryOrderAfterPaste 同键，默认关闭）。</summary>
+    public bool KeepHistoryOrderAfterPaste { get; init; }
     public bool AutoHidePanels { get; init; } = true;
 
     /// <summary>用 Win+V 打开历史面板，代替系统剪贴板历史。默认关闭，由用户自行打开。</summary>

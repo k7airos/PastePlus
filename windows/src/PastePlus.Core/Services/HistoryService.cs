@@ -235,12 +235,12 @@ public sealed class HistoryService : IAsyncDisposable
         return await Task.Run(() => IngestAsync(payload, PastePlusSource));
     }
 
-    /// <summary>写入剪贴板后粘贴到 <paramref name="target"/>，成功后把记录移到最前。</summary>
+    /// <summary>写入剪贴板后粘贴到 <paramref name="target"/>，并记为已使用（按设置移到最前或保持原位）。所有粘贴入口都走这里。</summary>
     public async Task<PasteOutcome> PasteAsync(ClipboardRecord record, WindowHandle target)
     {
         await WriteAsync(record);
         var outcome = target.IsEmpty ? PasteOutcome.CopiedOnly : await _pasteTarget.PasteIntoAsync(target);
-        _store.MarkUsed(record.Id, _clock.GetUtcNow());
+        _store.MarkUsed(record.Id, _clock.GetUtcNow(), _settings.Current.KeepHistoryOrderAfterPaste);
         NotifyChanged();
         if (outcome == PasteOutcome.Pasted)
         {

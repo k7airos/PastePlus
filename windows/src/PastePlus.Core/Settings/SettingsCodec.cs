@@ -84,6 +84,7 @@ public static class SettingsCodec
             AutoInstallUpdates = ReadBool(root, "windowsAutoInstallUpdates") ?? defaults.AutoInstallUpdates,
             ReceiveBetaUpdates = ReadBool(root, "windowsReceiveBetaUpdates") ?? defaults.ReceiveBetaUpdates,
             IsMonitoringPaused = ReadBool(root, "isMonitoringPaused") ?? defaults.IsMonitoringPaused,
+            KeepHistoryOrderAfterPaste = ReadBool(root, "keepHistoryOrderAfterPaste") ?? defaults.KeepHistoryOrderAfterPaste,
             AutoHidePanels = ReadBool(root, "autoHidePanels") ?? defaults.AutoHidePanels,
             TakeOverWinV = ReadBool(root, "windowsTakeOverWinV") ?? defaults.TakeOverWinV,
             RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
@@ -206,6 +207,7 @@ public static class SettingsCodec
         root["windowsAutoInstallUpdates"] = settings.AutoInstallUpdates;
         root["windowsReceiveBetaUpdates"] = settings.ReceiveBetaUpdates;
         root["isMonitoringPaused"] = settings.IsMonitoringPaused;
+        root["keepHistoryOrderAfterPaste"] = settings.KeepHistoryOrderAfterPaste;
         root["autoHidePanels"] = settings.AutoHidePanels;
         root["windowsTakeOverWinV"] = settings.TakeOverWinV;
         root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;

@@ -263,6 +263,15 @@ public static class SettingsSearchCatalog
             Keywords: "history storage 历史 存储 pause monitor clipboard 暂停 监听 隐私",
             TargetId: "history_capture"),
         new(
+            Id: "his.keep_order",
+            SectionId: "storage",
+            SectionTitle: SectionTitle("storage"),
+            GroupTitle: L("记录", "Capture"),
+            Title: L("粘贴后保持原位", "Keep Position After Paste"),
+            Summary: L("粘贴历史记录后不再把它移到首位，保持当前列表顺序", "Pasted history items stay in place instead of moving to the top"),
+            Keywords: "history storage 历史 存储 paste order position top keep 粘贴 顺序 位置 首位 置顶 保持",
+            TargetId: "history_capture"),
+        new(
             Id: "his.image_ocr_index",
             SectionId: "storage",
             SectionTitle: SectionTitle("storage"),

@@ -64,12 +64,15 @@ public sealed partial class SettingsWindow
         page.Children.Add(usageGroup);
         UpdateUsage();
 
-        // 记录：暂停监听与图片文字索引
+        // 记录：暂停监听、粘贴后保持原位与图片文字索引
         var capture = _settings.Current;
         var captureGroup = Group(L("记录", "Capture"), null,
             Row(L("暂停监听剪贴板", "Pause Clipboard Monitoring"), null,
                 Toggle(capture.IsMonitoringPaused, on => _settings.Update(s => s with { IsMonitoringPaused = on })),
                 help: L("开启后，新复制的内容不会保存到历史。", "When enabled, newly copied items will not be saved to history.")),
+            Row(L("粘贴后保持原位", "Keep Position After Paste"),
+                L("粘贴历史记录后不再把它移到首位，保持当前列表顺序", "Pasted history items stay in place instead of moving to the top"),
+                Toggle(capture.KeepHistoryOrderAfterPaste, on => _settings.Update(s => s with { KeepHistoryOrderAfterPaste = on }))),
             Row(L("图片离线文字索引", "Offline Image OCR Index"),
                 L("在后台离线识别复制图片中的文字，便于在历史里搜索", "Recognizes text in copied images offline so History search can find them"),
                 Toggle(capture.IndexClipboardImagesWithOcr, on => _settings.Update(s => s with { IndexClipboardImagesWithOcr = on }))));
