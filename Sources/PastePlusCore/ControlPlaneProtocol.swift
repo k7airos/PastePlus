@@ -131,6 +131,8 @@ public struct ControlRPCError: Equatable, Sendable, Codable {
     public static let internalError = -32603
     public static let unauthorized = -32001
     public static let forbidden = -32003
+    public static let timeout = -32004
+    public static let notFound = -32005
 }
 
 public struct ControlRPCResponse: Equatable, Sendable, Codable {

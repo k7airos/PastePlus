@@ -68,6 +68,8 @@ final class MenuBarDropdownController: NSObject {
     }
 
     #if PASTEPLUS_DEBUG_TOOLS
+    var debugWindow: NSWindow { panel }
+
     var windowNumber: Int {
         panel.windowNumber
     }

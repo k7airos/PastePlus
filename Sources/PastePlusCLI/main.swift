@@ -53,11 +53,171 @@ struct PastePlusCLI {
         }
 
         let request: ControlRPCRequest
-        switch positional[0] {
+        let cmd = positional[0].lowercased()
+        let rest = Array(positional.dropFirst())
+        switch cmd {
         case "status":
             request = ControlRPCRequest(token: token, method: "state.dump")
         case "quit":
             request = ControlRPCRequest(token: token, method: "app.quit")
+        case "windows":
+            request = ControlRPCRequest(token: token, method: "ui.windows")
+        case "tree":
+            var params: [String: ControlJSONValue] = [:]
+            var idx = 0
+            while idx < rest.count {
+                switch rest[idx] {
+                case "--window" where idx + 1 < rest.count:
+                    params["window"] = .string(rest[idx + 1]); idx += 2
+                case "--depth", "--max-depth":
+                    if idx + 1 < rest.count, let d = Int(rest[idx + 1]) {
+                        params["maxDepth"] = .int(Int64(d)); idx += 2
+                    } else { idx += 1 }
+                case "--max-nodes":
+                    if idx + 1 < rest.count, let m = Int(rest[idx + 1]) {
+                        params["maxNodes"] = .int(Int64(m)); idx += 2
+                    } else { idx += 1 }
+                case "--interactive":
+                    params["interactiveOnly"] = .bool(true); idx += 1
+                case "--all":
+                    params["includeInvisible"] = .bool(true); idx += 1
+                case "--compact":
+                    params["compact"] = .bool(true); idx += 1
+                case "--no-popups":
+                    params["includePopups"] = .bool(false); idx += 1
+                default:
+                    idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.tree", params: params)
+        case "query":
+            let (params, _) = parseSelectorArgs(rest)
+            request = ControlRPCRequest(token: token, method: "ui.query", params: params)
+        case "inspect":
+            let (params, _) = parseSelectorArgs(rest)
+            request = ControlRPCRequest(token: token, method: "ui.inspect", params: params)
+        case "click":
+            var (params, extras) = parseSelectorArgs(rest)
+            var idx = 0
+            while idx < extras.count {
+                switch extras[idx] {
+                case "--right": params["button"] = .string("right"); idx += 1
+                case "--middle": params["button"] = .string("middle"); idx += 1
+                case "--double": params["doubleClick"] = .bool(true); idx += 1
+                case "--mode" where idx + 1 < extras.count:
+                    params["mode"] = .string(extras[idx + 1]); idx += 2
+                case "--no-activate": params["activateWindow"] = .bool(false); idx += 1
+                default: idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.click", params: params)
+        case "hover":
+            let (params, _) = parseSelectorArgs(rest)
+            request = ControlRPCRequest(token: token, method: "ui.hover", params: params)
+        case "focus":
+            let (params, _) = parseSelectorArgs(rest)
+            request = ControlRPCRequest(token: token, method: "ui.focus", params: params)
+        case "set-text":
+            var (params, extras) = parseSelectorArgs(rest)
+            var textValue: String?
+            var idx = 0
+            while idx < extras.count {
+                switch extras[idx] {
+                case "--text-value" where idx + 1 < extras.count:
+                    textValue = extras[idx + 1]; idx += 2
+                case "--append": params["clear"] = .bool(false); idx += 1
+                case "--submit": params["submit"] = .bool(true); idx += 1
+                case "--mode" where idx + 1 < extras.count:
+                    params["mode"] = .string(extras[idx + 1]); idx += 2
+                default:
+                    if !extras[idx].hasPrefix("--"), textValue == nil { textValue = extras[idx] }
+                    idx += 1
+                }
+            }
+            guard let textValue else {
+                fputs("Usage: pasteplus-cli set-text <ref|selector options> <text> [--append] [--submit]\n", stderr)
+                exit(1)
+            }
+            params["text"] = .string(textValue)
+            request = ControlRPCRequest(token: token, method: "ui.setText", params: params)
+        case "set-value":
+            var (params, extras) = parseSelectorArgs(rest)
+            guard let numStr = extras.first(where: { Double($0) != nil }), let num = Double(numStr) else {
+                fputs("Usage: pasteplus-cli set-value <ref|selector options> <number>\n", stderr)
+                exit(1)
+            }
+            params["value"] = .double(num)
+            request = ControlRPCRequest(token: token, method: "ui.setValue", params: params)
+        case "toggle":
+            var (params, extras) = parseSelectorArgs(rest)
+            for extra in extras {
+                if extra == "--on" { params["value"] = .bool(true) }
+                else if extra == "--off" { params["value"] = .bool(false) }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.toggle", params: params)
+        case "scroll":
+            var (params, extras) = parseSelectorArgs(rest)
+            var idx = 0
+            while idx < extras.count {
+                switch extras[idx] {
+                case "--dy" where idx + 1 < extras.count:
+                    if let d = Double(extras[idx + 1]) { params["deltaY"] = .double(d) }; idx += 2
+                case "--dx" where idx + 1 < extras.count:
+                    if let d = Double(extras[idx + 1]) { params["deltaX"] = .double(d) }; idx += 2
+                case "--top": params["toTop"] = .bool(true); idx += 1
+                case "--bottom": params["toBottom"] = .bool(true); idx += 1
+                case "--wheel": params["mode"] = .string("wheel"); idx += 1
+                default: idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.scroll", params: params)
+        case "key":
+            guard !rest.isEmpty else {
+                fputs("Usage: pasteplus-cli key <chord> [--window <key>]\n", stderr)
+                exit(1)
+            }
+            var params: [String: ControlJSONValue] = ["key": .string(rest[0])]
+            if let winIdx = rest.firstIndex(of: "--window"), winIdx + 1 < rest.count {
+                params["window"] = .string(rest[winIdx + 1])
+            }
+            request = ControlRPCRequest(token: token, method: "ui.key", params: params)
+        case "wait":
+            var (params, extras) = parseSelectorArgs(rest)
+            var idx = 0
+            while idx < extras.count {
+                switch extras[idx] {
+                case "--gone": params["gone"] = .bool(true); idx += 1
+                case "--timeout-ms" where idx + 1 < extras.count:
+                    if let ms = Int(extras[idx + 1]) { params["timeoutMs"] = .int(Int64(ms)) }; idx += 2
+                default: idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.wait", params: params)
+        case "show":
+            guard !rest.isEmpty else {
+                fputs("Usage: pasteplus-cli show <history|todo|settings|collage|dropdown> [--section <name>] [--filter <f>] [--tab <t>]\n", stderr)
+                exit(1)
+            }
+            var params: [String: ControlJSONValue] = ["panel": .string(rest[0])]
+            var idx = 1
+            while idx < rest.count {
+                switch rest[idx] {
+                case "--section" where idx + 1 < rest.count: params["section"] = .string(rest[idx + 1]); idx += 2
+                case "--filter" where idx + 1 < rest.count: params["filter"] = .string(rest[idx + 1]); idx += 2
+                case "--tab" where idx + 1 < rest.count: params["tab"] = .string(rest[idx + 1]); idx += 2
+                default: idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "panel.show", params: params)
+        case "hide":
+            let panel = rest.first ?? "all"
+            request = ControlRPCRequest(token: token, method: "panel.hide", params: ["panel": .string(panel)])
+        case "capture":
+            guard !rest.isEmpty else {
+                fputs("Usage: pasteplus-cli capture <out.png>\n", stderr)
+                exit(1)
+            }
+            request = ControlRPCRequest(token: token, method: "capture.self", params: ["out": .string(rest[0])])
         case "rpc":
             guard positional.count >= 2 else {
                 fputs("Usage: pasteplus-cli [--data-dir <dir>] rpc <method> [jsonParams]\n", stderr)
@@ -204,11 +364,72 @@ struct PastePlusCLI {
         return response
     }
 
+    private static func parseSelectorArgs(_ args: [String]) -> ([String: ControlJSONValue], [String]) {
+        var params: [String: ControlJSONValue] = [:]
+        var extras: [String] = []
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "--ref" where idx + 1 < args.count:
+                params["ref"] = .string(args[idx + 1]); idx += 2
+            case "--window" where idx + 1 < args.count:
+                params["window"] = .string(args[idx + 1]); idx += 2
+            case "--id", "--automation-id":
+                if idx + 1 < args.count { params["automationId"] = .string(args[idx + 1]); idx += 2 } else { idx += 1 }
+            case "--name" where idx + 1 < args.count:
+                params["name"] = .string(args[idx + 1]); idx += 2
+            case "--name-contains" where idx + 1 < args.count:
+                params["nameContains"] = .string(args[idx + 1]); idx += 2
+            case "--text" where idx + 1 < args.count:
+                params["text"] = .string(args[idx + 1]); idx += 2
+            case "--text-contains" where idx + 1 < args.count:
+                params["textContains"] = .string(args[idx + 1]); idx += 2
+            case "--type" where idx + 1 < args.count:
+                params["type"] = .string(args[idx + 1]); idx += 2
+            case "--role" where idx + 1 < args.count:
+                params["role"] = .string(args[idx + 1]); idx += 2
+            case "--index" where idx + 1 < args.count:
+                if let n = Int(args[idx + 1]) { params["index"] = .int(Int64(n)) }; idx += 2
+            case "--limit" where idx + 1 < args.count:
+                if let n = Int(args[idx + 1]) { params["limit"] = .int(Int64(n)) }; idx += 2
+            case "--interactive":
+                params["interactive"] = .bool(true); idx += 1
+            case "--all":
+                params["visibleOnly"] = .bool(false); idx += 1
+            default:
+                if !arg.hasPrefix("--"), params["ref"] == nil, arg.contains("#") {
+                    params["ref"] = .string(arg)
+                } else {
+                    extras.append(arg)
+                }
+                idx += 1
+            }
+        }
+        return (params, extras)
+    }
+
     private static func printUsage() {
         let text = """
         Usage: pasteplus-cli [--data-dir <dir>] <command>
         Commands:
           status
+          windows
+          tree [--window <key>] [--depth N] [--interactive] [--compact] [--all]
+          query [selector options]
+          inspect <ref | selector options>
+          click <ref | selector options> [--right] [--double] [--mode auto|invoke|input]
+          hover <ref | selector options>
+          focus <ref | selector options>
+          set-text <ref | selector> <text> [--append] [--submit] [--mode auto|input]
+          set-value <ref | selector> <number>
+          toggle <ref | selector> [--on | --off]
+          scroll <ref | selector> [--dy N] [--dx N] [--top | --bottom | --wheel]
+          key <chord> [--window <key>]
+          wait <selector options> [--gone] [--timeout-ms N]
+          show <history|todo|settings|collage|dropdown> [--section <name>] [--filter <f>] [--tab <t>]
+          hide [panel|all]
+          capture <out.png>
           rpc <method> [jsonParams]
           clipboard search <query> [--limit N]
           todo list | todo create <title>

@@ -13,6 +13,12 @@ final class ControlPlaneRouter {
     let appState: AppState
     private let launchOptions: LaunchOptions
     private let captureEngine = SelfCaptureEngine()
+    let uiInspector = DebugUITreeInspector()
+    lazy var uiInteractor = DebugUIInteractor(inspector: uiInspector)
+
+    func debugLiveWindowsProvider() -> [DebugUITreeInspector.LiveWindowEntry] {
+        appDelegate.debugLiveWindows(backdropWindowNumber: captureEngine.backdropWindowNumber)
+    }
 
     init(
         appDelegate: AppDelegate,
@@ -149,6 +155,9 @@ final class ControlPlaneRouter {
 
         case "pasteboard.write", "pasteboard.read":
             return handlePasteboard(request)
+
+        case let method where method.hasPrefix("ui."):
+            return await handleUI(request)
 
         case let method where method.hasPrefix("sync."):
             return handleSync(request)

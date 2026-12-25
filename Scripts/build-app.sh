@@ -170,7 +170,7 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$FRAMEWORKS_DIR" "$HELPERS_DIR"
 cp "$BIN_PATH/$PRODUCT_NAME" "$MACOS_DIR/$PRODUCT_NAME"
 # 自调试代码（控制通道、演示数据、自截图）只能出现在调试版：正式包里查到就中止，调试版里查不到也中止。
-DEBUG_TOOLS_MARKERS='LocalControlServer|ControlPlaneRouter|SelfCaptureEngine|DemoSeedBuilder|PASTEPLUS_CONTROL_PLANE'
+DEBUG_TOOLS_MARKERS='LocalControlServer|ControlPlaneRouter|SelfCaptureEngine|DemoSeedBuilder|DebugUITreeInspector|DebugUIInteractor|DebugUIKeySpec|PASTEPLUS_CONTROL_PLANE'
 # grep -c 读完全部输入，避免 grep -q 提前退出让 strings 收到 SIGPIPE、在 pipefail 下误判。
 DEBUG_TOOLS_HITS="$(strings -a "$MACOS_DIR/$PRODUCT_NAME" | grep -Ec "$DEBUG_TOOLS_MARKERS" || true)"
 if [[ "$DEBUG_TOOLS_HITS" -gt 0 ]]; then
