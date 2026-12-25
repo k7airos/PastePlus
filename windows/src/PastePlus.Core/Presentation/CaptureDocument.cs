@@ -1,6 +1,8 @@
 namespace PastePlus.Core.Presentation;
 
-public enum CaptureTool { Select, Line, Rectangle, Arrow, Text, Pen, Mosaic, StepStamp, Ellipse, Highlighter, Eraser }
+public enum CaptureTool { Select, Line, Rectangle, Arrow, Text, Pen, Mosaic, StepStamp, Ellipse, Highlighter, Eraser, Spotlight }
+
+public enum MosaicStyle { Pixelate, GaussianBlur }
 
 public enum HighlighterStyle { Freehand, Rectangle }
 
@@ -18,6 +20,12 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
     public const double DefaultHighlighterOpacity = 0.38;
     public const double MinHighlighterOpacity = 0.2;
     public const double MaxHighlighterOpacity = 0.7;
+    public const double DefaultSpotlightOpacity = 0.55;
+    public const double MinSpotlightOpacity = 0.2;
+    public const double MaxSpotlightOpacity = 0.85;
+    public const double DefaultSpotlightCornerRadius = 8.0;
+    public const double MinSpotlightCornerRadius = 0.0;
+    public const double MaxSpotlightCornerRadius = 40.0;
 
     public CapturePoint[] Points { get; init; } = [];
     public string LineStyle { get; init; } = "solid";
@@ -25,14 +33,22 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
     public HighlighterStyle HighlighterStyle { get; init; } = HighlighterStyle.Freehand;
     public double Opacity { get; init; } = DefaultHighlighterOpacity;
     public EraserMode EraserMode { get; init; } = EraserMode.Vector;
+    public MosaicStyle MosaicStyle { get; init; } = MosaicStyle.Pixelate;
+    public double SpotlightOpacity { get; init; } = DefaultSpotlightOpacity;
 
     public static double ClampHighlighterOpacity(double value) =>
         double.IsFinite(value) ? Math.Clamp(value, MinHighlighterOpacity, MaxHighlighterOpacity) : DefaultHighlighterOpacity;
 
+    public static double ClampSpotlightOpacity(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, MinSpotlightOpacity, MaxSpotlightOpacity) : DefaultSpotlightOpacity;
+
+    public static double ClampSpotlightCornerRadius(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, MinSpotlightCornerRadius, MaxSpotlightCornerRadius) : DefaultSpotlightCornerRadius;
+
     public static bool SupportsSequenceNumber(CaptureTool tool) => tool is
         CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Arrow or CaptureTool.Text or CaptureTool.StepStamp;
 
-    public static bool SupportsRecolor(CaptureTool tool) => tool is not (CaptureTool.Mosaic or CaptureTool.Eraser or CaptureTool.Select);
+    public static bool SupportsRecolor(CaptureTool tool) => tool is not (CaptureTool.Mosaic or CaptureTool.Spotlight or CaptureTool.Eraser or CaptureTool.Select);
 
     public double StepStampRadius() => Math.Max(11, Size * 2.5);
 
@@ -69,12 +85,15 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
     public double RectangleRadius(double width, double height) => Tool == CaptureTool.Rectangle
         ? Math.Clamp(CornerRadius, 0, Math.Min(Math.Abs(End.X - Start.X) * width, Math.Abs(End.Y - Start.Y) * height) / 2) : 0;
 
+    public double SpotlightRadius(double width, double height) => Tool == CaptureTool.Spotlight
+        ? Math.Clamp(CornerRadius, 0, Math.Min(Math.Abs(End.X - Start.X) * width, Math.Abs(End.Y - Start.Y) * height) / 2) : 0;
+
     public bool IsValid => Tool switch
     {
         CaptureTool.Text => !string.IsNullOrWhiteSpace(Text),
         CaptureTool.Select => false,
         CaptureTool.StepStamp => SequenceNumber is >= 1,
-        CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Mosaic => Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002,
+        CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Mosaic or CaptureTool.Spotlight => Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002,
         CaptureTool.Pen => Points.Length > 1,
         CaptureTool.Highlighter => HighlighterStyle == HighlighterStyle.Rectangle
             ? Math.Abs(End.X - Start.X) > 0.002 && Math.Abs(End.Y - Start.Y) > 0.002
@@ -122,6 +141,7 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
         }
         var padding = Math.Max(tolerance, Size * 1.5);
         if (Tool == CaptureTool.Mosaic) return pointX >= left && pointX <= right && pointY >= top && pointY <= bottom;
+        if (Tool == CaptureTool.Spotlight) return pointX >= left - tolerance && pointX <= right + tolerance && pointY >= top - tolerance && pointY <= bottom + tolerance;
         if (Tool == CaptureTool.Highlighter)
         {
             if (HighlighterStyle == HighlighterStyle.Rectangle)
@@ -198,6 +218,56 @@ public sealed record CaptureAnnotation(CaptureTool Tool, CapturePoint Start, Cap
         if (minimumX <= maximumX) deltaX = Math.Clamp(deltaX, minimumX, maximumX);
         if (minimumY <= maximumY) deltaY = Math.Clamp(deltaY, minimumY, maximumY);
         return this with { Start = new(Start.X + deltaX, Start.Y + deltaY), End = new(End.X + deltaX, End.Y + deltaY), Points = Points.Select(point => new CapturePoint(point.X + deltaX, point.Y + deltaY)).ToArray() };
+    }
+
+    public static bool SupportsResize(CaptureTool tool) => tool == CaptureTool.Spotlight;
+
+    /// <summary>命中选定聚光灯焦点的 8 方向缩放手柄（坐标为选区内部 DIP）。</summary>
+    public int HitResizeEdges(double localDipX, double localDipY, double regionWidthDip, double regionHeightDip, double edgeTolerance = 7, double cornerTolerance = 10)
+    {
+        if (!SupportsResize(Tool) || regionWidthDip <= 0 || regionHeightDip <= 0) return 0;
+        var left = Math.Min(Start.X, End.X) * regionWidthDip;
+        var right = Math.Max(Start.X, End.X) * regionWidthDip;
+        var top = Math.Min(Start.Y, End.Y) * regionHeightDip;
+        var bottom = Math.Max(Start.Y, End.Y) * regionHeightDip;
+        if (right - left < 1 || bottom - top < 1) return 0;
+        return CaptureResizeHitTest.HitTest(
+            localDipX,
+            localDipY,
+            left,
+            top,
+            right,
+            bottom,
+            screenWidth: double.PositiveInfinity,
+            screenHeight: double.PositiveInfinity,
+            edgeTolerance: edgeTolerance,
+            cornerTolerance: cornerTolerance,
+            screenEdgeTolerance: edgeTolerance);
+    }
+
+    /// <summary>按手柄边掩码缩放归一化边界（限制在 [0, 1] 并保持最小宽高）。</summary>
+    public CaptureAnnotation Resized(int edges, double normalizedX, double normalizedY, double minWidth = 0.01, double minHeight = 0.01)
+    {
+        if (edges == 0) return this;
+        var clampedX = Math.Clamp(normalizedX, 0, 1);
+        var clampedY = Math.Clamp(normalizedY, 0, 1);
+        var minW = Math.Clamp(minWidth, 0.004, 1);
+        var minH = Math.Clamp(minHeight, 0.004, 1);
+        var minX = Math.Min(Start.X, End.X);
+        var maxX = Math.Max(Start.X, End.X);
+        var minY = Math.Min(Start.Y, End.Y);
+        var maxY = Math.Max(Start.Y, End.Y);
+
+        if ((edges & CaptureResizeHitTest.Left) != 0) minX = Math.Min(clampedX, maxX - minW);
+        if ((edges & CaptureResizeHitTest.Right) != 0) maxX = Math.Max(clampedX, minX + minW);
+        if ((edges & CaptureResizeHitTest.Top) != 0) minY = Math.Min(clampedY, maxY - minH);
+        if ((edges & CaptureResizeHitTest.Bottom) != 0) maxY = Math.Max(clampedY, minY + minH);
+
+        return this with
+        {
+            Start = new CapturePoint(Math.Clamp(minX, 0, 1), Math.Clamp(minY, 0, 1)),
+            End = new CapturePoint(Math.Clamp(maxX, 0, 1), Math.Clamp(maxY, 0, 1)),
+        };
     }
 }
 

@@ -355,6 +355,12 @@ public static class PinPersistence
         var highlighterStyle = ReadString(node, "highlighterStyle") == "rectangle" ? HighlighterStyle.Rectangle : HighlighterStyle.Freehand;
         var opacity = CaptureAnnotation.ClampHighlighterOpacity(ReadFiniteDouble(node, "opacity", CaptureAnnotation.DefaultHighlighterOpacity));
         var eraserMode = ReadString(node, "eraserMode") == "restoreMask" ? EraserMode.RestoreMask : EraserMode.Vector;
+        var mosaicStyle = ReadString(node, "mosaicStyle") switch
+        {
+            "gaussianBlur" => MosaicStyle.GaussianBlur,
+            _ => MosaicStyle.Pixelate,
+        };
+        var spotlightOpacity = CaptureAnnotation.ClampSpotlightOpacity(ReadFiniteDouble(node, "spotlightOpacity", CaptureAnnotation.DefaultSpotlightOpacity));
         var id = Guid.TryParse(ReadString(node, "id"), out var parsedId) ? parsedId : Guid.NewGuid();
 
         return new CaptureAnnotation(tool.Value, start, end, color, size, text, sequence, cornerRadius)
@@ -366,6 +372,8 @@ public static class PinPersistence
             HighlighterStyle = highlighterStyle,
             Opacity = opacity,
             EraserMode = eraserMode,
+            MosaicStyle = mosaicStyle,
+            SpotlightOpacity = spotlightOpacity,
         };
     }
 
@@ -386,6 +394,8 @@ public static class PinPersistence
             ["highlighterStyle"] = annotation.HighlighterStyle == HighlighterStyle.Rectangle ? "rectangle" : "freehand",
             ["opacity"] = CaptureAnnotation.ClampHighlighterOpacity(annotation.Opacity),
             ["eraserMode"] = annotation.EraserMode == EraserMode.RestoreMask ? "restoreMask" : "vector",
+            ["mosaicStyle"] = annotation.MosaicStyle == MosaicStyle.GaussianBlur ? "gaussianBlur" : "pixelate",
+            ["spotlightOpacity"] = CaptureAnnotation.ClampSpotlightOpacity(annotation.SpotlightOpacity),
         };
         if (annotation.SequenceNumber is { } seq) obj["sequenceNumber"] = seq;
         if (annotation.Points.Length > 0)
@@ -437,6 +447,7 @@ public static class PinPersistence
         "ellipse" => CaptureTool.Ellipse,
         "arrow" => CaptureTool.Arrow,
         "mosaic" => CaptureTool.Mosaic,
+        "spotlight" => CaptureTool.Spotlight,
         "text" => CaptureTool.Text,
         "stepStamp" => CaptureTool.StepStamp,
         "highlighter" => CaptureTool.Highlighter,
@@ -452,6 +463,7 @@ public static class PinPersistence
         CaptureTool.Ellipse => "ellipse",
         CaptureTool.Arrow => "arrow",
         CaptureTool.Mosaic => "mosaic",
+        CaptureTool.Spotlight => "spotlight",
         CaptureTool.Text => "text",
         CaptureTool.StepStamp => "stepStamp",
         CaptureTool.Highlighter => "highlighter",

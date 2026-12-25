@@ -115,6 +115,15 @@ public static class SettingsCodec
                 : ReadDoubleFlexible(screenshot, "highlighterOpacity", Presentation.CaptureAnnotation.DefaultHighlighterOpacity,
                     Presentation.CaptureAnnotation.MinHighlighterOpacity, Presentation.CaptureAnnotation.MaxHighlighterOpacity),
             ScreenshotEraserMode = DecodeEraserMode(screenshot is null ? null : ReadString(screenshot, "eraserMode")),
+            ScreenshotMosaicStyle = DecodeMosaicStyle(screenshot is null ? null : ReadString(screenshot, "mosaicStyle")),
+            ScreenshotSpotlightOpacity = screenshot is null
+                ? Presentation.CaptureAnnotation.DefaultSpotlightOpacity
+                : ReadDoubleFlexible(screenshot, "spotlightOpacity", Presentation.CaptureAnnotation.DefaultSpotlightOpacity,
+                    Presentation.CaptureAnnotation.MinSpotlightOpacity, Presentation.CaptureAnnotation.MaxSpotlightOpacity),
+            ScreenshotSpotlightCornerRadius = screenshot is null
+                ? Presentation.CaptureAnnotation.DefaultSpotlightCornerRadius
+                : ReadDoubleFlexible(screenshot, "spotlightCornerRadius", Presentation.CaptureAnnotation.DefaultSpotlightCornerRadius,
+                    Presentation.CaptureAnnotation.MinSpotlightCornerRadius, Presentation.CaptureAnnotation.MaxSpotlightCornerRadius),
             ScreenshotBackground = (uint)Math.Clamp(ReadLong(root, "windowsScreenshotBackground") ?? 0, 0, uint.MaxValue),
             ScreenshotStrokeSize = ReadDouble(root, "windowsScreenshotStrokeSize", 4.8, 1, 20),
             ScreenshotTextSize = ReadDouble(root, "windowsScreenshotTextSize", 18, 10, 72),
@@ -238,6 +247,9 @@ public static class SettingsCodec
         screenshot["highlighterStyle"] = EncodeHighlighterStyle(settings.ScreenshotHighlighterStyle);
         screenshot["highlighterOpacity"] = Presentation.CaptureAnnotation.ClampHighlighterOpacity(settings.ScreenshotHighlighterOpacity);
         screenshot["eraserMode"] = EncodeEraserMode(settings.ScreenshotEraserMode);
+        screenshot["mosaicStyle"] = EncodeMosaicStyle(settings.ScreenshotMosaicStyle);
+        screenshot["spotlightOpacity"] = Presentation.CaptureAnnotation.ClampSpotlightOpacity(settings.ScreenshotSpotlightOpacity);
+        screenshot["spotlightCornerRadius"] = Presentation.CaptureAnnotation.ClampSpotlightCornerRadius(settings.ScreenshotSpotlightCornerRadius);
         screenshot["backdropPreset"] = DecodeBackdropPreset(settings.ScreenshotBackdropPreset);
         screenshot["windowChrome"] = DecodeWindowChrome(settings.ScreenshotWindowChrome);
         root["screenshotQuickPresets"] = EncodeQuickPresets(settings.ScreenshotQuickPresets);
@@ -472,6 +484,7 @@ public static class SettingsCodec
         "ellipse" => Presentation.CaptureTool.Ellipse,
         "arrow" => Presentation.CaptureTool.Arrow,
         "mosaic" => Presentation.CaptureTool.Mosaic,
+        "spotlight" => Presentation.CaptureTool.Spotlight,
         "text" => Presentation.CaptureTool.Text,
         "stepStamp" => Presentation.CaptureTool.StepStamp,
         "highlighter" => Presentation.CaptureTool.Highlighter,
@@ -486,6 +499,7 @@ public static class SettingsCodec
         Presentation.CaptureTool.Ellipse => "ellipse",
         Presentation.CaptureTool.Arrow => "arrow",
         Presentation.CaptureTool.Mosaic => "mosaic",
+        Presentation.CaptureTool.Spotlight => "spotlight",
         Presentation.CaptureTool.Text => "text",
         Presentation.CaptureTool.StepStamp => "stepStamp",
         Presentation.CaptureTool.Highlighter => "highlighter",
@@ -504,6 +518,18 @@ public static class SettingsCodec
 
     private static string EncodeEraserMode(Presentation.EraserMode mode) =>
         mode == Presentation.EraserMode.RestoreMask ? "restoreMask" : "vector";
+
+    private static Presentation.MosaicStyle DecodeMosaicStyle(string? value) => value switch
+    {
+        "gaussianBlur" => Presentation.MosaicStyle.GaussianBlur,
+        _ => Presentation.MosaicStyle.Pixelate,
+    };
+
+    private static string EncodeMosaicStyle(Presentation.MosaicStyle style) => style switch
+    {
+        Presentation.MosaicStyle.GaussianBlur => "gaussianBlur",
+        _ => "pixelate",
+    };
 
     private static string DecodeBackdropPreset(string? value) => value?.Trim() switch
     {
