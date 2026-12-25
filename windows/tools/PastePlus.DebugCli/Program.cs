@@ -54,6 +54,11 @@ public static class Program
         try
         {
             (method, parameters) = BuildRequest(positional);
+            if (method == "ui.wait" && parameters is not null
+                && UiTreeOptions.ReadInt(parameters, "timeoutMs") is { } waitMs)
+            {
+                timeoutMs = Math.Max(timeoutMs, waitMs + 5000);
+            }
         }
         catch (ArgumentException error)
         {
@@ -162,8 +167,9 @@ public static class Program
 
             case "set-text":
             {
-                var p = ParseSelectorArgs(rest, out var extras);
+                var selector = ParseSelectorArgs(rest, out var extras);
                 string? text = null;
+                var p = new JsonObject { ["selector"] = selector };
                 for (var i = 0; i < extras.Count; i++)
                 {
                     switch (extras[i])
@@ -208,6 +214,40 @@ public static class Program
                     else if (extra == "--off") p["value"] = false;
                 }
                 return ("ui.toggle", p);
+            }
+
+            case "select":
+            {
+                var p = ParseSelectorArgs(rest, out var extras);
+                for (var i = 0; i < extras.Count; i++)
+                {
+                    switch (extras[i])
+                    {
+                        case "--item-index" when i + 1 < extras.Count && int.TryParse(extras[++i], out var itemIdx): p["itemIndex"] = itemIdx; break;
+                        case "--item-text" when i + 1 < extras.Count: p["itemText"] = extras[++i]; break;
+                    }
+                }
+                return ("ui.select", p);
+            }
+
+            case "drag":
+            {
+                var p = new JsonObject();
+                for (var i = 0; i < rest.Length; i++)
+                {
+                    switch (rest[i])
+                    {
+                        case "--from" when i + 1 < rest.Length: p["from"] = new JsonObject { ["ref"] = rest[++i] }; break;
+                        case "--to" when i + 1 < rest.Length: p["to"] = new JsonObject { ["ref"] = rest[++i] }; break;
+                        case "--from-x" when i + 1 < rest.Length && int.TryParse(rest[++i], out var fx): p["fromX"] = fx; break;
+                        case "--from-y" when i + 1 < rest.Length && int.TryParse(rest[++i], out var fy): p["fromY"] = fy; break;
+                        case "--to-x" when i + 1 < rest.Length && int.TryParse(rest[++i], out var tx): p["toX"] = tx; break;
+                        case "--to-y" when i + 1 < rest.Length && int.TryParse(rest[++i], out var ty): p["toY"] = ty; break;
+                        case "--steps" when i + 1 < rest.Length && int.TryParse(rest[++i], out var steps): p["steps"] = steps; break;
+                        case "--duration-ms" when i + 1 < rest.Length && int.TryParse(rest[++i], out var dur): p["durationMs"] = dur; break;
+                    }
+                }
+                return ("ui.drag", p);
             }
 
             case "scroll":
@@ -313,7 +353,7 @@ public static class Program
                 case "--interactive": p["interactive"] = true; break;
                 case "--all": p["visibleOnly"] = false; break;
                 default:
-                    if (!arg.StartsWith("--", StringComparison.Ordinal) && !p.ContainsKey("ref") && arg.Contains('#'))
+                    if (!arg.StartsWith("--", StringComparison.Ordinal) && p.Count == 0 && IsRefHandle(arg))
                     {
                         p["ref"] = arg;
                     }
@@ -325,6 +365,22 @@ public static class Program
             }
         }
         return p;
+    }
+
+    private static bool IsRefHandle(string token)
+    {
+        var hash = token.IndexOf('#');
+        if (hash <= 0 || hash >= token.Length - 1) return false;
+        var numPart = token[(hash + 1)..];
+        if (!numPart.All(char.IsAsciiDigit)) return false;
+        var prefix = token[..hash];
+        var colon = prefix.IndexOf(':');
+        if (colon >= 0)
+        {
+            if (colon < 2 || prefix[0] != 'g' || !prefix[1..colon].All(char.IsAsciiDigit)) return false;
+            prefix = prefix[(colon + 1)..];
+        }
+        return prefix.Length > 0 && prefix.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
     }
 
     private static void PrintUsage()

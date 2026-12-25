@@ -57,12 +57,12 @@ public sealed class SingleInstance : IDisposable
     public static SingleInstance? TryAcquire(string? command = null) => TryAcquireInternal(Name, command);
 
 #if PASTEPLUS_DEBUG_TOOLS
-    /// <summary>调试隔离实例使用按数据目录区分的锁与管道名，不与正式版 PastePlus 互斥。</summary>
+    /// <summary>调试隔离实例使用按数据目录哈希区分的锁与管道名，不与正式版 PastePlus 互斥，且避免非法字符导致内核对象创建失败。</summary>
     public static SingleInstance? TryAcquire(string? command, string? instanceScope)
     {
-        var scoped = string.IsNullOrWhiteSpace(instanceScope)
-            ? Name
-            : ScopedName($"PastePlus_Debug_{instanceScope}");
+        if (string.IsNullOrWhiteSpace(instanceScope)) return TryAcquireInternal(Name, command);
+        var scopeHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(instanceScope.Trim())))[..16];
+        var scoped = ScopedName($"PastePlus_Debug_{scopeHash}");
         return TryAcquireInternal(scoped, command);
     }
 #endif

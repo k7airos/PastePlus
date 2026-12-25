@@ -36,87 +36,87 @@ internal sealed class DebugControlRouter
         _interactor = new DebugUiInteractor(_inspector);
     }
 
-    public async Task<ControlRpcResponse> HandleAsync(ControlRpcRequest request)
+    public async Task<ControlRpcResponse> HandleAsync(ControlRpcRequest request, CancellationToken cancel = default)
     {
         var p = request.Params;
         switch (request.Method)
         {
             // ---- 控件树检查与通用交互 ----
             case "ui.windows":
-                return await OnUiThreadAsync(() => HandleUiWindows(request.Id)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleUiWindows(request.Id), cancel).ConfigureAwait(false);
 
             case "ui.tree":
-                return await OnUiThreadAsync(() => HandleUiTree(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleUiTree(request.Id, p), cancel).ConfigureAwait(false);
 
             case "ui.query":
-                return await OnUiThreadAsync(() => HandleUiQuery(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleUiQuery(request.Id, p), cancel).ConfigureAwait(false);
 
             case "ui.inspect":
-                return await OnUiThreadAsync(() => HandleUiInspect(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleUiInspect(request.Id, p), cancel).ConfigureAwait(false);
 
             case "ui.wait":
-                return await HandleUiWaitAsync(request.Id, p).ConfigureAwait(false);
+                return await HandleUiWaitAsync(request.Id, p, cancel).ConfigureAwait(false);
 
             case "ui.click":
-                return await OnUiThreadAsync(() => _interactor.ClickAsync(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.ClickAsync(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.hover":
-                return await OnUiThreadAsync(() => _interactor.Hover(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.Hover(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.drag":
-                return await OnUiThreadAsync(() => _interactor.DragAsync(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.DragAsync(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.setText":
-                return await OnUiThreadAsync(() => _interactor.SetTextAsync(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.SetTextAsync(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.setValue":
-                return await OnUiThreadAsync(() => _interactor.SetValue(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.SetValue(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.toggle":
-                return await OnUiThreadAsync(() => _interactor.Toggle(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.Toggle(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.select":
-                return await OnUiThreadAsync(() => _interactor.Select(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.Select(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.focus":
-                return await OnUiThreadAsync(() => _interactor.Focus(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.Focus(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.scroll":
-                return await OnUiThreadAsync(() => _interactor.Scroll(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.Scroll(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             case "ui.key":
-                return await OnUiThreadAsync(() => _interactor.KeyAsync(request.Id, _app.DebugCollectWindows(), p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _interactor.KeyAsync(request.Id, _app.DebugCollectWindows(), p), cancel).ConfigureAwait(false);
 
             // ---- 状态、面板、设置、自截图与数据 ----
             case "state.dump":
-                return await OnUiThreadAsync(() => HandleStateDump(request.Id)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleStateDump(request.Id), cancel).ConfigureAwait(false);
 
             case "panel.show":
-                return await OnUiThreadAsync(() => _app.DebugShowPanel(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _app.DebugShowPanel(request.Id, p), cancel).ConfigureAwait(false);
 
             case "panel.hide":
-                return await OnUiThreadAsync(() => _app.DebugHidePanel(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _app.DebugHidePanel(request.Id, p), cancel).ConfigureAwait(false);
 
             case "settings.patch":
-                return await OnUiThreadAsync(() => HandleSettingsPatch(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleSettingsPatch(request.Id, p), cancel).ConfigureAwait(false);
 
             case "capture.self":
-                return await HandleCaptureSelfAsync(request.Id, p).ConfigureAwait(false);
+                return await HandleCaptureSelfAsync(request.Id, p, cancel).ConfigureAwait(false);
 
             case "clipboard.search":
-                return await OnUiThreadAsync(() => HandleClipboardSearch(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleClipboardSearch(request.Id, p), cancel).ConfigureAwait(false);
 
             case "todo.list":
-                return await OnUiThreadAsync(() => HandleTodoList(request.Id)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleTodoList(request.Id), cancel).ConfigureAwait(false);
 
             case "todo.create":
-                return await OnUiThreadAsync(() => HandleTodoCreate(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => HandleTodoCreate(request.Id, p), cancel).ConfigureAwait(false);
 
             case "pin.clear":
-                return await OnUiThreadAsync(() => _app.DebugClearPins(request.Id)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _app.DebugClearPins(request.Id), cancel).ConfigureAwait(false);
 
             case "seed.reset":
-                return await OnUiThreadAsync(() => _app.DebugResetSeed(request.Id, p)).ConfigureAwait(false);
+                return await OnUiThreadAsync(() => _app.DebugResetSeed(request.Id, p), cancel).ConfigureAwait(false);
 
             case "diag.tail":
                 return HandleDiagTail(request.Id, p);
@@ -206,7 +206,7 @@ internal sealed class DebugControlRouter
         return ControlRpcResponse.Success(id, resolved.Snapshot.ToJson(includeChildren: false, compact: false));
     }
 
-    private async Task<ControlRpcResponse> HandleUiWaitAsync(JsonNode? id, JsonObject parameters)
+    private async Task<ControlRpcResponse> HandleUiWaitAsync(JsonNode? id, JsonObject parameters, CancellationToken cancel)
     {
         var selector = UiSelector.Parse(parameters);
         if (!selector.HasAnyFilter)
@@ -221,13 +221,13 @@ internal sealed class DebugControlRouter
         var expectedChecked = UiTreeOptions.ReadBool(parameters, "expectedChecked");
 
         var sw = Stopwatch.StartNew();
-        while (true)
+        while (!cancel.IsCancellationRequested)
         {
             var probe = await OnUiThreadAsync(() =>
             {
-                var matches = _inspector.Query(_app.DebugCollectWindows(), selector, limit: 1);
+                var matches = _inspector.Query(_app.DebugCollectWindows(), selector, limit: 1, cacheMatches: false);
                 return matches.Count > 0 ? matches[0] : null;
-            }).ConfigureAwait(false);
+            }, cancel).ConfigureAwait(false);
 
             if (waitGone)
             {
@@ -270,8 +270,10 @@ internal sealed class DebugControlRouter
                         : $"Timed out after {timeoutMs}ms waiting for matching element.");
             }
 
-            await Task.Delay(intervalMs).ConfigureAwait(false);
+            await Task.Delay(intervalMs, cancel).ConfigureAwait(false);
         }
+        cancel.ThrowIfCancellationRequested();
+        return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.Timeout, "Wait canceled.");
     }
 
     private ControlRpcResponse HandleStateDump(JsonNode? id)
@@ -376,13 +378,13 @@ internal sealed class DebugControlRouter
         return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true });
     }
 
-    private async Task<ControlRpcResponse> HandleCaptureSelfAsync(JsonNode? id, JsonObject parameters)
+    private async Task<ControlRpcResponse> HandleCaptureSelfAsync(JsonNode? id, JsonObject parameters, CancellationToken cancel)
     {
         var outPath = UiTreeOptions.ReadString(parameters, "out") ?? UiTreeOptions.ReadString(parameters, "outputPath");
         if (string.IsNullOrEmpty(outPath))
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Missing 'out' path.");
 
-        var isRealCapture = await OnUiThreadAsync(() => _app.DebugIsRealCaptureSessionActive).ConfigureAwait(false);
+        var isRealCapture = await OnUiThreadAsync(() => _app.DebugIsRealCaptureSessionActive, cancel).ConfigureAwait(false);
         if (isRealCapture)
         {
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.Forbidden, "A real screenshot or recording session is active.");
@@ -396,7 +398,7 @@ internal sealed class DebugControlRouter
                 ? inspected.FirstOrDefault(item => item.Entry.Key.Equals(windowKey, StringComparison.OrdinalIgnoreCase))
                 : inspected.FirstOrDefault(item => item.Entry.IsVisible && item.Hwnd != 0);
             return match;
-        }).ConfigureAwait(false);
+        }, cancel).ConfigureAwait(false);
 
         if (target.Entry is null || target.Hwnd == 0)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching visible PastePlus window to capture.");
@@ -430,25 +432,38 @@ internal sealed class DebugControlRouter
         var limit = Math.Clamp(UiTreeOptions.ReadInt(parameters, "limit") ?? 10, 1, 50);
         var favoritesOnly = UiTreeOptions.ReadBool(parameters, "favoritesOnly") ?? false;
 
-        var page = _app.DebugHistory.Query(new HistoryQuery(
-            Text: query,
-            FavoritesOnly: favoritesOnly,
-            Limit: limit));
-
         var items = new JsonArray();
-        foreach (var record in page.Records)
+        var offset = 0;
+        var pagesFetched = 0;
+        const int maxPages = 10;
+        while (items.Count < limit && pagesFetched < maxPages)
         {
-            var raw = record.Text ?? record.UrlString ?? record.Preview;
-            var (redacted, didRedact) = DebugSecretRedactor.Redact(raw);
-            items.Add((JsonNode)new JsonObject
+            var page = _app.DebugHistory.Query(new HistoryQuery(
+                Text: query,
+                FavoritesOnly: favoritesOnly,
+                Offset: offset,
+                Limit: limit));
+            pagesFetched++;
+            foreach (var record in page.Records)
             {
-                ["id"] = record.Id.ToString(),
-                ["kind"] = record.Kind.ToStorage(),
-                ["preview"] = redacted.Length > 240 ? redacted[..240] : redacted,
-                ["redacted"] = didRedact,
-                ["sourceApp"] = record.SourceName ?? "",
-                ["isFavorite"] = record.IsFavorite,
-            });
+                var raw = record.Text ?? record.UrlString ?? record.Preview;
+                if (DebugSecretRedactor.SearchResultPreview(raw, query, record.SourceName) is not { } preview)
+                {
+                    continue;
+                }
+                items.Add((JsonNode)new JsonObject
+                {
+                    ["id"] = record.Id.ToString(),
+                    ["kind"] = record.Kind.ToStorage(),
+                    ["preview"] = preview.Text,
+                    ["redacted"] = preview.DidRedact,
+                    ["sourceApp"] = record.SourceName ?? "",
+                    ["isFavorite"] = record.IsFavorite,
+                });
+                if (items.Count >= limit) break;
+            }
+            if (!page.HasMore || page.Records.Count == 0) break;
+            offset += page.Records.Count;
         }
 
         return ControlRpcResponse.Success(id, new JsonObject
@@ -546,34 +561,40 @@ internal sealed class DebugControlRouter
         }
     }
 
-    private Task<T> OnUiThreadAsync<T>(Func<T> action)
+    private async Task<T> OnUiThreadAsync<T>(Func<T> action, CancellationToken cancel)
     {
-        if (_dispatcher.HasThreadAccess) return Task.FromResult(action());
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_dispatcher.TryEnqueue(() =>
-        {
-            try { tcs.SetResult(action()); }
-            catch (Exception error) { tcs.SetException(error); }
-        }))
-        {
-            tcs.SetException(new InvalidOperationException("UI dispatcher is no longer accepting work."));
-        }
-        return tcs.Task;
-    }
-
-    private Task<T> OnUiThreadAsync<T>(Func<Task<T>> action)
-    {
+        cancel.ThrowIfCancellationRequested();
         if (_dispatcher.HasThreadAccess) return action();
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_dispatcher.TryEnqueue(async () =>
+        using var reg = cancel.Register(() => tcs.TrySetCanceled(cancel));
+        if (!_dispatcher.TryEnqueue(() =>
         {
-            try { tcs.SetResult(await action()); }
-            catch (Exception error) { tcs.SetException(error); }
+            if (cancel.IsCancellationRequested) { tcs.TrySetCanceled(cancel); return; }
+            try { tcs.TrySetResult(action()); }
+            catch (Exception error) { tcs.TrySetException(error); }
         }))
         {
-            tcs.SetException(new InvalidOperationException("UI dispatcher is no longer accepting work."));
+            tcs.TrySetException(new InvalidOperationException("UI dispatcher is no longer accepting work."));
         }
-        return tcs.Task;
+        return await tcs.Task.ConfigureAwait(false);
+    }
+
+    private async Task<T> OnUiThreadAsync<T>(Func<Task<T>> action, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (_dispatcher.HasThreadAccess) return await action().ConfigureAwait(false);
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reg = cancel.Register(() => tcs.TrySetCanceled(cancel));
+        if (!_dispatcher.TryEnqueue(async () =>
+        {
+            if (cancel.IsCancellationRequested) { tcs.TrySetCanceled(cancel); return; }
+            try { tcs.TrySetResult(await action()); }
+            catch (Exception error) { tcs.TrySetException(error); }
+        }))
+        {
+            tcs.TrySetException(new InvalidOperationException("UI dispatcher is no longer accepting work."));
+        }
+        return await tcs.Task.ConfigureAwait(false);
     }
 }
 #endif

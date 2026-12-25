@@ -10,6 +10,7 @@ namespace PastePlus.App.DebugTools;
 /// <summary>
 /// 调试版命名管道 JSON-RPC 2.0 控制服务（对应 macOS LocalControlServer）：
 /// 仅限当前用户访问（CurrentUserOnly），并校验 256 位随机会话令牌；只在隔离数据目录中启动。
+/// 先同步创建首批命名管道实例再原子落盘 control.pipe / control.token，杜绝外部就绪竞态。
 /// </summary>
 internal sealed class DebugControlServer : IDisposable
 {
@@ -17,15 +18,16 @@ internal sealed class DebugControlServer : IDisposable
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(15);
 
     private readonly string _dataDir;
-    private readonly Func<ControlRpcRequest, Task<ControlRpcResponse>> _handler;
+    private readonly Func<ControlRpcRequest, CancellationToken, Task<ControlRpcResponse>> _handler;
     private readonly string _pipeName;
     private readonly string _sessionToken;
     private readonly string _pipeFile;
     private readonly string _tokenFile;
+    private readonly List<Task> _listenerTasks = [];
     private CancellationTokenSource? _cts;
     private bool _disposed;
 
-    public DebugControlServer(string dataDir, string instanceId, Func<ControlRpcRequest, Task<ControlRpcResponse>> handler)
+    public DebugControlServer(string dataDir, string instanceId, Func<ControlRpcRequest, CancellationToken, Task<ControlRpcResponse>> handler)
     {
         _dataDir = dataDir;
         _handler = handler;
@@ -43,16 +45,34 @@ internal sealed class DebugControlServer : IDisposable
         var runDir = Path.GetDirectoryName(_pipeFile)!;
         Directory.CreateDirectory(runDir);
 
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        for (var i = 0; i < Listeners; i++)
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
+
+        // 同步创建首批命名管道监听实例，确保外部看到 token 文件时管道已真实就绪。
+        var initialPipes = new List<NamedPipeServerStream>(Listeners);
+        try
         {
-            _ = Task.Run(() => ListenLoopAsync(token));
+            for (var i = 0; i < Listeners; i++)
+            {
+                initialPipes.Add(CreatePipeServer());
+            }
+        }
+        catch
+        {
+            foreach (var pipe in initialPipes) pipe.Dispose();
+            cts.Dispose();
+            throw;
         }
 
-        // 先启动监听再写入 pipe/token 文件，外部可将 token 文件出现视为就绪信号。
-        File.WriteAllText(_pipeFile, _pipeName + "\n");
-        File.WriteAllText(_tokenFile, _sessionToken + "\n");
+        _cts = cts;
+        foreach (var initialPipe in initialPipes)
+        {
+            var first = initialPipe;
+            _listenerTasks.Add(Task.Run(() => ListenLoopAsync(first, token)));
+        }
+
+        WriteFileAtomic(_pipeFile, _pipeName + "\n");
+        WriteFileAtomic(_tokenFile, _sessionToken + "\n");
         Log.Info($"调试控制通道已启动：pipe={_pipeName}");
     }
 
@@ -60,32 +80,54 @@ internal sealed class DebugControlServer : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        TryDelete(_pipeFile);
+        TryDelete(_tokenFile);
+
         if (_cts is { } cts)
         {
             _cts = null;
-            cts.Cancel();
-            cts.Dispose();
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+
+            if (_listenerTasks.Count > 0)
+            {
+                var snapshot = _listenerTasks.ToArray();
+                _ = Task.WhenAll(snapshot).ContinueWith(
+                    _ => { try { cts.Dispose(); } catch { } },
+                    TaskScheduler.Default);
+            }
+            else
+            {
+                cts.Dispose();
+            }
         }
-        TryDelete(_pipeFile);
-        TryDelete(_tokenFile);
     }
 
-    private async Task ListenLoopAsync(CancellationToken cancel)
+    private NamedPipeServerStream CreatePipeServer() => new(
+        _pipeName,
+        PipeDirection.InOut,
+        Listeners,
+        PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+    private async Task ListenLoopAsync(NamedPipeServerStream? initialPipe, CancellationToken cancel)
     {
+        var pendingPipe = initialPipe;
         while (!cancel.IsCancellationRequested)
         {
+            NamedPipeServerStream? pipe = null;
             try
             {
-                await using var pipe = new NamedPipeServerStream(
-                    _pipeName,
-                    PipeDirection.InOut,
-                    Listeners,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                pipe = pendingPipe ?? CreatePipeServer();
+                pendingPipe = null;
                 await pipe.WaitForConnectionAsync(cancel).ConfigureAwait(false);
                 await HandleClientAsync(pipe, cancel).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (ObjectDisposedException) when (cancel.IsCancellationRequested)
             {
                 return;
             }
@@ -97,8 +139,14 @@ internal sealed class DebugControlServer : IDisposable
                 }
                 try { await Task.Delay(250, cancel).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
+                catch (ObjectDisposedException) { return; }
+            }
+            finally
+            {
+                if (pipe is not null) await pipe.DisposeAsync().ConfigureAwait(false);
             }
         }
+        if (pendingPipe is not null) await pendingPipe.DisposeAsync().ConfigureAwait(false);
     }
 
     private async Task HandleClientAsync(NamedPipeServerStream pipe, CancellationToken cancel)
@@ -122,8 +170,16 @@ internal sealed class DebugControlServer : IDisposable
             }
             else
             {
-                response = await _handler(request).ConfigureAwait(false);
+                response = await _handler(request, cancel).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (ObjectDisposedException) when (cancel.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -140,8 +196,15 @@ internal sealed class DebugControlServer : IDisposable
         }
         catch
         {
-            // 客户端主动关闭或超时，忽略即可。
+            // 客户端主动关闭、服务关闭或超时，忽略即可。
         }
+    }
+
+    private static void WriteFileAtomic(string destinationPath, string content)
+    {
+        var tmp = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmp, content);
+        File.Move(tmp, destinationPath, overwrite: true);
     }
 
     private static string GenerateToken()

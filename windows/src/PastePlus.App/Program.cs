@@ -46,17 +46,19 @@ public static class Program
             var command = settingsIndex >= 0 ? "settings:" + (settingsIndex + 1 < args.Length ? args[settingsIndex + 1] : "") : null;
 #if PASTEPLUS_DEBUG_TOOLS
             var debugOptions = DebugLaunchOptions.Parse(args);
-            DebugToolsSession? debugSession = null;
-            if (debugOptions.RequiresIsolatedDataDirectory || debugOptions.DataDirectoryOverride is not null)
+            var needsDebugSession = debugOptions.RequiresIsolatedDataDirectory
+                || debugOptions.DataDirectoryOverride is not null
+                || debugOptions.DisableHotKeys
+                || debugOptions.DisableClipboardMonitor
+                || debugOptions.DisableUpdates
+                || debugOptions.DisableTrayIcon;
+            var debugSession = needsDebugSession ? new DebugToolsSession(debugOptions) : null;
+            string? isolatedDir = null;
+            if (debugSession is not null && (debugOptions.RequiresIsolatedDataDirectory || debugOptions.DataDirectoryOverride is not null))
             {
-                debugSession = new DebugToolsSession(debugOptions);
-                var isolatedDir = debugSession.ResolveAndValidateDataDirectory(AppPaths.ProductionCandidates());
-                if (isolatedDir is not null)
-                {
-                    if (debugOptions.ResetSeed) debugSession.ResetIsolatedContents();
-                    AppPaths.LoadIsolated(isolatedDir);
-                }
+                isolatedDir = debugSession.ResolveAndValidateDataDirectory(AppPaths.ProductionCandidates());
             }
+            // 先拿到单实例锁再执行目录重置与初始化，避免重复拉起带 --reset-seed 的进程误删正在运行实例的数据。
             using var instance = debugSession is { IsIsolatedDataDirectory: true }
                 ? SingleInstance.TryAcquire(command, debugOptions.InstanceId)
                 : SingleInstance.TryAcquire(command);
@@ -64,6 +66,11 @@ public static class Program
             {
                 debugSession?.Dispose();
                 return 0;
+            }
+            if (isolatedDir is not null && debugSession is not null)
+            {
+                if (debugOptions.ResetSeed) debugSession.ResetIsolatedContents();
+                AppPaths.LoadIsolated(isolatedDir);
             }
 #else
             using var instance = SingleInstance.TryAcquire(command);

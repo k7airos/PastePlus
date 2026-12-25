@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using PastePlus.Core.DebugTools;
 using PastePlus.Native.DebugTools;
 using PastePlus.Native.Windowing;
+using WinRT;
 
 namespace PastePlus.App.DebugTools;
 
@@ -33,7 +34,8 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
             && UiTreeOptions.ReadInt(parameters, "screenY") is { } rawY
             && !UiSelector.Parse(parameters).HasAnyFilter)
         {
-            DebugInputInjector.Click(rawX, rawY, button, doubleClick);
+            var sent = await DebugInputInjector.ClickAsync(rawX, rawY, button, doubleClick);
+            if (!sent) return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.Forbidden, "SendInput was blocked (check UIPI / privilege level).");
             return ControlRpcResponse.Success(id, new JsonObject
             {
                 ["ok"] = true,
@@ -91,7 +93,9 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         var offsetY = UiTreeOptions.ReadInt(parameters, "offsetY") ?? 0;
         var cx = resolved.Snapshot.ScreenBounds.CenterX + offsetX;
         var cy = resolved.Snapshot.ScreenBounds.CenterY + offsetY;
-        DebugInputInjector.Click(cx, cy, button, doubleClick);
+        var clicked = await DebugInputInjector.ClickAsync(cx, cy, button, doubleClick);
+        if (!clicked)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.Forbidden, "SendInput was blocked (check UIPI / privilege level).");
 
         return ControlRpcResponse.Success(id, new JsonObject
         {
@@ -117,7 +121,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
             return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["screenX"] = rawX, ["screenY"] = rawY });
         }
 
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching UI element found.");
         if (!resolved.Snapshot.ScreenBounds.IsNonEmpty)
@@ -145,17 +154,23 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         var toX = UiTreeOptions.ReadInt(parameters, "toX");
         var toY = UiTreeOptions.ReadInt(parameters, "toY");
 
-        if (parameters["from"] is JsonObject fromSel)
+        var fromSelObj = parameters["from"] as JsonObject;
+        var toSelObj = parameters["to"] as JsonObject;
+        var fromSel = fromSelObj is not null ? UiSelector.Parse(fromSelObj) : null;
+        var toSel = toSelObj is not null ? UiSelector.Parse(toSelObj) : null;
+
+        // Resolve(..., refreshRefCache: false) 不会中途清空已有 refCache，因此混合 ref 与选择器时双方均可正常解析。
+        if (fromSel is not null)
         {
-            var resolved = inspector.Resolve(windows, UiSelector.Parse(fromSel));
+            var resolved = inspector.Resolve(windows, fromSel, refreshRefCache: false);
             if (resolved is null || !resolved.Snapshot.ScreenBounds.IsNonEmpty)
                 return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "Drag source element not found.");
             fromX = resolved.Snapshot.ScreenBounds.CenterX;
             fromY = resolved.Snapshot.ScreenBounds.CenterY;
         }
-        if (parameters["to"] is JsonObject toSel)
+        if (toSel is not null)
         {
-            var resolved = inspector.Resolve(windows, UiSelector.Parse(toSel));
+            var resolved = inspector.Resolve(windows, toSel, refreshRefCache: false);
             if (resolved is null || !resolved.Snapshot.ScreenBounds.IsNonEmpty)
                 return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "Drag target element not found.");
             toX = resolved.Snapshot.ScreenBounds.CenterX;
@@ -194,7 +209,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         var submit = UiTreeOptions.ReadBool(parameters, "submit") ?? false;
         var mode = (UiTreeOptions.ReadString(parameters, "mode") ?? "auto").ToLowerInvariant();
 
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching input element found.");
 
@@ -247,7 +267,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         if (!value.HasValue)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Missing numeric 'value'.");
 
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching value control found.");
 
@@ -273,7 +298,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         JsonObject parameters)
     {
         var desired = UiTreeOptions.ReadBool(parameters, "value") ?? UiTreeOptions.ReadBool(parameters, "on");
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching toggle control found.");
 
@@ -288,7 +318,14 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
                 return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["ref"] = resolved.Ref, ["checked"] = button.IsChecked ?? false });
 
             case ToggleMenuFlyoutItem menuItem:
-                menuItem.IsChecked = desired ?? !menuItem.IsChecked;
+                if (desired.HasValue && menuItem.IsChecked == desired.Value)
+                {
+                    return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["ref"] = resolved.Ref, ["checked"] = menuItem.IsChecked });
+                }
+                if (!TryInvokeInProcess(menuItem, out _))
+                {
+                    menuItem.IsChecked = desired ?? !menuItem.IsChecked;
+                }
                 return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["ref"] = resolved.Ref, ["checked"] = menuItem.IsChecked });
 
             default:
@@ -302,7 +339,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         IReadOnlyList<DebugUiTreeInspector.LiveWindowEntry> windows,
         JsonObject parameters)
     {
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching selectable control found.");
 
@@ -356,7 +398,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         JsonObject parameters)
     {
         var activateWindow = UiTreeOptions.ReadBool(parameters, "activateWindow") ?? true;
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching element found.");
 
@@ -375,7 +422,12 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         IReadOnlyList<DebugUiTreeInspector.LiveWindowEntry> windows,
         JsonObject parameters)
     {
-        var resolved = inspector.Resolve(windows, UiSelector.Parse(parameters));
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        var selector = UiSelector.Parse(parameters, ignoreTopLevelText: true);
+        if (!selector.HasAnyFilter)
+            return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.InvalidParams, "Provide a selector (ref/automationId/name/type) for ui.setText.");
+
+        var resolved = inspector.Resolve(windows, selector);
         if (resolved is null)
             return ControlRpcResponse.Failure(id, ControlRpcErrorCodes.NotFound, "No matching element found for scroll.");
 
@@ -479,19 +531,19 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
         if (element is UIElement ui)
         {
             var peer = FrameworkElementAutomationPeer.CreatePeerForElement(ui);
-            if (peer?.GetPattern(PatternInterface.Invoke) is IInvokeProvider invokeProvider)
+            if (TryGetPattern<IInvokeProvider>(peer, PatternInterface.Invoke) is { } invokeProvider)
             {
                 invokeProvider.Invoke();
                 method = "uiaInvoke";
                 return true;
             }
-            if (peer?.GetPattern(PatternInterface.Toggle) is IToggleProvider toggleProvider)
+            if (TryGetPattern<IToggleProvider>(peer, PatternInterface.Toggle) is { } toggleProvider)
             {
                 toggleProvider.Toggle();
                 method = "uiaToggle";
                 return true;
             }
-            if (peer?.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider selectionProvider)
+            if (TryGetPattern<ISelectionItemProvider>(peer, PatternInterface.SelectionItem) is { } selectionProvider)
             {
                 selectionProvider.Select();
                 method = "uiaSelect";
@@ -501,6 +553,21 @@ internal sealed class DebugUiInteractor(DebugUiTreeInspector inspector)
 
         method = "";
         return false;
+    }
+
+    /// <summary>Native AOT / CsWinRT 安全模式查询：优先用 .As&lt;T&gt;() 走 COM QueryInterface，避免未引用的 *AutomationPeer 被裁剪后 `is` 恒为 false。</summary>
+    private static T? TryGetPattern<T>(AutomationPeer? peer, PatternInterface patternInterface) where T : class
+    {
+        if (peer is null) return null;
+        var raw = peer.GetPattern(patternInterface);
+        if (raw is null) return null;
+        if (raw is T direct) return direct;
+        if (raw is IWinRTObject)
+        {
+            try { return raw.As<T>(); }
+            catch { return null; }
+        }
+        return null;
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject element)

@@ -10,6 +10,7 @@ struct PastePlusCLI {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         var dataDir: String? = ProcessInfo.processInfo.environment["PASTEPLUS_DATA_DIR"]
+        var timeoutSec = 15
         var positional: [String] = []
         var i = 0
         while i < args.count {
@@ -22,6 +23,11 @@ struct PastePlusCLI {
             if arg.hasPrefix("--data-dir=") {
                 dataDir = String(arg.dropFirst("--data-dir=".count))
                 i += 1
+                continue
+            }
+            if arg == "--timeout", i + 1 < args.count, let ms = Int(args[i + 1]) {
+                timeoutSec = max(1, min(120, (ms + 999) / 1000))
+                i += 2
                 continue
             }
             positional.append(arg)
@@ -118,7 +124,8 @@ struct PastePlusCLI {
             let (params, _) = parseSelectorArgs(rest)
             request = ControlRPCRequest(token: token, method: "ui.focus", params: params)
         case "set-text":
-            var (params, extras) = parseSelectorArgs(rest)
+            let (selector, extras) = parseSelectorArgs(rest)
+            var params: [String: ControlJSONValue] = ["selector": .object(selector)]
             var textValue: String?
             var idx = 0
             while idx < extras.count {
@@ -155,6 +162,44 @@ struct PastePlusCLI {
                 else if extra == "--off" { params["value"] = .bool(false) }
             }
             request = ControlRPCRequest(token: token, method: "ui.toggle", params: params)
+        case "select":
+            var (params, extras) = parseSelectorArgs(rest)
+            var idx = 0
+            while idx < extras.count {
+                switch extras[idx] {
+                case "--item-index" where idx + 1 < extras.count:
+                    if let n = Int(extras[idx + 1]) { params["itemIndex"] = .int(Int64(n)) }; idx += 2
+                case "--item-text" where idx + 1 < extras.count:
+                    params["itemText"] = .string(extras[idx + 1]); idx += 2
+                default: idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.select", params: params)
+        case "drag":
+            var params: [String: ControlJSONValue] = [:]
+            var idx = 0
+            while idx < rest.count {
+                switch rest[idx] {
+                case "--from" where idx + 1 < rest.count:
+                    params["from"] = .object(["ref": .string(rest[idx + 1])]); idx += 2
+                case "--to" where idx + 1 < rest.count:
+                    params["to"] = .object(["ref": .string(rest[idx + 1])]); idx += 2
+                case "--from-x" where idx + 1 < rest.count:
+                    if let n = Int(rest[idx + 1]) { params["fromX"] = .int(Int64(n)) }; idx += 2
+                case "--from-y" where idx + 1 < rest.count:
+                    if let n = Int(rest[idx + 1]) { params["fromY"] = .int(Int64(n)) }; idx += 2
+                case "--to-x" where idx + 1 < rest.count:
+                    if let n = Int(rest[idx + 1]) { params["toX"] = .int(Int64(n)) }; idx += 2
+                case "--to-y" where idx + 1 < rest.count:
+                    if let n = Int(rest[idx + 1]) { params["toY"] = .int(Int64(n)) }; idx += 2
+                case "--steps" where idx + 1 < rest.count:
+                    if let n = Int(rest[idx + 1]) { params["steps"] = .int(Int64(n)) }; idx += 2
+                case "--duration-ms" where idx + 1 < rest.count:
+                    if let n = Int(rest[idx + 1]) { params["durationMs"] = .int(Int64(n)) }; idx += 2
+                default: idx += 1
+                }
+            }
+            request = ControlRPCRequest(token: token, method: "ui.drag", params: params)
         case "scroll":
             var (params, extras) = parseSelectorArgs(rest)
             var idx = 0
@@ -282,8 +327,12 @@ struct PastePlusCLI {
             exit(1)
         }
 
+        if request.method == "ui.wait", let waitMs = request.params?["timeoutMs"]?.intValue {
+            timeoutSec = max(timeoutSec, (waitMs + 5999) / 1000)
+        }
+
         do {
-            let responseData = try sendRequest(request, to: socketURL)
+            let responseData = try sendRequest(request, to: socketURL, timeoutSec: timeoutSec)
             if let str = String(data: responseData, encoding: .utf8) {
                 print(str.trimmingCharacters(in: .whitespacesAndNewlines))
             }
@@ -297,12 +346,16 @@ struct PastePlusCLI {
         }
     }
 
-    private static func sendRequest(_ request: ControlRPCRequest, to socketURL: URL) throws -> Data {
+    private static func sendRequest(_ request: ControlRPCRequest, to socketURL: URL, timeoutSec: Int) throws -> Data {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw NSError(domain: "PastePlusCLI", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "socket() failed"])
         }
         defer { close(fd) }
+
+        var tv = timeval(tv_sec: timeoutSec, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -398,7 +451,7 @@ struct PastePlusCLI {
             case "--all":
                 params["visibleOnly"] = .bool(false); idx += 1
             default:
-                if !arg.hasPrefix("--"), params["ref"] == nil, arg.contains("#") {
+                if !arg.hasPrefix("--"), params.isEmpty, isRefHandle(arg) {
                     params["ref"] = .string(arg)
                 } else {
                     extras.append(arg)
@@ -407,6 +460,19 @@ struct PastePlusCLI {
             }
         }
         return (params, extras)
+    }
+
+    private static func isRefHandle(_ token: String) -> Bool {
+        guard let hash = token.firstIndex(of: "#"), hash > token.startIndex else { return false }
+        let numPart = token[token.index(after: hash)...]
+        guard !numPart.isEmpty, numPart.allSatisfy(\.isASCII), numPart.allSatisfy(\.isNumber) else { return false }
+        var prefix = token[..<hash]
+        if let colon = prefix.firstIndex(of: ":") {
+            let gen = prefix[..<colon]
+            guard gen.count >= 2, gen.first == "g", gen.dropFirst().allSatisfy(\.isNumber) else { return false }
+            prefix = prefix[prefix.index(after: colon)...]
+        }
+        return !prefix.isEmpty && prefix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 
     private static func printUsage() {

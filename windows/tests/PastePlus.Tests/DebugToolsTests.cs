@@ -71,6 +71,47 @@ public sealed class DebugToolsTests
         var removable = DebugDataDirectoryPolicy.RemovableEntryNames(
             ["run", "Logs", DebugDataDirectoryPolicy.MarkerFileName, "database.sqlite3", "Images"]);
         Assert.Equal(["database.sqlite3", "Images"], removable);
+
+        // UNC / 设备路径前缀与相对分段规范化。
+        Assert.True(DebugDataDirectoryPolicy.Overlaps(@"\\?\UNC\server\share\PastePlusData", @"\\server\share\PastePlusData\sub"));
+        Assert.True(DebugDataDirectoryPolicy.Overlaps(@"\\.\C:\Users\Alice\AppData\Local\PastePlusData", @"C:\Users\Alice\AppData\Local\Other\..\PastePlusData"));
+    }
+
+    [Fact]
+    public void SecretRedactor_SearchResultPreviewBlocksKeySideChannel()
+    {
+        const string secret = "deploy key sk-proj-ABCDEFGHIJKLMNOPQRSTUV for staging";
+        Assert.Null(DebugSecretRedactor.SearchResultPreview(secret, "sk-proj-ABC", "Notes"));
+        Assert.Null(DebugSecretRedactor.SearchResultPreview("sk-proj-ABCDEFGHIJKLMNOPQRSTUV", "redacted", null));
+
+        var visible = DebugSecretRedactor.SearchResultPreview(secret, "staging", "Notes");
+        Assert.NotNull(visible);
+        Assert.Equal("deploy key [REDACTED:API_KEY] for staging", visible!.Value.Text);
+        Assert.True(visible.Value.DidRedact);
+
+        Assert.NotNull(DebugSecretRedactor.SearchResultPreview(secret, "notes", "Notes"));
+        Assert.NotNull(DebugSecretRedactor.SearchResultPreview(secret, "", null));
+    }
+
+    [Fact]
+    public void UiSelector_IgnoreTopLevelTextPreventsSetTextCollision()
+    {
+        var flat = new JsonObject
+        {
+            ["name"] = "搜索设置",
+            ["text"] = "毛玻璃",
+        };
+        var parsed = UiSelector.Parse(flat, ignoreTopLevelText: true);
+        Assert.Equal("搜索设置", parsed.Name);
+        Assert.Null(parsed.Text);
+
+        var nested = new JsonObject
+        {
+            ["selector"] = new JsonObject { ["text"] = "旧文案" },
+            ["text"] = "新文案",
+        };
+        var parsedNested = UiSelector.Parse(nested, ignoreTopLevelText: true);
+        Assert.Equal("旧文案", parsedNested.Text);
     }
 
     [Fact]
@@ -221,7 +262,7 @@ public sealed class DebugToolsTests
     [Fact]
     public async Task ControlPlaneProtocol_WorksEndToEndOverInProcessPipe()
     {
-        var pipeName = $"PastePlus_TestControl_{Guid.NewGuid():N}";
+        var pipeName = $"pp_{Guid.NewGuid().ToString("N")[..12]}";
         const string token = "test-session-token-1234";
 
         using var server = new NamedPipeServerStream(

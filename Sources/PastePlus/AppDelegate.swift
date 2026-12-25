@@ -1437,9 +1437,20 @@ extension AppDelegate {
             append("pin-\(idx)", pin, visible: pin.isVisible)
         }
 
+        // 真实截图/录屏期间屏蔽遮罩与 OCR 浮窗，防止通过 ui.tree 读到屏幕内容或误操作真实会话。
+        var excludedWindowNumbers = Set<Int>()
+        if let backdropWindowNumber {
+            excludedWindowNumbers.insert(backdropWindowNumber)
+        }
+        if debugIsRealCaptureSessionActive {
+            for snap in screenshotController.debugWindowSnapshots() + screenRecordController.debugWindowSnapshots() {
+                excludedWindowNumbers.insert(snap.windowNumber)
+            }
+        }
+
         var extraIndex = 0
         for win in NSApp.windows where win.isVisible && win.windowNumber > 0 {
-            if let backdropWindowNumber, win.windowNumber == backdropWindowNumber { continue }
+            if excludedWindowNumbers.contains(win.windowNumber) { continue }
             if seen.contains(win.windowNumber) { continue }
             if win.frame.width < 30 || win.frame.height < 30 { continue }
             if win.parent != nil { continue }

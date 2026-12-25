@@ -8408,6 +8408,27 @@ extension PastePlusCoreBehaviorTests {
         } else {
             expectTrue(false)
         }
+
+        // ui.setText 扁平参数下忽略顶层 text 选择器；显式 selector.text 仍保留。
+        let flatSetText = DebugUISelector.parse(["name": .string("搜索设置"), "text": .string("毛玻璃")], ignoreTopLevelText: true)
+        expectEqual(flatSetText.name, "搜索设置")
+        expectEqual(flatSetText.text, nil)
+        let nestedSetText = DebugUISelector.parse([
+            "selector": .object(["text": .string("旧文案")]),
+            "text": .string("新文案")
+        ], ignoreTopLevelText: true)
+        expectEqual(nestedSetText.text, "旧文案")
+
+        // Unicode 分片：每片不超过 20 UTF-16 码元且绝不拆裂 Emoji 代理对。
+        let longEmoji = String(repeating: "😀", count: 15) + "https://pasteplus.akang.store/guide#section"
+        let chunks = DebugUIUnicodeChunker.chunk(longEmoji, maxUTF16Units: 20)
+        expectTrue(chunks.count >= 3)
+        expectEqual(chunks.joined(), longEmoji)
+        for chunk in chunks {
+            expectTrue(chunk.utf16.count <= 20)
+            // 验证无孤立 UTF-16 代理码元（拼回 UTF-8 与重新遍历 unicodeScalars 一致）
+            expectEqual(String(decoding: Array(chunk.utf8), as: UTF8.self), chunk)
+        }
         expectEqual(truncated?.text.count, 240)
 
         // 不含密钥的记录不受影响。

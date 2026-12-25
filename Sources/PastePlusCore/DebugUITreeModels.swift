@@ -177,10 +177,21 @@ public struct DebugUINodeSnapshot: Equatable, Sendable {
         return .object(obj)
     }
 
-    public func descendantsAndSelf() -> [DebugUINodeSnapshot] {
-        var result: [DebugUINodeSnapshot] = [self]
+    /// 零中间数组分配的深度优先遍历；回调返回 `false` 立即早停，避免值类型子树 O(N·D²) 拷贝。
+    @discardableResult
+    public func forEachDescendant(_ visit: (DebugUINodeSnapshot) -> Bool) -> Bool {
+        if !visit(self) { return false }
         for child in children {
-            result.append(contentsOf: child.descendantsAndSelf())
+            if !child.forEachDescendant(visit) { return false }
+        }
+        return true
+    }
+
+    public func descendantsAndSelf() -> [DebugUINodeSnapshot] {
+        var result: [DebugUINodeSnapshot] = []
+        forEachDescendant { node in
+            result.append(node)
+            return true
         }
         return result
     }
@@ -340,7 +351,8 @@ public struct DebugUISelector: Equatable, Sendable {
             || enabled != nil
     }
 
-    public static func parse(_ params: [String: ControlJSONValue]) -> DebugUISelector {
+    public static func parse(_ params: [String: ControlJSONValue], ignoreTopLevelText: Bool = false) -> DebugUISelector {
+        let hasNestedSelector = params["selector"]?.objectValue != nil
         let source = params["selector"]?.objectValue ?? params
         let includeInvisible = source["includeInvisible"]?.boolValue ?? false
         return DebugUISelector(
@@ -349,7 +361,7 @@ public struct DebugUISelector: Equatable, Sendable {
             automationId: DebugUITreeOptions.readNonEmpty(source, "automationId") ?? DebugUITreeOptions.readNonEmpty(source, "id"),
             name: DebugUITreeOptions.readNonEmpty(source, "name"),
             nameContains: DebugUITreeOptions.readNonEmpty(source, "nameContains"),
-            text: DebugUITreeOptions.readNonEmpty(source, "text"),
+            text: (!hasNestedSelector && ignoreTopLevelText) ? nil : DebugUITreeOptions.readNonEmpty(source, "text"),
             textContains: DebugUITreeOptions.readNonEmpty(source, "textContains"),
             tooltip: DebugUITreeOptions.readNonEmpty(source, "tooltip"),
             type: DebugUITreeOptions.readNonEmpty(source, "type"),
@@ -389,13 +401,17 @@ public struct DebugUISelector: Equatable, Sendable {
     }
 
     public func matchAll(_ roots: [DebugUINodeSnapshot], limit: Int = 200) -> [DebugUINodeSnapshot] {
+        guard limit > 0 else { return [] }
         var result: [DebugUINodeSnapshot] = []
         for root in roots {
-            for node in root.descendantsAndSelf() {
-                guard matches(node) else { continue }
-                result.append(node)
-                if result.count >= limit { return result }
+            let shouldContinue = root.forEachDescendant { node in
+                if matches(node) {
+                    result.append(node)
+                    if result.count >= limit { return false }
+                }
+                return true
             }
+            if !shouldContinue { break }
         }
         return result
     }
@@ -582,6 +598,33 @@ public struct DebugUIKeySpec: Equatable, Sendable {
         case "up", "arrowup": return 126
         default: return nil
         }
+    }
+}
+
+/// 将任意 Unicode 文本按 UnicodeScalar 边界切成不超过 `maxUTF16Units`（默认 20，SkyLight SLSEventRecord 上限）
+/// 的片段，既避免 WindowServer 静默截断，也绝不拆裂 UTF-16 代理对（Emoji / 增补平面汉字）。
+public enum DebugUIUnicodeChunker {
+    public static func chunk(_ text: String, maxUTF16Units: Int = 20) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let limit = max(2, maxUTF16Units)
+        var chunks: [String] = []
+        var current = ""
+        var currentUnits = 0
+
+        for scalar in text.unicodeScalars {
+            let units = scalar.utf16.count
+            if currentUnits + units > limit, !current.isEmpty {
+                chunks.append(current)
+                current = ""
+                currentUnits = 0
+            }
+            current.unicodeScalars.append(scalar)
+            currentUnits += units
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
     }
 }
 #endif

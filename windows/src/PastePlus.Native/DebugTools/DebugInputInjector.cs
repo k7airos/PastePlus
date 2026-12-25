@@ -23,33 +23,21 @@ public static partial class DebugInputInjector
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
 
-    public static void MoveCursor(int screenX, int screenY)
+    public static bool MoveCursor(int screenX, int screenY)
     {
         var (nx, ny) = NormalizeVirtualDesktop(screenX, screenY);
         var inputs = new INPUT[]
         {
             Mouse(nx, ny, 0, MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
         };
-        Send(inputs);
+        return Send(inputs) > 0;
     }
 
-    public static void Click(int screenX, int screenY, DebugMouseButton button = DebugMouseButton.Left, bool doubleClick = false)
+    public static async Task<bool> ClickAsync(int screenX, int screenY, DebugMouseButton button = DebugMouseButton.Left, bool doubleClick = false)
     {
         var (nx, ny) = NormalizeVirtualDesktop(screenX, screenY);
         var (down, up) = ButtonFlags(button);
         var moveFlag = MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK;
-
-        if (!doubleClick)
-        {
-            var inputs = new INPUT[]
-            {
-                Mouse(nx, ny, 0, moveFlag),
-                Mouse(nx, ny, 0, down | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
-                Mouse(nx, ny, 0, up | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
-            };
-            Send(inputs);
-            return;
-        }
 
         var first = new INPUT[]
         {
@@ -57,17 +45,20 @@ public static partial class DebugInputInjector
             Mouse(nx, ny, 0, down | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
             Mouse(nx, ny, 0, up | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
         };
-        Send(first);
-        Thread.Sleep(40);
+        if (Send(first) == 0) return false;
+        if (!doubleClick) return true;
+
+        // 让出 UI 线程，确保第一击消息被消息泵消费后再发第二击。
+        await Task.Delay(40).ConfigureAwait(false);
         var second = new INPUT[]
         {
             Mouse(nx, ny, 0, down | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
             Mouse(nx, ny, 0, up | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
         };
-        Send(second);
+        return Send(second) > 0;
     }
 
-    public static async Task DragAsync(
+    public static async Task<bool> DragAsync(
         int fromX,
         int fromY,
         int toX,
@@ -82,10 +73,13 @@ public static partial class DebugInputInjector
         var abs = MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK;
 
         var (sx, sy) = NormalizeVirtualDesktop(fromX, fromY);
-        Send([
+        if (Send([
             Mouse(sx, sy, 0, MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | abs),
             Mouse(sx, sy, 0, down | abs),
-        ]);
+        ]) == 0)
+        {
+            return false;
+        }
 
         for (var i = 1; i <= clampedSteps; i++)
         {
@@ -98,10 +92,10 @@ public static partial class DebugInputInjector
         }
 
         var (ex, ey) = NormalizeVirtualDesktop(toX, toY);
-        Send([Mouse(ex, ey, 0, up | abs)]);
+        return Send([Mouse(ex, ey, 0, up | abs)]) > 0;
     }
 
-    public static void Wheel(int screenX, int screenY, int delta, bool horizontal = false)
+    public static bool Wheel(int screenX, int screenY, int delta, bool horizontal = false)
     {
         var (nx, ny) = NormalizeVirtualDesktop(screenX, screenY);
         var flag = horizontal ? MOUSE_EVENT_FLAGS.MOUSEEVENTF_HWHEEL : MOUSE_EVENT_FLAGS.MOUSEEVENTF_WHEEL;
@@ -110,10 +104,10 @@ public static partial class DebugInputInjector
             Mouse(nx, ny, 0, MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_VIRTUALDESK),
             Mouse(nx, ny, unchecked((uint)delta), flag),
         };
-        Send(inputs);
+        return Send(inputs) > 0;
     }
 
-    public static void SendKeyChord(IReadOnlyList<ushort> modifiers, ushort virtualKey)
+    public static bool SendKeyChord(IReadOnlyList<ushort> modifiers, ushort virtualKey)
     {
         var inputs = new List<INPUT>(modifiers.Count * 2 + 2);
         foreach (var mod in modifiers)
@@ -126,12 +120,12 @@ public static partial class DebugInputInjector
         {
             inputs.Add(Key((VIRTUAL_KEY)modifiers[i], up: true));
         }
-        Send([.. inputs]);
+        return Send([.. inputs]) > 0;
     }
 
-    public static void SendUnicodeText(string text)
+    public static bool SendUnicodeText(string text)
     {
-        if (string.IsNullOrEmpty(text)) return;
+        if (string.IsNullOrEmpty(text)) return true;
         var inputs = new List<INPUT>(text.Length * 2);
         foreach (var ch in text)
         {
@@ -152,10 +146,10 @@ public static partial class DebugInputInjector
                 },
             });
         }
-        Send([.. inputs]);
+        return Send([.. inputs]) > 0;
     }
 
-    private static unsafe void Send(ReadOnlySpan<INPUT> inputs) =>
+    private static unsafe uint Send(ReadOnlySpan<INPUT> inputs) =>
         PInvoke.SendInput(inputs, sizeof(INPUT));
 
     private static (int X, int Y) NormalizeVirtualDesktop(int screenX, int screenY)
@@ -185,14 +179,25 @@ public static partial class DebugInputInjector
         },
     };
 
-    private static INPUT Key(VIRTUAL_KEY key, bool up) => new()
+    private static INPUT Key(VIRTUAL_KEY key, bool up)
     {
-        type = INPUT_TYPE.INPUT_KEYBOARD,
-        Anonymous = new INPUT._Anonymous_e__Union
+        var flags = up ? KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP : 0;
+        if (IsExtendedKey(key)) flags |= KEYBD_EVENT_FLAGS.KEYEVENTF_EXTENDEDKEY;
+        return new()
         {
-            ki = new KEYBDINPUT { wVk = key, dwFlags = up ? KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP : 0 },
-        },
-    };
+            type = INPUT_TYPE.INPUT_KEYBOARD,
+            Anonymous = new INPUT._Anonymous_e__Union
+            {
+                ki = new KEYBDINPUT { wVk = key, dwFlags = flags },
+            },
+        };
+    }
+
+    private static bool IsExtendedKey(VIRTUAL_KEY key) => key is
+        VIRTUAL_KEY.VK_INSERT or VIRTUAL_KEY.VK_DELETE or VIRTUAL_KEY.VK_HOME or VIRTUAL_KEY.VK_END
+        or VIRTUAL_KEY.VK_PRIOR or VIRTUAL_KEY.VK_NEXT
+        or VIRTUAL_KEY.VK_LEFT or VIRTUAL_KEY.VK_UP or VIRTUAL_KEY.VK_RIGHT or VIRTUAL_KEY.VK_DOWN
+        or VIRTUAL_KEY.VK_LWIN or VIRTUAL_KEY.VK_RWIN or VIRTUAL_KEY.VK_RCONTROL or VIRTUAL_KEY.VK_RMENU;
 
     [LibraryImport("user32.dll")]
     private static partial int GetSystemMetrics(int index);

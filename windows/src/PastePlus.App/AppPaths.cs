@@ -77,13 +77,17 @@ public sealed class AppPaths
     public static void RequestMove(string target) => WriteSetting(FolderLocations.PendingDataDirectoryValue, target);
 
 #if PASTEPLUS_DEBUG_TOOLS
-    /// <summary>返回正式版数据目录候选路径（默认路径 + 注册表配置路径），供调试目录防重叠校验使用。</summary>
+    /// <summary>返回正式版数据目录候选路径（默认路径 + 注册表当前/待迁移路径），供调试目录防重叠校验使用。</summary>
     public static IReadOnlyList<string> ProductionCandidates()
     {
         var list = new List<string> { DefaultRoot };
         if (ReadSetting(FolderLocations.DataDirectoryValue) is { Length: > 0 } configured)
         {
             list.Add(configured);
+        }
+        if (ReadSetting(FolderLocations.PendingDataDirectoryValue) is { Length: > 0 } pending)
+        {
+            list.Add(pending);
         }
         return list;
     }

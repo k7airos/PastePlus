@@ -6,8 +6,8 @@ import Foundation
 import PastePlusCore
 
 /// 调试版 macOS 通用 UI 交互引擎（与 Windows DebugUiInteractor 行为和 RPC 参数对齐）：
-/// 优先通过进程内 NSAccessibility / NSControl 执行语义操作（不移鼠标、不抢焦点、无需辅助功能权限），
-/// 在自绘手势、右键/双击/拖拽/快捷键或显式 `mode: "input"` 时通过 CGEvent 注入真实输入。
+/// 通过 `DebugAXAccessor` 兼容 `SwiftUI.AccessibilityNode`、AppKit `NSControl` 与 `NSCell`（SwiftUI TextField/SecureField），
+/// 在自绘手势、右键/双击/拖拽/快捷键或显式 `mode: "input"` 时使用独立状态源的 CGEvent 注入真实输入。
 @MainActor
 final class DebugUIInteractor {
     private let inspector: DebugUITreeInspector
@@ -69,20 +69,18 @@ final class DebugUIInteractor {
             )
         }
 
-        guard resolved.snapshot.screenBounds.isNonEmpty else {
-            return .failure(id: id, code: ControlRPCError.internalError, message: "Element '\(resolved.ref)' has empty screen bounds.")
-        }
-
         // 右键菜单优先尝试进程内 accessibilityPerformShowMenu()
-        if button == "right", mode == "auto",
-           let axObj = resolved.element as? NSAccessibilityProtocol,
-           axObj.accessibilityPerformShowMenu() {
+        if button == "right", mode == "auto", DebugAXAccessor.performShowMenu(on: resolved.element) {
             return .success(id: id, result: .object([
                 "ok": .bool(true),
                 "method": .string("axShowMenu"),
                 "ref": .string(resolved.ref),
                 "window": .string(resolved.windowKey)
             ]))
+        }
+
+        guard resolved.snapshot.screenBounds.isNonEmpty else {
+            return .failure(id: id, code: ControlRPCError.internalError, message: "Element '\(resolved.ref)' has empty screen bounds.")
         }
 
         guard AXIsProcessTrusted() else {
@@ -115,10 +113,11 @@ final class DebugUIInteractor {
         id: ControlJSONValue?,
         windows: [DebugUITreeInspector.LiveWindowEntry],
         params: [String: ControlJSONValue]
-    ) -> ControlRPCResponse {
+    ) async -> ControlRPCResponse {
         guard AXIsProcessTrusted() else {
             return accessibilityRequiredError(id: id)
         }
+        let activateWindow = params["activateWindow"]?.boolValue ?? true
         let selector = DebugUISelector.parse(params)
         if let rawX = params["screenX"]?.intValue,
            let rawY = params["screenY"]?.intValue,
@@ -136,6 +135,11 @@ final class DebugUIInteractor {
         }
         guard resolved.snapshot.screenBounds.isNonEmpty else {
             return .failure(id: id, code: ControlRPCError.internalError, message: "Element has empty screen bounds.")
+        }
+        if activateWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            resolved.window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         let cx = resolved.snapshot.screenBounds.centerX
         let cy = resolved.snapshot.screenBounds.centerY
@@ -156,30 +160,41 @@ final class DebugUIInteractor {
         guard AXIsProcessTrusted() else {
             return accessibilityRequiredError(id: id)
         }
+        let activateWindow = params["activateWindow"]?.boolValue ?? true
         var fromX = params["fromX"]?.intValue
         var fromY = params["fromY"]?.intValue
         var toX = params["toX"]?.intValue
         var toY = params["toY"]?.intValue
+        var sourceWindow: NSWindow?
 
+        // resolve(..., refreshRefCache: false) 不会中途清空已有 refCache，混合 ref 与选择器时双方均可正常命中。
         if let fromObj = params["from"]?.objectValue {
-            guard let resolved = inspector.resolve(windows: windows, selector: DebugUISelector.parse(fromObj)),
+            guard let resolved = inspector.resolve(windows: windows, selector: DebugUISelector.parse(fromObj), refreshRefCache: false),
                   resolved.snapshot.screenBounds.isNonEmpty else {
                 return .failure(id: id, code: ControlRPCError.notFound, message: "Drag source element not found.")
             }
             fromX = resolved.snapshot.screenBounds.centerX
             fromY = resolved.snapshot.screenBounds.centerY
+            sourceWindow = resolved.window
         }
         if let toObj = params["to"]?.objectValue {
-            guard let resolved = inspector.resolve(windows: windows, selector: DebugUISelector.parse(toObj)),
+            guard let resolved = inspector.resolve(windows: windows, selector: DebugUISelector.parse(toObj), refreshRefCache: false),
                   resolved.snapshot.screenBounds.isNonEmpty else {
                 return .failure(id: id, code: ControlRPCError.notFound, message: "Drag target element not found.")
             }
             toX = resolved.snapshot.screenBounds.centerX
             toY = resolved.snapshot.screenBounds.centerY
+            if sourceWindow == nil { sourceWindow = resolved.window }
         }
 
         guard let fx = fromX, let fy = fromY, let tx = toX, let ty = toY else {
             return .failure(id: id, code: ControlRPCError.invalidParams, message: "Provide from/to selectors or fromX/fromY/toX/toY.")
+        }
+
+        if activateWindow, let sourceWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            sourceWindow.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(nanoseconds: 35_000_000)
         }
 
         let steps = max(2, min(60, params["steps"]?.intValue ?? 12))
@@ -222,15 +237,34 @@ final class DebugUIInteractor {
         let submit = params["submit"]?.boolValue ?? false
         let mode = (params["mode"]?.stringValue ?? "auto").lowercased()
 
-        guard let resolved = inspector.resolve(windows: windows, selector: DebugUISelector.parse(params)) else {
+        // 避免顶层待输入文本 "text" 污染扁平选择器条件（仅保留显式 selector.text）。
+        let selector = DebugUISelector.parse(params, ignoreTopLevelText: true)
+        guard selector.hasAnyFilter else {
+            return .failure(id: id, code: ControlRPCError.invalidParams, message: "Provide a selector (ref/automationId/name/type) for ui.setText.")
+        }
+
+        guard let resolved = inspector.resolve(windows: windows, selector: selector) else {
             return .failure(id: id, code: ControlRPCError.notFound, message: "No matching input element found.")
         }
 
+        let isSecure = resolved.snapshot.role == "passwordInput"
+            || resolved.element is NSSecureTextField
+            || resolved.element is NSSecureTextFieldCell
+
         if mode != "input" {
-            if let field = resolved.element as? NSTextField {
+            // SwiftUI TextField / SecureField 的叶子节点通常是 _SystemTextFieldCell / NSSecureTextFieldCell，
+            // 必须解包 cell.controlView 拿到真正的 NSTextField 才能同步触发 SwiftUI @Binding 更新。
+            let textField = (resolved.element as? NSTextField)
+                ?? ((resolved.element as? NSCell)?.controlView as? NSTextField)
+            if let field = textField {
                 resolved.window.makeFirstResponder(field)
-                field.stringValue = clear ? text : (field.stringValue + text)
-                NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                if let editor = field.currentEditor() as? NSTextView {
+                    editor.string = clear ? text : (editor.string + text)
+                    editor.didChangeText()
+                } else {
+                    field.stringValue = clear ? text : (field.stringValue + text)
+                    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                }
                 if submit {
                     _ = field.sendAction(field.action, to: field.target)
                 }
@@ -242,17 +276,18 @@ final class DebugUIInteractor {
                 textView.didChangeText()
                 return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "method": .string("direct")]))
             }
-            if let axObj = resolved.element as? NSAccessibilityProtocol {
-                axObj.setAccessibilityFocused(true)
-                let existing = (axObj.accessibilityValue() as? String) ?? ""
+            if !isSecure {
+                DebugAXAccessor.setFocused(true, on: resolved.element)
+                let existing = (DebugAXAccessor.value(of: resolved.element) as? String) ?? ""
                 let nextText = clear ? text : (existing + text)
-                axObj.setAccessibilityValue(nextText)
-                let after = axObj.accessibilityValue() as? String
-                if after == nextText {
-                    if submit {
-                        _ = axObj.accessibilityPerformConfirm()
+                if DebugAXAccessor.setValue(nextText, on: resolved.element) {
+                    let after = DebugAXAccessor.value(of: resolved.element) as? String
+                    if after == nextText {
+                        if submit {
+                            _ = DebugAXAccessor.performConfirm(on: resolved.element)
+                        }
+                        return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "method": .string("axValue")]))
                     }
-                    return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "method": .string("axValue")]))
                 }
             }
         }
@@ -263,9 +298,7 @@ final class DebugUIInteractor {
 
         NSApp.activate(ignoringOtherApps: true)
         resolved.window.makeKeyAndOrderFront(nil)
-        if let axObj = resolved.element as? NSAccessibilityProtocol {
-            axObj.setAccessibilityFocused(true)
-        }
+        DebugAXAccessor.setFocused(true, on: resolved.element)
         if resolved.snapshot.screenBounds.isNonEmpty {
             postMouseClick(
                 x: Double(resolved.snapshot.screenBounds.centerX),
@@ -298,22 +331,23 @@ final class DebugUIInteractor {
             return .failure(id: id, code: ControlRPCError.notFound, message: "No matching value control found.")
         }
 
-        if let slider = resolved.element as? NSSlider {
+        let slider = (resolved.element as? NSSlider)
+            ?? ((resolved.element as? NSCell)?.controlView as? NSSlider)
+        if let slider {
             let clamped = min(slider.maxValue, max(slider.minValue, numeric))
             slider.doubleValue = clamped
             _ = slider.sendAction(slider.action, to: slider.target)
             return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "value": .double(clamped)]))
         }
 
-        if let axObj = resolved.element as? NSAccessibilityProtocol {
-            var clamped = numeric
-            if let minNum = axObj.accessibilityMinValue() as? NSNumber {
-                clamped = max(minNum.doubleValue, clamped)
-            }
-            if let maxNum = axObj.accessibilityMaxValue() as? NSNumber {
-                clamped = min(maxNum.doubleValue, clamped)
-            }
-            axObj.setAccessibilityValue(NSNumber(value: clamped))
+        var clamped = numeric
+        if let minNum = DebugAXAccessor.minValue(of: resolved.element) {
+            clamped = max(minNum.doubleValue, clamped)
+        }
+        if let maxNum = DebugAXAccessor.maxValue(of: resolved.element) {
+            clamped = min(maxNum.doubleValue, clamped)
+        }
+        if DebugAXAccessor.setValue(NSNumber(value: clamped), on: resolved.element) {
             return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "value": .double(clamped)]))
         }
 
@@ -332,7 +366,7 @@ final class DebugUIInteractor {
 
         let current: Bool? = {
             if let b = resolved.snapshot.checked { return b }
-            if let axObj = resolved.element as? NSAccessibilityProtocol, let num = axObj.accessibilityValue() as? NSNumber {
+            if let num = DebugAXAccessor.value(of: resolved.element) as? NSNumber {
                 return num.intValue != 0
             }
             return nil
@@ -358,7 +392,9 @@ final class DebugUIInteractor {
             return .failure(id: id, code: ControlRPCError.notFound, message: "No matching selectable control found.")
         }
 
-        if let popup = resolved.element as? NSPopUpButton {
+        let popup = (resolved.element as? NSPopUpButton)
+            ?? ((resolved.element as? NSCell)?.controlView as? NSPopUpButton)
+        if let popup {
             if let idx = params["itemIndex"]?.intValue {
                 guard idx >= 0, idx < popup.numberOfItems else {
                     return .failure(id: id, code: ControlRPCError.invalidParams, message: "itemIndex out of range.")
@@ -377,11 +413,11 @@ final class DebugUIInteractor {
             }
         }
 
-        if let axObj = resolved.element as? NSAccessibilityProtocol {
-            axObj.setAccessibilitySelected(true)
-            if let method = performInProcessClick(resolved.element) {
-                return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "method": .string(method)]))
-            }
+        let didSelect = DebugAXAccessor.setSelected(true, on: resolved.element)
+        if let method = performInProcessClick(resolved.element) {
+            return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "method": .string(method)]))
+        }
+        if didSelect {
             return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "selected": .bool(true)]))
         }
 
@@ -401,12 +437,10 @@ final class DebugUIInteractor {
             NSApp.activate(ignoringOtherApps: true)
             resolved.window.makeKeyAndOrderFront(nil)
         }
-        if let view = resolved.element as? NSView {
+        if let view = (resolved.element as? NSView) ?? (resolved.element as? NSCell)?.controlView {
             _ = resolved.window.makeFirstResponder(view)
         }
-        if let axObj = resolved.element as? NSAccessibilityProtocol {
-            axObj.setAccessibilityFocused(true)
-        }
+        _ = DebugAXAccessor.setFocused(true, on: resolved.element)
         return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "focused": .bool(true)]))
     }
 
@@ -414,31 +448,49 @@ final class DebugUIInteractor {
         id: ControlJSONValue?,
         windows: [DebugUITreeInspector.LiveWindowEntry],
         params: [String: ControlJSONValue]
-    ) -> ControlRPCResponse {
+    ) async -> ControlRPCResponse {
         guard let resolved = inspector.resolve(windows: windows, selector: DebugUISelector.parse(params)) else {
             return .failure(id: id, code: ControlRPCError.notFound, message: "No matching element found for scroll.")
         }
 
         let mode = (params["mode"]?.stringValue ?? "auto").lowercased()
+        let activateWindow = params["activateWindow"]?.boolValue ?? true
+        // 与 Windows 对齐：正 deltaY 表示向下滚动、正 deltaX 表示向右滚动。
         if mode != "wheel", let scrollView = findScrollView(resolved.element) {
             let clip = scrollView.contentView
-            let docRect = scrollView.documentView?.frame ?? .zero
+            let docView = scrollView.documentView
+            let docRect = docView?.frame ?? .zero
+            let isFlipped = docView?.isFlipped ?? clip.isFlipped
+            let maxX = max(0.0, Double(docRect.width - clip.bounds.width))
+            let maxY = max(0.0, Double(docRect.height - clip.bounds.height))
             let current = clip.bounds.origin
             let toTop = params["toTop"]?.boolValue ?? false
             let toBottom = params["toBottom"]?.boolValue ?? false
-            var targetX = params["offsetX"]?.doubleValue ?? (current.x + (params["deltaX"]?.doubleValue ?? 0))
-            var targetY = params["offsetY"]?.doubleValue ?? (current.y + (params["deltaY"]?.doubleValue ?? 0))
-            if toTop { targetY = 0 }
-            if toBottom { targetY = max(0, Double(docRect.height - clip.bounds.height)) }
-            targetX = max(0, targetX)
-            targetY = max(0, targetY)
+            let deltaX = params["deltaX"]?.doubleValue ?? 0
+            let deltaY = params["deltaY"]?.doubleValue ?? params["delta"]?.doubleValue ?? 0
+
+            var targetX = params["offsetX"]?.doubleValue ?? (Double(current.x) + deltaX)
+            var targetY: Double
+            if let explicitY = params["offsetY"]?.doubleValue {
+                targetY = isFlipped ? explicitY : (maxY - explicitY)
+            } else if toTop {
+                targetY = isFlipped ? 0 : maxY
+            } else if toBottom {
+                targetY = isFlipped ? maxY : 0
+            } else {
+                // flipped 视图 Y 轴向下增大；非 flipped 视图 Y 轴向上增大，向下滚即减小 origin.y。
+                targetY = isFlipped ? (Double(current.y) + deltaY) : (Double(current.y) - deltaY)
+            }
+
+            targetX = min(maxX, max(0, targetX))
+            targetY = min(maxY, max(0, targetY))
             clip.scroll(to: NSPoint(x: targetX, y: targetY))
             scrollView.reflectScrolledClipView(clip)
             return .success(id: id, result: .object([
                 "ok": .bool(true),
                 "ref": .string(resolved.ref),
                 "horizontalOffset": .double(targetX),
-                "verticalOffset": .double(targetY)
+                "verticalOffset": .double(isFlipped ? targetY : (maxY - targetY))
             ]))
         }
 
@@ -448,11 +500,18 @@ final class DebugUIInteractor {
         guard AXIsProcessTrusted() else {
             return accessibilityRequiredError(id: id)
         }
+        if activateWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            resolved.window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
 
-        let deltaY = Int32(params["deltaY"]?.intValue ?? params["delta"]?.intValue ?? -120)
-        let deltaX = Int32(params["deltaX"]?.intValue ?? 0)
+        // 统一语义：正 deltaY 表示向下滚；Quartz 滚轮 wheel1 < 0 表示向下滚，因此取反。
+        let scrollDown = Int32(params["deltaY"]?.intValue ?? params["delta"]?.intValue ?? 120)
+        let scrollRight = Int32(params["deltaX"]?.intValue ?? 0)
         postMouseMove(x: Double(resolved.snapshot.screenBounds.centerX), y: Double(resolved.snapshot.screenBounds.centerY))
-        if let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0) {
+        if let source = makePrivateEventSource(),
+           let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -scrollDown, wheel2: -scrollRight, wheel3: 0) {
             event.post(tap: .cghidEventTap)
         }
         return .success(id: id, result: .object(["ok": .bool(true), "ref": .string(resolved.ref), "method": .string("wheel")]))
@@ -494,26 +553,42 @@ final class DebugUIInteractor {
     // MARK: - In-Process & CGEvent Helpers
 
     private func performInProcessClick(_ element: AnyObject) -> String? {
-        if let control = element as? NSControl {
+        if let control = (element as? NSControl) ?? ((element as? NSCell)?.controlView as? NSControl) {
             control.performClick(nil)
             return "nsControlClick"
         }
-        if let axObj = element as? NSAccessibilityProtocol {
-            if axObj.accessibilityPerformPress() { return "axPress" }
-            if axObj.accessibilityPerformPick() { return "axPick" }
-            if axObj.accessibilityPerformConfirm() { return "axConfirm" }
-        }
+        if DebugAXAccessor.performPress(on: element) { return "axPress" }
+        if DebugAXAccessor.performPick(on: element) { return "axPick" }
+        if DebugAXAccessor.performConfirm(on: element) { return "axConfirm" }
         return nil
     }
 
     private func findScrollView(_ element: AnyObject) -> NSScrollView? {
         if let sv = element as? NSScrollView { return sv }
-        var current = (element as? NSView)?.superview
-        while let view = current {
-            if let sv = view as? NSScrollView { return sv }
-            current = view.superview
+        if let view = (element as? NSView) ?? (element as? NSCell)?.controlView {
+            if let sv = view.subviews.first(where: { $0 is NSScrollView }) as? NSScrollView {
+                return sv
+            }
+            var current = view.superview
+            while let parent = current {
+                if let sv = parent as? NSScrollView { return sv }
+                current = parent.superview
+            }
+        }
+        // SwiftUI AccessibilityNode 不是 NSView，沿 accessibilityParent 链向上找 HostingScrollView。
+        var axCursor: AnyObject? = element
+        var hops = 0
+        while let current = axCursor, hops < 32 {
+            hops += 1
+            if let sv = current as? NSScrollView { return sv }
+            if let view = current as? NSView, let sv = view.enclosingScrollView { return sv }
+            axCursor = DebugAXAccessor.parent(of: current)
         }
         return nil
+    }
+
+    private func makePrivateEventSource() -> CGEventSource? {
+        CGEventSource(stateID: .privateState)
     }
 
     private func accessibilityRequiredError(id: ControlJSONValue?) -> ControlRPCResponse {
@@ -548,7 +623,7 @@ final class DebugUIInteractor {
     }
 
     private func postMouseEvent(type: CGEventType, at point: CGPoint, button: CGMouseButton, clickCount: Int64? = nil) {
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
+        guard let event = CGEvent(mouseEventSource: makePrivateEventSource(), mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
             return
         }
         if let clickCount {
@@ -564,26 +639,33 @@ final class DebugUIInteractor {
         if spec.modifiers.contains(.option) { flags.insert(.maskAlternate) }
         if spec.modifiers.contains(.control) { flags.insert(.maskControl) }
 
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: spec.keyCode, keyDown: true) {
+        let source = makePrivateEventSource()
+        if let down = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: true) {
             down.flags = flags
             down.post(tap: .cghidEventTap)
         }
-        if let up = CGEvent(keyboardEventSource: nil, virtualKey: spec.keyCode, keyDown: false) {
+        if let up = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: false) {
             up.flags = flags
             up.post(tap: .cghidEventTap)
         }
     }
 
     private func postUnicodeText(_ text: String) {
-        guard !text.isEmpty else { return }
-        let utf16 = Array(text.utf16)
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
-            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-            down.post(tap: .cghidEventTap)
-        }
-        if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
-            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-            up.post(tap: .cghidEventTap)
+        let chunks = DebugUIUnicodeChunker.chunk(text, maxUTF16Units: 20)
+        guard !chunks.isEmpty else { return }
+        let source = makePrivateEventSource()
+        for chunk in chunks {
+            let utf16 = Array(chunk.utf16)
+            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) {
+                down.flags = []
+                down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+                down.post(tap: .cghidEventTap)
+            }
+            if let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
+                up.flags = []
+                up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+                up.post(tap: .cghidEventTap)
+            }
         }
     }
 }

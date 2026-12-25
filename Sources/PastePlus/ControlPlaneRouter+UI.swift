@@ -62,7 +62,7 @@ extension ControlPlaneRouter {
             return await uiInteractor.click(id: request.id, windows: liveWindows(), params: params)
 
         case "ui.hover":
-            return uiInteractor.hover(id: request.id, windows: liveWindows(), params: params)
+            return await uiInteractor.hover(id: request.id, windows: liveWindows(), params: params)
 
         case "ui.drag":
             return await uiInteractor.drag(id: request.id, windows: liveWindows(), params: params)
@@ -83,7 +83,7 @@ extension ControlPlaneRouter {
             return uiInteractor.focus(id: request.id, windows: liveWindows(), params: params)
 
         case "ui.scroll":
-            return uiInteractor.scroll(id: request.id, windows: liveWindows(), params: params)
+            return await uiInteractor.scroll(id: request.id, windows: liveWindows(), params: params)
 
         case "ui.key":
             return await uiInteractor.key(id: request.id, windows: liveWindows(), params: params)
@@ -107,7 +107,7 @@ extension ControlPlaneRouter {
 
         let started = Date()
         while true {
-            let matches = uiInspector.query(windows: liveWindows(), selector: selector, limit: 1)
+            let matches = uiInspector.query(windows: liveWindows(), selector: selector, limit: 1, cacheMatches: false)
             let probe = matches.first
             let elapsedMs = Int64(Date().timeIntervalSince(started) * 1000)
 

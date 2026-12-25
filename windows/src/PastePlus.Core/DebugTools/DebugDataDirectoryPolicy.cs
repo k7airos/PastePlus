@@ -89,8 +89,33 @@ public static class DebugDataDirectoryPolicy
     private static string[] SplitSegments(string path)
     {
         var normalized = path.Trim().Replace('/', '\\');
-        if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal)) normalized = normalized[4..];
-        return normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (normalized.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[8..];
+        }
+        else if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal)
+                 || normalized.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            normalized = normalized[4..];
+        }
+
+        var rawSegments = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        var resolved = new List<string>(rawSegments.Length);
+        foreach (var segment in rawSegments)
+        {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                // 保留盘符段（如 C:），避免越过根目录弹出盘符。
+                if (resolved.Count > 1 || (resolved.Count == 1 && !resolved[0].EndsWith(':')))
+                {
+                    resolved.RemoveAt(resolved.Count - 1);
+                }
+                continue;
+            }
+            resolved.Add(segment);
+        }
+        return [.. resolved];
     }
 }
 #endif

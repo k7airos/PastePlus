@@ -26,7 +26,12 @@ internal sealed class DebugUiTreeInspector
         DependencyObject Element,
         UiNodeSnapshot Snapshot);
 
-    private sealed record CachedEntry(string WindowKey, WeakReference<Window> WindowRef, WeakReference<DependencyObject> ElementRef);
+    private sealed record CachedEntry(
+        string WindowKey,
+        WeakReference<Window> WindowRef,
+        WeakReference<DependencyObject> ElementRef,
+        bool IsPopup,
+        string? CachedText);
 
     private readonly Dictionary<string, CachedEntry> _refCache = new(StringComparer.OrdinalIgnoreCase);
     private long _snapshotGeneration;
@@ -49,18 +54,116 @@ internal sealed class DebugUiTreeInspector
     public (IReadOnlyList<UiNodeSnapshot> Roots, int TotalNodes, bool Truncated) CaptureTree(
         IReadOnlyList<LiveWindowEntry> windows,
         UiTreeOptions options,
-        bool refreshRefCache = true)
+        bool refreshRefCache = true) =>
+        CaptureTreeInternal(windows, options, refreshRefCache, transientCache: null);
+
+    public ResolvedNode? Resolve(IReadOnlyList<LiveWindowEntry> windows, UiSelector selector, bool refreshRefCache = false)
+    {
+        if (selector.Ref is not null && _refCache.TryGetValue(selector.Ref, out var cached)
+            && cached.WindowRef.TryGetTarget(out var cachedWindow)
+            && cached.ElementRef.TryGetTarget(out var cachedElement))
+        {
+            var liveEntry = windows.FirstOrDefault(w => ReferenceEquals(w.Window, cachedWindow));
+            if (liveEntry is not null
+                && (!selector.VisibleOnly || liveEntry.IsVisible)
+                && IsAttachedToLiveTree(cachedElement)
+                && (!selector.VisibleOnly || IsVisibleWithAncestors(cachedElement)))
+            {
+                var hwnd = TryGetHwnd(cachedWindow);
+                var scale = ResolveScale(cachedWindow, hwnd);
+                var origin = hwnd != 0 ? WindowHelper.ClientOriginOnScreen(hwnd) : (0, 0);
+                var snap = BuildNodeSnapshot(
+                    cachedElement,
+                    selector.Ref,
+                    cached.WindowKey,
+                    cachedWindow,
+                    origin,
+                    scale,
+                    isPopup: cached.IsPopup,
+                    children: Array.Empty<UiNodeSnapshot>(),
+                    fallbackText: cached.CachedText);
+                if (snap is not null && selector.Matches(snap))
+                {
+                    return new ResolvedNode(selector.Ref, cached.WindowKey, cachedWindow, cachedElement, snap);
+                }
+            }
+            return null;
+        }
+
+        if (selector.Ref is not null) return null;
+
+        var options = new UiTreeOptions
+        {
+            Window = selector.Window,
+            MaxDepth = 32,
+            MaxNodes = 4000,
+            IncludeInvisible = !selector.VisibleOnly,
+            InteractiveOnly = false,
+            Compact = false,
+            IncludePopups = true,
+        };
+
+        var tempMap = new Dictionary<string, CachedEntry>(StringComparer.OrdinalIgnoreCase);
+        var (roots, _, _) = CaptureTreeInternal(windows, options, refreshRefCache, tempMap);
+        var matched = selector.Resolve(roots);
+        if (matched is null) return null;
+
+        var sourceMap = refreshRefCache ? _refCache : tempMap;
+        if (sourceMap.TryGetValue(matched.Ref, out var entry)
+            && entry.WindowRef.TryGetTarget(out var win)
+            && entry.ElementRef.TryGetTarget(out var element))
+        {
+            if (!refreshRefCache) _refCache[matched.Ref] = entry;
+            return new ResolvedNode(matched.Ref, entry.WindowKey, win, element, matched);
+        }
+        return null;
+    }
+
+    public IReadOnlyList<UiNodeSnapshot> Query(IReadOnlyList<LiveWindowEntry> windows, UiSelector selector, int limit = 100, bool cacheMatches = true)
+    {
+        var options = new UiTreeOptions
+        {
+            Window = selector.Window,
+            MaxDepth = 32,
+            MaxNodes = 4000,
+            IncludeInvisible = !selector.VisibleOnly,
+            InteractiveOnly = false,
+            Compact = false,
+            IncludePopups = true,
+        };
+
+        var tempMap = new Dictionary<string, CachedEntry>(StringComparer.OrdinalIgnoreCase);
+        var (roots, _, _) = CaptureTreeInternal(windows, options, refreshRefCache: false, tempMap);
+        var matches = selector.MatchAll(roots, limit);
+        if (cacheMatches)
+        {
+            foreach (var match in matches)
+            {
+                if (tempMap.TryGetValue(match.Ref, out var entry))
+                {
+                    _refCache[match.Ref] = entry;
+                }
+            }
+        }
+        return matches;
+    }
+
+    private (IReadOnlyList<UiNodeSnapshot> Roots, int TotalNodes, bool Truncated) CaptureTreeInternal(
+        IReadOnlyList<LiveWindowEntry> windows,
+        UiTreeOptions options,
+        bool refreshRefCache,
+        Dictionary<string, CachedEntry>? transientCache)
     {
         if (refreshRefCache)
         {
             _refCache.Clear();
-            _snapshotGeneration++;
         }
+        _snapshotGeneration++;
+        var generation = _snapshotGeneration;
 
         var rawRoots = new List<UiNodeSnapshot>();
         var totalNodes = 0;
         var truncated = false;
-        var nextId = 1;
 
         foreach (var entry in windows)
         {
@@ -75,6 +178,7 @@ internal sealed class DebugUiTreeInspector
             var rootContent = entry.Window.Content;
             if (rootContent is null) continue;
 
+            var nextId = 1;
             var rootSnapshot = WalkElement(
                 rootContent,
                 entry.Key,
@@ -83,10 +187,13 @@ internal sealed class DebugUiTreeInspector
                 scale,
                 depth: 0,
                 isPopup: false,
-                options,
+                generation: generation,
+                cacheRefs: refreshRefCache,
+                options: options,
                 ref nextId,
                 ref totalNodes,
-                ref truncated);
+                ref truncated,
+                transientCache);
 
             if (rootSnapshot is not null) rawRoots.Add(rootSnapshot);
 
@@ -108,10 +215,13 @@ internal sealed class DebugUiTreeInspector
                         scale,
                         depth: 0,
                         isPopup: true,
-                        options,
+                        generation: generation,
+                        cacheRefs: refreshRefCache,
+                        options: options,
                         ref nextId,
                         ref totalNodes,
-                        ref truncated);
+                        ref truncated,
+                        transientCache);
                     if (popupNode is not null) rawRoots.Add(popupNode);
                 }
             }
@@ -119,72 +229,6 @@ internal sealed class DebugUiTreeInspector
 
         var finalRoots = UiNodeSnapshot.PruneTree(rawRoots, options.InteractiveOnly, options.Compact);
         return (finalRoots, totalNodes, truncated);
-    }
-
-    public ResolvedNode? Resolve(IReadOnlyList<LiveWindowEntry> windows, UiSelector selector)
-    {
-        // 若直接按 ref 查找且缓存有效，则实时构建该节点快照，无需重扫全部窗口。
-        if (selector.Ref is not null && _refCache.TryGetValue(selector.Ref, out var cached)
-            && cached.WindowRef.TryGetTarget(out var cachedWindow)
-            && cached.ElementRef.TryGetTarget(out var cachedElement))
-        {
-            var hwnd = TryGetHwnd(cachedWindow);
-            var scale = ResolveScale(cachedWindow, hwnd);
-            var origin = hwnd != 0 ? WindowHelper.ClientOriginOnScreen(hwnd) : (0, 0);
-            var snap = BuildNodeSnapshot(
-                cachedElement,
-                selector.Ref,
-                cached.WindowKey,
-                cachedWindow,
-                origin,
-                scale,
-                isPopup: false,
-                children: Array.Empty<UiNodeSnapshot>());
-            if (snap is not null && (!selector.VisibleOnly || snap.Visible))
-            {
-                return new ResolvedNode(selector.Ref, cached.WindowKey, cachedWindow, cachedElement, snap);
-            }
-        }
-
-        var options = new UiTreeOptions
-        {
-            Window = selector.Window,
-            MaxDepth = 32,
-            MaxNodes = 4000,
-            IncludeInvisible = !selector.VisibleOnly,
-            InteractiveOnly = false,
-            Compact = false,
-            IncludePopups = true,
-        };
-
-        var (roots, _, _) = CaptureTree(windows, options, refreshRefCache: true);
-        var matched = selector.Resolve(roots);
-        if (matched is null) return null;
-
-        if (_refCache.TryGetValue(matched.Ref, out var entry)
-            && entry.WindowRef.TryGetTarget(out var win)
-            && entry.ElementRef.TryGetTarget(out var element))
-        {
-            return new ResolvedNode(matched.Ref, entry.WindowKey, win, element, matched);
-        }
-        return null;
-    }
-
-    public IReadOnlyList<UiNodeSnapshot> Query(IReadOnlyList<LiveWindowEntry> windows, UiSelector selector, int limit = 100)
-    {
-        var options = new UiTreeOptions
-        {
-            Window = selector.Window,
-            MaxDepth = 32,
-            MaxNodes = 4000,
-            IncludeInvisible = !selector.VisibleOnly,
-            InteractiveOnly = false,
-            Compact = false,
-            IncludePopups = true,
-        };
-
-        var (roots, _, _) = CaptureTree(windows, options, refreshRefCache: true);
-        return selector.MatchAll(roots, limit);
     }
 
     private UiNodeSnapshot? WalkElement(
@@ -195,10 +239,13 @@ internal sealed class DebugUiTreeInspector
         double scale,
         int depth,
         bool isPopup,
+        long generation,
+        bool cacheRefs,
         UiTreeOptions options,
         ref int nextId,
         ref int totalNodes,
-        ref bool truncated)
+        ref bool truncated,
+        Dictionary<string, CachedEntry>? transientCache = null)
     {
         if (totalNodes >= options.MaxNodes)
         {
@@ -209,9 +256,8 @@ internal sealed class DebugUiTreeInspector
         var visible = IsElementVisible(element);
         if (!options.IncludeInvisible && !visible) return null;
 
-        var refId = $"{windowKey}#{nextId++}";
+        var refId = $"g{generation}:{windowKey}#{nextId++}";
         totalNodes++;
-        _refCache[refId] = new CachedEntry(windowKey, new WeakReference<Window>(window), new WeakReference<DependencyObject>(element));
 
         var children = new List<UiNodeSnapshot>();
         if (depth < options.MaxDepth)
@@ -233,15 +279,22 @@ internal sealed class DebugUiTreeInspector
                     scale,
                     depth + 1,
                     isPopup,
+                    generation,
+                    cacheRefs,
                     options,
                     ref nextId,
                     ref totalNodes,
-                    ref truncated);
+                    ref truncated,
+                    transientCache);
                 if (childSnap is not null) children.Add(childSnap);
             }
         }
 
-        return BuildNodeSnapshot(element, refId, windowKey, window, clientOrigin, scale, isPopup, children);
+        var snapshot = BuildNodeSnapshot(element, refId, windowKey, window, clientOrigin, scale, isPopup, children);
+        var entry = new CachedEntry(windowKey, new WeakReference<Window>(window), new WeakReference<DependencyObject>(element), isPopup, snapshot?.Text);
+        if (cacheRefs) _refCache[refId] = entry;
+        if (transientCache is not null) transientCache[refId] = entry;
+        return snapshot;
     }
 
     private static UiNodeSnapshot? BuildNodeSnapshot(
@@ -252,18 +305,21 @@ internal sealed class DebugUiTreeInspector
         (int X, int Y) clientOrigin,
         double scale,
         bool isPopup,
-        IReadOnlyList<UiNodeSnapshot> children)
+        IReadOnlyList<UiNodeSnapshot> children,
+        string? fallbackText = null)
     {
         var typeName = element.GetType().Name;
         var binding = DebugInteraction.Get(element);
         var automationId = NonEmpty(AutomationProperties.GetAutomationId(element));
-        var name = NonEmpty(AutomationProperties.GetName(element));
-        var tooltip = ExtractTooltip(element);
+        var name = RedactAndTruncate(AutomationProperties.GetName(element), 200);
+        var tooltip = RedactAndTruncate(ExtractTooltip(element), 200);
         var visible = IsElementVisible(element);
         var enabled = element is Control ctrl ? ctrl.IsEnabled : (element is UIElement ui ? ui.IsHitTestVisible : true);
         var focused = element is Control fc && fc.FocusState != FocusState.Unfocused;
 
-        var (role, text, value, isChecked, isSelected, interactive, actions) = ExtractSemantics(element, binding, children);
+        var (role, rawText, rawValue, isChecked, isSelected, interactive, actions) = ExtractSemantics(element, binding, children);
+        var text = RedactAndTruncate(rawText ?? fallbackText, 200);
+        var value = rawValue is null ? null : RedactAndTruncate(rawValue, 240, allowEmpty: true);
 
         var (bounds, screenBounds) = ComputeBounds(element, window, clientOrigin, scale);
 
@@ -530,6 +586,33 @@ internal sealed class DebugUiTreeInspector
         if (element is not UIElement ui) return true;
         if (ui.Visibility != Visibility.Visible || ui.Opacity <= 0.001) return false;
         return true;
+    }
+
+    private static bool IsAttachedToLiveTree(DependencyObject element)
+    {
+        if (element is FrameworkElement fe) return fe.IsLoaded && fe.XamlRoot is not null;
+        if (element is UIElement ui) return ui.XamlRoot is not null;
+        return true;
+    }
+
+    private static bool IsVisibleWithAncestors(DependencyObject element)
+    {
+        var current = element;
+        while (current is not null)
+        {
+            if (!IsElementVisible(current)) return false;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return true;
+    }
+
+    private static string? RedactAndTruncate(string? raw, int maxLen, bool allowEmpty = false)
+    {
+        if (raw is null) return null;
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0) return allowEmpty ? "" : null;
+        var (redacted, _) = DebugSecretRedactor.Redact(trimmed);
+        return redacted.Length <= maxLen ? redacted : redacted[..maxLen] + "…";
     }
 
     private static string? ExtractTooltip(DependencyObject element)

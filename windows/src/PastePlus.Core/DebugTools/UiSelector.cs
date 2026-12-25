@@ -37,8 +37,9 @@ public sealed record UiSelector
         || Interactive.HasValue
         || Enabled.HasValue;
 
-    public static UiSelector Parse(JsonObject parameters)
+    public static UiSelector Parse(JsonObject parameters, bool ignoreTopLevelText = false)
     {
+        var hasNestedSelector = parameters["selector"] is JsonObject;
         var source = parameters["selector"] as JsonObject ?? parameters;
         return new UiSelector
         {
@@ -47,7 +48,7 @@ public sealed record UiSelector
             AutomationId = UiTreeOptions.ReadString(source, "automationId") ?? UiTreeOptions.ReadString(source, "id"),
             Name = UiTreeOptions.ReadString(source, "name"),
             NameContains = UiTreeOptions.ReadString(source, "nameContains"),
-            Text = UiTreeOptions.ReadString(source, "text"),
+            Text = (!hasNestedSelector && ignoreTopLevelText) ? null : UiTreeOptions.ReadString(source, "text"),
             TextContains = UiTreeOptions.ReadString(source, "textContains"),
             Tooltip = UiTreeOptions.ReadString(source, "tooltip"),
             Type = UiTreeOptions.ReadString(source, "type"),

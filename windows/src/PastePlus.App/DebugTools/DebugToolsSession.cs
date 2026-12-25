@@ -32,9 +32,25 @@ internal sealed class DebugToolsSession : IDisposable
 
         var candidate = Options.DataDirectoryOverride ?? DebugControlClient.DefaultDataDirectory();
         var fullCandidate = Path.GetFullPath(candidate);
+
+        // 拒绝本身是符号链接或 NTFS Junction 的调试根目录，防止借助重解析点指向正式数据目录。
+        if (Directory.Exists(fullCandidate) && (File.GetAttributes(fullCandidate) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to start debug tools: '{fullCandidate}' is a symlink/junction.");
+        }
+
+        var resolvedCandidate = ResolveRealPath(fullCandidate);
         var fullProductions = productionPaths
             .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Select(Path.GetFullPath)
+            .SelectMany(p =>
+            {
+                var full = Path.GetFullPath(p);
+                var resolved = ResolveRealPath(full);
+                return resolved.Equals(full, StringComparison.OrdinalIgnoreCase)
+                    ? new[] { full }
+                    : new[] { full, resolved };
+            })
             .ToArray();
 
         var exists = Directory.Exists(fullCandidate) || File.Exists(fullCandidate);
@@ -43,22 +59,34 @@ internal sealed class DebugToolsSession : IDisposable
             ? [.. Directory.EnumerateFileSystemEntries(fullCandidate).Select(Path.GetFileName).Where(n => n is not null)!]
             : Array.Empty<string>();
 
-        var verdict = DebugDataDirectoryPolicy.Evaluate(fullCandidate, fullProductions, exists, isDir, entries);
+        var verdict = DebugDataDirectoryPolicy.Evaluate(resolvedCandidate, fullProductions, exists, isDir, entries);
+        if (verdict is DebugDataDirectoryPolicy.Verdict.Use or DebugDataDirectoryPolicy.Verdict.Claim)
+        {
+            // 对原始未解析路径同样再检一次防重叠，双保险。
+            var rawVerdict = DebugDataDirectoryPolicy.Evaluate(fullCandidate, fullProductions, exists, isDir, entries);
+            if (rawVerdict == DebugDataDirectoryPolicy.Verdict.RefuseOverlapsProduction) verdict = rawVerdict;
+        }
         switch (verdict)
         {
             case DebugDataDirectoryPolicy.Verdict.Use:
                 IsIsolatedDataDirectory = true;
-                ActiveDataDirectory = fullCandidate;
-                return fullCandidate;
+                ActiveDataDirectory = resolvedCandidate;
+                return resolvedCandidate;
 
             case DebugDataDirectoryPolicy.Verdict.Claim:
                 Directory.CreateDirectory(fullCandidate);
+                var finalClaimed = ResolveRealPath(fullCandidate);
+                if (fullProductions.Any(prod => DebugDataDirectoryPolicy.Overlaps(finalClaimed, prod)))
+                {
+                    throw new InvalidOperationException(
+                        $"Refusing to start debug tools: '{finalClaimed}' overlaps the production data directory.");
+                }
                 File.WriteAllText(
-                    Path.Combine(fullCandidate, DebugDataDirectoryPolicy.MarkerFileName),
+                    Path.Combine(finalClaimed, DebugDataDirectoryPolicy.MarkerFileName),
                     $"PastePlus Windows Debug Data Directory\ncreated={DateTimeOffset.UtcNow:O}\n");
                 IsIsolatedDataDirectory = true;
-                ActiveDataDirectory = fullCandidate;
-                return fullCandidate;
+                ActiveDataDirectory = finalClaimed;
+                return finalClaimed;
 
             case DebugDataDirectoryPolicy.Verdict.RefuseOverlapsProduction:
                 throw new InvalidOperationException(
@@ -74,6 +102,49 @@ internal sealed class DebugToolsSession : IDisposable
 
             default:
                 throw new InvalidOperationException("Invalid debug data directory verdict.");
+        }
+    }
+
+    /// <summary>沿最近存在的祖先目录解析符号链接 / Junction 最终目标路径。</summary>
+    private static string ResolveRealPath(string fullPath)
+    {
+        try
+        {
+            var remaining = new Stack<string>();
+            var probe = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            while (!string.IsNullOrEmpty(probe) && !Directory.Exists(probe) && !File.Exists(probe))
+            {
+                var name = Path.GetFileName(probe);
+                var parent = Path.GetDirectoryName(probe);
+                if (string.IsNullOrEmpty(parent) || parent == probe) break;
+                if (!string.IsNullOrEmpty(name)) remaining.Push(name);
+                probe = parent;
+            }
+
+            if (Directory.Exists(probe))
+            {
+                var info = new DirectoryInfo(probe);
+                if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                {
+                    probe = target.FullName;
+                }
+            }
+            else if (File.Exists(probe))
+            {
+                var info = new FileInfo(probe);
+                if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                {
+                    probe = target.FullName;
+                }
+            }
+
+            var result = probe;
+            while (remaining.Count > 0) result = Path.Combine(result, remaining.Pop());
+            return Path.GetFullPath(result);
+        }
+        catch
+        {
+            return fullPath;
         }
     }
 

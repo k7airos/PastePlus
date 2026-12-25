@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using PastePlus.Core.Agents;
+using PastePlus.Core.Search;
 
 namespace PastePlus.Core.DebugTools;
 
@@ -208,13 +209,41 @@ public static partial class DebugSecretRedactor
     [GeneratedRegex(@"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b")]
     private static partial Regex ApiKeyRegex();
 
-    public static (string Text, bool DidRedact) Redact(string text)
+    public static (string Text, bool DidRedact) Redact(string text) => ApplyRules(text, stripped: false);
+
+    /// <summary>
+    /// 给外部调用方的剪贴板搜索摘要（与 macOS SecretRedactor.searchResultPreview 对齐）：
+    /// 先对全文脱敏再截断；若条目含密钥且查询非空，仅在剔除密钥后的可见文本或来源应用仍命中查询时返回，
+    /// 阻断逐字符搜索和 `[REDACTED:...]` 占位词侧信道探测。返回 null 表示不应返回该条记录。
+    /// </summary>
+    public static (string Text, bool DidRedact)? SearchResultPreview(
+        string fullText,
+        string query,
+        string? sourceApplicationName,
+        int limit = 240)
+    {
+        var (redacted, didRedact) = ApplyRules(fullText, stripped: false);
+        var normalizedQuery = SearchText.Normalize(query);
+        if (didRedact && normalizedQuery.Length > 0)
+        {
+            var (visibleOnly, _) = ApplyRules(fullText, stripped: true);
+            var visibleMatch = SearchText.Matches(normalizedQuery, SearchText.Normalize(visibleOnly))
+                || (!string.IsNullOrWhiteSpace(sourceApplicationName)
+                    && SearchText.Matches(normalizedQuery, SearchText.Normalize(sourceApplicationName)));
+            if (!visibleMatch) return null;
+        }
+        var clampedLimit = Math.Max(0, limit);
+        var preview = redacted.Length > clampedLimit ? redacted[..clampedLimit] : redacted;
+        return (preview, didRedact);
+    }
+
+    private static (string Text, bool DidRedact) ApplyRules(string text, bool stripped)
     {
         if (string.IsNullOrEmpty(text)) return (text, false);
         var current = text;
         var redacted = false;
 
-        string Apply(Regex regex, string replacement)
+        void Apply(Regex regex, string replacement)
         {
             var next = regex.Replace(current, replacement);
             if (!ReferenceEquals(next, current) && next != current)
@@ -222,13 +251,12 @@ public static partial class DebugSecretRedactor
                 redacted = true;
                 current = next;
             }
-            return current;
         }
 
-        Apply(PrivateKeyRegex(), "[REDACTED:PRIVATE_KEY]");
-        Apply(BearerRegex(), "Bearer [REDACTED:TOKEN]");
-        Apply(JwtRegex(), "[REDACTED:JWT]");
-        Apply(ApiKeyRegex(), "[REDACTED:API_KEY]");
+        Apply(PrivateKeyRegex(), stripped ? " " : "[REDACTED:PRIVATE_KEY]");
+        Apply(BearerRegex(), stripped ? "Bearer " : "Bearer [REDACTED:TOKEN]");
+        Apply(JwtRegex(), stripped ? " " : "[REDACTED:JWT]");
+        Apply(ApiKeyRegex(), stripped ? " " : "[REDACTED:API_KEY]");
         return (current, redacted);
     }
 }

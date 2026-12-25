@@ -78,6 +78,10 @@ public sealed partial class App
         if (_trayWindow is not null)
         {
             list.Add(new("tray", _trayWindow, _trayWindow.IsPanelVisible));
+            if (_trayWindow.DebugFolderGridWindow is { } trayFolderGrid)
+            {
+                list.Add(new("trayFolderGrid", trayFolderGrid, trayFolderGrid.AppWindow.IsVisible));
+            }
         }
         if (_settingsWindow is not null)
         {
@@ -215,9 +219,8 @@ public sealed partial class App
         }
 
         var profile = UiTreeOptions.ReadString(parameters, "profile") ?? _debugSession.Options.DemoSeedProfile ?? "showcase";
-        // 清空历史、收藏夹与待办，再写入演示数据（不中断当前数据库连接）。
-        var all = _history.Query(new HistoryQuery { Limit = 5000 }).Records;
-        if (all.Count > 0) _history.DeleteBatch(all);
+        // 清空全部历史记录（含收藏项）、收藏夹表并复位收集状态，再清空待办/二维码并重种演示数据。
+        _history.DeleteRecords(new HistoryDeletion(HistoryFilter.All, favoritesOnly: false, includingFavorites: true));
         foreach (var todo in _store.Todos().ToArray()) _store.DeleteUtility(todo.Id, qr: false);
         foreach (var qr in _store.QrCodes().ToArray()) _store.DeleteUtility(qr.Id, qr: true);
         DebugDemoSeedBuilder.Seed(profile, _store, _history);

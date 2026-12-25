@@ -101,6 +101,9 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private DeleteConfirmationView? _deleteDialog;
     private GroupEditorView? _groupEditor;
     private FolderGridWindow? _folderGrid;
+#if PASTEPLUS_DEBUG_TOOLS
+    internal FolderGridWindow? DebugFolderGridWindow => _folderGrid;
+#endif
     private Guid? _editingGroupId;
     private IReadOnlyList<Guid> _groupDraftRecordIds = [];
     private HistoryTab _tab;
