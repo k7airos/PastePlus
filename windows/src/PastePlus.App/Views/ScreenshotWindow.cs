@@ -126,6 +126,9 @@ internal sealed partial class ScreenshotWindow
     private CaptureAnnotation? _moving;
     private CapturePoint _moveStart;
     private CaptureAnnotation? _movePreview;
+    private CaptureAnnotation? _resizingAnnotation;
+    private int _resizingAnnotationEdges;
+    private CaptureAnnotation? _resizeAnnotationPreview;
     private double _cornerRadius;
     private bool _numbered;
     private readonly List<CapturePoint> _penPoints = [];
@@ -141,6 +144,9 @@ internal sealed partial class ScreenshotWindow
     private double _highlighterSize = 18;
     private EraserMode _eraserMode;
     private double _eraserSize = 20;
+    private MosaicStyle _mosaicStyle;
+    private double _spotlightOpacity = CaptureAnnotation.DefaultSpotlightOpacity;
+    private double _spotlightCornerRadius = CaptureAnnotation.DefaultSpotlightCornerRadius;
     private bool _erasingVector;
     private readonly HashSet<Guid> _erasedIds = [];
     private CapturePoint _eraserLastPoint;
@@ -227,6 +233,9 @@ internal sealed partial class ScreenshotWindow
         _highlighterStyle = settings.Current.ScreenshotHighlighterStyle;
         _highlighterOpacity = CaptureAnnotation.ClampHighlighterOpacity(settings.Current.ScreenshotHighlighterOpacity);
         _eraserMode = settings.Current.ScreenshotEraserMode;
+        _mosaicStyle = settings.Current.ScreenshotMosaicStyle;
+        _spotlightOpacity = CaptureAnnotation.ClampSpotlightOpacity(settings.Current.ScreenshotSpotlightOpacity);
+        _spotlightCornerRadius = CaptureAnnotation.ClampSpotlightCornerRadius(settings.Current.ScreenshotSpotlightCornerRadius);
         _outputRadius = pinEdit?.Style.CornerRadius ?? settings.Current.ScreenshotOutputRadius;
         _outputPadding = pinEdit?.Style.Padding ?? settings.Current.ScreenshotPadding;
         _outputShadow = pinEdit?.Style.Shadow ?? settings.Current.ScreenshotShadow;
@@ -358,7 +367,10 @@ internal sealed partial class ScreenshotWindow
                 UpdateHandleHoverVisuals();
             }
             _overlay.SetCursor(InputSystemCursorShape.Arrow);
-            if (_start is null && _strokeStart is null && _moving is null && _resizeEdges == 0 && _selectionMoveStart is null && !_erasingVector) return;
+            if (_start is null && _strokeStart is null && _moving is null && _resizingAnnotation is null && _resizeEdges == 0 && _selectionMoveStart is null && !_erasingVector) return;
+            _resizingAnnotation = null;
+            _resizingAnnotationEdges = 0;
+            _resizeAnnotationPreview = null;
             _session?.CancelDrag();
             _sharedSelection = null;
             _dragStartScreen = null;
@@ -704,9 +716,43 @@ internal sealed partial class ScreenshotWindow
                 Redraw();
                 return;
             }
+            if (_selectedId is { } selectedAnnotationId
+                && _document.Annotations.FirstOrDefault(item => item.Id == selectedAnnotationId) is { } selectedAnnotation
+                && CaptureAnnotation.SupportsResize(selectedAnnotation.Tool))
+            {
+                var localDipX = point.X - _region.X / Scale;
+                var localDipY = point.Y - _region.Y / Scale;
+                var resizeEdges = selectedAnnotation.HitResizeEdges(localDipX, localDipY, _region.Width / Scale, _region.Height / Scale);
+                if (resizeEdges != 0)
+                {
+                    _resizingAnnotation = selectedAnnotation;
+                    _resizingAnnotationEdges = resizeEdges;
+                    _resizeAnnotationPreview = selectedAnnotation;
+                    SetToolbarDimmed(true);
+                    UpdateOverlayCursor(point);
+                    _overlay.CapturePointer(args.Pointer);
+                    return;
+                }
+            }
             if (Hit(point) is { } hit)
             {
                 _selectedId = hit.Id;
+                if (hit.Tool == CaptureTool.Mosaic && _tool == CaptureTool.Mosaic && _mosaicStyle != hit.MosaicStyle)
+                {
+                    _mosaicStyle = hit.MosaicStyle;
+                    BuildOptions();
+                }
+                else if (hit.Tool == CaptureTool.Spotlight && _tool == CaptureTool.Spotlight)
+                {
+                    var nextOpacity = CaptureAnnotation.ClampSpotlightOpacity(hit.SpotlightOpacity);
+                    var nextRadius = CaptureAnnotation.ClampSpotlightCornerRadius(hit.CornerRadius / Scale);
+                    if (Math.Abs(_spotlightOpacity - nextOpacity) > 0.001 || Math.Abs(_spotlightCornerRadius - nextRadius) > 0.5)
+                    {
+                        _spotlightOpacity = nextOpacity;
+                        _spotlightCornerRadius = nextRadius;
+                        BuildOptions();
+                    }
+                }
                 _moving = hit;
                 _moveStart = local;
                 Redraw();
@@ -787,6 +833,16 @@ internal sealed partial class ScreenshotWindow
             SweepVectorEraser(_eraserLastPoint, local);
             _eraserLastPoint = local;
             RequestRedraw();
+        }
+        else if (_resizingAnnotation is { } resizingAnnotation)
+        {
+            SetToolbarDimmed(true);
+            var local = LocalPoint(point);
+            var minW = Math.Clamp(16.0 / Math.Max(1.0, _region.Width / Scale), 0.01, 0.5);
+            var minH = Math.Clamp(16.0 / Math.Max(1.0, _region.Height / Scale), 0.01, 0.5);
+            _resizeAnnotationPreview = resizingAnnotation.Resized(_resizingAnnotationEdges, local.X, local.Y, minW, minH);
+            RequestRedraw();
+            UpdateOverlayCursor(point);
         }
         else if (_moving is { } moving)
         {
@@ -918,6 +974,19 @@ internal sealed partial class ScreenshotWindow
                 _document.DeleteBatch(_erasedIds, _settings.Current.ScreenshotRenumber);
                 _erasedIds.Clear();
             }
+            Redraw();
+            return;
+        }
+        if (_resizingAnnotation is { } resizingAnnotation)
+        {
+            var resized = _resizeAnnotationPreview ?? resizingAnnotation;
+            _resizingAnnotation = null;
+            _resizingAnnotationEdges = 0;
+            _resizeAnnotationPreview = null;
+            _overlay.ReleasePointerCapture(args.Pointer);
+            SetToolbarDimmed(false);
+            UpdateOverlayCursor(pointerPos);
+            if (resized != resizingAnnotation) _document.Replace(resized);
             Redraw();
             return;
         }
@@ -1870,6 +1939,30 @@ internal sealed partial class ScreenshotWindow
             _overlay.SetCursor(shape);
             return;
         }
+        var annotationEdges = _resizingAnnotationEdges;
+        if (annotationEdges == 0 && _tool != CaptureTool.Eraser && _selectedId is { } selectedSpotlightId
+            && _document.Annotations.FirstOrDefault(item => item.Id == selectedSpotlightId) is { } selectedSpotlight
+            && CaptureAnnotation.SupportsResize(selectedSpotlight.Tool))
+        {
+            annotationEdges = selectedSpotlight.HitResizeEdges(
+                point.X - _region.X / Scale,
+                point.Y - _region.Y / Scale,
+                _region.Width / Scale,
+                _region.Height / Scale);
+        }
+        if (annotationEdges != 0)
+        {
+            var shape = annotationEdges switch
+            {
+                CaptureResizeHitTest.Left or CaptureResizeHitTest.Right => InputSystemCursorShape.SizeWestEast,
+                CaptureResizeHitTest.Top or CaptureResizeHitTest.Bottom => InputSystemCursorShape.SizeNorthSouth,
+                CaptureResizeHitTest.TopLeft or CaptureResizeHitTest.BottomRight => InputSystemCursorShape.SizeNorthwestSoutheast,
+                CaptureResizeHitTest.TopRight or CaptureResizeHitTest.BottomLeft => InputSystemCursorShape.SizeNortheastSouthwest,
+                _ => InputSystemCursorShape.Arrow,
+            };
+            _overlay.SetCursor(shape);
+            return;
+        }
         if (_moving is not null || (_tool != CaptureTool.Eraser && Hit(point) is not null))
         {
             _overlay.SetCursor(InputSystemCursorShape.SizeAll);
@@ -1959,10 +2052,12 @@ internal sealed partial class ScreenshotWindow
             source,
             annotation => _editing?.Id == annotation.Id || _erasedIds.Contains(annotation.Id)
                 ? null
-                : (_movePreview is { } preview && preview.Id == annotation.Id ? preview : annotation),
+                : (_resizeAnnotationPreview is { } resizePreview && resizePreview.Id == annotation.Id
+                    ? resizePreview
+                    : (_movePreview is { } preview && preview.Id == annotation.Id ? preview : annotation)),
             draft);
 
-    /// <summary>所有图形共用这一层，复制、保存和钉图不会漏掉标注；荧光笔位于前景标注下层，涂抹还原按真实图层顺序遮罩。</summary>
+    /// <summary>所有图形共用这一层，复制、保存和钉图不会漏掉标注；聚光灯统一合并挖空位于马赛克之上、荧光笔与前景标注之下。</summary>
     private void Redraw()
     {
         _redrawPending = false;
@@ -1971,23 +2066,59 @@ internal sealed partial class ScreenshotWindow
         _selectedLayer = null;
         if (_selectedId is { } selected && !_document.Annotations.Any(annotation => annotation.Id == selected)) _selectedId = null;
         var ordered = OrderedForRender(_document.Annotations, _draft);
+        var spotlights = new List<CaptureAnnotation>();
+        foreach (var item in ordered)
+        {
+            if (item.Tool == CaptureTool.Spotlight)
+                spotlights.Add(item);
+        }
+
         var wanted = new List<Canvas>(ordered.Count);
         var used = new HashSet<CaptureAnnotation>(ReferenceEqualityComparer.Instance);
-        foreach (var annotation in ordered)
+
+        void AppendAnnotationLayer(CaptureAnnotation annotation)
         {
             if (_draft is not null && ReferenceEquals(annotation, _draft))
             {
                 wanted.Add(Select(annotation, DraftLayer(annotation)));
-                continue;
+                return;
             }
-            if (_movePreview is { } preview && ReferenceEquals(annotation, preview))
+            if ((_movePreview is { } preview && ReferenceEquals(annotation, preview))
+                || (_resizeAnnotationPreview is { } resizePreview && ReferenceEquals(annotation, resizePreview)))
             {
-                wanted.Add(Select(preview, Draw(preview)));
-                continue;
+                wanted.Add(Select(annotation, Draw(annotation)));
+                return;
             }
             used.Add(annotation);
             if (!_layers.TryGetValue(annotation, out var layer)) _layers[annotation] = layer = Draw(annotation);
             wanted.Add(Select(annotation, layer));
+        }
+
+        if (spotlights.Count == 0)
+        {
+            foreach (var annotation in ordered)
+                AppendAnnotationLayer(annotation);
+        }
+        else
+        {
+            // 1. 隐私层（马赛克 / 模糊 + 还原橡皮擦）
+            foreach (var annotation in ordered)
+            {
+                if (annotation.Tool == CaptureTool.Mosaic || (annotation.Tool == CaptureTool.Eraser && annotation.EraserMode == EraserMode.RestoreMask))
+                    AppendAnnotationLayer(annotation);
+            }
+            // 2. 单一统一聚光灯层（位于隐私层之上、荧光笔与前景标注之下）
+            var spotlightLayer = DrawSpotlight(spotlights, _selectedId, _draft);
+            if (_selectedId is { } sid && spotlights.Any(item => item.Id == sid))
+                _selectedLayer = spotlightLayer;
+            wanted.Add(spotlightLayer);
+            // 3. 荧光笔与前景标注
+            foreach (var annotation in ordered)
+            {
+                if (annotation.Tool is CaptureTool.Mosaic or CaptureTool.Spotlight or CaptureTool.Eraser)
+                    continue;
+                AppendAnnotationLayer(annotation);
+            }
         }
         if (_draft is null) _penLayer = null;
         foreach (var stale in _layers.Keys.Where(annotation => !used.Contains(annotation)).ToList()) _layers.Remove(stale);
@@ -2344,6 +2475,7 @@ internal sealed partial class ScreenshotWindow
                 case VirtualKey.T when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Text, fromUser: true); break;
                 case VirtualKey.B when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Pen, fromUser: true); break;
                 case VirtualKey.M when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Mosaic, fromUser: true); break;
+                case VirtualKey.F when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Spotlight, fromUser: true); break;
                 case VirtualKey.N when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.StepStamp, fromUser: true); break;
                 case VirtualKey.E when _locked && !ctrl && !alt && !windows: args.Handled = true; SetTool(CaptureTool.Eraser, fromUser: true); break;
                 default: return;
@@ -2696,11 +2828,12 @@ internal sealed partial class ScreenshotWindow
         CaptureExportLayout.SetOpaqueAlphaInPlace(working);
 
         var ordered = CaptureExportLayout.OrderAnnotationsForRender(annotations);
+        var spotlights = annotations.Where(annotation => annotation.Tool == CaptureTool.Spotlight).ToArray();
         var widthDip = region.Width / scale;
 
-        foreach (var annotation in ordered)
+        async Task<bool> RenderForegroundItemAsync(CaptureAnnotation annotation)
         {
-            if (_closing) return null;
+            if (_closing) return false;
             CaptureAnnotationRenderer.RenderAnnotation(working, croppedPixels, region.Width, region.Height, annotation);
 
             if (annotation.Tool == CaptureTool.Text)
@@ -2711,7 +2844,7 @@ internal sealed partial class ScreenshotWindow
                 var brush = Palette.Brush(Palette.AnnotationColor(annotation.Color));
                 var visual = CaptureTextLayout.Visual(annotation, textWidthDip, annotation.Size / scale, brush);
                 if (!await RenderTightOverlayElementAsync(working, region, scale, visual, startX, startY, textWidthDip))
-                    return null;
+                    return false;
             }
             else if (annotation.Tool == CaptureTool.StepStamp)
             {
@@ -2720,7 +2853,7 @@ internal sealed partial class ScreenshotWindow
                 var originY = annotation.Start.Y * region.Height - radiusPx;
                 var visual = BuildStepStampElement(annotation, scale);
                 if (!await RenderTightOverlayElementAsync(working, region, scale, visual, originX, originY, visual.Width))
-                    return null;
+                    return false;
             }
             else if (CaptureAnnotationRenderer.HasSequenceBadge(annotation))
             {
@@ -2729,8 +2862,40 @@ internal sealed partial class ScreenshotWindow
                 var originY = badge.CenterY - badge.Radius;
                 var visual = BuildSequenceBadgeElement(annotation, badge, scale);
                 if (!await RenderTightOverlayElementAsync(working, region, scale, visual, originX, originY, visual.Width))
-                    return null;
+                    return false;
             }
+            return true;
+        }
+
+        if (spotlights.Length == 0)
+        {
+            foreach (var annotation in ordered)
+            {
+                if (!await RenderForegroundItemAsync(annotation)) return null;
+            }
+            return working;
+        }
+
+        // 1. 隐私层（马赛克 / 高斯模糊 + 还原橡皮擦）
+        foreach (var annotation in annotations)
+        {
+            if (annotation.Tool == CaptureTool.Mosaic
+                || (annotation.Tool == CaptureTool.Eraser && annotation.EraserMode == EraserMode.RestoreMask))
+            {
+                CaptureAnnotationRenderer.RenderAnnotation(working, croppedPixels, region.Width, region.Height, annotation);
+            }
+        }
+        // 2. 单一统一聚光灯暗色蒙版
+        CaptureAnnotationRenderer.RenderSpotlights(working, region.Width, region.Height, spotlights);
+        // 3. 荧光笔与前景标注（含文字与序号徽标）叠在聚光灯之上
+        var foregrounds = CaptureExportLayout.OrderAnnotationsForRender(
+            annotations,
+            annotation => annotation.Tool is CaptureTool.Mosaic or CaptureTool.Spotlight or CaptureTool.Eraser
+                ? null
+                : annotation);
+        foreach (var annotation in foregrounds)
+        {
+            if (!await RenderForegroundItemAsync(annotation)) return null;
         }
 
         return working;
@@ -2909,7 +3074,8 @@ internal sealed partial class ScreenshotWindow
         int? sequenceNumber = _tool == CaptureTool.StepStamp
             ? _document.NextNumber
             : (_numbered && _tool is CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Arrow ? _document.NextNumber : null);
-        return new(_tool, start, end, _color, size * Scale, SequenceNumber: sequenceNumber, CornerRadius: _cornerRadius * Scale)
+        var cornerRadius = _tool == CaptureTool.Spotlight ? _spotlightCornerRadius : _cornerRadius;
+        return new(_tool, start, end, _color, size * Scale, SequenceNumber: sequenceNumber, CornerRadius: cornerRadius * Scale)
         {
             Points = hasPolyline ? _penPoints.ToArray() : [],
             LineStyle = _tool is CaptureTool.Line or CaptureTool.Pen ? _lineStyle : (_tool == CaptureTool.Ellipse ? (_lineStyle == "dashed" ? "dashed" : "solid") : "solid"),
@@ -2917,13 +3083,43 @@ internal sealed partial class ScreenshotWindow
             HighlighterStyle = _highlighterStyle,
             Opacity = _highlighterOpacity,
             EraserMode = _eraserMode,
+            MosaicStyle = _mosaicStyle,
+            SpotlightOpacity = _spotlightOpacity,
         };
+    }
+
+    private void UpdateExistingSpotlightsOpacity(double opacity)
+    {
+        var clamped = CaptureAnnotation.ClampSpotlightOpacity(opacity);
+        var changed = false;
+        foreach (var existing in _document.Annotations.Where(item => item.Tool == CaptureTool.Spotlight).ToArray())
+        {
+            if (Math.Abs(existing.SpotlightOpacity - clamped) > 0.001)
+            {
+                _document.Replace(existing with { SpotlightOpacity = clamped });
+                changed = true;
+            }
+        }
+        if (changed) Redraw();
+    }
+
+    private void UpdateSelectedSpotlightCornerRadius(double radiusDip)
+    {
+        if (_selectedId is not { } selectedId) return;
+        var existing = _document.Annotations.FirstOrDefault(item => item.Id == selectedId);
+        if (existing is null || existing.Tool != CaptureTool.Spotlight) return;
+        var scaled = CaptureAnnotation.ClampSpotlightCornerRadius(radiusDip) * Scale;
+        if (Math.Abs(existing.CornerRadius - scaled) <= 0.05) return;
+        _document.Replace(existing with { CornerRadius = scaled });
+        Redraw();
     }
 
     private CaptureAnnotation? Hit(Point point)
     {
         var local = new CapturePoint((point.X * Scale - _region.X) / _region.Width, (point.Y * Scale - _region.Y) / _region.Height);
-        return _document.Annotations.LastOrDefault(annotation => annotation.Hits(local, _region.Width, _region.Height, 4 * Scale));
+        // 前景/非聚光灯标注优先命中，避免焦点内的箭头或文字被下方聚光灯吞掉点击。
+        return _document.Annotations.LastOrDefault(annotation => annotation.Tool != CaptureTool.Spotlight && annotation.Hits(local, _region.Width, _region.Height, 4 * Scale))
+            ?? _document.Annotations.LastOrDefault(annotation => annotation.Tool == CaptureTool.Spotlight && annotation.Hits(local, _region.Width, _region.Height, 4 * Scale));
     }
 
     private void DeleteSelected()
@@ -2954,6 +3150,9 @@ internal sealed partial class ScreenshotWindow
                 ScreenshotHighlighterStyle = _highlighterStyle,
                 ScreenshotHighlighterOpacity = CaptureAnnotation.ClampHighlighterOpacity(_highlighterOpacity),
                 ScreenshotEraserMode = _eraserMode,
+                ScreenshotMosaicStyle = _mosaicStyle,
+                ScreenshotSpotlightOpacity = CaptureAnnotation.ClampSpotlightOpacity(_spotlightOpacity),
+                ScreenshotSpotlightCornerRadius = CaptureAnnotation.ClampSpotlightCornerRadius(_spotlightCornerRadius),
             });
         }
         catch (Exception error)

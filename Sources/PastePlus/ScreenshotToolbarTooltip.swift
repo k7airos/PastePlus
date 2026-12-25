@@ -9,6 +9,7 @@ enum ScreenshotToolbarTooltipID: Hashable {
     case arrow
     case highlighter
     case mosaic
+    case spotlight
     case text
     case stepStamp
     case eraser
@@ -88,9 +89,15 @@ struct ScreenshotToolbarTooltipContent: Equatable {
             )
         case .mosaic:
             return ScreenshotToolbarTooltipContent(
-                title: L("马赛克", "Mosaic"),
-                detail: L("涂抹遮挡敏感信息，可调颗粒大小", "Pixelate sensitive areas with adjustable block size"),
-                shortcut: nil
+                title: L("遮挡（马赛克 / 模糊）", "Redact (Mosaic / Blur)"),
+                detail: L("马赛克或高斯模糊遮挡敏感信息，可调强度", "Pixelate or Gaussian blur sensitive areas with adjustable strength"),
+                shortcut: "M"
+            )
+        case .spotlight:
+            return ScreenshotToolbarTooltipContent(
+                title: L("聚光灯", "Spotlight"),
+                detail: L("框选一个或多个高亮焦点，统一压暗其余背景", "Highlight one or more focus regions and uniformly dim the rest"),
+                shortcut: "F"
             )
         case .text:
             return ScreenshotToolbarTooltipContent(

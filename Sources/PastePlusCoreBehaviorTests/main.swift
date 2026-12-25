@@ -275,6 +275,7 @@ struct PastePlusCoreBehaviorTests {
         localAgentTimingRecognitionPhase()
         stableSortedMatchesStandardSort()
         ScrollingCaptureAutoScrollTests.runAll()
+        try BlurSpotlightTests.runAll()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()

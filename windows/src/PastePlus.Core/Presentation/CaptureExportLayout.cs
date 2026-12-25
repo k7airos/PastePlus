@@ -49,6 +49,7 @@ public static class CaptureExportLayout
                     break;
 
                 case CaptureTool.Mosaic:
+                case CaptureTool.Spotlight:
                 case CaptureTool.Eraser:
                     break;
 
@@ -195,7 +196,8 @@ public static class CaptureExportLayout
     }
 
     /// <summary>
-    /// 按真实绘制层级重排标注：荧光笔置于前景标注下层，涂抹还原（RestoreMask）按真实顺序分段遮罩并刷新。
+    /// 按真实绘制层级重排标注：马赛克/模糊最底层，其次聚光灯，再荧光笔（前景标注下层），最后前景标注；
+    /// 涂抹还原（RestoreMask）按真实顺序分段遮罩并刷新。
     /// </summary>
     public static List<CaptureAnnotation> OrderAnnotationsForRender(
         IEnumerable<CaptureAnnotation> source,
@@ -204,11 +206,23 @@ public static class CaptureExportLayout
     {
         ArgumentNullException.ThrowIfNull(source);
         var result = new List<CaptureAnnotation>();
+        var mosaics = new List<CaptureAnnotation>();
+        var spotlights = new List<CaptureAnnotation>();
         var under = new List<CaptureAnnotation>();
         var fore = new List<CaptureAnnotation>();
 
         void FlushSegment()
         {
+            if (mosaics.Count > 0)
+            {
+                result.AddRange(mosaics);
+                mosaics.Clear();
+            }
+            if (spotlights.Count > 0)
+            {
+                result.AddRange(spotlights);
+                spotlights.Clear();
+            }
             if (under.Count > 0)
             {
                 result.AddRange(under);
@@ -229,7 +243,9 @@ public static class CaptureExportLayout
                 result.Add(item);
                 return;
             }
-            if (item.Tool == CaptureTool.Highlighter) under.Add(item);
+            if (item.Tool == CaptureTool.Mosaic) mosaics.Add(item);
+            else if (item.Tool == CaptureTool.Spotlight) spotlights.Add(item);
+            else if (item.Tool == CaptureTool.Highlighter) under.Add(item);
             else fore.Add(item);
         }
 

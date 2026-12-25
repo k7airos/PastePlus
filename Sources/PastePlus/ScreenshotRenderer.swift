@@ -99,9 +99,15 @@ enum ScreenshotRenderer {
         format: ImageExportFormat
     ) -> Data? {
         let sel = selection.standardized
+        let scale = ScreenshotExportLayout.pointsToPixels(
+            imageWidth: Double(cropped.width),
+            selectionWidthPoints: sel.width
+        )
+        let needsPixelate = annotations.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate }
+        let needsBlur = annotations.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur }
         let mosaicSample: CGImage?
-        if annotations.contains(where: { $0.kind == .mosaic }) {
-            guard let sample = makeMosaicSample(
+        if needsPixelate {
+            guard let sample = ScreenshotPrivacyRenderer.makeMosaicSample(
                 source: cropped,
                 widthPoints: sel.width,
                 heightPoints: sel.height,
@@ -113,12 +119,29 @@ enum ScreenshotRenderer {
         } else {
             mosaicSample = nil
         }
+        let blurSample: CGImage?
+        if needsBlur {
+            let sigma = ScreenshotPrivacyRenderer.gaussianBlurSigmaPixels(
+                intensityPoints: style.mosaicBlockSize,
+                pointsToPixels: scale
+            )
+            guard let sample = ScreenshotPrivacyRenderer.makeGaussianBlurImage(
+                source: cropped,
+                sigmaPixels: sigma
+            ) else {
+                return nil
+            }
+            blurSample = sample
+        } else {
+            blurSample = nil
+        }
         return compose(
             cropped: cropped,
             selectionWidthPoints: sel.width,
             annotations: annotations,
             style: style,
             mosaicSample: mosaicSample,
+            blurSample: blurSample,
             format: format
         )
     }
@@ -128,11 +151,27 @@ enum ScreenshotRenderer {
         screenFrame: CGRect,
         blockSizePoints: Double
     ) -> NSImage? {
-        guard let sample = makeMosaicSample(
+        guard let sample = ScreenshotPrivacyRenderer.makeMosaicSample(
             source: source,
             widthPoints: Double(screenFrame.width),
             heightPoints: Double(screenFrame.height),
             blockSizePoints: blockSizePoints
+        ) else {
+            return nil
+        }
+        return NSImage(cgImage: sample, size: screenFrame.size)
+    }
+
+    static func blurPreviewImage(
+        source: CGImage,
+        screenFrame: CGRect,
+        intensityPoints: Double
+    ) -> NSImage? {
+        guard let sample = ScreenshotPrivacyRenderer.makeGaussianBlurPreviewImage(
+            source: source,
+            widthPoints: Double(screenFrame.width),
+            heightPoints: Double(screenFrame.height),
+            intensityPoints: intensityPoints
         ) else {
             return nil
         }
@@ -280,6 +319,7 @@ enum ScreenshotRenderer {
         annotations: [ScreenshotAnnotation],
         style: ScreenshotStyle,
         mosaicSample: CGImage? = nil,
+        blurSample: CGImage? = nil,
         format: ImageExportFormat = .png
     ) -> Data? {
         let contentWidth = cropped.width
@@ -301,6 +341,7 @@ enum ScreenshotRenderer {
                 annotations: annotations,
                 style: style,
                 mosaicSample: mosaicSample,
+                blurSample: blurSample,
                 format: format
             )
         }
@@ -341,6 +382,7 @@ enum ScreenshotRenderer {
                 annotations: annotations,
                 cornerRadius: radius,
                 mosaicSample: mosaicSample,
+                blurSample: blurSample,
                 shadowBlur: drawsShadow ? blur : nil
             ) else {
                 return nil
@@ -357,7 +399,8 @@ enum ScreenshotRenderer {
             pointsToPixels: scale,
             annotations: annotations,
             cornerRadius: radius,
-            mosaicSample: mosaicSample
+            mosaicSample: mosaicSample,
+            blurSample: blurSample
         ) else {
             return nil
         }
@@ -411,10 +454,12 @@ enum ScreenshotRenderer {
         annotations: [ScreenshotAnnotation],
         cornerRadius: Double,
         mosaicSample: CGImage?,
+        blurSample: CGImage?,
         shadowBlur: Double?
     ) -> NSBitmapImageRep? {
-        let containsMosaic = annotations.contains(where: { $0.kind == .mosaic })
-        guard !containsMosaic || mosaicSample != nil else { return nil }
+        let needsPixelate = annotations.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate }
+        let needsBlur = annotations.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur }
+        guard (!needsPixelate || mosaicSample != nil) && (!needsBlur || blurSample != nil) else { return nil }
         guard canvasWidth > 0, canvasHeight > 0,
               let rep = makeBitmap(width: canvasWidth, height: canvasHeight) else {
             return nil
@@ -469,6 +514,7 @@ enum ScreenshotRenderer {
             imageHeight: Double(cropped.height),
             pointsToPixels: pointsToPixels,
             mosaicSample: mosaicSample,
+            blurSample: blurSample,
             context: cg
         )
         cg.restoreGState()
@@ -485,13 +531,88 @@ enum ScreenshotRenderer {
         imageHeight: Double,
         pointsToPixels: Double,
         mosaicSample: CGImage?,
+        blurSample: CGImage?,
         context cg: CGContext
     ) {
         let segments = ScreenshotAnnotationLayering.segments(from: annotations)
-        for segment in segments {
-            if let mosaicSample, !segment.mosaics.isEmpty {
-                drawMosaicAnnotations(segment.mosaics, sample: mosaicSample, in: contentRect, context: cg)
+        let spotlights = ScreenshotAnnotationLayering.spotlights(in: annotations)
+
+        if spotlights.isEmpty {
+            for segment in segments {
+                if !segment.mosaics.isEmpty {
+                    ScreenshotPrivacyRenderer.drawMosaicAnnotations(
+                        segment.mosaics,
+                        pixelateSample: mosaicSample,
+                        blurSample: blurSample,
+                        in: contentRect,
+                        context: cg
+                    )
+                }
+                if !segment.highlighters.isEmpty {
+                    drawAnnotations(
+                        segment.highlighters,
+                        in: contentRect,
+                        imageWidth: imageWidth,
+                        imageHeight: imageHeight,
+                        pointsToPixels: pointsToPixels
+                    )
+                }
+                if !segment.foregrounds.isEmpty {
+                    drawAnnotations(
+                        segment.foregrounds,
+                        in: contentRect,
+                        imageWidth: imageWidth,
+                        imageHeight: imageHeight,
+                        pointsToPixels: pointsToPixels
+                    )
+                }
+                if let restoreMask = segment.restoreMask {
+                    ScreenshotPrivacyRenderer.drawRestoreMask(
+                        restoreMask,
+                        source: cropped,
+                        in: contentRect,
+                        imageWidth: imageWidth,
+                        imageHeight: imageHeight,
+                        context: cg
+                    )
+                }
             }
+            return
+        }
+
+        // 1. 隐私层（马赛克/高斯模糊 + 还原橡皮擦）
+        for segment in segments {
+            if !segment.mosaics.isEmpty {
+                ScreenshotPrivacyRenderer.drawMosaicAnnotations(
+                    segment.mosaics,
+                    pixelateSample: mosaicSample,
+                    blurSample: blurSample,
+                    in: contentRect,
+                    context: cg
+                )
+            }
+            if let restoreMask = segment.restoreMask {
+                ScreenshotPrivacyRenderer.drawRestoreMask(
+                    restoreMask,
+                    source: cropped,
+                    in: contentRect,
+                    imageWidth: imageWidth,
+                    imageHeight: imageHeight,
+                    context: cg
+                )
+            }
+        }
+        // 2. 单一统一聚光灯暗色蒙版（同时挖空所有焦点，不叠加变黑）
+        ScreenshotPrivacyRenderer.drawUnifiedSpotlightMask(
+            spotlights,
+            in: contentRect,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
+            context: cg,
+            yAxisUp: true
+        )
+        // 3. 荧光笔与前景标注位于聚光灯之上
+        for segment in segments {
             if !segment.highlighters.isEmpty {
                 drawAnnotations(
                     segment.highlighters,
@@ -510,16 +631,6 @@ enum ScreenshotRenderer {
                     pointsToPixels: pointsToPixels
                 )
             }
-            if let restoreMask = segment.restoreMask {
-                drawRestoreMask(
-                    restoreMask,
-                    cropped: cropped,
-                    in: contentRect,
-                    imageWidth: imageWidth,
-                    imageHeight: imageHeight,
-                    context: cg
-                )
-            }
         }
     }
 
@@ -531,7 +642,8 @@ enum ScreenshotRenderer {
         pointsToPixels: Double,
         annotations: [ScreenshotAnnotation],
         cornerRadius: Double,
-        mosaicSample: CGImage?
+        mosaicSample: CGImage?,
+        blurSample: CGImage?
     ) -> NSBitmapImageRep? {
         renderCanvasBitmap(
             cropped: cropped,
@@ -542,63 +654,9 @@ enum ScreenshotRenderer {
             annotations: annotations,
             cornerRadius: cornerRadius,
             mosaicSample: mosaicSample,
+            blurSample: blurSample,
             shadowBlur: nil
         )
-    }
-
-    private static func makeMosaicSample(
-        source: CGImage,
-        widthPoints: Double,
-        heightPoints: Double,
-        blockSizePoints: Double
-    ) -> CGImage? {
-        guard widthPoints > 0, heightPoints > 0, blockSizePoints > 0 else { return nil }
-        let sampleWidth = max(1, Int((widthPoints / blockSizePoints).rounded(.up)))
-        let sampleHeight = max(1, Int((heightPoints / blockSizePoints).rounded(.up)))
-        let colorSpace = source.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let cg = CGContext(
-            data: nil,
-            width: sampleWidth,
-            height: sampleHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        let bounds = CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight)
-        cg.clear(bounds)
-        cg.interpolationQuality = .medium
-        cg.draw(source, in: bounds)
-        return cg.makeImage()
-    }
-
-    private static func drawMosaicAnnotations(
-        _ annotations: [ScreenshotAnnotation],
-        sample: CGImage,
-        in contentRect: NSRect,
-        context: CGContext
-    ) {
-        for annotation in annotations where annotation.kind == .mosaic {
-            let minX = min(annotation.startX, annotation.endX)
-            let maxX = max(annotation.startX, annotation.endX)
-            let minY = min(annotation.startY, annotation.endY)
-            let maxY = max(annotation.startY, annotation.endY)
-            let rect = NSRect(
-                x: contentRect.minX + minX * contentRect.width,
-                y: contentRect.minY + (1 - maxY) * contentRect.height,
-                width: (maxX - minX) * contentRect.width,
-                height: (maxY - minY) * contentRect.height
-            )
-            guard rect.width > 0, rect.height > 0 else { continue }
-
-            context.saveGState()
-            context.clip(to: rect)
-            context.interpolationQuality = .none
-            context.draw(sample, in: contentRect)
-            context.restoreGState()
-        }
     }
 
     private static func makeBitmap(width: Int, height: Int) -> NSBitmapImageRep? {
@@ -726,7 +784,7 @@ enum ScreenshotRenderer {
                 path.lineWidth = lineWidth
                 path.stroke()
 
-            case .mosaic, .eraser:
+            case .mosaic, .spotlight, .eraser:
                 continue
 
             case .ellipse:
@@ -942,52 +1000,6 @@ enum ScreenshotRenderer {
         }
     }
 
-    private static func drawRestoreMask(
-        _ annotation: ScreenshotAnnotation,
-        cropped: CGImage,
-        in contentRect: NSRect,
-        imageWidth: Double,
-        imageHeight: Double,
-        context: CGContext
-    ) {
-        let canvasPoints = annotation.points.map {
-            ScreenshotPoint(
-                x: contentRect.minX + $0.x * contentRect.width,
-                y: contentRect.minY + (1 - $0.y) * contentRect.height
-            )
-        }
-        guard let first = canvasPoints.first else { return }
-        let shorter = min(imageWidth, imageHeight)
-        let lineWidth = max(1, annotation.lineWidthNormalized * shorter)
-        let clipPath: CGPath?
-        if canvasPoints.count == 1 {
-            let r = lineWidth / 2
-            clipPath = CGPath(
-                ellipseIn: CGRect(x: first.x - r, y: first.y - r, width: lineWidth, height: lineWidth),
-                transform: nil
-            )
-        } else {
-            let points = ScreenshotPenGeometry.strokePoints(canvasPoints, lineWidth: lineWidth)
-            let mutable = CGMutablePath()
-            mutable.move(to: CGPoint(x: points[0].x, y: points[0].y))
-            for point in points.dropFirst() {
-                mutable.addLine(to: CGPoint(x: point.x, y: point.y))
-            }
-            clipPath = mutable.copy(
-                strokingWithWidth: CGFloat(lineWidth),
-                lineCap: .round,
-                lineJoin: .round,
-                miterLimit: 4
-            )
-        }
-        guard let clipPath else { return }
-        context.saveGState()
-        context.addPath(clipPath)
-        context.clip()
-        context.draw(cropped, in: contentRect)
-        context.restoreGState()
-    }
-
     private static func continuousRoundedPath(in rect: CGRect, radius: Double) -> CGPath {
         let maxRadius = min(Double(rect.width), Double(rect.height)) / 2
         let clamped = min(max(radius, 0), maxRadius)
@@ -1018,12 +1030,14 @@ enum ScreenshotRenderer {
         annotations: [ScreenshotAnnotation],
         style: ScreenshotStyle,
         mosaicSample: CGImage?,
+        blurSample: CGImage?,
         format: ImageExportFormat
     ) -> Data? {
         let contentWidth = cropped.width
         let contentHeight = cropped.height
-        let containsMosaic = annotations.contains(where: { $0.kind == .mosaic })
-        guard !containsMosaic || mosaicSample != nil else { return nil }
+        let needsPixelate = annotations.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .pixelate }
+        let needsBlur = annotations.contains { $0.kind == .mosaic && $0.resolvedMosaicStyle == .gaussianBlur }
+        guard (!needsPixelate || mosaicSample != nil) && (!needsBlur || blurSample != nil) else { return nil }
 
         let framed = ScreenshotExportLayout.pixelAlignedFramedLayout(
             imageWidth: contentWidth,
@@ -1152,6 +1166,7 @@ enum ScreenshotRenderer {
             imageHeight: Double(contentHeight),
             pointsToPixels: scale,
             mosaicSample: mosaicSample,
+            blurSample: blurSample,
             context: cg
         )
 

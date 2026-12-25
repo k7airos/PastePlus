@@ -31,6 +31,7 @@ internal sealed partial class ScreenshotWindow
         public const string Arrow = ""; // 向右箭头，旋转 -45° 后是 mac 的 arrow.up.right
         public const string Highlighter = "\uE7E6";
         public const string Mosaic = "";
+        public const string Spotlight = "\uEA80";
         public const string Text = "";
         public const string Eraser = "\uE75C";
         public const string Record = "";
@@ -87,7 +88,8 @@ internal sealed partial class ScreenshotWindow
             (CaptureTool.Ellipse, CaptureIcons.Ellipse, L("椭圆：绘制椭圆或圆圈标注（O）", "Ellipse: draw oval or circle annotations (O)")),
             (CaptureTool.Arrow, CaptureIcons.Arrow, L("箭头：用箭头指向重点（A）", "Arrow: point to details with an arrow (A)")),
             (CaptureTool.Highlighter, CaptureIcons.Highlighter, L("荧光笔：半透明高亮重点内容，按住 Shift 画直线（H）", "Highlighter: translucent highlight; hold Shift for straight line (H)")),
-            (CaptureTool.Mosaic, CaptureIcons.Mosaic, L("马赛克：涂抹遮挡敏感信息（M）", "Mosaic: pixelate sensitive content (M)")),
+            (CaptureTool.Mosaic, CaptureIcons.Mosaic, L("遮挡：马赛克或高斯模糊遮挡敏感信息（M）", "Redact: mosaic or gaussian blur sensitive content (M)")),
+            (CaptureTool.Spotlight, CaptureIcons.Spotlight, L("聚光灯：框选一个或多个高亮焦点，统一压暗其余背景（F）", "Spotlight: highlight one or more focus areas and dim the rest (F)")),
             (CaptureTool.Text, CaptureIcons.Text, L("文字：在截图上添加文字说明（T）", "Text: add text labels to the capture (T)")),
             (CaptureTool.StepStamp, "①", L("步数图章：单击放置编号圆标（N）", "Step Stamp: click to place numbered badges (N)")),
             (CaptureTool.Eraser, CaptureIcons.Eraser, L("橡皮擦：擦除已有标注或局部还原原图（E）", "Eraser: remove annotations or restore original pixels (E)")),
@@ -291,7 +293,63 @@ internal sealed partial class ScreenshotWindow
                 _options.Children.Add(NumberChip());
                 break;
             case CaptureTool.Mosaic:
-                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Mosaic, L("颗粒", "Block"), 6, 40, _mosaicBlock, 56, value => _mosaicBlock = Math.Round(value)));
+                _options.Children.Add(_chrome.Chip(
+                    _chrome.Text(L("模式", "Mode"), 10, _chrome.LabelColor),
+                    _chrome.Choices([L("马赛克", "Mosaic"), L("模糊", "Blur")], _mosaicStyle == MosaicStyle.GaussianBlur ? 1 : 0, index =>
+                    {
+                        var nextStyle = index == 1 ? MosaicStyle.GaussianBlur : MosaicStyle.Pixelate;
+                        _mosaicStyle = nextStyle;
+                        SaveAnnotationPreferences();
+                        if (_selectedId is { } selectedId
+                            && _document.Annotations.FirstOrDefault(item => item.Id == selectedId) is { Tool: CaptureTool.Mosaic } selectedMosaic
+                            && selectedMosaic.MosaicStyle != nextStyle)
+                        {
+                            _document.Replace(selectedMosaic with { MosaicStyle = nextStyle });
+                            Redraw();
+                        }
+                        BuildOptions();
+                    }, horizontalPadding: 7).Element));
+                _options.Children.Add(_chrome.SliderChip(
+                    CaptureIcons.Mosaic,
+                    _mosaicStyle == MosaicStyle.GaussianBlur ? L("强度", "Blur") : L("颗粒", "Block"),
+                    6,
+                    36,
+                    Math.Clamp(_mosaicBlock, 6, 36),
+                    56,
+                    value => _mosaicBlock = Math.Round(value),
+                    value => $"{Math.Round(value):0}"));
+                break;
+            case CaptureTool.Spotlight:
+                _options.Children.Add(_chrome.SliderChip(
+                    CaptureIcons.Shadow,
+                    L("压暗", "Dim"),
+                    20,
+                    85,
+                    _spotlightOpacity * 100,
+                    52,
+                    value =>
+                    {
+                        _spotlightOpacity = CaptureAnnotation.ClampSpotlightOpacity(value / 100.0);
+                        _annotationPrefsDirty = true;
+                        _annotationPrefsDebouncer.Restart();
+                        UpdateExistingSpotlightsOpacity(_spotlightOpacity);
+                    },
+                    value => $"{Math.Round(value):0}%"));
+                _options.Children.Add(_chrome.SliderChip(
+                    CaptureIcons.Corner,
+                    L("圆角", "Radius"),
+                    0,
+                    40,
+                    _spotlightCornerRadius,
+                    48,
+                    value =>
+                    {
+                        _spotlightCornerRadius = CaptureAnnotation.ClampSpotlightCornerRadius(Math.Round(value));
+                        _annotationPrefsDirty = true;
+                        _annotationPrefsDebouncer.Restart();
+                        UpdateSelectedSpotlightCornerRadius(_spotlightCornerRadius);
+                    },
+                    value => $"{Math.Round(value):0}"));
                 break;
             case CaptureTool.StepStamp:
                 _options.Children.Add(_chrome.SliderChip(CaptureIcons.Stroke, L("大小", "Size"), 1, 20, _size, 56, value =>

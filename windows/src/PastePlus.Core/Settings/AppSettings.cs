@@ -484,6 +484,9 @@ public sealed record AppSettings
     public Presentation.HighlighterStyle ScreenshotHighlighterStyle { get; init; } = Presentation.HighlighterStyle.Freehand;
     public double ScreenshotHighlighterOpacity { get; init; } = Presentation.CaptureAnnotation.DefaultHighlighterOpacity;
     public Presentation.EraserMode ScreenshotEraserMode { get; init; } = Presentation.EraserMode.Vector;
+    public Presentation.MosaicStyle ScreenshotMosaicStyle { get; init; } = Presentation.MosaicStyle.Pixelate;
+    public double ScreenshotSpotlightOpacity { get; init; } = Presentation.CaptureAnnotation.DefaultSpotlightOpacity;
+    public double ScreenshotSpotlightCornerRadius { get; init; } = Presentation.CaptureAnnotation.DefaultSpotlightCornerRadius;
     public uint ScreenshotBackground { get; init; }
     public double ScreenshotStrokeSize { get; init; } = 4.8;
     public double ScreenshotTextSize { get; init; } = 18;
