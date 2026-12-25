@@ -40,23 +40,68 @@ internal static class TextResultDialog
             copyText,
             autoTranslate);
 
+    /// <summary>直接展示或翻译已有 OCR 结果 / 局部选中文本，避免重复识别。</summary>
+    public static Task ShowPreparedAsync(
+        XamlRoot root,
+        nint ownerHwnd,
+        Action activateOwner,
+        string text,
+        IReadOnlyList<StructuredOcrBlock> blocks,
+        SettingsService settings,
+        Func<string, Task> copyText,
+        bool autoTranslate = false,
+        string? title = null) =>
+        ShowCoreAsync(
+            root,
+            ownerHwnd,
+            activateOwner,
+            recognizeAsync: null,
+            preparedResult: (text ?? "", blocks ?? []),
+            settings,
+            copyText,
+            autoTranslate,
+            title);
+
     /// <summary>支持带空间坐标的结构化文字识别结果（Markdown 表格 / TSV / 去行号代码）。</summary>
-    public static async Task ShowAsync(
+    public static Task ShowAsync(
         XamlRoot root,
         nint ownerHwnd,
         Action activateOwner,
         Func<CancellationToken, Task<(string Text, IReadOnlyList<StructuredOcrBlock> Blocks)>> recognizeAsync,
         SettingsService settings,
         Func<string, Task> copyText,
-        bool autoTranslate = false)
+        bool autoTranslate = false,
+        string? title = null) =>
+        ShowCoreAsync(
+            root,
+            ownerHwnd,
+            activateOwner,
+            recognizeAsync,
+            preparedResult: null,
+            settings,
+            copyText,
+            autoTranslate,
+            title);
+
+    private static async Task ShowCoreAsync(
+        XamlRoot root,
+        nint ownerHwnd,
+        Action activateOwner,
+        Func<CancellationToken, Task<(string Text, IReadOnlyList<StructuredOcrBlock> Blocks)>>? recognizeAsync,
+        (string Text, IReadOnlyList<StructuredOcrBlock> Blocks)? preparedResult,
+        SettingsService settings,
+        Func<string, Task> copyText,
+        bool autoTranslate,
+        string? title)
     {
         if (!OpenDialogs.Add(root)) return;
         try
         {
             var palette = Palette.For(settings.Current);
-            var originalText = "";
-            IReadOnlyList<StructuredOcrBlock> recognizedBlocks = [];
-            var recognizing = true;
+            var hasPrepared = preparedResult.HasValue;
+            var originalText = hasPrepared ? preparedResult!.Value.Text : "";
+            IReadOnlyList<StructuredOcrBlock> recognizedBlocks = hasPrepared ? preparedResult!.Value.Blocks : [];
+            var recognizing = !hasPrepared;
             var statusOverridden = false;
             var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
 
@@ -469,11 +514,11 @@ internal static class TextResultDialog
             var dialog = new ContentDialog
             {
                 XamlRoot = root,
-                Title = autoTranslate ? L("识别并翻译", "OCR & Translate") : L("识别文字", "Recognized Text"),
+                Title = title ?? (autoTranslate ? L("识别并翻译", "OCR & Translate") : L("识别文字", "Recognized Text")),
                 Content = new ScrollViewer { Content = panel, MaxHeight = 560 },
                 PrimaryButtonText = L("复制文字", "Copy"),
                 CloseButtonText = L("关闭", "Close"),
-                IsPrimaryButtonEnabled = false,
+                IsPrimaryButtonEnabled = hasPrepared,
             };
             dialog.Opened += (_, _) =>
             {
@@ -487,33 +532,51 @@ internal static class TextResultDialog
                 catch (ObjectDisposedException) { }
             };
 
+            void ApplyReadyState(bool recognitionSucceeded)
+            {
+                bool willAutoTranslate = autoTranslate && recognitionSucceeded && !string.IsNullOrWhiteSpace(originalText);
+                progressRing.IsActive = false;
+                progressRing.Visibility = Visibility.Collapsed;
+                editor.IsReadOnly = willAutoTranslate;
+                editor.PlaceholderText = "";
+                dialog.IsPrimaryButtonEnabled = true;
+                translate.IsEnabled = !willAutoTranslate;
+                saveText.IsEnabled = true;
+                copyMarkdownTable.IsEnabled = true;
+                copyTsvTable.IsEnabled = true;
+                copyCleanCode.IsEnabled = true;
+            }
+
+            void ApplyRecognizedStatus(string recognized)
+            {
+                if (statusOverridden) return;
+                if (string.IsNullOrWhiteSpace(recognized))
+                {
+                    status.Text = L("未识别到文字，可手动输入或关闭后重新框选。", "No text recognized. You can type manually or close and select again.");
+                }
+                else if (StructuredOcrFormatter.LooksLikeTable(recognizedBlocks))
+                {
+                    status.Text = L("检测到表格结构，可直接复制为 Markdown 表格或 TSV。", "Table layout detected — copy directly as Markdown table or TSV.");
+                }
+                else
+                {
+                    status.Text = "";
+                }
+            }
+
             async Task RunRecognitionAsync()
             {
                 var recognitionSucceeded = false;
                 try
                 {
-                    var detailed = await recognizeAsync(cancelToken);
+                    var detailed = await recognizeAsync!(cancelToken);
                     var recognized = detailed.Text;
                     if (closed) return;
                     recognitionSucceeded = true;
                     originalText = recognized;
                     recognizedBlocks = detailed.Blocks;
                     editor.Text = recognized;
-                    if (!statusOverridden)
-                    {
-                        if (string.IsNullOrWhiteSpace(recognized))
-                        {
-                            status.Text = L("未识别到文字，可手动输入或关闭后重新框选。", "No text recognized. You can type manually or close and select again.");
-                        }
-                        else if (StructuredOcrFormatter.LooksLikeTable(recognizedBlocks))
-                        {
-                            status.Text = L("检测到表格结构，可直接复制为 Markdown 表格或 TSV。", "Table layout detected — copy directly as Markdown table or TSV.");
-                        }
-                        else
-                        {
-                            status.Text = "";
-                        }
-                    }
+                    ApplyRecognizedStatus(recognized);
                 }
                 catch (OperationCanceledException) when (closed || cancelToken.IsCancellationRequested)
                 {
@@ -528,20 +591,7 @@ internal static class TextResultDialog
                 finally
                 {
                     recognizing = false;
-                    if (!closed)
-                    {
-                        bool willAutoTranslate = autoTranslate && recognitionSucceeded && !string.IsNullOrWhiteSpace(originalText);
-                        progressRing.IsActive = false;
-                        progressRing.Visibility = Visibility.Collapsed;
-                        editor.IsReadOnly = willAutoTranslate;
-                        editor.PlaceholderText = "";
-                        dialog.IsPrimaryButtonEnabled = true;
-                        translate.IsEnabled = !willAutoTranslate;
-                        saveText.IsEnabled = true;
-                        copyMarkdownTable.IsEnabled = true;
-                        copyTsvTable.IsEnabled = true;
-                        copyCleanCode.IsEnabled = true;
-                    }
+                    if (!closed) ApplyReadyState(recognitionSucceeded);
                 }
 
                 if (autoTranslate && recognitionSucceeded && !closed && !string.IsNullOrWhiteSpace(editor.Text))
@@ -554,7 +604,18 @@ internal static class TextResultDialog
 
             try
             {
-                recognitionTask = RunRecognitionAsync();
+                if (hasPrepared)
+                {
+                    editor.Text = originalText;
+                    ApplyRecognizedStatus(originalText);
+                    ApplyReadyState(recognitionSucceeded: true);
+                    if (autoTranslate && !string.IsNullOrWhiteSpace(editor.Text))
+                        translationTask = RunTranslationAsync();
+                }
+                else
+                {
+                    recognitionTask = RunRecognitionAsync();
+                }
                 EnsureForeground();
                 if (await dialog.ShowAsync() == ContentDialogResult.Primary && !recognizing)
                 {

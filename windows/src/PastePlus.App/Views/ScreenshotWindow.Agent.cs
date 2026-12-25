@@ -262,6 +262,7 @@ internal sealed partial class ScreenshotWindow
         if (_imageMode || _closing || _saving || !_locked || !CommitText()) return;
         HideAgentBubble();
         CloseRecordSettings();
+        ExitOcrMode();
         if (_agentDock is null)
         {
             _agentDock = _chrome.Panel(BuildAgentDock(), new Thickness(12), fill: _chrome.SettingsFill);

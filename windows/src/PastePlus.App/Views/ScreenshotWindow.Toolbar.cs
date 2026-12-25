@@ -121,7 +121,7 @@ internal sealed partial class ScreenshotWindow
         tools.Children.Add(_undoButton.Element);
         tools.Children.Add(_redoButton.Element);
         tools.Children.Add(_chrome.ToolButton(Icons.Download, SaveTooltip(hotKeys.ScreenshotSaveHotKey), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
-        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), ShowRecordSettings);
+        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), () => { ExitOcrMode(); ShowRecordSettings(); });
         _recordButton.Enabled = !_imageMode;
         tools.Children.Add(_recordButton.Element);
         var longButton = _chrome.ToolButton(CaptureIcons.LongScreenshot, LongCaptureTooltip(hotKeys.ScreenshotLongCaptureHotKey), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
@@ -587,6 +587,7 @@ internal sealed partial class ScreenshotWindow
     private void TogglePicker()
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText()) return;
+        ExitOcrMode();
         CloseRecordSettings();
         _picking = !_picking;
         if (!_picking) { _loupe.Visibility = Visibility.Collapsed; ShowSelection(); }
@@ -636,9 +637,11 @@ internal sealed partial class ScreenshotWindow
 
     private void RefreshToolButtons()
     {
-        foreach (var (tool, button) in _toolButtons) button.Selected = tool == _tool && !_picking;
+        foreach (var (tool, button) in _toolButtons) button.Selected = tool == _tool && !_picking && !_ocrActive && !_ocrRecognizing;
         _pickButton.Selected = _picking;
         _pickButton.SetTooltip(PickerTooltip(_picking));
+        _ocrButton.Selected = _ocrActive || _ocrRecognizing;
+        _ocrButton.SetTooltip(OcrButtonTooltip());
         _recordButton.Selected = _recordPanel is not null;
         _agentButton.Selected = _agentDock is not null;
     }
@@ -777,7 +780,7 @@ internal sealed partial class ScreenshotWindow
         _selection.RadiusX = _selection.RadiusY = radius;
         _selection.StrokeThickness = _locked ? 1.5 : 2;
 
-        var showHandles = visible && _locked;
+        var showHandles = visible && _locked && !_ocrActive && !_ocrRecognizing;
         if (showHandles)
         {
             var centerX = content.Left + content.Width / 2;
@@ -792,7 +795,7 @@ internal sealed partial class ScreenshotWindow
             foreach (var handle in _handles) handle.Visibility = showHandles ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        var labelVisibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        var labelVisibility = visible && !_ocrActive ? Visibility.Visible : Visibility.Collapsed;
         if (_sizeLabel.Visibility != labelVisibility) _sizeLabel.Visibility = labelVisibility;
         if (visible)
         {

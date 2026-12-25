@@ -87,6 +87,7 @@ internal sealed partial class ScreenshotWindow
     private readonly SettingsService _settings;
     private readonly Grid _root = new();
     private readonly CursorCanvas _overlay = new();
+    private Grid? _imageHostGrid;
     private ScrollViewer? _imageScroller;
     private readonly Canvas _scene = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Canvas _annotations = new();
@@ -285,10 +286,10 @@ internal sealed partial class ScreenshotWindow
         {
             _instructions.Visibility = _hint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             _statusTimer.Stop();
-            if (_hint.Text.Length > 0) _statusTimer.Start();
+            if (_hint.Text.Length > 0) { PlaceInstructions(); _statusTimer.Start(); }
         });
         _instructions.SizeChanged += (_, _) => PlaceInstructions();
-        _overlay.SizeChanged += (_, _) => { PlaceInstructions(); UpdateSelectionChrome(); PlaceToolbar(); };
+        _overlay.SizeChanged += (_, _) => { PlaceInstructions(); UpdateSelectionChrome(); PlaceToolbar(); SyncOcrOverlayBounds(); };
         _overlay.Children.Add(_instructions);
         _overlay.Children.Add(_text);
         _root.Children.Add(_overlay);
@@ -308,6 +309,7 @@ internal sealed partial class ScreenshotWindow
             _toolbar.Visibility = Visibility.Visible;
             Content = null;
             var editor = new Grid { RequestedTheme = palette.ElementTheme, Background = Palette.Brush(palette.BgBase) };
+            _imageHostGrid = editor;
             ApplySystemControlTheme(editor, palette);
             editor.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             editor.RowDefinitions.Add(new RowDefinition());
@@ -374,7 +376,7 @@ internal sealed partial class ScreenshotWindow
         _overlay.Children.Add(_loupe);
         _overlay.DoubleTapped += (_, args) =>
         {
-            if (_saving || _modalDialogOpen || !_locked || !CommitText()) return;
+            if (_saving || _modalDialogOpen || _ocrActive || _ocrRecognizing || !_locked || !CommitText()) return;
             var position = args.GetPosition(_overlay);
             if (Hit(position) is { Tool: CaptureTool.Text } annotation) BeginText(annotation.Start, annotation);
             else if (_pinEdit is not null && Contains(position) && _tool != CaptureTool.Text && _tool != CaptureTool.Eraser) _ = CompleteAsync("pin");
@@ -508,6 +510,7 @@ internal sealed partial class ScreenshotWindow
         if (_closing) return;
         _closing = true;
         _savePrerender.Cancel();
+        DisposeOcr();
         DisposeAgent();
         _cancelReveal?.Invoke();
         _cancelReveal = null;
@@ -555,6 +558,7 @@ internal sealed partial class ScreenshotWindow
         _loupe.Children.Clear();
         _loupeCells = null;
         _root.Children.Clear();
+        _imageHostGrid = null;
         _imageScroller = null;
         // SoftwareBitmapSource 持有一份显存 / 内存里的整屏画面，关窗时立即释放。
         (_background as IDisposable)?.Dispose();
@@ -577,6 +581,7 @@ internal sealed partial class ScreenshotWindow
     private void SetTool(CaptureTool tool, bool fromUser = false)
     {
         if (!CommitText()) return;
+        if (fromUser && (_ocrActive || _ocrRecognizing)) ExitOcrMode();
         var changed = _tool != tool;
         _tool = tool;
         _picking = false;
@@ -606,6 +611,12 @@ internal sealed partial class ScreenshotWindow
         var currentPoint = args.GetCurrentPoint(_overlay);
         if (currentPoint.Properties.IsRightButtonPressed)
         {
+            if (_ocrActive || _ocrRecognizing)
+            {
+                ExitOcrMode(showCancelledHint: _ocrRecognizing);
+                args.Handled = true;
+                return;
+            }
             if (_picking)
             {
                 ExitColorPicker();
@@ -626,6 +637,7 @@ internal sealed partial class ScreenshotWindow
             }
             return;
         }
+        if (_ocrActive || _ocrRecognizing) return;
         if (_picking) { _ = PickAsync(currentPoint.Position); return; }
         if (!currentPoint.Properties.IsLeftButtonPressed) return;
         if (!CommitText()) return;
@@ -715,6 +727,7 @@ internal sealed partial class ScreenshotWindow
             return;
         }
         var wasLocked = _locked;
+        ExitOcrMode();
         ResetAgent();
         _document.Clear();
         _selectedId = null;
@@ -747,6 +760,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_saving || _awaitingWindowCapture || _modalDialogOpen) return;
         var point = args.GetCurrentPoint(_overlay).Position;
+        if (_ocrActive || _ocrRecognizing) { UpdateOverlayCursor(point); return; }
         if (_picking) { PreviewColor(point); UpdateOverlayCursor(point); return; }
         if (_selectionMoveStart is { } moveStart)
         {
@@ -873,7 +887,7 @@ internal sealed partial class ScreenshotWindow
 
     private void EndSelection(object sender, PointerRoutedEventArgs args)
     {
-        if (_saving || _awaitingWindowCapture || _modalDialogOpen) return;
+        if (_saving || _awaitingWindowCapture || _modalDialogOpen || _ocrActive || _ocrRecognizing) return;
         var pointerPos = args.GetCurrentPoint(_overlay).Position;
         if (_selectionMoveStart is not null)
         {
@@ -1805,6 +1819,7 @@ internal sealed partial class ScreenshotWindow
         PlaceSizeLabel();
         if (_recordPanel is not null) PlaceRecordPanel();
         PlaceAgentChrome();
+        PlaceOcrChrome();
     }
 
     private void SetToolbarDimmed(bool active)
@@ -1826,6 +1841,11 @@ internal sealed partial class ScreenshotWindow
 
     private void UpdateOverlayCursor(Point point)
     {
+        if (_ocrActive || _ocrRecognizing)
+        {
+            _overlay.SetCursor(InputSystemCursorShape.Arrow);
+            return;
+        }
         if (_picking || !_locked)
         {
             _overlay.SetCursor(InputSystemCursorShape.Cross);
@@ -1872,6 +1892,14 @@ internal sealed partial class ScreenshotWindow
     private void PlaceInstructions()
     {
         if (_instructions is null) return;
+        if (_imageMode && _imageScroller is { ViewportWidth: > 0 } scroller)
+        {
+            var left = scroller.HorizontalOffset + Math.Max(12, (scroller.ViewportWidth - _instructions.ActualWidth) / 2);
+            var top = scroller.VerticalOffset + 12;
+            Canvas.SetLeft(_instructions, Math.Clamp(left, 12, Math.Max(12, _overlay.ActualWidth - _instructions.ActualWidth - 12)));
+            Canvas.SetTop(_instructions, Math.Clamp(top, 12, Math.Max(12, _overlay.ActualHeight - _instructions.ActualHeight - 12)));
+            return;
+        }
         Canvas.SetLeft(_instructions, Math.Max(12, (_overlay.ActualWidth - _instructions.ActualWidth) / 2));
         Canvas.SetTop(_instructions, _imageMode
             ? 12
@@ -2174,6 +2202,7 @@ internal sealed partial class ScreenshotWindow
                 return;
             }
             if (HandleAgentKey(args, ctrl, alt, shift, windows)) return;
+            if (HandleOcrKey(args, ctrl, alt, shift, windows)) return;
             var focused = _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
             if (focused is TextBox focusedText && focusedText != _text || focused is PasswordBox or ComboBox or NumberBox) return;
             if (_text.Visibility == Visibility.Visible)
@@ -2268,6 +2297,7 @@ internal sealed partial class ScreenshotWindow
                         }
                         else
                         {
+                            ExitOcrMode();
                             ShowRecordSettings();
                         }
                     }
@@ -2345,6 +2375,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_closing || _saving || _modalDialogOpen || !_locked || !_region.IsValid || _frame.Pixels.Length == 0) return;
         if (!CommitText() || AgentBlocksExport()) return;
+        ExitOcrMode();
         CloseRecordSettings();
         _saving = true;
         SyncToolbarHitTest();
