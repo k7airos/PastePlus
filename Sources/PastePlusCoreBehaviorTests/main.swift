@@ -270,6 +270,7 @@ struct PastePlusCoreBehaviorTests {
         liveTextTilesCoverOversizedImages()
         localAgentTimingRecognitionPhase()
         stableSortedMatchesStandardSort()
+        try designTokensAndContrastContractsPass()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
@@ -2786,7 +2787,9 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(MenuBarDropdownTab.allCases.map(\.historyFilter), HistoryFilter.allCases)
         expectEqual(MenuBarDropdownTab.allCases.map(\.title), ["全部", "收藏", "文本", "链接", "图片", "待办", "二维码"])
         expectEqual(MenuBarDropdownTab.allCases.map(\.systemImage), HistoryFilter.allCases.map(\.systemImage))
-        // 320pt panel, 8pt padding ×2, 8pt gap → two ~148pt cells fill the width.
+        // 360pt panel, 8pt padding ×2, 8pt gap → two 168pt cells fill the width cleanly on the 8pt grid.
+        expectEqual(MenuBarDropdownLayout.preferredWidth, 360)
+        expectEqual(MenuBarDropdownLayout.mediaThumbLength(panelWidth: 360), 168)
         expectEqual(MenuBarDropdownLayout.mediaThumbLength(panelWidth: 320), 148)
     }
 
@@ -8466,7 +8469,7 @@ extension PastePlusCoreBehaviorTests {
             let mid = PanelBackdropPolicy.scrimOpacity(intensity: 0.5, isDark: isDark)
             let high = PanelBackdropPolicy.scrimOpacity(intensity: 1.0, isDark: isDark)
             expectTrue(low > mid && mid > high)
-            expectTrue(high >= 0.40)
+            expectTrue(high >= (isDark ? 0.66 - 1e-9 : 0.70 - 1e-9))
             expectEqual(
                 PanelBackdropPolicy.scrimOpacity(intensity: 1.0, isDark: isDark, reduceTransparency: true),
                 1.0

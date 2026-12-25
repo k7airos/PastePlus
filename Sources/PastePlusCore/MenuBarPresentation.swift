@@ -60,7 +60,7 @@ public enum MenuBarDropdownTab: String, CaseIterable, Identifiable, Equatable, S
 
 /// Preferred size of the compact status-item multi-tab dropdown.
 public enum MenuBarDropdownLayout {
-    public static let preferredWidth: Double = 320
+    public static let preferredWidth: Double = 360
     public static let preferredHeight: Double = 440
     public static let gapBelowStatusItem: Double = 6
     public static let mediaGridColumns = 2

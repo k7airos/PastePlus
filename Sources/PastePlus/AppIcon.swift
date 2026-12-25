@@ -339,21 +339,24 @@ struct AppIcon: View {
                 .fill(PanelDesign.bgHighlight)
                 .overlay(
                     PanelChromeShape(role: .control, corner: size.cornerRadius)
-                        .strokeBorder(PanelDesign.borderSubtle, lineWidth: 0.8)
+                        .strokeBorder(PanelDesign.borderSubtle, lineWidth: 1)
                 )
         case .badge(let badgeColor):
             PanelChromeShape(role: .control, corner: size.cornerRadius)
                 .fill(badgeColor.opacity(0.14))
                 .overlay(
                     PanelChromeShape(role: .control, corner: size.cornerRadius)
-                        .strokeBorder(badgeColor.opacity(0.28), lineWidth: 0.8)
+                        .strokeBorder(badgeColor.opacity(0.28), lineWidth: 1)
                 )
         case .solid(let fill, _):
             PanelChromeShape(role: .control, corner: size.cornerRadius)
                 .fill(fill)
                 .overlay(
                     PanelChromeShape(role: .control, corner: size.cornerRadius)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                        .strokeBorder(
+                            PanelDesign.isBrutal ? PanelDesign.textPrimary : PanelDesign.borderSubtle,
+                            lineWidth: 1
+                        )
                 )
         }
     }

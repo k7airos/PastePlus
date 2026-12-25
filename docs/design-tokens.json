@@ -165,7 +165,8 @@
       "dangerFill": "#D6304F",
       "dangerForeground": "#FFFFFF",
       "success": "#73D5A2",
-      "successForeground": "#0A1C14"
+      "successForeground": "#0A1C14",
+      "warning": "#F5C76A"
     },
     "paper": {
       "nameZh": "晨雾微光",
@@ -182,11 +183,12 @@
       "textDim": "#768396",
       "accent": "#4C62CC",
       "accentForeground": "#FFFFFF",
-      "danger": "#C53B59",
-      "dangerFill": "#C53B59",
+      "danger": "#BF3956",
+      "dangerFill": "#BF3956",
       "dangerForeground": "#FFFFFF",
       "success": "#1F7A54",
-      "successForeground": "#FFFFFF"
+      "successForeground": "#FFFFFF",
+      "warning": "#965E08"
     },
     "sakura": {
       "nameZh": "绯樱和纸",
@@ -207,7 +209,7 @@
       "danger": "#C42F47",
       "dangerFill": "#C42F47",
       "dangerForeground": "#FFFFFF",
-      "success": "#1D7E5A",
+      "success": "#1C7B58",
       "successForeground": "#FFFFFF",
       "warning": "#965E08",
       "kindText": "#2F66B0",
@@ -237,7 +239,8 @@
       "dangerFill": "#C9264B",
       "dangerForeground": "#FFFFFF",
       "success": "#147A54",
-      "successForeground": "#FFFFFF"
+      "successForeground": "#FFFFFF",
+      "warning": "#9A5E00"
     },
     "glassDark": {
       "nameZh": "曜石流光",
@@ -261,7 +264,8 @@
       "dangerFill": "#D6304F",
       "dangerForeground": "#FFFFFF",
       "success": "#4ADE9B",
-      "successForeground": "#081D14"
+      "successForeground": "#081D14",
+      "warning": "#FBBF49"
     },
     "cyberNight": {
       "nameZh": "夜城霓虹",
@@ -282,7 +286,8 @@
       "dangerFill": "#D62848",
       "dangerForeground": "#FFFFFF",
       "success": "#34F5A4",
-      "successForeground": "#061912"
+      "successForeground": "#061912",
+      "warning": "#FCEE0A"
     },
     "pixelNight": {
       "nameZh": "暗夜地牢",
@@ -299,11 +304,12 @@
       "textDim": "#7C8CA8",
       "accent": "#FFD35A",
       "accentForeground": "#17182B",
-      "danger": "#F26878",
+      "danger": "#F47A88",
       "dangerFill": "#DA3351",
       "dangerForeground": "#FFFFFF",
       "success": "#64C260",
-      "successForeground": "#101F12"
+      "successForeground": "#101F12",
+      "warning": "#F29B42"
     },
     "brutalDark": {
       "nameZh": "暗黑工业",
@@ -324,7 +330,8 @@
       "dangerFill": "#D6304F",
       "dangerForeground": "#FFFFFF",
       "success": "#2CE59B",
-      "successForeground": "#061A12"
+      "successForeground": "#061A12",
+      "warning": "#F5A623"
     },
     "brutalLight": {
       "nameZh": "报刊白纸",
@@ -345,7 +352,8 @@
       "dangerFill": "#C01C37",
       "dangerForeground": "#FFFFFF",
       "success": "#0F7A53",
-      "successForeground": "#FFFFFF"
+      "successForeground": "#FFFFFF",
+      "warning": "#A95600"
     }
   }
 }

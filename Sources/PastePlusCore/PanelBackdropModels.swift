@@ -144,7 +144,7 @@ public enum PanelBackdropPolicy {
 
     /// Theme scrim opacity applied on top of a clothesline card or floating toolbar slice.
     /// Higher `intensity` lowers the scrim so more of the image shows through while keeping a
-    /// safe readability floor for both light and dark themes.
+    /// safe readability floor (`0.70` light / `0.66` dark) for both light and dark themes.
     public static func scrimOpacity(
         intensity: Double,
         isDark: Bool,
@@ -152,7 +152,7 @@ public enum PanelBackdropPolicy {
     ) -> Double {
         if reduceTransparency { return 1.0 }
         let t = clampedIntensity(intensity)
-        return isDark ? (0.88 - t * 0.44) : (0.90 - t * 0.42)
+        return isDark ? (0.92 - t * 0.26) : (0.94 - t * 0.24)
     }
 
     /// Base container scrim opacity for the standard horizontal card bar panel.

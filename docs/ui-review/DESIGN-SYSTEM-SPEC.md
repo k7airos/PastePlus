@@ -57,23 +57,25 @@
 - **零硬编码白字铁律**：禁止任何视图写死 `Color.white` 压 `accent` / `danger` / `success`（复选框对勾用 `accentForeground`、删除主按钮用 `dangerFill + dangerForeground`、送达成功徽标用 `success + successForeground`、Windows 开启态 `ToggleSwitchKnobFillOn` 绑定 `AccentForeground`）。
 - **`textDim` 使用禁令**：仅允许用于纯装饰图标与禁用占位，**严禁用于承载信息的可读文字**（时间、来源、键盘提示一律用 `textMuted`）。
 - **选中态胶囊文字铁律**：凡底色为 `Accent@0.12–0.14` 的选中态胶囊/选项，图标用 `accent`，**文字一律用 `textPrimary SemiBold`**（避免浅色主题下彩字压彩底回落至 `3.7–4.0:1`）。
-- **语义色胶囊底铁律**：承载语义色文字的胶囊底采用 `该语义色 @ 0.10` 叠于 `bgElevated`。
+- **语义色胶囊底铁律**：承载 `danger` / `success` / `warning` 文字的胶囊底采用 `该语义色 @ 0.10` 叠于 `bgElevated`，文字对合成底必须 `≥ 4.5:1`；`accent` 胶囊不论底色透明度，文字一律用 `textPrimary`（`sakura` / `glassLight` 的 `accent` 文字在 `@0.10` 底上只有 `4.28` / `4.48`）。
+- **实底按钮叠色铁律**：Hover / Pressed 叠「前景反色」——浅色前景叠黑、深色前景叠白，保证交互时文字对比度只升不降（禁止叠前景色本身）。
 
 ### 3.2 全 9 套配色终版 Hex 矩阵（90/90 项 Python WCAG 2.1 验证 100% 达标）
 
 | 配色 ID | 统一双语名 | `bgBase` / `bgElevated` / `bgHighlight` / `bgHover` | `textPrimary` / `textSecondary` / `textMuted` / `textDim` | `accent` (`accentFg`) · `danger` · `dangerFill` (`#FFF`) · `success` (`successFg`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **`ink`** | 暗夜墨色 / Midnight Ink | `#0B0E14` / `#131924` / `#1C2434` / `#253044` | `#EEF2F8` / `#C7D0DF` / `#94A3B8` / `#738096` | `#BB9AF7` (`#101624`) · `#FF7A90` · `#D6304F` · `#73D5A2` (`#0A1C14`) |
-| **`paper`** | 晨雾微光 / Morning Paper | `#F0F3F7` / `#FFFFFF` / `#E8EDF4` / `#DCE3EE` | `#1B2430` / `#3A4656` / `#546275` / `#768396` | `#4C62CC` (`#FFFFFF`) · `#C53B59` · `#C53B59` · `#1F7A54` (`#FFFFFF`) |
-| **`sakura`** | 绯樱和纸 / Sakura Paper | `#FDF2F6` / `#FFFFFF` / `#FBE6EE` / `#F5D8E4` | `#2E2429` / `#56474F` / `#66565F` / `#8A7882` | `#C73A6D` (`#FFFFFF`) · `#C42F47` · `#C42F47` · `#1D7E5A` (`#FFFFFF`) |
+| **`paper`** | 晨雾微光 / Morning Paper | `#F0F3F7` / `#FFFFFF` / `#E8EDF4` / `#DCE3EE` | `#1B2430` / `#3A4656` / `#546275` / `#768396` | `#4C62CC` (`#FFFFFF`) · `#BF3956` · `#BF3956` · `#1F7A54` (`#FFFFFF`) |
+| **`sakura`** | 绯樱和纸 / Sakura Paper | `#FDF2F6` / `#FFFFFF` / `#FBE6EE` / `#F5D8E4` | `#2E2429` / `#56474F` / `#66565F` / `#8A7882` | `#C73A6D` (`#FFFFFF`) · `#C42F47` · `#C42F47` · `#1C7B58` (`#FFFFFF`) |
 | **`glassLight`** | 冰蓝流光 / Frosted Ice | `#F3F6FA` / `#FFF@0.88` / `#E8EEF5@0.76` / `#DCE4F0@0.88` | `#111A26` / `#344152` / `#515F71` / `#738092` | `#006AD6` (`#FFFFFF`) · `#C9264B` · `#C9264B` · `#147A54` (`#FFFFFF`) |
 | **`glassDark`** | 曜石流光 / Obsidian Glass | `#0E1218` / `#1A202B@0.78` / `#242C3A@0.72` / `#2E3747@0.80` | `#EEF3FA` / `#C3CCD9` / `#9AA6B8` / `#748094` | `#3EA6FF` (`#081320`) · `#FF6B8B` · `#D6304F` · `#4ADE9B` (`#081D14`) |
 | **`cyberNight`** | 夜城霓虹 / Night City | `#08090B` / `#12161C` / `#1B222B` / `#252E38` | `#EAFBFF` / `#C3D4D9` / `#93A6AE` / `#6D7E86` | `#FCEE0A` (`#08090B`) · `#FF4769` · `#D62848` · `#34F5A4` (`#061912`) |
-| **`pixelNight`** | 暗夜地牢 / Retro RPG | `#17182B` / `#262A43` / `#343B5A` / `#424E70` | `#FFF3C4` / `#D2D8CE` / `#B4C2DA` / `#7C8CA8` | `#FFD35A` (`#17182B`) · `#F26878` · `#DA3351` · `#64C260` (`#101F12`) |
+| **`pixelNight`** | 暗夜地牢 / Retro RPG | `#17182B` / `#262A43` / `#343B5A` / `#424E70` | `#FFF3C4` / `#D2D8CE` / `#B4C2DA` / `#7C8CA8` | `#FFD35A` (`#17182B`) · `#F47A88` · `#DA3351` · `#64C260` (`#101F12`) |
 | **`brutalDark`** | 暗黑工业 / Carbon Signal | `#0A0A0A` / `#121212` / `#1A1A1A` / `#262626` | `#FFFFFF` / `#EDEDED` / `#B8B8B8` / `#8F8F8F` | `#F25C2A` (`#0A0A0A`) · `#FF4D6A` · `#D6304F` · `#2CE59B` (`#061A12`) |
 | **`brutalLight`** | 报刊白纸 / Newsprint | `#F5F3EC` / `#FFFFFF` / `#EAE6DC` / `#DDD7C9` | `#0A0A0A` / `#1F1F1F` / `#4F4F4F` / `#707070` | `#C93218` (`#FFFFFF`) · `#C01C37` · `#C01C37` · `#0F7A53` (`#FFFFFF`) |
 
 > `sakura` 其余语义色全部达标 AA：`accentSecondary #BA3D56`（5.40）、`warning #965E08`（5.38）、`kindText #2F66B0`（5.76）、`kindLink #6A4CB8`（6.29）、`kindImage #1B7B6F`（5.11）、`qrTint #C73A6D`（4.94）。  
+> **`warning` 九套终值（双端统一）**：`ink` `#F5C76A` · `paper` `#965E08` · `sakura` `#965E08` · `glassLight` `#9A5E00` · `glassDark` `#FBBF49` · `cyberNight` `#FCEE0A` · `pixelNight` `#F29B42` · `brutalDark` `#F5A623` · `brutalLight` `#A95600`；文字对自身 `@0.10` 胶囊底全部 `≥ 4.5:1`。  
 > 暗色 `dangerFill` 按钮可附 `1px danger@0.65` 内高光描边，确保深色面板下边界锐利。
 
 ---
@@ -113,8 +115,8 @@
 | 状态 | 中性控件 | Ghost 顶栏图标 | 已选中控件 | 主提交按钮（Primary CTA，同浮层最多 1 颗） | 形变 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Rest** | `BgHighlight` + `1px Border` | 透明底 + 0 描边 + `TextSecondary` | `Accent@0.14` + `1.5px Accent@1.0` | `Accent@1.0` + `AccentForeground`（危险：`DangerFill + #FFF`） | `1.0` |
-| **Hover** | 叠 `TextPrimary@0.08` + 边 `Accent@0.48` | `BgHover` 底 + `TextPrimary` | 叠 `Accent@0.08` + 实色边 | 叠 `AccentForeground@0.08` | `1.0`（禁位移） |
-| **Pressed** | 叠 `Accent@0.20` + 边 `Accent@0.64` | `PressedFill` + `TextPrimary` | 叠 `Accent@0.14` | 叠 `AccentForeground@0.14` | 图标 `0.94` / 胶囊 `0.98`（Pixel/Brutal 禁缩放改硬影收拢） |
+| **Hover** | 叠 `TextPrimary@0.08` + 边 `Accent@0.48` | `BgHover` 底 + `TextPrimary` | 叠 `Accent@0.08` + 实色边 | 叠「前景反色」`@0.08` | `1.0`（禁位移） |
+| **Pressed** | 叠 `Accent@0.20` + 边 `Accent@0.64` | `PressedFill` + `TextPrimary` | 叠 `Accent@0.14` | 叠「前景反色」`@0.14` | 图标 `0.94` / 胶囊 `0.98`（Pixel/Brutal 禁缩放改硬影收拢） |
 | **Focus** | **`1px BgBase` 隔离缝 + `2px Accent@1.0` 外环** | 同左 | 同左 | 同左 | 仅键盘焦点可见；输入框改内聚 `1.5px Accent@1.0`；卡片流用 Selected 代焦点 |
 | **Disabled** | **全局统一 `Opacity = 0.40`**，彻底屏蔽 Hover/Press/手型光标 | 同左 | 同左 | 同左 | `1.0` |
 | **Loading** | 锁宽高防抖动，图标换 `12px` 旋转环，禁重复点击 | 同左 | 同左 | 同左 | `1.0` |
