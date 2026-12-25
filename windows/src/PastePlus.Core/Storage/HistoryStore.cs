@@ -292,15 +292,20 @@ public sealed partial class HistoryStore : IDisposable
         }
     }
 
-    /// <summary>粘贴后把记录移回列表顶部（与 mac 一致：同时更新 created_at 和 last_used_at）。</summary>
-    public void MarkUsed(Guid id, DateTimeOffset at)
+    /// <summary>
+    /// 记下这次使用。默认把记录移到列表顶部（与 mac 一致：同时更新 created_at 和 last_used_at）；
+    /// <paramref name="preserveOrder"/> 为真时只更新 last_used_at，位置和 created_at 不变。
+    /// </summary>
+    public void MarkUsed(Guid id, DateTimeOffset at, bool preserveOrder = false)
     {
         lock (_gate)
         {
             ThrowIfDisposed();
             InTransaction(() =>
             {
-                Execute("UPDATE clipboard_records SET created_at = $at, last_used_at = $at WHERE id = $id",
+                Execute(preserveOrder
+                        ? "UPDATE clipboard_records SET last_used_at = $at WHERE id = $id"
+                        : "UPDATE clipboard_records SET created_at = $at, last_used_at = $at WHERE id = $id",
                     ("$at", UnixTime.ToSeconds(at)), ("$id", Key(id)));
                 RecordChange();
             });

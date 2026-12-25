@@ -21,6 +21,8 @@ internal sealed class MultiMonitorCaptureSession
     private readonly DispatcherQueue _dispatcher;
     private readonly IReadOnlyList<MonitorSurface> _monitors;
     private readonly IReadOnlyList<ScreenFrame> _frames;
+    /// <summary>各屏的指针补丁（只有指针所在的那块屏不是 null），下标与 <see cref="_frames"/> 一致。</summary>
+    private readonly IReadOnlyList<CursorPatch?> _cursors;
     private readonly List<ScreenshotWindow> _windows = [];
     private readonly Palette _palette;
     private readonly SettingsService _settings;
@@ -49,11 +51,13 @@ internal sealed class MultiMonitorCaptureSession
         Action finish,
         Action<string> notice,
         Action<Window> trackMediaWindow,
+        IReadOnlyList<CursorPatch?> cursors,
         Action? onScreenshotSaved = null)
     {
         _dispatcher = dispatcher;
         _monitors = monitors;
         _frames = frames;
+        _cursors = cursors;
         _palette = palette;
         _settings = settings;
         _copy = copy;
@@ -68,6 +72,14 @@ internal sealed class MultiMonitorCaptureSession
     public bool HasMultipleMonitors => _monitors.Count > 1;
 
     public void RegisterWindow(ScreenshotWindow window) => _windows.Add(window);
+
+    public bool HasCursor => _windows.Any(window => window.HasCursor);
+
+    /// <summary>任一块屏幕上点了指针开关，所有屏幕一起换。</summary>
+    public void ApplyCursorVisibility()
+    {
+        foreach (var window in _windows) window.ApplyCursorVisibility();
+    }
 
     public MonitorSurface MonitorAt(int index) => _monitors[index];
 
@@ -149,6 +161,16 @@ internal sealed class MultiMonitorCaptureSession
 
         // 在 Dismiss() 清空各窗口帧数组前保留帧切片引用，随后立即释放所有复用的 CaptureHost。
         var capturedFrames = _frames.ToArray();
+        // 指针从所在屏幕的坐标换到合成图坐标。
+        CursorPatch? cursor = null;
+        for (var index = 0; index < _cursors.Count; index++)
+        {
+            cursor ??= _cursors[index]?.Offset(
+                _monitors[index].X - plan.VirtualSelection.X,
+                _monitors[index].Y - plan.VirtualSelection.Y,
+                plan.CompositeWidth,
+                plan.CompositeHeight);
+        }
         var primaryScale = _monitors[plan.PrimaryMonitorIndex].EffectiveScale;
         var settingsSnapshot = _settings.Current;
         var defaultExportDir = ExportPaths.ResolveExportDirectory(settingsSnapshot);
@@ -157,6 +179,7 @@ internal sealed class MultiMonitorCaptureSession
         _ = CompleteCrossMonitorAsync(
             plan,
             capturedFrames,
+            cursor,
             primaryScale,
             altHeld,
             effectiveAction,
@@ -175,6 +198,7 @@ internal sealed class MultiMonitorCaptureSession
     private async Task CompleteCrossMonitorAsync(
         MultiMonitorSelectionPlan plan,
         ScreenFrame[] capturedFrames,
+        CursorPatch? cursor,
         double primaryScale,
         bool altHeld,
         ScreenshotPostSelectionAction effectiveAction,
@@ -210,7 +234,7 @@ internal sealed class MultiMonitorCaptureSession
             if (!altHeld && effectiveAction != ScreenshotPostSelectionAction.Annotate)
             {
                 await ExecuteDirectCompositeActionAsync(
-                    unifiedFrame,
+                    unifiedFrame with { Pixels = CursorPatch.Compose(unifiedFrame.Pixels, unifiedFrame.Width, unifiedFrame.Height, cursor, settingsSnapshot.ScreenshotShowsCursor) },
                     primaryScale,
                     effectiveAction,
                     applyStyle,
@@ -242,7 +266,8 @@ internal sealed class MultiMonitorCaptureSession
                         _notice,
                         imageMode: true,
                         customTitle: L("PastePlus 跨屏截图标注", "PastePlus Multi-Monitor Screenshot"),
-                        onScreenshotSaved: _onScreenshotSaved)
+                        onScreenshotSaved: _onScreenshotSaved,
+                        pointer: cursor)
                     {
                         PostSelectionIntent = postSelectionIntent,
                     };

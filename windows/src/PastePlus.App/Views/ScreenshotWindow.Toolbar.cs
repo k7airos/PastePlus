@@ -50,6 +50,7 @@ internal sealed partial class ScreenshotWindow
     private CaptureButton _undoButton = null!;
     private CaptureButton _redoButton = null!;
     private CaptureButton _pickButton = null!;
+    private CaptureButton? _cursorButton;
     private CaptureButton _ocrButton = null!;
     private CaptureButton _translateButton = null!;
     private CaptureButton _recordButton = null!;
@@ -107,6 +108,13 @@ internal sealed partial class ScreenshotWindow
         tools.Children.Add(_chrome.Divider());
         _pickButton = _chrome.ToolButton(Icons.Palette, PickerTooltip(active: false), TogglePicker);
         tools.Children.Add(_pickButton.Element);
+        // 长截图和钉图标注是另外拿到的图，没有指针可显示；跨屏合成图带着指针补丁时才给开关。
+        if (_pinEdit is null && (!_imageMode || _cursorPatch is not null))
+        {
+            _cursorButton = _chrome.PointerButton(CursorTooltip(_settings.Current.ScreenshotShowsCursor), ToggleCursor);
+            RefreshCursorButton();
+            tools.Children.Add(_cursorButton.Element);
+        }
         tools.Children.Add(_chrome.Divider());
         _undoButton = _chrome.ToolButton(Icons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText()) { _document.Undo(); Redraw(); } });
         _redoButton = _chrome.ToolButton(Icons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
@@ -593,6 +601,18 @@ internal sealed partial class ScreenshotWindow
             ? L($"取色：吸取屏幕像素颜色（{key} · 单击复制，Shift 切换格式）", $"Color Picker: sample screen colors ({key} · Click to copy, Shift to switch format)")
             : L("取色：吸取屏幕像素颜色（单击复制，Shift 切换格式）", "Color Picker: sample screen colors (Click to copy, Shift to switch format)");
     }
+
+    private void RefreshCursorButton()
+    {
+        if (_cursorButton is null) return;
+        var shown = _settings.Current.ScreenshotShowsCursor;
+        _cursorButton.Selected = shown;
+        _cursorButton.SetTooltip(CursorTooltip(shown));
+    }
+
+    private static string CursorTooltip(bool shown) => shown
+        ? L("隐藏鼠标指针", "Hide Mouse Pointer")
+        : L("显示鼠标指针：把开始截图时的指针画进画面", "Show Mouse Pointer: include the pointer from when the capture started");
 
     private static string SaveTooltip(HotKey key) => key.IsAssigned
         ? L($"保存：导出图片（{key}）", $"Save: export image ({key})")

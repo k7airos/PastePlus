@@ -33,7 +33,12 @@ namespace PastePlus.App.Views;
 internal sealed partial class ScreenshotWindow
 {
     private readonly CaptureHost _host;
+    /// <summary>界面上看到、也是导出用的画面；显示指针时 = <see cref="_plainPixels"/> 盖上指针补丁。</summary>
     private ScreenFrame _frame;
+    /// <summary>不带指针的画面（冻结原图，或合成了被遮挡窗口、恢复出来的记忆画面）。</summary>
+    private byte[] _plainPixels;
+    /// <summary>按下快捷键时指针所在的那一小块；指针不在这块屏幕上或没记到时为 null。</summary>
+    private CursorPatch? _cursorPatch;
     private readonly Palette _palette;
     private readonly IReadOnlyList<CaptureWindowInfo> _windows;
     /// <summary>本次截图会话的界面元素空间缓存（多块屏共享，会话结束由 App 清空）。</summary>
@@ -199,10 +204,12 @@ internal sealed partial class ScreenshotWindow
 
     public ScreenshotWindow(CaptureHost host, ScreenFrame frame, Palette palette, IReadOnlyList<CaptureWindowInfo> windows, SettingsService settings,
         Func<byte[], Task> copy, Func<string, Task> copyText, Func<PinCreationData, Task> pin, Action finish, Action<string> notice, bool imageMode = false,
-        CaptureSpatialIndex? spatialIndex = null, MultiMonitorCaptureSession? session = null, int monitorIndex = 0, PinEditOptions? pinEdit = null, string? customTitle = null, Action? onScreenshotSaved = null, Action? openAgentSettings = null)
+        CaptureSpatialIndex? spatialIndex = null, MultiMonitorCaptureSession? session = null, int monitorIndex = 0, PinEditOptions? pinEdit = null, string? customTitle = null, Action? onScreenshotSaved = null, Action? openAgentSettings = null, CursorPatch? pointer = null)
     {
         _host = host;
-        _frame = frame;
+        _cursorPatch = pointer;
+        _plainPixels = frame.Pixels;
+        _frame = frame with { Pixels = CursorPatch.Compose(frame.Pixels, frame.Width, frame.Height, pointer, settings.Current.ScreenshotShowsCursor) };
         _imageMode = imageMode;
         _palette = palette;
         _windows = windows;
@@ -554,6 +561,8 @@ internal sealed partial class ScreenshotWindow
         _background = null;
         _document.Clear();
         _frame = _frame with { Pixels = [] };
+        _plainPixels = [];
+        _cursorPatch = null;
         Content = null;
         Close();
     }
@@ -1531,7 +1540,7 @@ internal sealed partial class ScreenshotWindow
     private void ApplyOccludedWindowToFrame(nint windowHandle, CaptureRegion bounds, byte[] pixels, bool refreshBackground)
     {
         if (_closing || _frame.Pixels.Length == 0) return;
-        _pristinePixels ??= _frame.Pixels;
+        _pristinePixels ??= _plainPixels;
         var composited = CaptureElementPolicy.CompositeWindowOntoScreen(
             _pristinePixels,
             _frame.X,
@@ -1540,10 +1549,10 @@ internal sealed partial class ScreenshotWindow
             _frame.Height,
             pixels,
             bounds);
-        _frame = _frame with { Pixels = composited };
+        SetPlainPixels(composited);
         _lockedOccludedWindow = windowHandle;
         if (refreshBackground)
-            _ = RefreshBackgroundPixelsAsync(composited, hideXrayAfterSwap: true);
+            _ = RefreshBackgroundPixelsAsync(_frame.Pixels, hideXrayAfterSwap: true);
     }
 
     private void RestorePristineFrameIfNeeded()
@@ -1551,8 +1560,45 @@ internal sealed partial class ScreenshotWindow
         if (_pristinePixels is not { } pristine) return;
         _pristinePixels = null;
         _lockedOccludedWindow = 0;
-        _frame = _frame with { Pixels = pristine };
-        _ = RefreshBackgroundPixelsAsync(pristine, hideXrayAfterSwap: true);
+        SetPlainPixels(pristine);
+        _ = RefreshBackgroundPixelsAsync(_frame.Pixels, hideXrayAfterSwap: true);
+    }
+
+    /// <summary>换掉不带指针的画面，显示中的画面跟着重新盖上指针。</summary>
+    private void SetPlainPixels(byte[] pixels)
+    {
+        _plainPixels = pixels;
+        _frame = _frame with { Pixels = CursorPatch.Compose(pixels, _frame.Width, _frame.Height, _cursorPatch, _settings.Current.ScreenshotShowsCursor) };
+    }
+
+    public bool HasCursor => _cursorPatch is not null;
+
+    /// <summary>工具条开关：改设置并立即换画面；多屏时每块屏幕一起换。</summary>
+    private void ToggleCursor()
+    {
+        if (_closing || _saving || _modalDialogOpen || _awaitingWindowCapture || !CommitText()) return;
+        var show = !_settings.Current.ScreenshotShowsCursor;
+        try { _settings.Update(settings => settings with { ScreenshotShowsCursor = show }); }
+        catch (Exception error) { Log.Error("保存指针显示设置失败", error); return; }
+        if (_session is not null) _session.ApplyCursorVisibility();
+        else ApplyCursorVisibility();
+        if (show && !(_session?.HasCursor ?? HasCursor))
+            _hint.Text = L("开始截图时指针是隐藏的，这次没有可显示的指针", "The pointer was hidden when the capture started, so there is none to show");
+    }
+
+    /// <summary>按当前设置显示或隐藏指针。复制、取色、马赛克、识别都读显示中的画面，跟着一起变。</summary>
+    public void ApplyCursorVisibility()
+    {
+        if (_closing || _frame.Pixels.Length == 0) return;
+        RefreshCursorButton();
+        var visible = CursorPatch.Compose(_plainPixels, _frame.Width, _frame.Height, _cursorPatch, _settings.Current.ScreenshotShowsCursor);
+        if (ReferenceEquals(visible, _frame.Pixels)) return;
+        _frame = _frame with { Pixels = visible };
+        // 马赛克、还原笔刷和 AI 助手缓存的是旧画面，丢掉重新取样。
+        _layers.Clear();
+        _penLayer = null;
+        _agentScene = null;
+        _ = RefreshBackgroundPixelsAsync(visible, hideXrayAfterSwap: true);
     }
 
     private async Task RefreshBackgroundPixelsAsync(byte[] pixels, bool hideXrayAfterSwap)
@@ -2290,7 +2336,10 @@ internal sealed partial class ScreenshotWindow
         string DisplayKey,
         ScreenshotOutput OutputStyle,
         ImageExportFormat ExportFormat,
-        ScreenFrame? MemoryFrame);
+        CaptureMemoryFrame? MemoryFrame);
+
+    /// <summary>截图记忆要存的画面：不带指针的原图和指针补丁分开存，恢复以后开关仍然有效。</summary>
+    private sealed record CaptureMemoryFrame(ScreenFrame Frame, CursorPatch? Cursor);
 
     private async Task CompleteAsync(string action)
     {
@@ -2328,7 +2377,9 @@ internal sealed partial class ScreenshotWindow
                 outputShadow,
                 settingsSnapshot.ScreenshotBackground);
             var exportFormat = action == "save" ? settingsSnapshot.ImageExportFormat : ImageExportFormat.Png;
-            var memoryFrame = !_imageMode && settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0 ? frame : null;
+            var memoryFrame = !_imageMode && settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0
+                ? new CaptureMemoryFrame(frame with { Pixels = _plainPixels }, _cursorPatch)
+                : null;
             var copy = _copy;
             var pin = _pin;
             var pinEdit = _pinEdit;
@@ -2585,15 +2636,15 @@ internal sealed partial class ScreenshotWindow
         }
     }
 
-    private static void QueueMemorySave(ScreenFrame? memoryFrame, string displayKey, CaptureRegion region, CaptureAnnotation[] annotations)
+    private static void QueueMemorySave(CaptureMemoryFrame? memory, string displayKey, CaptureRegion region, CaptureAnnotation[] annotations)
     {
-        if (memoryFrame is null || memoryFrame.Pixels.Length == 0) return;
+        if (memory is null || memory.Frame.Pixels.Length == 0) return;
         _ = Task.Run(async () =>
         {
             try
             {
-                var fullPng = await ScreenFrame.EncodeOpaquePngAsync(memoryFrame.Pixels, memoryFrame.Width, memoryFrame.Height).ConfigureAwait(false);
-                var snapshot = new Services.CaptureSnapshot(displayKey, region, annotations, "");
+                var fullPng = await ScreenFrame.EncodeOpaquePngAsync(memory.Frame.Pixels, memory.Frame.Width, memory.Frame.Height).ConfigureAwait(false);
+                var snapshot = new Services.CaptureSnapshot(displayKey, region, annotations, "", memory.Cursor);
                 Services.CaptureMemory.Save(snapshot, fullPng);
             }
             catch (Exception error)

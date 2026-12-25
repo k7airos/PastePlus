@@ -218,13 +218,16 @@ internal sealed partial class ScreenshotWindow
                 if (_closing) return;
                 if (decoded.Width == _frame.Width && decoded.Height == _frame.Height)
                 {
-                    var nextBackground = await ImageRendering.FromPixelsAsync(decoded.Pixels, decoded.Width, decoded.Height);
+                    var visible = CursorPatch.Compose(decoded.Pixels, decoded.Width, decoded.Height, entry.Cursor, _settings.Current.ScreenshotShowsCursor);
+                    var nextBackground = await ImageRendering.FromPixelsAsync(visible, decoded.Width, decoded.Height);
                     if (_closing)
                     {
                         (nextBackground as IDisposable)?.Dispose();
                         return;
                     }
-                    _frame = _frame with { Pixels = decoded.Pixels };
+                    _plainPixels = decoded.Pixels;
+                    _cursorPatch = entry.Cursor;
+                    _frame = _frame with { Pixels = visible };
                     var previous = _background;
                     _background = nextBackground;
                     if (_root.Children.Count > 0 && _root.Children[0] is Image background) background.Source = _background;
@@ -275,7 +278,9 @@ internal sealed partial class ScreenshotWindow
         var outputPadding = _outputPadding;
         var outputShadow = _outputShadow;
         var defaultExportDir = ExportPaths.ResolveExportDirectory(settingsSnapshot);
-        var memoryFrame = settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0 ? frame : null;
+        var memoryFrame = settingsSnapshot.ScreenshotMemory && frame.Pixels.Length > 0
+            ? new CaptureMemoryFrame(frame with { Pixels = _plainPixels }, _cursorPatch)
+            : null;
         var copy = _copy;
         var copyText = _copyText;
         var pin = _pin;
@@ -321,7 +326,7 @@ internal sealed partial class ScreenshotWindow
         int outputPadding,
         bool outputShadow,
         string defaultExportDir,
-        ScreenFrame? memoryFrame,
+        CaptureMemoryFrame? memoryFrame,
         long copyGeneration,
         Func<byte[], Task> copy,
         Func<string, Task> copyText,

@@ -425,6 +425,19 @@ public class SettingsCodecTests
     }
 
     [Fact]
+    public void KeepHistoryOrderAfterPasteUsesMacKeyAndDefaultsOff()
+    {
+        Assert.False(SettingsCodec.Decode(SettingsCodec.Parse("""{"schemaVersion":1}"""u8.ToArray())).KeepHistoryOrderAfterPaste);
+        var bad = SettingsCodec.Decode(SettingsCodec.Parse("""{"keepHistoryOrderAfterPaste":1,"isMonitoringPaused":true}"""u8.ToArray()));
+        Assert.False(bad.KeepHistoryOrderAfterPaste);
+        Assert.True(bad.IsMonitoringPaused);
+
+        var encoded = SettingsCodec.Parse(SettingsCodec.Encode(new AppSettings { KeepHistoryOrderAfterPaste = true }));
+        Assert.True(encoded["keepHistoryOrderAfterPaste"]!.GetValue<bool>());
+        Assert.True(SettingsCodec.Decode(encoded).KeepHistoryOrderAfterPaste);
+    }
+
+    [Fact]
     public void CaptureOccludedWindowsDefaultsFalseAndRoundTripsInScreenshotStyle()
     {
         var legacy = SettingsCodec.Decode(SettingsCodec.Parse("""{"schemaVersion":1,"screenshotStyle":{"cornerRadius":8}}"""u8.ToArray()));

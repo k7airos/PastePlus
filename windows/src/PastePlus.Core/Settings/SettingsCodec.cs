@@ -84,6 +84,7 @@ public static class SettingsCodec
             AutoInstallUpdates = ReadBool(root, "windowsAutoInstallUpdates") ?? defaults.AutoInstallUpdates,
             ReceiveBetaUpdates = ReadBool(root, "windowsReceiveBetaUpdates") ?? defaults.ReceiveBetaUpdates,
             IsMonitoringPaused = ReadBool(root, "isMonitoringPaused") ?? defaults.IsMonitoringPaused,
+            KeepHistoryOrderAfterPaste = ReadBool(root, "keepHistoryOrderAfterPaste") ?? defaults.KeepHistoryOrderAfterPaste,
             AutoHidePanels = ReadBool(root, "autoHidePanels") ?? defaults.AutoHidePanels,
             TakeOverWinV = ReadBool(root, "windowsTakeOverWinV") ?? defaults.TakeOverWinV,
             RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
@@ -102,6 +103,7 @@ public static class SettingsCodec
             ScreenshotHdrToneMapping = screenshot is null ? defaults.ScreenshotHdrToneMapping : ReadBool(screenshot, "hdrToneMappingEnabled") ?? defaults.ScreenshotHdrToneMapping,
             ScreenshotCaptureOccludedWindows = screenshot is not null && ReadBool(screenshot, "captureOccludedWindows") == true,
             ScreenshotElementSnapDelayMs = DecodeElementSnapDelayMs(screenshot),
+            ScreenshotShowsCursor = screenshot is not null && ReadBool(screenshot, "showsCursor") == true,
             ScreenshotPostSelectionAction = DecodePostSelectionAction(screenshot is null ? null : ReadString(screenshot, "postSelectionAction")),
             ScreenshotQuickPresets = DecodeQuickPresets(root["screenshotQuickPresets"] as JsonArray),
             ScreenshotLastAnnotationTool = DecodeAnnotationTool(screenshot is null ? null : ReadString(screenshot, "lastAnnotationTool")),
@@ -155,6 +157,8 @@ public static class SettingsCodec
             IndexClipboardImagesWithOcr = ReadBool(root, "indexClipboardImagesWithOCR") ?? defaults.IndexClipboardImagesWithOcr,
             PasteQueueNextHotKey = DecodeHotKey(root["pasteQueueNextHotKey"] as JsonObject) ?? defaults.PasteQueueNextHotKey,
             PastePlainTextHotKey = DecodeHotKey(root["pastePlainTextHotKey"] as JsonObject) ?? defaults.PastePlainTextHotKey,
+            OpenSettingsHotKey = DecodeHotKey(root["openSettingsHotKey"] as JsonObject) ?? defaults.OpenSettingsHotKey,
+            ShowTrayIcon = ReadBool(root, "showMenuBarIcon") ?? defaults.ShowTrayIcon,
             CustomAgentDescriptors = DecodeCustomAgentDescriptors(root["customAgentDescriptors"] as JsonArray),
             PreferredOutboundAgentID = ReadNonEmptyString(root, "preferredOutboundAgentID") ?? defaults.PreferredOutboundAgentID,
             AgentImageMaxPixelEdge = Math.Clamp(ReadInt(root, "agentImageMaxPixelEdge") ?? defaults.AgentImageMaxPixelEdge, 640, 4096),
@@ -167,7 +171,7 @@ public static class SettingsCodec
             TodoPanelOnLeft = ReadString(root, "todoPanelPlacement") == "left",
             QuickActions = DecodeQuickActions(root["quickActions"] as JsonArray),
             Guidance = DecodeGuidance(root["settingsGuidance"] as JsonObject),
-        }.NormalizeHistoryTabs();
+        }.NormalizeHistoryTabs().NormalizeTrayIcon();
     }
 
     /// <summary>把设置写回 <paramref name="original"/> 的副本，未知键原样保留。</summary>
@@ -205,6 +209,7 @@ public static class SettingsCodec
         root["windowsAutoInstallUpdates"] = settings.AutoInstallUpdates;
         root["windowsReceiveBetaUpdates"] = settings.ReceiveBetaUpdates;
         root["isMonitoringPaused"] = settings.IsMonitoringPaused;
+        root["keepHistoryOrderAfterPaste"] = settings.KeepHistoryOrderAfterPaste;
         root["autoHidePanels"] = settings.AutoHidePanels;
         root["windowsTakeOverWinV"] = settings.TakeOverWinV;
         root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;
@@ -224,6 +229,7 @@ public static class SettingsCodec
         screenshot["renumberNumberedTextOnDelete"] = settings.ScreenshotRenumber;
         screenshot["hdrToneMappingEnabled"] = settings.ScreenshotHdrToneMapping;
         screenshot["captureOccludedWindows"] = settings.ScreenshotCaptureOccludedWindows;
+        screenshot["showsCursor"] = settings.ScreenshotShowsCursor;
         screenshot["elementSnapDelayMilliseconds"] = Presentation.CaptureElementPolicy.ClampSnapDelayMs(settings.ScreenshotElementSnapDelayMs);
         screenshot["postSelectionAction"] = EncodePostSelectionAction(settings.ScreenshotPostSelectionAction);
         screenshot["lastAnnotationTool"] = EncodeAnnotationTool(settings.ScreenshotLastAnnotationTool);
@@ -281,6 +287,8 @@ public static class SettingsCodec
         root["indexClipboardImagesWithOCR"] = settings.IndexClipboardImagesWithOcr;
         root["pasteQueueNextHotKey"] = EncodeHotKey(settings.PasteQueueNextHotKey);
         root["pastePlainTextHotKey"] = EncodeHotKey(settings.PastePlainTextHotKey);
+        root["openSettingsHotKey"] = EncodeHotKey(settings.OpenSettingsHotKey);
+        root["showMenuBarIcon"] = settings.NormalizeTrayIcon().ShowTrayIcon;
         root["customAgentDescriptors"] = EncodeCustomAgentDescriptors(settings.CustomAgentDescriptors);
         root["preferredOutboundAgentID"] = string.IsNullOrWhiteSpace(settings.PreferredOutboundAgentID) ? "claude-desktop" : settings.PreferredOutboundAgentID.Trim();
         root["agentImageMaxPixelEdge"] = Math.Clamp(settings.AgentImageMaxPixelEdge, 640, 4096);

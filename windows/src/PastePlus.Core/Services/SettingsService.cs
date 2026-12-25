@@ -30,7 +30,7 @@ public sealed class SettingsService
             var hasExisting = _store.HasSavedSettings;
             var reconciled = current.Guidance.ReconcileOnLaunch(currentVersion, hasExisting);
             if (hasExisting && reconciled == current.Guidance) return;
-            next = (current with { Guidance = reconciled }).NormalizeHistoryTabs();
+            next = (current with { Guidance = reconciled }).NormalizeHistoryTabs().NormalizeTrayIcon();
             _store.SaveSettings(next);
             _current = next;
         }
@@ -44,7 +44,7 @@ public sealed class SettingsService
         lock (_gate)
         {
             var current = _current;
-            next = change(current).NormalizeHistoryTabs();
+            next = change(current).NormalizeHistoryTabs().NormalizeTrayIcon();
             if (next == current) return CleanupResult.None;
 
             result = _store.SaveSettings(next);

@@ -281,7 +281,7 @@ public sealed partial class SettingsWindow
         var agents = AgentRegistry.MergedDescriptors(settings.CustomAgentDescriptors).OrderByDescending(agent => _agentsInstalledIds.Contains(agent.Id)).ToArray();
         int[] edges = [1200, 1600, 2400, 4096];
         return GroupWithHelp(L("外发到 AI 应用", "Send to AI Apps"),
-            L("从历史卡片、钉图或快速操作把内容发到桌面 AI 应用；命令行工具则复制文件引用路径。", "Send items from history, pins or quick actions to desktop AI apps; for CLIs, a file reference is copied."),
+            L("从历史卡片、钉图或自定义快捷键把内容发到桌面 AI 应用；命令行工具则复制文件引用路径。", "Send items from history, pins or custom shortcuts to desktop AI apps; for CLIs, a file reference is copied."),
             null,
             Row(L("默认目标", "Default Target"), L("「发送到 AI」的首选项，已安装的排在前面", "First choice for Send to AI; installed apps are listed first"),
                 WideChoice([.. agents.Select(agent => _agentsInstalledIds.Contains(agent.Id) ? $"{agent.DisplayName} · {L("已安装", "Installed")}" : agent.DisplayName)],

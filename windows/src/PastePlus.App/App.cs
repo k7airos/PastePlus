@@ -44,6 +44,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private const int PasteQueueNextHotKeyId = 9;
     private const int PastePlainTextHotKeyId = 10;
     private const int WinVHotKeyId = 11;
+    private const int OpenSettingsHotKeyId = 12;
     private const int QuickActionHotKeyBaseId = 100;
     private const int QuickPresetHotKeyBaseId = 10000;
     private static readonly TimeSpan LastHistoryTabSaveDelay = TimeSpan.FromMilliseconds(750);
@@ -82,6 +83,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private WinVTakeover? _winV;
     private SessionResumeMonitor? _winVResume;
     private TrayIcon _tray = null!;
+    private bool _openSettingsHotKeyFailed;
     private Notifier _notifier = null!;
     private CollectionExportService _collectionExport = null!;
     private HistoryWindow _historyWindow = null!;
@@ -216,7 +218,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
         CreateSync(paths);
 
-        _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus"));
+        _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus", visible: _settings.Current.ShowTrayIcon));
         _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open, path => FileExplorer.Reveal(path)));
         _collectionExport = new CollectionExportService(_history, _settings, _notifier, _dispatcher);
 
@@ -237,6 +239,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 else if (id == PinClickThroughHotKeyId) TogglePinClickThroughFromHotKey();
                 else if (id == PasteQueueNextHotKeyId) await PasteNextFromQueueAsync();
                 else if (id == PastePlainTextHotKeyId) await PastePlainTextAsync();
+                else if (id == OpenSettingsHotKeyId) ToggleSettingsFromHotKey();
                 else if (id is >= QuickActionHotKeyBaseId and < QuickPresetHotKeyBaseId && id - QuickActionHotKeyBaseId < _settings.Current.QuickActions.Count)
                     await RunQuickActionAsync(_settings.Current.QuickActions[id - QuickActionHotKeyBaseId]);
                 else if (id >= QuickPresetHotKeyBaseId && id - QuickPresetHotKeyBaseId < _settings.Current.ScreenshotQuickPresets.Count)
@@ -620,6 +623,15 @@ public sealed partial class App : Application, IXamlMetadataProvider
             if (!_hotKeys.Register(PastePlainTextHotKeyId, currentPlainPaste))
                 NotifyHotKeyConflict(currentPlainPaste, L($"{currentPlainPaste} 已被占用，请在设置中更换纯文本粘贴快捷键。", $"{currentPlainPaste} is already in use. Change the paste-as-plain-text shortcut in Settings."));
         }
+        var currentOpenSettings = settings.OpenSettingsHotKey;
+        if (previous is null || currentOpenSettings != previous.OpenSettingsHotKey)
+        {
+            _openSettingsHotKeyFailed = !_hotKeys.Register(OpenSettingsHotKeyId, currentOpenSettings);
+            if (_openSettingsHotKeyFailed)
+                NotifyHotKeyConflict(currentOpenSettings, L($"{currentOpenSettings} 已被占用，请在设置中更换打开设置的快捷键。", $"{currentOpenSettings} is already in use. Change the open-settings shortcut in Settings."));
+        }
+        // 快捷键被别的程序占用时图标照常显示（不改用户的设置），否则就没有打开设置的办法了。
+        _tray.SetVisible(settings.ShowTrayIcon || _openSettingsHotKeyFailed);
         if (previous is not null && !previous.IndexClipboardImagesWithOcr && settings.IndexClipboardImagesWithOcr)
         {
             _ocrIndexer?.Trigger(TimeSpan.FromMilliseconds(200));
@@ -766,8 +778,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         catch (Exception error)
         {
-            Log.Error("快速操作失败", error);
-            _notifier.Show("PastePlus", L("无法完成快速操作，请检查记录文件和目标应用。", "Quick action failed. Check the item file and target app."));
+            Log.Error("自定义快捷键执行失败", error);
+            _notifier.Show("PastePlus", L("无法完成自定义快捷键的操作，请检查记录文件和目标应用。", "Custom shortcut failed. Check the item file and target app."));
         }
     }
 
@@ -884,7 +896,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _announcedVersion = state.Version;
             _notifier.ShowWithLink(
                 L($"PastePlus v{state.Version} 可以更新了", $"PastePlus v{state.Version} is available"),
-                L("打开设置 › 关于与支持，或右键托盘图标选择“下载并安装”。", "Open Settings › About & Support, or right-click the tray icon and choose Download & Install."),
+                _settings.Current.ShowTrayIcon
+                    ? L("打开设置 › 关于与支持，或右键托盘图标选择“下载并安装”。", "Open Settings › About & Support, or right-click the tray icon and choose Download & Install.")
+                    : L("打开设置 › 关于与支持，点“下载并安装”。", "Open Settings › About & Support and choose Download."),
                 L("查看更新内容", "View Release Notes"),
                 UpdateConfig.ChangelogUri(state.Version));
         }
@@ -895,7 +909,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
             {
                 _notifier.ShowWithLink(
                     L("PastePlus 有新版本", "PastePlus Update Ready"),
-                    L($"v{state.Version} 已下载，右键托盘图标选择“重启更新”。", $"v{state.Version} is downloaded. Right-click the tray icon and choose Restart to Update."),
+                    _settings.Current.ShowTrayIcon
+                        ? L($"v{state.Version} 已下载，右键托盘图标选择“重启更新”。", $"v{state.Version} is downloaded. Right-click the tray icon and choose Restart to Update.")
+                        : L($"v{state.Version} 已下载，打开设置 › 关于与支持，点“立即安装”。", $"v{state.Version} is downloaded. Open Settings › About & Support and choose Install Now."),
                     L("查看更新内容", "View Release Notes"),
                     UpdateConfig.ChangelogUri(state.Version));
             }
@@ -1041,6 +1057,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
 
         var startToken = decision.Token;
+        // 指针现在就记下：收起面板、异步冻结画面之后它可能已经移动或换了形状。
+        using var pointer = ScreenCapture.SnapshotCursor();
         _trayWindow.Hide();
         try
         {
@@ -1051,11 +1069,18 @@ public sealed partial class App : Application, IXamlMetadataProvider
             // 与冻结、解码、露出遮罩这段时间重叠，第一次悬停直接命中缓存。
             var hdrEnabled = _settings.Current.ScreenshotHdrToneMapping;
             var windowsTask = Task.Run(CaptureWindows.Snapshot);
-            var framesTask = Task.Run(() => areas.Select(area => ScreenCapture.Freeze(area.X, area.Y, area.Width, area.Height, enableHdrToneMapping: hdrEnabled)).ToArray());
+            // 冻结画面本身不带指针；指针另存一块补丁（只有指针所在的屏幕有），是否显示由设置和工具条开关决定。
+            var framesTask = Task.Run(() => areas.Select(area =>
+            {
+                var frame = ScreenCapture.Freeze(area.X, area.Y, area.Width, area.Height, enableHdrToneMapping: hdrEnabled);
+                return (Frame: frame, Cursor: pointer is null ? null : ScreenCapture.CursorPatchFor(pointer, frame));
+            }).ToArray());
             var windows = await windowsTask;
             var spatialIndex = _captureIndex = new CaptureSpatialIndex();
             PrewarmCaptureElements(windows, spatialIndex);
-            var frames = await framesTask;
+            var captured = await framesTask;
+            var frames = captured.Select(item => item.Frame).ToArray();
+            var cursors = captured.Select(item => item.Cursor).ToArray();
             if (_shuttingDown) return;
             if (_captureFlight.Complete(startToken) is not { } intent) return;
             var monitors = new MonitorSurface[frames.Length];
@@ -1077,6 +1102,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 EndScreenshot,
                 message => _notifier.Show("PastePlus", message),
                 TrackMediaWindow,
+                cursors,
                 onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured));
             for (var index = 0; index < frames.Length; index++)
             {
@@ -1092,7 +1118,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
                     var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, CopyScreenshotImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
                         message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index,
                         openAgentSettings: () => { OpenSettings(); _settingsWindow?.ShowSection("agents"); },
-                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured)) { PostSelectionIntent = intent.PostSelectionAction, ActivePreset = intent.Preset };
+                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured),
+                        pointer: cursors[index]) { PostSelectionIntent = intent.PostSelectionAction, ActivePreset = intent.Preset };
                     window.MediaWindowOpened += (_, media) => TrackMediaWindow(media);
                     session.RegisterWindow(window);
                     _captureWindows.Add(window);
@@ -1474,13 +1501,30 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         if (_settingsWindow is null)
         {
-            _settingsWindow = new SettingsWindow(_settings, _history, _updates, _sync, AppPaths.Default, RestartForUpdate, RestartToMoveData);
+            _settingsWindow = new SettingsWindow(_settings, _history, _updates, _sync, AppPaths.Default, RestartForUpdate, RestartToMoveData,
+                quit: () => _dispatcher.TryEnqueue(Quit));
             _settingsWindow.SetPanelBackdropStore(_backdropStore);
             _settingsWindow.SetSoundFeedbackService(_soundFeedback);
             _settingsWindow.WhenClosed(() => _settingsWindow = null);
             _settingsWindow.ApplyTheme(_settings.Current);
         }
         _settingsWindow.Activate();
+        _settingsWindow.BringForward();
+    }
+
+    /// <summary>「打开设置」快捷键（mac toggleSettingsPanel）：没开时打开，被挡住时带到最前，正在使用时再按一次收起。</summary>
+    private void ToggleSettingsFromHotKey()
+    {
+        // 截图选区正盖在所有窗口上面，这时打开设置也看不见。
+        if (_captureFlight.IsInFlight || _captureWindows.Count > 0) return;
+        if (_settingsWindow is { IsInUse: true } open)
+        {
+            open.Close();
+            return;
+        }
+        _trayWindow.Hide();
+        _historyWindow.HideForQuickAction();
+        OpenSettings();
     }
 
     private void OpenCollage()
