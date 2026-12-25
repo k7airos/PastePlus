@@ -160,6 +160,20 @@ public sealed partial class SettingsWindow : Window
 
     private nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
 
+    /// <summary>设置窗口是否就是用户正在用的前台窗口。</summary>
+    public bool IsInUse => WindowHelper.IsForeground(Hwnd);
+
+    /// <summary>最小化或被别的窗口挡住时带回最前。</summary>
+    public void BringForward()
+    {
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        {
+            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
+            if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        }
+        WindowHelper.BringToForeground(Hwnd);
+    }
+
     public void ApplyTheme(AppSettings settings)
     {
         if (_closed) return;
@@ -1265,11 +1279,16 @@ public sealed partial class SettingsWindow : Window
         page.Children.Add(captureShortcutsGroup);
         page.Children.Add(printScreenHint);
 
+        var openSettingsRow = Row(L("打开设置", "Open Settings"),
+            L("在任何应用里打开这个窗口，再按一次收起", "Opens this window from any app; press again to close it"),
+            Box(HotKeySlot.OpenSettings));
+        RegisterSearchTarget("open_settings_shortcut", openSettingsRow);
         page.Children.Add(Group(
             L("全局 · 待办与拼图", "Global · Todos & Collage"),
             L("F1–F24 与 Print Screen 支持单键绑定，按 Backspace 清空。", "F1–F24 and Print Screen work solo; press Backspace to clear."),
             Row(L("待办", "Todos"), null, Box(HotKeySlot.Todo)),
-            Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage))));
+            Row(L("拼图", "Collage"), null, Box(HotKeySlot.Collage)),
+            openSettingsRow));
         if (current.ScreenshotQuickPresets.Count > 0)
         {
             var presetRows = current.ScreenshotQuickPresets
@@ -1308,6 +1327,7 @@ public sealed partial class SettingsWindow : Window
             || current.PinClickThroughToggleHotKey != defaults.PinClickThroughToggleHotKey
             || current.PasteQueueNextHotKey != defaults.PasteQueueNextHotKey
             || current.PastePlainTextHotKey != defaults.PastePlainTextHotKey
+            || current.OpenSettingsHotKey != defaults.OpenSettingsHotKey
             || current.PinHotKey != defaults.PinHotKey
             || current.FavoriteHotKey != defaults.FavoriteHotKey
             || current.CopyHotKey != defaults.CopyHotKey
@@ -1430,6 +1450,7 @@ public sealed partial class SettingsWindow : Window
                             PinClickThroughToggleHotKey = defaults.PinClickThroughToggleHotKey,
                             PasteQueueNextHotKey = defaults.PasteQueueNextHotKey,
                             PastePlainTextHotKey = defaults.PastePlainTextHotKey,
+                            OpenSettingsHotKey = defaults.OpenSettingsHotKey,
                             PinHotKey = defaults.PinHotKey,
                             FavoriteHotKey = defaults.FavoriteHotKey,
                             CopyHotKey = defaults.CopyHotKey,

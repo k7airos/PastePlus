@@ -12,6 +12,7 @@ public enum HotKeySlotKind
     PinClickThroughToggle,
     PasteQueueNext,
     PastePlainText,
+    OpenSettings,
     Pin,
     Copy,
     PreviousRegion,
@@ -40,6 +41,7 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
     public static readonly HotKeySlot PinClickThroughToggle = new(HotKeySlotKind.PinClickThroughToggle);
     public static readonly HotKeySlot PasteQueueNext = new(HotKeySlotKind.PasteQueueNext);
     public static readonly HotKeySlot PastePlainText = new(HotKeySlotKind.PastePlainText);
+    public static readonly HotKeySlot OpenSettings = new(HotKeySlotKind.OpenSettings);
     public static readonly HotKeySlot Pin = new(HotKeySlotKind.Pin);
     public static readonly HotKeySlot Copy = new(HotKeySlotKind.Copy);
     public static readonly HotKeySlot PreviousRegion = new(HotKeySlotKind.PreviousRegion);
@@ -91,6 +93,7 @@ public readonly record struct HotKeySlot(HotKeySlotKind Kind, Guid QuickAction =
         HotKeySlotKind.PinClickThroughToggle => L("切换贴图穿透", "Toggle Pin Click-Through"),
         HotKeySlotKind.PasteQueueNext => L("顺序粘贴下一项", "Paste Next in Queue"),
         HotKeySlotKind.PastePlainText => L("粘贴为纯文本", "Paste as Plain Text"),
+        HotKeySlotKind.OpenSettings => L("打开设置", "Open Settings"),
         HotKeySlotKind.Pin => L("钉到屏幕", "Pin"),
         HotKeySlotKind.Copy => L("复制", "Copy"),
         HotKeySlotKind.PreviousRegion => L("上一截图区域", "Prev Region"),
@@ -122,7 +125,7 @@ public static class HotKeyAssignment
          HotKeySlot.Pin, HotKeySlot.Copy, HotKeySlot.PreviousRegion, HotKeySlot.NextRegion,
          .. settings.QuickActions.Select(binding => new HotKeySlot(HotKeySlotKind.QuickAction, binding.Id)),
          .. settings.ScreenshotQuickPresets.Select(preset => new HotKeySlot(HotKeySlotKind.ScreenshotQuickPreset, preset.Id)),
-         HotKeySlot.Favorite, HotKeySlot.PinClickThroughToggle, HotKeySlot.PasteQueueNext, HotKeySlot.PastePlainText,
+         HotKeySlot.Favorite, HotKeySlot.PinClickThroughToggle, HotKeySlot.PasteQueueNext, HotKeySlot.PastePlainText, HotKeySlot.OpenSettings,
          HotKeySlot.ScreenshotSave, HotKeySlot.ScreenshotLongCapture, HotKeySlot.ScreenshotOcr,
          HotKeySlot.ScreenshotTranslate, HotKeySlot.ScreenshotRecord, HotKeySlot.ScreenshotColorPicker];
 
@@ -169,6 +172,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.PinClickThroughToggle => settings.PinClickThroughToggleHotKey,
         HotKeySlotKind.PasteQueueNext => settings.PasteQueueNextHotKey,
         HotKeySlotKind.PastePlainText => settings.PastePlainTextHotKey,
+        HotKeySlotKind.OpenSettings => settings.OpenSettingsHotKey,
         HotKeySlotKind.Pin => settings.PinHotKey,
         HotKeySlotKind.Copy => settings.CopyHotKey,
         HotKeySlotKind.PreviousRegion => settings.PreviousRegionHotKey,
@@ -196,6 +200,7 @@ public static class HotKeyAssignment
         HotKeySlotKind.PinClickThroughToggle => settings with { PinClickThroughToggleHotKey = hotKey },
         HotKeySlotKind.PasteQueueNext => settings with { PasteQueueNextHotKey = hotKey },
         HotKeySlotKind.PastePlainText => settings with { PastePlainTextHotKey = hotKey },
+        HotKeySlotKind.OpenSettings => settings with { OpenSettingsHotKey = hotKey },
         HotKeySlotKind.Pin => settings with { PinHotKey = hotKey },
         HotKeySlotKind.Copy => settings with { CopyHotKey = hotKey },
         HotKeySlotKind.PreviousRegion => settings with { PreviousRegionHotKey = hotKey },

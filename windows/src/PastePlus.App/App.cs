@@ -44,6 +44,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private const int PasteQueueNextHotKeyId = 9;
     private const int PastePlainTextHotKeyId = 10;
     private const int WinVHotKeyId = 11;
+    private const int OpenSettingsHotKeyId = 12;
     private const int QuickActionHotKeyBaseId = 100;
     private const int QuickPresetHotKeyBaseId = 10000;
     private static readonly TimeSpan LastHistoryTabSaveDelay = TimeSpan.FromMilliseconds(750);
@@ -237,6 +238,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 else if (id == PinClickThroughHotKeyId) TogglePinClickThroughFromHotKey();
                 else if (id == PasteQueueNextHotKeyId) await PasteNextFromQueueAsync();
                 else if (id == PastePlainTextHotKeyId) await PastePlainTextAsync();
+                else if (id == OpenSettingsHotKeyId) ToggleSettingsFromHotKey();
                 else if (id is >= QuickActionHotKeyBaseId and < QuickPresetHotKeyBaseId && id - QuickActionHotKeyBaseId < _settings.Current.QuickActions.Count)
                     await RunQuickActionAsync(_settings.Current.QuickActions[id - QuickActionHotKeyBaseId]);
                 else if (id >= QuickPresetHotKeyBaseId && id - QuickPresetHotKeyBaseId < _settings.Current.ScreenshotQuickPresets.Count)
@@ -619,6 +621,12 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             if (!_hotKeys.Register(PastePlainTextHotKeyId, currentPlainPaste))
                 NotifyHotKeyConflict(currentPlainPaste, L($"{currentPlainPaste} 已被占用，请在设置中更换纯文本粘贴快捷键。", $"{currentPlainPaste} is already in use. Change the paste-as-plain-text shortcut in Settings."));
+        }
+        var currentOpenSettings = settings.OpenSettingsHotKey;
+        if (previous is null || currentOpenSettings != previous.OpenSettingsHotKey)
+        {
+            if (!_hotKeys.Register(OpenSettingsHotKeyId, currentOpenSettings))
+                NotifyHotKeyConflict(currentOpenSettings, L($"{currentOpenSettings} 已被占用，请在设置中更换打开设置的快捷键。", $"{currentOpenSettings} is already in use. Change the open-settings shortcut in Settings."));
         }
         if (previous is not null && !previous.IndexClipboardImagesWithOcr && settings.IndexClipboardImagesWithOcr)
         {
@@ -1492,6 +1500,22 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _settingsWindow.ApplyTheme(_settings.Current);
         }
         _settingsWindow.Activate();
+        _settingsWindow.BringForward();
+    }
+
+    /// <summary>「打开设置」快捷键（mac toggleSettingsPanel）：没开时打开，被挡住时带到最前，正在使用时再按一次收起。</summary>
+    private void ToggleSettingsFromHotKey()
+    {
+        // 截图选区正盖在所有窗口上面，这时打开设置也看不见。
+        if (_captureFlight.IsInFlight || _captureWindows.Count > 0) return;
+        if (_settingsWindow is { IsInUse: true } open)
+        {
+            open.Close();
+            return;
+        }
+        _trayWindow.Hide();
+        _historyWindow.HideForQuickAction();
+        OpenSettings();
     }
 
     private void OpenCollage()

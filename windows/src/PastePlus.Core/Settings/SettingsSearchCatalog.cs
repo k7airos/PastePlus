@@ -165,6 +165,15 @@ public static class SettingsSearchCatalog
             Keywords: "shortcuts hotkeys 快捷键 热键 全局 历史 截图 待办 拼图 ocr 翻译 translate 录屏 record 直接 穿透 click through pin plain text unformatted strip paste 纯文本 无格式 去除格式 样式 粘贴",
             TargetId: "global_shortcuts"),
         new(
+            Id: "key.open_settings",
+            SectionId: "hotkeys",
+            SectionTitle: SectionTitle("hotkeys"),
+            GroupTitle: L("全局 · 待办与拼图", "Global · Todos & Collage"),
+            Title: L("打开设置快捷键", "Open Settings Shortcut"),
+            Summary: L("在任何应用里打开设置窗口，再按一次收起", "Opens Settings from any app; press again to close it"),
+            Keywords: "shortcuts hotkeys 快捷键 热键 open settings preferences 打开设置 设置窗口 偏好",
+            TargetId: "open_settings_shortcut"),
+        new(
             Id: "key.win_v",
             SectionId: "hotkeys",
             SectionTitle: SectionTitle("hotkeys"),
