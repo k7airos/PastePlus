@@ -274,6 +274,7 @@ struct PastePlusCoreBehaviorTests {
         liveTextTilesCoverOversizedImages()
         localAgentTimingRecognitionPhase()
         stableSortedMatchesStandardSort()
+        try ClipboardBackupTests.runAll()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
