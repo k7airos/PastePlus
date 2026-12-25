@@ -1,0 +1,37 @@
+# PastePlus 全量界面与交互设计评审与优化（交接总控文档）
+
+> 本文档为多模型协同评审、规范收敛、实施与验收的唯一交接索引（SSOT）。若会话中断，新会话只需读取本目录文档即可无缝续接。
+
+## 1. 工作区与分支信息
+
+- **主仓库**：`/Users/aatrox/.oh-my-zzhub/PastePlus`
+- **独立 Worktree**：`/Users/aatrox/.oh-my-zzhub/PastePlus-ui-overhaul`
+- **开发分支**：`feat/ui-design-overhaul`（基于 `main` @ `68ca3b6`）
+- **合并约定**：未经用户明确确认，所有产出仅保留在 `feat/ui-design-overhaul` 分支与独立 worktree 中，不合并回 `main`。
+
+## 2. 协同成员分工
+
+| Worker Label | 模型与推理档位 | 角色 | 对标公开设计规范 | Phase 1 评审范围 | Phase 1 报告 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `gemini-neon` | Gemini Neon (`xhigh`) | `design-architect` | Apple HIG (macOS / Liquid Glass)、Linear / Raycast 桌面工具规范 | 全局 Design Token、6 套主题、主历史面板（卡片栏 / 晾衣架 / 菜单栏托盘 / 收藏夹 / 同步设备栏 / 检查器 / 删除确认），含 macOS 与 Windows 对齐 | `01-audit-tokens-and-history-neon.md` |
+| `gemini-carbon` | Gemini Carbon (`high`) | `ux-settings-auditor` | Microsoft Fluent 2 (WinUI 3)、Vercel Geist / Radix UI / macOS System Settings | 设置窗口全部分区（通用 / 外观 / 快捷键 / 历史与存储 / 面板 / 截图 / 录屏 / 同步 / Agent / 诊断 / 引导与搜索）、工具面板（待办 / 二维码 / 拼图 / 同步 HUD / 非模态提示） | `02-audit-settings-and-utilities-carbon.md` |
+| `opus-56` | Claude Opus 5.6 (`high`) | `interaction-critic` | Material Design 3 (State Layers / WCAG / Motion)、Figma UI3 / CleanShot X / Arc / Shottr | 截图遮罩 / 工具栏 / 框选 / 套壳弹窗 / Agent 画布 / 钉图 / 长截图 / 录屏 HUD；全应用交互状态机、键盘焦点与 Esc 分层、拖拽反馈、动效曲线与减弱动态效果、双语排版与截断边界 | `03-audit-capture-and-interactions-opus.md` |
+
+## 3. 阶段进度追踪
+
+| 阶段 | 状态 | 核心产物 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Phase 0：环境与团队初始化** | ✅ 已完成 | 本 `README.md`、worktree、Orca 团队 | 已创建独立分支与 3 个协同 Worker |
+| **Phase 1：全量界面/交互评审 + 大厂规范研习** | ✅ 已完成 | [01-audit-tokens-and-history-neon.md](01-audit-tokens-and-history-neon.md)<br>[02-audit-settings-and-utilities-carbon.md](02-audit-settings-and-utilities-carbon.md)<br>[03-audit-capture-and-interactions-opus.md](03-audit-capture-and-interactions-opus.md) | 三个模型已全部产出精确到 `file:line` 的双端评审与外部大厂规范量化对标（共 126 项分级问题） |
+| **Phase 2：跨模型辩论与规范定稿** | ✅ 已完成 | [04a-debate-position-neon.md](04a-debate-position-neon.md)<br>[04b-debate-position-carbon.md](04b-debate-position-carbon.md)<br>[04c-debate-position-opus.md](04c-debate-position-opus.md)<br>[04-debate-and-consensus.md](04-debate-and-consensus.md)<br>[DESIGN-SYSTEM-SPEC.md](DESIGN-SYSTEM-SPEC.md)<br>[IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md)<br>[`docs/design-tokens.json`](../design-tokens.json) | 10 项联合议题全部达成量化共识，90/90 项 WCAG 2.1 对比度 Python 实算 100% 达标，已落盘交接总规范与分波次实施清单 |
+| **Phase 3：新分支代码改造与构建验证** | 🔄 进行中（Wave 1） | macOS + Windows 代码改动、`windows/DESIGN.md` 同步、双端 WCAG 单测与构建日志 | Wave 1（Token 2.0 底座 + P0 安全止血）→ Wave 2（三线并行界面重构）→ 全量构建测试 |
+| **Phase 4：原设计模型逐项验收** | ⏳ 待开始 | `VERIFICATION-REPORT.md` | 交回 Neon / Carbon / Opus 对照 `DESIGN-SYSTEM-SPEC.md` 逐项复查并闭环问题 |
+
+## 4. 中断续接指引
+
+1. 检查当前阶段进度表，定位最近一份已完成产物与未勾选事项。
+2. 确认 worktree 状态：`git -C /Users/aatrox/.oh-my-zzhub/PastePlus-ui-overhaul status -sb`。
+3. 按阶段依次阅读：
+   - Phase 1 → 3 份独立评审报告（`01-*.md` ~ `03-*.md`）
+   - Phase 2 → `DESIGN-SYSTEM-SPEC.md` 与 `IMPLEMENTATION-PLAN.md`
+   - Phase 3/4 → `git log` 与 `VERIFICATION-REPORT.md`
