@@ -21,26 +21,31 @@
 
 ## Architecture
 
-- **Core (`ScrollingCaptureModels`)**: 策略常量、RGBA 条带、overlap 搜索、纵向 stitch、纯函数可测
-- **App (`ScrollingCaptureSession`)**: SCStream 区域采帧、可信锚点、缺口恢复、非重叠条带接纳
-- **App (`ScrollingCaptureVisionAligner`)**: Vision 五区域平移投票 + 高置信整帧回退
+- **Core (`ScrollingCaptureModels`)**: 策略常量、RGBA 条带、对齐与拼接结果定义（与 Windows `ScrollingCapturePolicy` 等保持一致）
+- **Core (`ScrollingCaptureAligner`)**: 纯整数 SIMD 纵向平移配准与逐行分块核对（与 Windows `ScrollingOverlap` 逐位一致）
+- **Core (`ScrollingCaptureAccumulator`)**: 可信锚点、缺口检测与回滚恢复、动态底栏回退与条带组装状态机（与 Windows `ScrollingCaptureSession` 一致）
+- **App (`ScrollingCaptureSession`)**: SCStream 区域采帧、原地提取行亮度特征、按需解码完整 RGBA
 - **App (`ScreenshotCaptureController`)**: phase `scrollingCapture`、chrome、完成/失败/换图
 - **App (`ScreenshotOverlayView`)**: 工具栏按钮、长截 HUD；长图会话 fit 居中展示（禁用改选区）
 
 ## Capture policy
 
-- 目标 30 fps，SCStream 队列深度 6，`showsCursor = false`，排除本 app
-- 每帧先生成 96 px 宽、保留全部纵向像素的配准图；仅接纳帧才转换完整 RGBA
-- 小位移不推进锚点，让滚动量相对上一个可信帧累计；无重叠、反向滚动也绝不推进锚点
+- 目标 30 fps（macOS SCStream 队列深度 6 / Windows DXGI 桌面复制），`showsCursor = false`，排除本 app
+- 每帧先原地缩减为最多 192 格宽、保留全部纵向像素的行亮度特征（`ScrollingCaptureFrameFeatures`）；仅实际接纳的帧才转换完整分辨率像素
+- 小位移（< 1% 视窗高度）不推进锚点，让滚动量相对上一个可信帧累计；无重叠、反向滚动也绝不推进锚点
 - 检测到缺口时禁止完成；用户回滚至可信重叠后自动恢复
-- 最大 512 条带 / 合成高度 16384 px → 触顶自动完成（截断成功）
+- 最大 512 条带 / 合成高度 16384 px → 触顶截断并停止继续拼接
 
 ## Stitch
 
-- Vision 对五个纵向位置的区域做平移配准，4/5 一致时接纳；否则要求区域与整帧结果一致或整帧置信度 ≥ 0.9
-- 横向漂移 ≤ 3 px，至少保留 16% 视窗重叠；纯 Swift 多列行特征以 coarse-to-fine + 多数稳健误差作为回退
-- 仅成功的向下延伸更新可信锚点；每帧只保存新出现的底部像素条带
-- 相邻可信帧底部若存在连续稳定且有视觉结构的固定栏，则从正文中保留一次，完成时仅追加在长图末尾
+- 两端共用同一套纯整数验证型配准算法，不再使用未经像素核对的 Vision 整帧高置信回退：
+  1. 自动识别并排除静止侧栏列、窄滚动条滑块列、上下固定栏（含半透明毛玻璃栏）以及静止非底色悬浮控件（如右下角悬浮按钮）
+  2. 以最多 8 组行亮度抽样找全局与中间区域的局部极小候选位移（位移上限 84% 视窗高度），按分块不一致率重排后对前 32 个候选逐行、逐 16 列分块核对
+  3. 允许相邻 ±1 行范围吸收亚像素滚动，对不一致行邻域（±8 行）抑制伪吻合，防止仅差个别数字的重复表格错位凑够吻合度；允许从重叠区首尾切掉中途才出现或变矮的吸顶顶栏 / 底栏
+  4. 候选位移必须达到随位移递增的吻合内容行门槛、各内容分块无大范围零散冲突（除非边缘分块符合独立的侧栏次级位移），且在共同覆盖行上显著优于其它候选；重复行表格、整屏空白或超 84% 跳变一律判为 `unmatched` 并提示内容缺口
+- 仅成功的向下延伸更新可信锚点；每帧只保存新出现的底部正文像素条带，因此固定顶栏只在首帧顶部保留一次（中途出现或变矮的吸顶顶栏不会拼入正文）
+- 底部未随正文移动的固定底栏通过 `holdBack` 动态暂存，每步按最新两帧重新判定高度（中途出现、消失或变高均可回退修正），完成时仅在长图末尾追加一次
+- 向上回滚时记录最近可识别的回看帧（`rewound`），继续向上翻动多屏也不会误报缺口，且绝不改动已拼内容
 - 完成时一次性原样连接可信条带，不再次估算 overlap，不羽化相邻正文行
 
 ## Long-image annotate
