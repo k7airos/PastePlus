@@ -289,7 +289,7 @@ struct SettingsPanelView: View {
             Image(appSymbol: "magnifyingglass", pointSize: 12)
                 .foregroundStyle(isSearchFocused ? PanelDesign.accent : PanelDesign.textMuted)
 
-            TextField(L("搜索设置…", "Search…"), text: $searchQuery)
+            TextField(L("搜索设置…", "Search…"), text: $searchQuery, prompt: .panelPlaceholder(L("搜索设置…", "Search…")))
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)

@@ -332,6 +332,22 @@ extension PastePlusCoreBehaviorTests {
             assertTextAA(successFg, success, "successForeground/success")
             assertTextAA(success, bgElevated, "success/bgElevated")
 
+            // 搜索框与输入框的占位文字（textMuted）压在输入框底色上
+            let isDarkGlass = p.style == "glass" && p.appearance == "dark"
+            let wellColor = try SRGB(hex: "#080A0F")
+            var fieldFills = [("fieldFill", isDarkGlass ? wellColor.blended(over: bgElevated, alpha: 0.52) : bgHighlight)]
+            if p.style == "glass" {
+                // 原生液态玻璃下的内凹底色，透明度随面板不透明度变化。
+                let base = isDarkGlass ? wellColor : try SRGB(hex: p.bgHighlight)
+                for opacity in [0.0, 0.5, 1.0] {
+                    let alpha = NativeLiquidGlassPolicy.recessedWellAlpha(surfaceOpacity: opacity, isDark: isDarkGlass)
+                    fieldFills.append(("recessedWell@\(opacity)", base.blended(over: bgElevated, alpha: alpha)))
+                }
+            }
+            for (name, fill) in fieldFills {
+                assertTextAA(textMuted, fill, "占位文字/\(name)")
+            }
+
             // 语义色胶囊：文字压在自身 @0.10 叠 bgElevated 的合成底上
             let capsuleSemantics = [
                 ("danger", danger), ("success", success), ("warning", try SRGB(hex: p.warning))
@@ -379,6 +395,13 @@ extension PastePlusCoreBehaviorTests {
         // PanelDesign 在可执行 target 里，测试无法 import，按源码逐项解析比对。
         let appSources = repoRoot.appendingPathComponent("Sources/PastePlus")
         let design = try String(contentsOf: appSources.appendingPathComponent("PanelDesign.swift"), encoding: .utf8)
+
+        // 占位文字不用系统默认色：搜索框、输入框、密钥框都显式走 textMuted。
+        let components = try String(contentsOf: appSources.appendingPathComponent("PanelComponents.swift"), encoding: .utf8)
+        expectEqual(components.components(separatedBy: "prompt: .panelPlaceholder(placeholder)").count - 1, 3)
+        expectTrue(components.contains("Text(value).foregroundStyle(PanelDesign.textMuted)"))
+        let dropdown = try String(contentsOf: appSources.appendingPathComponent("MenuBarDropdownView.swift"), encoding: .utf8)
+        expectEqual(dropdown.components(separatedBy: "prompt: .panelPlaceholder(").count - 1, 2)
 
         expectFalse(design.contains("Font.custom("), "禁止硬编码缺中文字形的自定义字体（Impact / Menlo）")
         expectFalse(design.contains(".italic()"), "Cyberpunk 禁止斜体标题")

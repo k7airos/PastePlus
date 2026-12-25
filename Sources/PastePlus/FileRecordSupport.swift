@@ -34,6 +34,17 @@ struct FileRecordSummary: Sendable {
     var firstExists: Bool
 }
 
+/// 缓存的缩略图；`isIcon` 表示只是类型图标，不是文件内容。
+final class FileThumbnail {
+    let image: NSImage
+    let isIcon: Bool
+
+    init(image: NSImage, isIcon: Bool) {
+        self.image = image
+        self.isIcon = isIcon
+    }
+}
+
 enum FileRecordSupport {
     /// Reads metadata only; call off the main thread (network volumes can be slow).
     nonisolated static func info(at path: String) -> FileItemInfo {
@@ -85,8 +96,8 @@ enum FileRecordSupport {
     }
 
     @MainActor
-    private static let thumbnails: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    private static let thumbnails: NSCache<NSString, FileThumbnail> = {
+        let cache = NSCache<NSString, FileThumbnail>()
         cache.countLimit = 48
         cache.totalCostLimit = 10 * 1024 * 1024
         return cache
@@ -98,16 +109,17 @@ enum FileRecordSupport {
     }
 
     @MainActor
-    static func cachedThumbnail(for path: String, side: CGFloat) -> NSImage? {
+    static func cachedThumbnail(for path: String, side: CGFloat) -> FileThumbnail? {
         thumbnails.object(forKey: "\(path)#\(Int(side))" as NSString)
     }
 
     /// Quick Look thumbnail (images, PDF, GIF first frame, video…) falling back to the file icon.
     @MainActor
-    static func thumbnail(for path: String, exists: Bool, side: CGFloat) async -> NSImage {
+    static func thumbnail(for path: String, exists: Bool, side: CGFloat) async -> FileThumbnail {
         let key = "\(path)#\(Int(side))" as NSString
         if let cached = thumbnails.object(forKey: key) { return cached }
         let image: NSImage
+        var isIcon = true
         if exists {
             let request = QLThumbnailGenerator.Request(
                 fileAt: URL(fileURLWithPath: path),
@@ -118,6 +130,7 @@ enum FileRecordSupport {
             if let representation = try? await QLThumbnailGenerator.shared
                 .generateBestRepresentation(for: request) {
                 image = representation.nsImage
+                isIcon = representation.type == .icon
             } else {
                 image = await Task.detached(priority: .utility) {
                     NSWorkspace.shared.icon(forFile: path)
@@ -135,8 +148,9 @@ enum FileRecordSupport {
             }
             return max(1, Int(side * side * 16))
         }()
-        thumbnails.setObject(image, forKey: key, cost: cost)
-        return image
+        let thumbnail = FileThumbnail(image: image, isIcon: isIcon)
+        thumbnails.setObject(thumbnail, forKey: key, cost: cost)
+        return thumbnail
     }
 }
 
@@ -147,11 +161,11 @@ struct FileRecordPreview: View {
     var summary: FileRecordSummary?
 
     @Environment(\.isPanelVisible) private var isPanelVisible
-    @State private var thumbnail: NSImage?
+    @State private var thumbnail: FileThumbnail?
 
     private static let thumbnailSide: CGFloat = 192
 
-    private var resolvedThumbnail: NSImage? {
+    private var resolvedThumbnail: FileThumbnail? {
         guard isPanelVisible else { return nil }
         if let thumbnail { return thumbnail }
         guard let first = record.filePaths.first else { return nil }
@@ -170,10 +184,17 @@ struct FileRecordPreview: View {
         VStack(spacing: PanelDesign.spacingXS) {
             Group {
                 if let resolvedThumbnail {
-                    Image(nsImage: resolvedThumbnail)
+                    Image(nsImage: resolvedThumbnail.image)
                         .resizable()
                         .scaledToFit()
                         .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
+                        // 白底文档缩略图在浅色卡片上需要描边才看得出边界；类型图标不加框。
+                        .overlay {
+                            if !resolvedThumbnail.isIcon {
+                                PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner)
+                                    .strokeBorder(PanelDesign.borderSubtle, lineWidth: 1)
+                            }
+                        }
                         .opacity(summary?.firstExists == false ? 0.45 : 1)
                 } else {
                     Color.clear

@@ -326,7 +326,11 @@ struct MenuBarDropdownView: View {
         HStack(spacing: 6) {
             Image(appSymbol: "magnifyingglass", pointSize: 11)
                 .foregroundStyle(focusedField == .search ? PanelDesign.accent : PanelDesign.textMuted)
-            TextField(L("搜索\(selectedTab.title)", "Search \(selectedTab.title)"), text: $searchText)
+            TextField(
+                L("搜索\(selectedTab.title)", "Search \(selectedTab.title)"),
+                text: $searchText,
+                prompt: .panelPlaceholder(L("搜索\(selectedTab.title)", "Search \(selectedTab.title)"))
+            )
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
@@ -1370,7 +1374,6 @@ struct MenuBarDropdownView: View {
                                         mediaTile(
                                             path: record.imagePath,
                                             missingIcon: "photo",
-                                            fit: .contain,
                                             isSelected: selected == record.id
                                         )
                                         .overlay(alignment: .topTrailing) {
@@ -1465,7 +1468,11 @@ struct MenuBarDropdownView: View {
             Image(appSymbol: "plus.circle.fill", pointSize: 12)
                 .foregroundStyle(focusedField == .quickTodo ? PanelDesign.accent : PanelDesign.textMuted)
 
-            TextField(L("新建待办，按回车保存", "New todo, press Return to save"), text: $quickTodoTitle)
+            TextField(
+                L("新建待办，按回车保存", "New todo, press Return to save"),
+                text: $quickTodoTitle,
+                prompt: .panelPlaceholder(L("新建待办，按回车保存", "New todo, press Return to save"))
+            )
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
@@ -1559,14 +1566,7 @@ struct MenuBarDropdownView: View {
                             Button {
                                 copyQRImage(qr)
                             } label: {
-                                // Generated QR codes are square; fill the cell cleanly.
-                                mediaTile(
-                                    path: qr.imagePath,
-                                    missingIcon: "qrcode",
-                                    fit: .fill,
-                                    background: .white,
-                                    isSelected: selected == qr.id
-                                )
+                                qrTile(qr, isSelected: selected == qr.id)
                             }
                             .buttonStyle(.plain)
                             .id(qr.id)
@@ -1870,31 +1870,22 @@ struct MenuBarDropdownView: View {
         )
     }
 
-    private enum MediaTileFit {
-        /// Letterbox inside a fixed square — for arbitrary clipboard images.
-        case contain
-        /// Crop/fill a fixed square — for known-square QR images.
-        case fill
-    }
-
     /// Always lays out as a 1:1 cell so mixed image sizes cannot break the grid.
     private dynamic func mediaTile(
         path: String?,
         missingIcon: String,
-        fit: MediaTileFit,
-        background: Color = PanelDesign.bgHighlight,
         isSelected: Bool = false
     ) -> ViewPart<some View> { ViewPart {
         ZStack {
-            background
+            PanelDesign.bgHighlight
             AsyncImagePreview(path: path, maxPixelSize: 256) { image, didLoadPreview in
                 if let image {
                     Image(nsImage: image)
-                        .interpolation(fit == .fill ? .none : .medium)
+                        .interpolation(.medium)
                         .resizable()
-                        .aspectRatio(contentMode: fit == .contain ? .fit : .fill)
+                        .aspectRatio(contentMode: .fit)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(fit == .contain ? 6 : 0)
+                        .padding(6)
                 } else if didLoadPreview {
                     Image(appSymbol: missingIcon, pointSize: 22)
                         .foregroundStyle(PanelDesign.textDim)
@@ -1905,19 +1896,45 @@ struct MenuBarDropdownView: View {
         }
         .frame(maxWidth: .infinity)
         .aspectRatio(1, contentMode: .fit)
-        .clipped()
-        .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
-        .overlay(
-            PanelChromeBorder(
-                role: .card,
-                color: isSelected ? PanelDesign.accent : PanelDesign.hairline,
-                calibrationColor: PanelDesign.accent,
-                lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
-                corner: PanelDesign.tileCorner
-            )
-        )
-        .compactHover(cornerRadius: PanelDesign.tileCorner)
-        .contentShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
+        .modifier(MediaTileChrome(isSelected: isSelected))
+    } }
+
+    /// 二维码方格：上面是带静区的白底二维码，底部一行内容说明（光看图分不出谁是谁）。
+    private dynamic func qrTile(_ qr: QRCodeRecord, isSelected: Bool) -> ViewPart<some View> { ViewPart {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.white
+                AsyncImagePreview(path: qr.imagePath, maxPixelSize: 512) { image, didLoadPreview in
+                    if let image {
+                        Image(nsImage: image)
+                            .interpolation(.medium)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            // 静区：加上生成器自带的 1 个模块，四周不少于 4 个模块。
+                            .padding(16)
+                    } else if didLoadPreview {
+                        Image(appSymbol: "qrcode", pointSize: 22)
+                            .foregroundStyle(PanelDesign.textDim)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Text(compactPreview(qr.content))
+                .font(.system(size: 11))
+                .foregroundStyle(PanelDesign.textMuted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 20)
+                .background(PanelDesign.bgHighlight)
+        }
+        .frame(maxWidth: .infinity)
+        .aspectRatio(1, contentMode: .fit)
+        .modifier(MediaTileChrome(isSelected: isSelected))
     } }
 
     private func emptyState(icon: String, text: String) -> some View {
@@ -2098,9 +2115,7 @@ private struct FavoriteHistoryCard: View {
     private func bottomBar(isColor: Bool) -> some View {
         HStack(spacing: 6) {
             if hotKey.isAssigned {
-                Text(hotKey.displayString)
-            } else if position < 5 {
-                Text("\(position + 1)")
+                PanelKeycap(key: hotKey.displayString)
             }
             Text("\(isColor ? L("颜色", "Color") : record.kind.panelTitle) · \(record.panelRelativeAge)")
             Spacer(minLength: 0)
@@ -2199,5 +2214,27 @@ private extension View {
                 }
             }
         }
+    }
+}
+
+/// 媒体方格的裁切、描边与悬停，图片和二维码共用。
+private struct MediaTileChrome: ViewModifier {
+    var isSelected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .clipped()
+            .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
+            .overlay(
+                PanelChromeBorder(
+                    role: .card,
+                    color: isSelected ? PanelDesign.accent : PanelDesign.hairline,
+                    calibrationColor: PanelDesign.accent,
+                    lineWidth: isSelected ? PanelDesign.selectionBorderWidth : 1,
+                    corner: PanelDesign.tileCorner
+                )
+            )
+            .compactHover(cornerRadius: PanelDesign.tileCorner)
+            .contentShape(PanelChromeShape(role: .card, corner: PanelDesign.tileCorner))
     }
 }

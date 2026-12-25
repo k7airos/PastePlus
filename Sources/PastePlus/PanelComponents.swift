@@ -235,6 +235,34 @@ struct PanelStatusChip: View {
     }
 }
 
+extension Text {
+    /// 输入框占位文字：系统默认色在像素等主题下几乎看不见。
+    @MainActor
+    static func panelPlaceholder(_ value: String) -> Text {
+        Text(value).foregroundStyle(PanelDesign.textMuted)
+    }
+}
+
+/// 快捷键小键帽。
+struct PanelKeycap: View {
+    var key: String
+    @ObservedObject private var themeController = PanelThemeController.shared
+
+    var body: some View {
+        let _ = themeController.revision
+        let shape = PanelChromeShape(role: .control, corner: 4)
+        Text(key)
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(PanelDesign.textMuted)
+            .lineLimit(1)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(shape.fill(PanelDesign.bgHover))
+            .overlay(shape.stroke(PanelDesign.borderSubtle, lineWidth: 1))
+            .fixedSize()
+    }
+}
+
 struct PanelSearchField: View {
     var placeholder: String
     @Binding var text: String
@@ -262,7 +290,7 @@ struct PanelSearchField: View {
                 style: .plain,
                 foregroundColor: isFocused ? PanelDesign.accent : PanelDesign.textMuted
             )
-            TextField(placeholder, text: $text)
+            TextField(placeholder, text: $text, prompt: .panelPlaceholder(placeholder))
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
@@ -1268,7 +1296,7 @@ struct PanelTextField: View {
 
     var body: some View {
         let _ = themeController.revision
-        TextField(placeholder, text: $text)
+        TextField(placeholder, text: $text, prompt: .panelPlaceholder(placeholder))
             .textFieldStyle(.plain)
             .font(isMonospaced ? PanelDesign.monoFont : PanelDesign.bodyFont)
             .foregroundStyle(PanelDesign.textPrimary)
@@ -1308,7 +1336,7 @@ struct PanelSecureField: View {
 
     var body: some View {
         let _ = themeController.revision
-        SecureField(placeholder, text: $text)
+        SecureField(placeholder, text: $text, prompt: .panelPlaceholder(placeholder))
             .textFieldStyle(.plain)
             .font(PanelDesign.bodyFont)
             .foregroundStyle(PanelDesign.textPrimary)
