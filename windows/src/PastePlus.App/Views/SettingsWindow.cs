@@ -1469,7 +1469,10 @@ public sealed partial class SettingsWindow : Window
                 Segmented(
                     [L("标注", "Annotate"), L("复制", "Copy"), L("钉图", "Pin"), L("保存", "Save"), "OCR"],
                     (int)current.ScreenshotPostSelectionAction,
-                    index => _settings.Update(settings => settings with { ScreenshotPostSelectionAction = (ScreenshotPostSelectionAction)index }))));
+                    index => _settings.Update(settings => settings with { ScreenshotPostSelectionAction = (ScreenshotPostSelectionAction)index }))),
+            Row(L("包含鼠标指针", "Include Mouse Pointer"), null,
+                Toggle(current.ScreenshotShowsCursor, value => _settings.Update(settings => settings with { ScreenshotShowsCursor = value })),
+                help: L("把开始截图时的指针画进截图，截图工具栏上可以随时开关。松手直接复制、钉图、保存等不出现工具栏的方式按这里执行。长截图和录屏不受影响。", "Draws the pointer from when the capture started into the screenshot; the capture toolbar can switch it at any time. Actions without a toolbar (copy, pin or save on mouse-up) follow this setting. Scrolling capture and recording are unaffected.")));
         RegisterSearchTarget("screenshot_after", afterGroup);
         page.Children.Add(afterGroup);
 

@@ -151,6 +151,15 @@ internal sealed class CaptureChrome
     public CaptureButton ToolButton(string glyph, string title, Action action) =>
         new(this, Glyph(glyph, 15, LabelColor), title, action, square: true);
 
+    /// <summary>鼠标指针按钮（mac cursorarrow）。图标字体里没有稳妥的指针字形，直接画。</summary>
+    public CaptureButton PointerButton(string title, Action action)
+    {
+        var arrow = new Microsoft.UI.Xaml.Shapes.Polygon { Width = 10, Height = 15, Fill = Palette.Brush(LabelColor) };
+        foreach (var (x, y) in new (double, double)[] { (0, 0), (0, 12.5), (3, 9.8), (5, 14.5), (7.2, 13.5), (5.2, 9), (9.5, 9) })
+            arrow.Points.Add(new Windows.Foundation.Point(x, y));
+        return new(this, arrow, title, action, square: true);
+    }
+
     /// <summary>文字/符号工具按钮：28×28，支持主题/选中反色。</summary>
     public CaptureButton TextToolButton(string text, string title, Action action, double size = 14) =>
         new(this, Text(text, size, LabelColor), title, action, square: true);
@@ -289,6 +298,7 @@ internal sealed class CaptureButton
         {
             case FontIcon icon: icon.Foreground = brush; break;
             case TextBlock text: text.Foreground = brush; break;
+            case Microsoft.UI.Xaml.Shapes.Polygon shape: shape.Fill = brush; break;
             case Panel panel: foreach (var child in panel.Children) Recolor(child, brush); break;
         }
     }

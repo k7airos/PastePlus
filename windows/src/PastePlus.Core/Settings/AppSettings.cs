@@ -471,6 +471,8 @@ public sealed record AppSettings
     public bool ScreenshotRenumber { get; init; } = true;
     public bool ScreenshotHdrToneMapping { get; init; } = true;
     public bool ScreenshotCaptureOccludedWindows { get; init; }
+    /// <summary>截图里画上开始截图时的鼠标指针（工具条开关与设置页是同一项，记住上次选择）。</summary>
+    public bool ScreenshotShowsCursor { get; init; }
     public int ScreenshotElementSnapDelayMs { get; init; } = Presentation.CaptureElementPolicy.DefaultSnapDelayMs;
     public ScreenshotPostSelectionAction ScreenshotPostSelectionAction { get; init; } = ScreenshotPostSelectionAction.Annotate;
     public IReadOnlyList<ScreenshotQuickPreset> ScreenshotQuickPresets { get; init; } = Array.Empty<ScreenshotQuickPreset>();

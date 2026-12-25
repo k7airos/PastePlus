@@ -394,6 +394,15 @@ public static class SettingsSearchCatalog
             Keywords: "screenshot 截图 after selection copy pin save ocr 框选后 动作 直出",
             TargetId: "screenshot_after"),
         new(
+            Id: "cap.cursor",
+            SectionId: "screenshot",
+            SectionTitle: SectionTitle("screenshot"),
+            GroupTitle: L("选区后动作", "After Selection"),
+            Title: L("包含鼠标指针", "Include Mouse Pointer"),
+            Summary: L("把开始截图时的鼠标指针画进截图", "Draw the pointer from when the capture started into the screenshot"),
+            Keywords: "screenshot 截图 mouse pointer cursor include show 鼠标 指针 光标 鼠标指针 显示指针",
+            TargetId: "screenshot_after"),
+        new(
             Id: "cap.style",
             SectionId: "screenshot",
             SectionTitle: SectionTitle("screenshot"),

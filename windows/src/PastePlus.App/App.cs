@@ -1041,6 +1041,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
 
         var startToken = decision.Token;
+        // 指针现在就记下：收起面板、异步冻结画面之后它可能已经移动或换了形状。
+        using var pointer = ScreenCapture.SnapshotCursor();
         _trayWindow.Hide();
         try
         {
@@ -1051,11 +1053,18 @@ public sealed partial class App : Application, IXamlMetadataProvider
             // 与冻结、解码、露出遮罩这段时间重叠，第一次悬停直接命中缓存。
             var hdrEnabled = _settings.Current.ScreenshotHdrToneMapping;
             var windowsTask = Task.Run(CaptureWindows.Snapshot);
-            var framesTask = Task.Run(() => areas.Select(area => ScreenCapture.Freeze(area.X, area.Y, area.Width, area.Height, enableHdrToneMapping: hdrEnabled)).ToArray());
+            // 冻结画面本身不带指针；指针另存一块补丁（只有指针所在的屏幕有），是否显示由设置和工具条开关决定。
+            var framesTask = Task.Run(() => areas.Select(area =>
+            {
+                var frame = ScreenCapture.Freeze(area.X, area.Y, area.Width, area.Height, enableHdrToneMapping: hdrEnabled);
+                return (Frame: frame, Cursor: pointer is null ? null : ScreenCapture.CursorPatchFor(pointer, frame));
+            }).ToArray());
             var windows = await windowsTask;
             var spatialIndex = _captureIndex = new CaptureSpatialIndex();
             PrewarmCaptureElements(windows, spatialIndex);
-            var frames = await framesTask;
+            var captured = await framesTask;
+            var frames = captured.Select(item => item.Frame).ToArray();
+            var cursors = captured.Select(item => item.Cursor).ToArray();
             if (_shuttingDown) return;
             if (_captureFlight.Complete(startToken) is not { } intent) return;
             var monitors = new MonitorSurface[frames.Length];
@@ -1077,6 +1086,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 EndScreenshot,
                 message => _notifier.Show("PastePlus", message),
                 TrackMediaWindow,
+                cursors,
                 onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured));
             for (var index = 0; index < frames.Length; index++)
             {
@@ -1092,7 +1102,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
                     var window = new ScreenshotWindow(host, frame, Palette.For(_settings.Current), windows, _settings, CopyScreenshotImageAsync, _history.CopyTextAsync, PinScreenshotAsync, EndScreenshot,
                         message => _notifier.Show("PastePlus", message), spatialIndex: spatialIndex, session: session, monitorIndex: index,
                         openAgentSettings: () => { OpenSettings(); _settingsWindow?.ShowSection("agents"); },
-                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured)) { PostSelectionIntent = intent.PostSelectionAction, ActivePreset = intent.Preset };
+                        onScreenshotSaved: () => _soundFeedback.Play(SoundFeedbackEvent.ScreenshotCaptured),
+                        pointer: cursors[index]) { PostSelectionIntent = intent.PostSelectionAction, ActivePreset = intent.Preset };
                     window.MediaWindowOpened += (_, media) => TrackMediaWindow(media);
                     session.RegisterWindow(window);
                     _captureWindows.Add(window);
