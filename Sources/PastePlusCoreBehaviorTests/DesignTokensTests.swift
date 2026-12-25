@@ -492,5 +492,26 @@ extension PastePlusCoreBehaviorTests {
                 )
             }
         }
+
+        // 设置中心精修回归守护：像素按钮无文字阴影、12pt 主题卡禁 .black、配色芯片防截断、
+        // 版本号跟随主题刷新、? 帮助按钮不撑高标题行、切主题同步搜索框光标色。
+        let buttonInteractionBlock = sourceBlock(design, from: "private struct ThemeButtonInteraction", to: "struct IconOnlyButtonStyle")
+        expectFalse(buttonInteractionBlock.contains(".shadow("), "ThemeButtonInteraction 禁止对按钮内容施加 .shadow 导致实底主按钮文字发糊")
+        expectTrue(design.contains("scheduleFieldEditorCursorSync()"), "切主题后必须同步刷新活动输入框光标色")
+
+        let themeCardFontBlock = sourceBlock(components, from: "private var optionTitleFont: Font", to: "struct SettingsThemePaletteInlineGrid")
+        expectFalse(themeCardFontBlock.contains(".black"), "12pt 主题卡标题禁止使用 .black，避免中文发糊")
+
+        let paletteGridBlock = sourceBlock(components, from: "struct SettingsThemePaletteInlineGrid", to: "private struct ThemePaletteOptionChip")
+        expectTrue(paletteGridBlock.contains("itemCount == 4 ? 200 : 170"), "配色芯片网格须保证中英文在 812/700 宽下不截断")
+
+        let helpButtonBlock = sourceBlock(components, from: "struct SettingsHelpButton", to: "struct SettingsGroup<Content: View>")
+        expectTrue(helpButtonBlock.contains("PanelDesign.hitTargetMicro"), "SettingsHelpButton 须保持 ≥ 24×24 点击热区")
+        expectTrue(helpButtonBlock.contains(".padding(.vertical, -5)"), "SettingsHelpButton 须通过负纵向内边距避免撑高标题行间距")
+
+        let settingsPanelSource = try String(contentsOf: appSources.appendingPathComponent("SettingsPanelView.swift"), encoding: .utf8)
+        let versionPillBlock = sourceBlock(settingsPanelSource, from: "private struct SettingsCopyableVersionPill", to: "private func copy()")
+        expectTrue(versionPillBlock.contains("PanelThemeController.shared"), "左下角版本号须订阅主题控制器，切深色主题不残留浅色灰字")
+        expectTrue(versionPillBlock.contains("PanelDesign.textMuted"), "左下角版本号须使用 textMuted，禁止 textDim")
     }
 }

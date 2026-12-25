@@ -293,6 +293,7 @@ struct SettingsPanelView: View {
                 .textFieldStyle(.plain)
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textPrimary)
+                .tint(PanelDesign.accent)
                 .focused($isSearchFocused)
                 .onSubmit {
                     let matches = searchMatches
@@ -834,12 +835,14 @@ private struct SettingsCopyableVersionPill: View {
     let versionText: String
     let isBeta: Bool
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
     @State private var didCopy = false
     @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = themeController.revision
         Button(action: copy) {
             HStack(spacing: 3) {
                 Text(didCopy ? L("已复制版本号", "Copied Version") : versionText)

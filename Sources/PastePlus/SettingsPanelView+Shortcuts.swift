@@ -25,7 +25,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("粘贴为纯文本", "Paste as Plain Text"),
-                    detail: L("去除当前剪贴板文本的样式后直接粘贴", "Strips styling from the current clipboard text, then pastes"),
+                    detail: L("去除当前剪贴板文本的样式后直接粘贴", "Strip formatting and paste directly"),
                     isHighlighted: highlightedTargetID == "shortcuts_plain_text"
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pastePlainText))
@@ -37,7 +37,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("顺序粘贴下一条", "Paste Next in Queue"),
-                    detail: L("顺序粘贴队列激活时，粘贴下一条并前进", "Pastes the next item and advances while Paste Queue is active"),
+                    detail: L("顺序粘贴队列激活时，粘贴下一条并前进", "Paste next queued item and advance"),
                     isHighlighted: highlightedTargetID == "shortcuts_paste_queue"
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .pasteQueueNext))
@@ -63,7 +63,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("截图翻译", "Screenshot Translate"),
-                    detail: L("框选后直接识别并翻译文字", "Recognizes and translates text right after selection")
+                    detail: L("框选后直接识别并翻译文字", "OCR and translate right after selection")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .translateScreenshot))
                         .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
@@ -73,7 +73,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("区域录屏", "Region Recording"),
-                    detail: L("框选后直接进入录屏", "Starts region recording right after selection")
+                    detail: L("框选后直接进入录屏", "Start recording right after selection")
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .recordScreenshot))
                         .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
@@ -111,7 +111,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("打开设置", "Open Settings"),
-                    detail: L("在任何应用里打开这个窗口，再按一次收起", "Opens this window from any app; press again to close it"),
+                    detail: L("在任何应用里打开这个窗口，再按一次收起", "Open or close Settings from any app"),
                     isHighlighted: highlightedTargetID == "open_settings_shortcut"
                 ) {
                     ShortcutRecorderView(hotKey: assignmentBinding(for: .openSettings))

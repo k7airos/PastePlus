@@ -90,6 +90,7 @@ struct SettingsAdvancedSection<Content: View>: View {
                                 .foregroundStyle(PanelDesign.textMuted)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
+                                .help(subtitle)
                         }
                     }
 
@@ -172,7 +173,10 @@ struct SettingsInlineHintRow: View {
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         HStack(alignment: .center, spacing: 10) {
             Text(message)
                 .font(PanelDesign.captionFont)
@@ -349,10 +353,11 @@ struct SettingsUpdateMicroBanner: View {
                 style: .badge(PanelDesign.accent)
             )
             Text(bannerText)
-            .font(PanelDesign.captionFont.weight(.medium))
-            .foregroundStyle(PanelDesign.textPrimary)
-            .lineLimit(1)
-            .truncationMode(.tail)
+                .font(PanelDesign.captionFont.weight(.medium))
+                .foregroundStyle(PanelDesign.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(bannerText)
 
             Spacer(minLength: 6)
 

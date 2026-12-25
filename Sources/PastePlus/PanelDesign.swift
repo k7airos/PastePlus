@@ -1040,6 +1040,57 @@ final class PanelThemeController: ObservableObject {
         self.style = style
         self.paletteID = resolvedPalette
         revision &+= 1
+        scheduleFieldEditorCursorSync()
+    }
+
+    /// 切换主题后 SwiftUI 的 `_SystemTextFieldFieldEditor` 不会刷新已有插入点颜色，
+    /// 这里把所有活动文本域编辑器与 macOS 14+ 插入点指示器同步到当前主题 `accent`。
+    func scheduleFieldEditorCursorSync() {
+        syncFieldEditorInsertionPointColors()
+        DispatchQueue.main.async { [weak self] in
+            self?.syncFieldEditorInsertionPointColors()
+        }
+    }
+
+    func syncFieldEditorInsertionPointColors() {
+        guard let app = NSApp else { return }
+        let accent = PanelDesign.nsAccent.usingColorSpace(.sRGB) ?? PanelDesign.nsAccent
+
+        func updateFieldEditor(_ textView: NSTextView) {
+            guard textView.isFieldEditor else { return }
+            textView.insertionPointColor = accent
+            if #available(macOS 14.0, *) {
+                for subview in textView.subviews {
+                    if let indicator = subview as? NSTextInsertionIndicator {
+                        indicator.color = accent
+                        indicator.needsDisplay = true
+                    }
+                }
+            }
+            textView.updateInsertionPointStateAndRestartTimer(true)
+            textView.needsDisplay = true
+        }
+
+        func walk(_ view: NSView) {
+            if let textView = view as? NSTextView, textView.isFieldEditor {
+                updateFieldEditor(textView)
+            }
+            for subview in view.subviews {
+                walk(subview)
+            }
+        }
+
+        for window in app.windows {
+            if let textView = window.firstResponder as? NSTextView, textView.isFieldEditor {
+                updateFieldEditor(textView)
+            }
+            if let sharedEditor = window.fieldEditor(false, for: nil) as? NSTextView {
+                sharedEditor.insertionPointColor = accent
+            }
+            if let contentView = window.contentView {
+                walk(contentView)
+            }
+        }
     }
 
     /// 兼容旧接口：按一维 `AppTheme` 应用主题。
@@ -1679,9 +1730,9 @@ enum PanelDesign {
         return Font.system(size: 22, weight: weight, design: titleFontDesign)
     }
 
-    /// 14pt 区块与确认框标题。
+    /// 14pt 区块与确认框标题（14pt 中文避免 .black 过粗发糊，Brutal/Pixel 统一用 .bold）。
     static var sectionTitleFont: Font {
-        let weight: Font.Weight = isBrutal ? .black : (recipe.typography == .pixel ? .bold : .semibold)
+        let weight: Font.Weight = (isBrutal || recipe.typography == .pixel) ? .bold : .semibold
         return Font.system(size: 14, weight: weight, design: titleFontDesign)
     }
 
@@ -3091,6 +3142,11 @@ private struct CapsuleActionButtonBody: View {
             .foregroundStyle(isProminent ? PanelDesign.accentForeground : PanelDesign.textPrimary)
             .background(
                 ZStack {
+                    if PanelDesign.isPixel, isEnabled, !effectivePressed {
+                        PanelChromeShape(role: .control)
+                            .fill(PanelDesign.border)
+                            .offset(x: 2, y: 2)
+                    }
                     PanelSurfaceFill(
                         role: .control,
                         color: isProminent
@@ -3177,12 +3233,6 @@ private struct ThemeButtonInteraction: ViewModifier {
         return content
             .scaleEffect(scale)
             .offset(x: offset.width, y: offset.height)
-            .shadow(
-                color: shadowColor,
-                radius: 0,
-                x: shadowOffset.width,
-                y: shadowOffset.height
-            )
             .animation(reduceMotion ? nil : PanelDesign.pressAnimation, value: isPressed)
     }
 
@@ -3193,20 +3243,6 @@ private struct ThemeButtonInteraction: ViewModifier {
     private var offset: CGSize {
         if PanelDesign.isPixel, isPressed {
             return CGSize(width: 0, height: 2)
-        }
-        return .zero
-    }
-
-    private var shadowColor: Color {
-        if PanelDesign.isPixel, isEnabled, !isPressed {
-            return PanelDesign.border
-        }
-        return .clear
-    }
-
-    private var shadowOffset: CGSize {
-        if PanelDesign.isPixel, !isPressed {
-            return CGSize(width: 2, height: 2)
         }
         return .zero
     }
@@ -3242,14 +3278,21 @@ private struct IconOnlyButtonBody: View {
         configuration.label
             .frame(width: side, height: side)
             .background(
-                PanelSurfaceFill(
-                    role: .control,
-                    color: effectivePressed
-                        ? PanelDesign.pressedFill
-                        : (effectiveHover ? PanelDesign.bgHover : PanelDesign.bgHighlight),
-                    glassLayer: .control,
-                    interactiveGlass: true
-                )
+                ZStack {
+                    if PanelDesign.isPixel, isEnabled, !effectivePressed {
+                        PanelChromeShape(role: .control)
+                            .fill(PanelDesign.border)
+                            .offset(x: 2, y: 2)
+                    }
+                    PanelSurfaceFill(
+                        role: .control,
+                        color: effectivePressed
+                            ? PanelDesign.pressedFill
+                            : (effectiveHover ? PanelDesign.bgHover : PanelDesign.bgHighlight),
+                        glassLayer: .control,
+                        interactiveGlass: true
+                    )
+                }
             )
             .overlay(
                 PanelChromeBorder(
@@ -3481,6 +3524,9 @@ private struct AppColorSchemeModifier: ViewModifier {
         content
             .preferredColorScheme(theme.preferredColorScheme)
             .tint(PanelDesign.accent)
+            .onChange(of: theme.revision) { _, _ in
+                theme.scheduleFieldEditorCursorSync()
+            }
     }
 }
 

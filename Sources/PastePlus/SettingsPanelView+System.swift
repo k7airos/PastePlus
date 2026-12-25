@@ -213,7 +213,7 @@ extension SettingsPanelView {
 
                 SettingsRow(
                     title: L("反馈问题或建议", "Send Feedback"),
-                    detail: L("附带诊断日志至 \(FeedbackMailPolicy.recipient)", "Includes logs, sent to \(FeedbackMailPolicy.recipient)"),
+                    detail: L("附带诊断日志至 \(FeedbackMailPolicy.recipient)", "With logs · \(FeedbackMailPolicy.recipient)"),
                     isHighlighted: highlightedTargetID == "support_feedback",
                     detailTruncation: .middle
                 ) {

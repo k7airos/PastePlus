@@ -301,12 +301,12 @@ extension SettingsPanelView {
         if PanelTheme.supportsNativeLiquidGlass {
             return L(
                 "开启后使用 macOS 26+ 原生 Liquid Glass 折射材质；关闭切回经典自绘流光效果。",
-                "Use native macOS 26+ Liquid Glass refraction; turn off for classic custom glow."
+                "Native macOS 26+ Liquid Glass; turn off for classic glow"
             )
         }
         return L(
             "需要 macOS 26 及以上系统支持；当前系统自动使用经典自绘流光效果。",
-            "Requires macOS 26 or later; using classic custom glow on this Mac."
+            "Requires macOS 26+; using classic glow on this Mac"
         )
     }
 
@@ -384,11 +384,13 @@ private struct SettingsBackdropPreview: View {
     @ObservedObject var store: PanelBackdropImageStore
     let intensity: Double
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.displayScale) private var displayScale
 
     private static let height: CGFloat = 104
 
     var body: some View {
+        let _ = themeController.revision
         GeometryReader { proxy in
             ZStack {
                 PanelDesign.bgBase

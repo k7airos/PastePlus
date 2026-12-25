@@ -446,7 +446,7 @@ struct SyncSettingsView: View {
         let online = sync.status.devices.filter(\.connection.isConnected).count
         if online > 0 { return L("已连接 \(online) 台设备", online == 1 ? "1 device connected" : "\(online) devices connected") }
         if sync.status.isLookingForDevices {
-            return L("正在寻找其他设备，请确认它们开着，并且也打开了同步", "Looking for your other devices. Make sure they're on and syncing.")
+            return L("正在寻找其他设备，请确认它们开着，并且也打开了同步", "Looking for devices. Make sure sync is on there.")
         }
         if sync.status.devices.isEmpty { return L("还没有其他设备", "No other devices yet") }
         return sync.status.devices.contains { $0.connection == .connecting }
@@ -530,7 +530,7 @@ struct SyncSettingsView: View {
             SettingsDivider()
             SettingsRow(
                 title: L("自动接收的大小上限", "Receive Automatically Up To"),
-                detail: L("更大的内容会先问你要不要接收", "You'll be asked before receiving anything larger"),
+                detail: L("更大的内容会先问你要不要接收", "Ask before receiving larger items"),
                 isEnabled: isEnabled, isHighlighted: highlightedTargetID == "sync_limit"
             ) {
                 PanelSelectionMenuPicker(
@@ -545,7 +545,7 @@ struct SyncSettingsView: View {
             SettingsDivider()
             SettingsRow(
                 title: L("收到的文件", "Received Files"),
-                detail: L("保留 7 天，最多占用 2 GB。收藏了的会一直保留。", "Kept for 7 days, up to 2 GB. Favorites are always kept.")
+                detail: L("保留 7 天，最多占用 2 GB。收藏了的会一直保留。", "Kept 7 days (up to 2 GB); favorites stay")
             ) {
                 Button(L("在访达中显示", "Show in Finder"), action: showReceivedFiles)
                     .buttonStyle(CapsuleActionButtonStyle())
@@ -576,7 +576,7 @@ struct SyncSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 SettingsRow(
                     title: L("不核对数字也能加入", "Join Without Comparing Numbers"),
-                    detail: L("另一台电脑不在手边时，新电脑用恢复码就能加入", "For when your other computers are out of reach"),
+                    detail: L("另一台电脑不在手边时，新电脑用恢复码就能加入", "Join when other computers aren't nearby"),
                     isHighlighted: highlightedTargetID == "sync_recovery"
                 ) {
                     HStack(spacing: 8) {

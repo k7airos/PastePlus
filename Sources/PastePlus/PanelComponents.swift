@@ -357,7 +357,10 @@ struct PanelEmptyState: View {
     var detail: String
     var minHeight: CGFloat
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         VStack(spacing: 10) {
             AppIcon(
                 systemName: systemName,
@@ -388,9 +391,11 @@ struct PanelFeedbackBanner: View {
     var action: (() -> Void)?
     var dismiss: () -> Void
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @State private var isHoveringDismiss = false
 
     var body: some View {
+        let _ = themeController.revision
         HStack(spacing: PanelDesign.spacingS) {
             AppIcon(
                 systemName: systemImage,
@@ -640,7 +645,8 @@ private struct ThemeStyleOptionButton: View {
                         .minimumScaleFactor(0.9)
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
             .background(
                 PanelBackdrop(level: .base, definition: definition, usesNativeGlass: false)
@@ -768,7 +774,10 @@ private struct ThemeStyleOptionButton: View {
         case .pixel: .monospaced
         case .brutal: .default
         }
-        let weight: Font.Weight = (isBrutal || definition.recipe.typography == .pixel) ? .black : .semibold
+        // 12pt 中文使用真实系统 SemiBold 字重，避免 PingFang Heavy 在小字号下笔画粘连发糊；英文像素/粗野用 Bold。
+        let weight: Font.Weight = (isBrutal || isPixel) && AppLocalization.current == .en
+            ? .bold
+            : .semibold
         return Font.system(size: 12, weight: weight, design: design)
     }
 }
@@ -783,8 +792,11 @@ struct SettingsThemePaletteInlineGrid: View {
     var body: some View {
         let _ = themeController.revision
         let palettes = ThemeCatalog.palettes(for: style)
+        let itemCount = (style.systemPalettes != nil ? 1 : 0) + palettes.count
+        // 4 项（标准形态）固定走 2×2 对称网格，3 项（玻璃/粗野）在 812 宽一行三列、700 宽自动折两列，中英文均不截断。
+        let minChipWidth: CGFloat = itemCount == 4 ? 200 : 170
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 124), spacing: 8)],
+            columns: [GridItem(.adaptive(minimum: minChipWidth), spacing: 8)],
             spacing: 8
         ) {
             if let systemPair = style.systemPalettes {
@@ -847,7 +859,7 @@ private struct ThemePaletteOptionChip: View {
                     .font(PanelDesign.labelFont)
                     .foregroundStyle(isSelected ? PanelDesign.textPrimary : PanelDesign.textSecondary)
                     .lineLimit(1)
-                Spacer(minLength: 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if isSelected {
                     Image(appSymbol: "checkmark", pointSize: 10)
                         .foregroundStyle(PanelDesign.accent)
@@ -972,6 +984,9 @@ struct SettingsHelpButton: View {
         }
         .accessibilityLabel(L("说明", "Help"))
         .accessibilityHint(text)
+        // 保持 24×24 完整点击热区，同时不撑高标题行或分组头行高。
+        .padding(.vertical, -5)
+        .padding(.horizontal, -3)
     }
 }
 
@@ -1051,7 +1066,10 @@ struct SettingsGroupHeader<Accessory: View>: View {
     var isNew: Bool = false
     @ViewBuilder var accessory: () -> Accessory
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         HStack(alignment: .center, spacing: 8) {
             HStack(alignment: .center, spacing: 4) {
                 Text(title)
@@ -1081,11 +1099,14 @@ extension SettingsGroupHeader where Accessory == EmptyView {
 struct SettingsFootnote: View {
     var text: String
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     init(_ text: String) {
         self.text = text
     }
 
     var body: some View {
+        let _ = themeController.revision
         Text(text)
             .font(PanelDesign.detailFont)
             .foregroundStyle(PanelDesign.textMuted)
@@ -1106,11 +1127,14 @@ struct SettingsRow<Trailing: View>: View {
     var detailTruncation: Text.TruncationMode = .tail
     @ViewBuilder var trailing: () -> Trailing
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     private var hasDetail: Bool {
         detail?.isEmpty == false
     }
 
     var body: some View {
+        let _ = themeController.revision
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 4) {
@@ -1134,7 +1158,7 @@ struct SettingsRow<Trailing: View>: View {
                         .help(detail)
                 }
             }
-            Spacer(minLength: 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
             trailing()
         }
         .padding(.horizontal, 16)
@@ -1464,7 +1488,10 @@ struct PanelSelectionMenuPicker<Value: Hashable>: View {
 struct SettingsToggle: View {
     @Binding var isOn: Bool
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         Toggle("", isOn: $isOn)
             .labelsHidden()
             .panelToggleStyle()
@@ -1738,10 +1765,12 @@ struct SettingsNumericControl: View {
     var unit: String
     var step: Int = 1
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @State private var draft: String = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        let _ = themeController.revision
         HStack(spacing: 8) {
             HStack(spacing: 4) {
                 TextField("", text: $draft)
@@ -1825,9 +1854,11 @@ struct SettingsBudgetField: View {
     var unit: String
     var onCommit: (() -> Void)? = nil
 
+    @ObservedObject private var themeController = PanelThemeController.shared
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        let _ = themeController.revision
         VStack(alignment: .trailing, spacing: 3) {
             HStack(spacing: 7) {
                 TextField("", text: $text)

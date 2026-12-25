@@ -410,7 +410,7 @@ extension SettingsPanelView {
                 )
                 : L(
                     "要隐藏图标，先给「打开设置」设一个快捷键",
-                    "To hide the icon, set a shortcut for Open Settings first"
+                    "Set an Open Settings shortcut to hide"
                 ),
             isHighlighted: highlightedTargetID == "show_menu_bar_icon"
         ) {

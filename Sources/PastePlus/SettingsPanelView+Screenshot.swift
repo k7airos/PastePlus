@@ -332,15 +332,15 @@ extension SettingsPanelView {
                     Text(L("保存目录：", "Folder:"))
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
-                    Text(
-                        preset.saveDirectoryPath?.isEmpty == false
-                            ? preset.saveDirectoryPath!
-                            : L("跟随默认导出目录", "Default export directory")
-                    )
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    let folderSummary = preset.saveDirectoryPath?.isEmpty == false
+                        ? preset.saveDirectoryPath!
+                        : L("跟随默认导出目录", "Default export directory")
+                    Text(folderSummary)
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(folderSummary)
                     Spacer(minLength: 4)
                     if preset.saveDirectoryPath?.isEmpty == false {
                         Button(L("恢复默认", "Reset")) {

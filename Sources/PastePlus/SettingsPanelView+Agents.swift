@@ -206,8 +206,8 @@ private struct AgentSettingsSectionView: View {
             SettingsRow(
                 title: L("默认引擎", "Default Engine"),
                 detail: unifiedTargets.isEmpty
-                    ? L("未检测到本机 CLI，可在下方添加模型服务。", "No local CLI detected. Add a model service below.")
-                    : L("用于截图 AI 助手与 OCR 翻译。", "Used by screenshot AI Assistant and OCR translation."),
+                    ? L("未检测到本机 CLI，可在下方添加模型服务。", "No local CLI found. Add a service below.")
+                    : L("用于截图 AI 助手与 OCR 翻译。", "AI Assistant & OCR"),
                 isHighlighted: highlightedTargetID == "agent_engine"
             ) {
                 HStack(spacing: 8) {
@@ -310,7 +310,7 @@ private struct AgentSettingsSectionView: View {
     private func cliModelRow(descriptor: AgentDescriptor, preference: LocalAgentCLIPreference) -> some View {
         SettingsRow(
             title: L("默认模型", "Default Model"),
-            detail: L("可在 AI 助手中临时切换。", "Can be switched per session in AI Assistant.")
+            detail: L("可在 AI 助手中临时切换。", "Switchable in AI Assistant")
         ) {
             Group {
                 if activeCLIModelOptions.isEmpty && !isLoadingCLIModels {
@@ -357,7 +357,7 @@ private struct AgentSettingsSectionView: View {
     private func cliEffortRow(descriptor: AgentDescriptor, preference: LocalAgentCLIPreference) -> some View {
         SettingsRow(
             title: L("思考强度", "Reasoning Effort"),
-            detail: L("默认「低」，可在 AI 助手中临时调高。", "Defaults to Low; raise in AI Assistant when needed.")
+            detail: L("默认「低」，可在 AI 助手中临时调高。", "Low by default; change in AI")
         ) {
             PanelSelectionMenuPicker(
                 selection: Binding(
@@ -410,7 +410,7 @@ private struct AgentSettingsSectionView: View {
 
             SettingsRow(
                 title: L("图片长边上限", "Max Image Edge"),
-                detail: L("发送前等比缩放以节省 Token。", "Downscales images before sending to save tokens.")
+                detail: L("发送前等比缩放以节省 Token。", "Downscale before sending to save tokens")
             ) {
                 PanelSelectionMenuPicker(
                     selection: Binding(
@@ -434,7 +434,7 @@ private struct AgentSettingsSectionView: View {
         ) {
             SettingsRow(
                 title: L("模型服务", "Model Services"),
-                detail: L("扫描本机 Ollama / LM Studio，或添加兼容 API。", "Scan local Ollama / LM Studio or add a compatible API.")
+                detail: L("扫描本机 Ollama / LM Studio，或添加兼容 API。", "Ollama / LM Studio or custom API")
             ) {
                 HStack(spacing: 8) {
                     Menu {
@@ -490,14 +490,14 @@ private struct AgentSettingsSectionView: View {
                                 Text(service.displayName)
                                     .font(PanelDesign.bodyFont.weight(.medium))
                                     .foregroundStyle(PanelDesign.textPrimary)
-                                Text(
-                                    service.models.isEmpty
-                                        ? L("已检测到服务，暂未拉取到模型", "Service detected, no models listed")
-                                        : L("发现 \(service.models.count) 个模型（\(service.models[0])）", "Found \(service.models.count) model(s) (\(service.models[0]))")
-                                )
-                                .font(PanelDesign.captionFont)
-                                .foregroundStyle(PanelDesign.textMuted)
-                                .lineLimit(1)
+                                let serviceSummary = service.models.isEmpty
+                                    ? L("已检测到服务，暂未拉取到模型", "Service detected, no models listed")
+                                    : L("发现 \(service.models.count) 个模型（\(service.models[0])）", "Found \(service.models.count) model(s) (\(service.models[0]))")
+                                Text(serviceSummary)
+                                    .font(PanelDesign.captionFont)
+                                    .foregroundStyle(PanelDesign.textMuted)
+                                    .lineLimit(1)
+                                    .help(serviceSummary)
                             }
                             Spacer(minLength: 8)
                             Button(L("接入并使用", "Use")) {
@@ -558,11 +558,13 @@ private struct AgentSettingsSectionView: View {
                                         .clipShape(PanelChromeShape(role: .capsule))
                                 }
                             }
-                            Text("\(ep.modelIdentifier.isEmpty ? L("未填模型名称", "Missing model name") : ep.modelIdentifier) · \(ep.baseURL)")
+                            let endpointSummary = "\(ep.modelIdentifier.isEmpty ? L("未填模型名称", "Missing model name") : ep.modelIdentifier) · \(ep.baseURL)"
+                            Text(endpointSummary)
                                 .font(PanelDesign.captionFont)
                                 .foregroundStyle(ep.modelIdentifier.isEmpty ? PanelDesign.warning : PanelDesign.textMuted)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                                .help(endpointSummary)
                         }
 
                         Spacer(minLength: 8)
@@ -762,6 +764,7 @@ private struct AgentSettingsSectionView: View {
                                     .font(PanelDesign.captionFont)
                                     .foregroundStyle(PanelDesign.textMuted)
                                     .lineLimit(1)
+                                    .help(summary)
                             }
                         }
                         Spacer(minLength: 8)
