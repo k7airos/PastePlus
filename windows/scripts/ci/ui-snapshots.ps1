@@ -405,6 +405,28 @@ Step 'win-v' {
     Test-WinV 0 '13d-winv-off'
 }
 
+# 6b. 截图包含鼠标指针、「打开设置」快捷键与隐藏托盘图标。
+Step 'pointer-and-settings' {
+    Set-Settings @{ screenshotStyle = @{ showsCursor = $true }; openSettingsHotKey = @{ keyCode = 0x49; modifierFlags = 3 }; showMenuBarIcon = $false }
+    # 上一步把截图快捷键改成了单独的 Print Screen。指针先停在选区里面，画面在按键时冻结。
+    [Input]::Move(400, 250); Start-Sleep -Milliseconds 500
+    [Input]::SlowChord(0x2C); Start-Sleep -Seconds 3
+    [Input]::Drag(150, 100, 650, 400); Start-Sleep -Seconds 2
+    Snap '16-capture-with-pointer'
+    [Input]::Chord($esc); Start-Sleep -Seconds 1
+    Start-Process $Exe -ArgumentList '--settings', '截图'; Start-Sleep -Seconds 3
+    Snap '16b-settings-screenshot-pointer'
+    [Input]::Chord($alt, 0x73); Start-Sleep -Seconds 1
+    [Input]::Chord($ctrl, $alt, 0x49); Start-Sleep -Seconds 3    # Ctrl+Alt+I 打开设置；通用页应有关着的托盘开关和「退出」
+    Snap '16c-settings-general-tray-hidden'
+    [Input]::Chord($ctrl, $alt, 0x49); Start-Sleep -Seconds 2    # 再按一次收起；任务栏右下角不应有 PastePlus 图标
+    Snap '16d-settings-toggled-closed'
+    Start-Process $Exe -ArgumentList '--settings', '历史与存储'; Start-Sleep -Seconds 3
+    Snap '16e-settings-storage-keep-order'
+    [Input]::Chord($alt, 0x73); Start-Sleep -Seconds 1
+    Set-Settings @{ showMenuBarIcon = $true }
+}
+
 # 7. 数据目录带中文、空格和百分号时图片缩略图仍要显示（GitHub #19），走设置里「更换数据位置」的迁移流程。
 #    放在最后：之后日志也在新目录。
 Step 'non-ascii-data' {
