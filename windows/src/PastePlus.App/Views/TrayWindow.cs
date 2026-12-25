@@ -39,8 +39,6 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 {
     /// <summary>托盘紧凑列表的内存窗口上限（收紧至 240 条，仍支持多页向下滚动加载）。</summary>
     private const int MaxLoadedRecords = 240;
-    private const int ImageColumns = 2;
-    private const double ImageTileSide = 164;
     private static readonly TimeSpan BannerDuration = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ActionBannerDuration = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan IdleReclaimDelay = TimeSpan.FromSeconds(2);
@@ -62,13 +60,16 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private readonly Debouncer _searchDelay;
     private readonly UiTimer _bannerTimer;
     private readonly UiTimer _idleReclaimTimer;
-    private readonly List<Control> _items = [];
+    private readonly List<SurfaceButton> _items = [];
     private readonly List<Func<Task>> _activations = [];
     private readonly List<ClipboardRecord?> _itemRecords = [];
     private readonly HashSet<Guid> _loadedIds = [];
     /// <summary>列表里的相对时间（文本行的说明、图片卡片），复用列表时只刷新它们。</summary>
     private readonly List<(SourceBadge Label, ClipboardRecord Record)> _timeLabels = [];
+    /// <summary>图片页已改为纯缩略图，这里恒为空；TrayWindow.Drag.cs 仍在读它。</summary>
     private readonly List<HistoryCard> _imageCards = [];
+    /// <summary>图片页的缩略图方格，只需刷新提示里的相对时间。</summary>
+    private readonly List<(SurfaceButton Tile, ClipboardRecord Record)> _imageTiles = [];
     /// <summary>还没传完的内容。只能看，不在 <see cref="_items"/> 里，键盘选择会跳过。</summary>
     private readonly List<IncomingTrayItem> _incoming = [];
     private readonly List<ClipboardGroupSummary> _groups = [];
@@ -92,11 +93,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private Border _deleteButton = null!;
     private FrameworkElement? _selectedTabPill;
     private TextBox _search = null!;
+    private readonly ImeCompositionTracker _ime = new();
+    private StackPanel _buttonRow = null!;
     private StackPanel _collectingHost = null!;
     private Grid _listHost = null!;
     private ScrollViewer _scroller = null!;
     private StackPanel _list = null!;
-    private StackPanel? _imageRow;
+    private Grid? _imageRow;
     private Border? _banner;
     private DeleteConfirmationView? _deleteDialog;
     private GroupEditorView? _groupEditor;
@@ -146,7 +149,8 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         presenter.IsAlwaysOnTop = true;
         AppWindow.SetPresenter(presenter);
         WindowChrome.HideFromSwitchers(this);
-        WindowHelper.UseRoundedCorners(Hwnd);
+        // 像素、粗野主题用直角；换主题时 ApplyWindowBackdrop 会再同步一次。
+        WindowHelper.SetCornerPreference(Hwnd, _palette.PanelCorner > 0);
         _activated = (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated
@@ -170,6 +174,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _idleReclaimTimer = new UiTimer(DispatcherQueue, IdleReclaimDelay, ReclaimIdleMemoryIfHidden);
         // PreviewKeyDown 先于输入框处理按键，焦点在搜索框里时方向键、Tab、回车也能操作列表。
         _root.PreviewKeyDown += OnPreviewKeyDown;
+        _ime.Attach(_root);
         RecordDragSource.Calm(_root, () => _drag.IsActive);
         BuildChrome();
         _changed = (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_destroying && AppWindow.IsVisible) Reload(keepSelection: true); });
@@ -340,8 +345,8 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         var area = DisplayArea.GetFromPoint(new PointInt32(cursorX, cursorY), DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new PointInt32(area.X, area.Y));
         var scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
-        var width = Math.Min(area.Width, (int)(360 * scale));
-        var height = Math.Min(area.Height, (int)(440 * scale));
+        var width = Math.Min(area.Width, (int)(TrayPanelLayout.Width * scale));
+        var height = Math.Min(area.Height, (int)(TrayPanelLayout.Height * scale));
         if (atCursor)
         {
             var (x, y, w, h) = CursorPanelAnchor.Frame(cursorX, cursorY, width, height, area.X, area.Y, area.Width, area.Height, scale);
@@ -425,7 +430,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _root.Children.Clear();
         _root.RowDefinitions.Clear();
         _root.RequestedTheme = _palette.ElementTheme;
-        ApplyWindowBackdrop(this, _root, _palette, useElevatedRoot: true, manageWindowCorners: true);
+        ApplyWindowBackdrop(this, _root, _palette, useElevatedRoot: false, manageWindowCorners: true);
         ApplySystemControlTheme(_root, _palette);
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -438,11 +443,11 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _root.Children.Add(toolbar);
 
         // 搜索框与按钮同一行，标签栏独占整行。待办和二维码不提供批量删除，此时搜索框占用删除按钮的位置。
-        _deleteButton = IconButton(_palette, Icons.Delete, L("删除当前分类的记录", "Delete Items in Current Tab"), ShowDeleteConfirmation);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        _deleteButton = WrapCompatibleBorder(ToolbarGhostIconButton(_palette, Icons.Delete, L("删除当前分类的记录", "Delete Items in Current Tab"), ShowDeleteConfirmation));
+        var buttons = _buttonRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         buttons.Children.Add(_deleteButton);
-        buttons.Children.Add(IconButton(_palette, Icons.History, L("打开完整历史", "Open Full History"), () => { Hide(); HistoryRequested?.Invoke(this, EventArgs.Empty); }));
-        buttons.Children.Add(IconButton(_palette, Icons.Settings, L("打开设置", "Open Settings"), () => { Hide(); SettingsRequested?.Invoke(this, EventArgs.Empty); }));
+        buttons.Children.Add(ToolbarGhostIconButton(_palette, Icons.History, L("打开完整历史（F6 进入按钮区）", "Open Full History (F6 focuses buttons)"), () => { Hide(); HistoryRequested?.Invoke(this, EventArgs.Empty); }));
+        buttons.Children.Add(ToolbarGhostIconButton(_palette, Icons.Settings, L("打开设置", "Open Settings"), () => { Hide(); SettingsRequested?.Invoke(this, EventArgs.Empty); }));
         var searchRow = new Grid { Margin = new Thickness(8, 0, 8, 8), ColumnSpacing = 6 };
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -480,12 +485,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         };
         var text = Label(message, 12, _palette.TextPrimary, FontWeights.SemiBold);
         text.VerticalAlignment = VerticalAlignment.Center;
-        var close = new Border { Width = 20, Height = 20, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Child = Glyph(Icons.Close, 9, _palette.TextMuted) };
-        close.Tapped += (_, e) =>
-        {
-            e.Handled = true;
-            HideBanner();
-        };
+        var close = ToolbarGhostIconButton(_palette, Icons.Close, L("关闭提示", "Dismiss"), HideBanner, size: 24, iconSize: 10);
         var hasAction = !string.IsNullOrWhiteSpace(actionLabel) && action is not null;
         var content = new Grid { ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -537,25 +537,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     /// <summary>胶囊搜索框，外观同历史面板：放大镜 + 无边框输入框，聚焦时描边变成强调色。</summary>
     private Border BuildSearch()
     {
-        var transparent = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
-        _search = new TextBox
-        {
-            FontSize = 13,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0, 4, 0, 4),
-            MinHeight = 0,
-            VerticalAlignment = VerticalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            SelectionHighlightColor = Palette.Brush(_palette.Accent),
-            AllowDrop = false, // 拖着自己的记录经过时不要当成输入
-        };
-        foreach (var state in new[] { "", "PointerOver", "Focused", "Disabled" })
-        {
-            _search.Resources["TextControlBackground" + state] = transparent;
-            _search.Resources["TextControlBorderBrush" + state] = transparent;
-            _search.Resources["TextControlForeground" + state] = Palette.Brush(_palette.TextPrimary);
-            _search.Resources["TextControlPlaceholderForeground" + state] = Palette.Brush(_palette.TextMuted);
-        }
+        _search = new TextBox { AllowDrop = false }; // 拖着自己的记录经过时不要当成输入
         _search.TextChanged += (_, _) =>
         {
             if (_suppressSearchChanged) return;
@@ -563,32 +545,55 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             _searchDelay.Restart();
         };
         AutomationProperties.SetName(_search, L("搜索", "Search"));
-        var icon = Glyph(Icons.Search, 10, _palette.TextMuted);
+        return InputCapsule(_search, Icons.Search);
+    }
+
+    /// <summary>高 28 的胶囊输入框（搜索、新增待办）：图标 + 无边框 TextBox。</summary>
+    private Border InputCapsule(TextBox box, string glyph)
+    {
+        var transparent = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
+        box.FontSize = 13;
+        box.BorderThickness = new Thickness(0);
+        box.Padding = new Thickness(0, 4, 0, 4);
+        box.MinHeight = 0;
+        box.VerticalAlignment = VerticalAlignment.Center;
+        box.VerticalContentAlignment = VerticalAlignment.Center;
+        box.SelectionHighlightColor = Palette.Brush(_palette.Accent);
+        foreach (var state in new[] { "", "PointerOver", "Focused", "Disabled" })
+        {
+            box.Resources["TextControlBackground" + state] = transparent;
+            box.Resources["TextControlBorderBrush" + state] = transparent;
+            box.Resources["TextControlForeground" + state] = Palette.Brush(_palette.TextPrimary);
+            box.Resources["TextControlPlaceholderForeground" + state] = Palette.Brush(_palette.TextMuted);
+        }
+        var icon = Glyph(glyph, 10, _palette.TextMuted);
         icon.VerticalAlignment = VerticalAlignment.Center;
         var content = new Grid { ColumnSpacing = 8 };
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(_search, 1);
+        Grid.SetColumn(box, 1);
         content.Children.Add(icon);
-        content.Children.Add(_search);
+        content.Children.Add(box);
         var pill = new Border
         {
-            Height = 32,
-            Padding = new Thickness(12, 0, 4, 0),
+            Height = PanelToolbarLayout.ControlHeight,
+            Padding = new Thickness(10, 0, 4, 0),
             CornerRadius = new CornerRadius(_palette.PillCorner),
             Background = Palette.Brush(_palette.BgHighlight),
             BorderBrush = Palette.Brush(_palette.Border),
             BorderThickness = new Thickness(1),
             Child = content,
         };
-        _search.GotFocus += (_, _) => { pill.BorderBrush = Palette.Brush(_palette.Accent, 0.75); icon.Foreground = Palette.Brush(_palette.Accent); };
-        _search.LostFocus += (_, _) => { pill.BorderBrush = Palette.Brush(_palette.Border); icon.Foreground = Palette.Brush(_palette.TextMuted); };
-        pill.Tapped += (_, _) => _search.Focus(FocusState.Pointer);
+        box.GotFocus += (_, _) => { pill.BorderBrush = Palette.Brush(_palette.Accent, 0.75); icon.Foreground = Palette.Brush(_palette.Accent); };
+        box.LostFocus += (_, _) => { pill.BorderBrush = Palette.Brush(_palette.Border); icon.Foreground = Palette.Brush(_palette.TextMuted); };
+        pill.Tapped += (_, _) => box.Focus(FocusState.Pointer);
         return pill;
     }
 
     private void RenderTabs()
     {
+        // 键盘停在标签上按回车换页时，胶囊会重建：把焦点接到新的选中胶囊上。
+        var hadFocus = IsFocusWithin(_tabs);
         _tabs.Children.Clear();
         var visible = _settings.Current.HistoryTabs.VisibleTabs;
         for (var i = 0; i < visible.Count; i++)
@@ -604,6 +609,11 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 pill.Element.Loaded += (_, _) => pill.Element.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
             }
             _tabs.Children.Add(pill.Element);
+        }
+        if (hadFocus && _selectedTabPill is Control selectedPill)
+        {
+            _tabs.UpdateLayout();
+            selectedPill.Focus(FocusState.Keyboard);
         }
         _deleteButton.Visibility = DeleteScope is not null ? Visibility.Visible : Visibility.Collapsed;
         _search.PlaceholderText = L($"搜索{_tab.Title()}", $"Search {_tab.Title()}");
@@ -712,11 +722,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             if (entries.Count == 0 && folders.Count == 0)
             {
                 var searching = _search.Text.Length > 0;
-                _list.Children.Add(Label(searching
-                    ? L($"没有匹配的{_tab.Title()}", $"No matching {_tab.Title().ToLowerInvariant()}")
-                    : _tab == HistoryTab.Favorites
-                        ? L("暂无收藏，请在历史面板中收藏记录", "No starred items yet. Star items in the history panel.")
-                        : L("暂无记录，复制内容后会显示在这里", "No items yet. Copied items will appear here."), 12, _palette.TextMuted));
+                _list.Children.Add(EmptyState(
+                    searching ? Icons.Search : _tab == HistoryTab.Favorites ? Icons.Favorite : Icons.History,
+                    searching
+                        ? L($"没有匹配的{_tab.Title()}", $"No matching {_tab.Title().ToLowerInvariant()}")
+                        : _tab == HistoryTab.Favorites
+                            ? L("暂无收藏，请在历史面板中收藏记录", "No starred items yet. Star items in the history panel.")
+                            : L("暂无记录，复制内容后会显示在这里", "No items yet. Copied items will appear here.")));
                 return;
             }
             if (folders.Count > 0)
@@ -731,13 +743,27 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             if (revision == _revision && !_destroying)
             {
                 ResetListState(0, scrollToTop: false);
-                _list.Children.Add(Label(L("无法读取记录，请重新打开后重试", "Unable to load items. Reopen and try again."), 12, _palette.Danger));
+                _list.Children.Add(EmptyState(Icons.Warning, L("无法读取记录，请重新打开后重试", "Unable to load items. Reopen and try again."), _palette.Danger));
             }
         }
     }
 
+    /// <summary>列表区居中的空状态：图标 + 说明。</summary>
+    private FrameworkElement EmptyState(string glyph, string message, Color? tint = null)
+    {
+        var icon = Glyph(glyph, 24, tint ?? _palette.Accent);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        var label = Label(message, 12, tint ?? _palette.TextMuted);
+        label.TextWrapping = TextWrapping.Wrap;
+        label.TextAlignment = TextAlignment.Center;
+        return new StackPanel { Spacing = 10, Margin = new Thickness(16, 56, 16, 0), Children = { icon, label } };
+    }
+
     private void ResetListState(int selected, bool scrollToTop)
     {
+        // 焦点停在某一行上时列表要重建，先把焦点还给搜索框。
+        if (IsFocusWithin(_list)) _search.Focus(FocusState.Programmatic);
+        _imageTiles.Clear();
         _list.Children.Clear();
         _items.Clear();
         _activations.Clear();
@@ -769,7 +795,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     {
         var now = DateTimeOffset.Now;
         foreach (var (label, record) in _timeLabels) label.Refresh(TimeLabel.Format(record.CreatedAt, now));
-        foreach (var card in _imageCards) card.RefreshTime(now);
+        foreach (var (tile, record) in _imageTiles) tile.SetTooltip(TileTip(record, now), syncAutomationName: false);
         foreach (var badge in _outgoing.Values) badge.Refresh();
         RefreshIncoming();
     }
@@ -804,7 +830,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     private void AppendIncoming(IncomingTransfer transfer)
     {
-        var item = _tab == HistoryTab.Image ? IncomingTrayItem.Tile(transfer, _palette, _sync!, ImageTileSide) : IncomingTrayItem.Row(transfer, _palette, _sync!);
+        var item = _tab == HistoryTab.Image ? IncomingTrayItem.Tile(transfer, _palette, _sync!, TrayPanelLayout.TileSide - 2) : IncomingTrayItem.Row(transfer, _palette, _sync!);
         item.Element.ContextRequested += (_, args) => ShowContextMenu(item.Element, args, items => items.Add(MenuItem(L("取消接收", "Stop Receiving"), Icons.Close, () =>
         {
             _sync?.CancelTransfer(transfer);
@@ -814,13 +840,18 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         if (_tab == HistoryTab.Image) AppendTile(item.Element); else _list.Children.Add(item.Element);
     }
 
-    private void AppendTile(UIElement tile)
+    private void AppendTile(FrameworkElement tile)
     {
-        if (_imageRow is null || _imageRow.Children.Count == ImageColumns)
+        if (_imageRow is null || _imageRow.Children.Count == TrayPanelLayout.Columns)
         {
-            _imageRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            _imageRow = new Grid { ColumnSpacing = TrayPanelLayout.Gap };
+            for (var column = 0; column < TrayPanelLayout.Columns; column++)
+            {
+                _imageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
             _list.Children.Add(_imageRow);
         }
+        Grid.SetColumn(tile, _imageRow.Children.Count);
         _imageRow.Children.Add(tile);
     }
 
@@ -840,21 +871,11 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             if (!_loadedIds.Add(record.Id)) continue;
             if (_tab == HistoryTab.Image)
             {
-                var card = new HistoryCard(record, _history.ImageFilePath(record), now, _palette, _sync, scale: Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)));
-                card.Element.Width = card.Element.Height = ImageTileSide;
-                _imageCards.Add(card);
-                var host = new Grid();
-                host.Children.Add(card.Element);
-                var colors = ColorIndexesFor(record.Id);
-                if (colors.Length > 0)
-                {
-                    var dots = BuildFolderDots(colors, _palette);
-                    dots.HorizontalAlignment = HorizontalAlignment.Right;
-                    dots.VerticalAlignment = VerticalAlignment.Top;
-                    dots.Margin = new Thickness(0, 6, 6, 0);
-                    host.Children.Add(dots);
-                }
-                AppendTile(RecordButton(record, host));
+                AppendTile(ImageTile(record, now));
+            }
+            else if (_tab == HistoryTab.Favorites)
+            {
+                _list.Children.Add(FavoriteCard(record, now));
             }
             else if (record.Kind == ClipboardKind.Image)
             {
@@ -871,13 +892,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 {
                     Width = 36,
                     Height = 36,
-                    CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
-                    Background = Palette.Brush(_palette.BgElevated),
+                    CornerRadius = new CornerRadius(_palette.MediaCorner),
+                    Background = Palette.Brush(_palette.BgHighlight),
                     Child = thumbVisual,
                 };
                 var textStack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
                 var titleText = string.IsNullOrWhiteSpace(record.Preview) ? RecordLabels.KindTitle(record) : record.Preview;
-                textStack.Children.Add(Label(titleText, 12.5, _palette.TextPrimary, FontWeights.Medium));
+                textStack.Children.Add(Label(titleText, 13, _palette.TextPrimary));
                 var detail = new SourceBadge(record.Source, _sync, _palette.TextMuted, time: TimeLabel.Format(record.CreatedAt, now));
                 _timeLabels.Add((detail, record));
                 textStack.Children.Add(detail.Element);
@@ -951,37 +972,41 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     private void RenderUtilities()
     {
-        var open = new Button { Content = SingleLineContent(L("打开完整工作区", "Open Panel")) };
-        open.Click += (_, _) => { Hide(); UtilitiesRequested?.Invoke(this, _tab == HistoryTab.QrCodes); };
+        var open = CreateActionPillButton(_palette, L("打开完整工作区", "Open Panel"), Icons.Grid,
+            () => { Hide(); UtilitiesRequested?.Invoke(this, _tab == HistoryTab.QrCodes); });
+        open.HorizontalAlignment = HorizontalAlignment.Stretch;
         _list.Children.Add(open);
         var needle = SearchText.Normalize(_search.Text);
         bool Matches(string value) => needle.Length == 0 || SearchText.Matches(needle, SearchText.Normalize(value));
         if (_tab == HistoryTab.Todos)
         {
             var input = new TextBox { PlaceholderText = L("新增待办，Enter 保存", "New todo, press Enter to save") };
+            AutomationProperties.SetName(input, L("新增待办", "New todo"));
             input.KeyDown += (_, args) =>
             {
-                if (args.Key != VirtualKey.Enter || string.IsNullOrWhiteSpace(input.Text)) return;
+                // 输入法组词时的回车只用来上屏。
+                if (args.Key != VirtualKey.Enter || _ime.IsComposing(input) || string.IsNullOrWhiteSpace(input.Text)) return;
                 try { _store.SaveTodo(new TodoRecord { Title = input.Text }); Reload(); }
                 catch (Exception error) { Log.Error("托盘新增待办失败", error); Notice?.Invoke(this, L("无法保存待办", "Could not save todo")); }
                 args.Handled = true;
             };
-            _list.Children.Add(input);
+            _list.Children.Add(InputCapsule(input, Icons.Edit));
             var todos = _store.Todos().Where(todo => Matches(todo.Title)).ToList();
-            if (todos.Count == 0) _list.Children.Add(Label(needle.Length > 0 ? L("没有匹配的待办", "No matching todos") : L("暂无待办", "No todos yet"), 12, _palette.TextMuted));
+            if (todos.Count == 0) _list.Children.Add(EmptyState(needle.Length > 0 ? Icons.Search : Icons.Check, needle.Length > 0 ? L("没有匹配的待办", "No matching todos") : L("暂无待办", "No todos yet")));
             foreach (var todo in todos) _list.Children.Add(TodoRow(todo));
             return;
         }
         var codes = _store.QrCodes().Where(qr => Matches(qr.Content)).ToList();
-        if (codes.Count == 0) _list.Children.Add(Label(needle.Length > 0 ? L("没有匹配的二维码", "No matching QR codes") : L("暂无二维码", "No QR codes yet"), 12, _palette.TextMuted));
-        foreach (var qr in codes) _list.Children.Add(QrRow(qr));
+        if (codes.Count == 0) _list.Children.Add(EmptyState(needle.Length > 0 ? Icons.Search : Icons.Link, needle.Length > 0 ? L("没有匹配的二维码", "No matching QR codes") : L("暂无二维码", "No QR codes yet")));
+        _imageRow = null;
+        foreach (var qr in codes) AppendTile(QrTile(qr));
     }
 
-    private Button TodoRow(TodoRecord todo)
+    private SurfaceButton TodoRow(TodoRecord todo)
     {
         var mark = Glyph(todo.Completed ? "" : "", 13, todo.Completed ? _palette.Success : _palette.TextMuted);
         mark.VerticalAlignment = VerticalAlignment.Center;
-        var title = Label(todo.Title, 13, todo.Completed ? _palette.TextDim : _palette.TextPrimary);
+        var title = Label(todo.Title, 13, todo.Completed ? _palette.TextMuted : _palette.TextPrimary);
         if (todo.Completed) title.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
         title.VerticalAlignment = VerticalAlignment.Center;
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -1011,18 +1036,32 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         return button;
     }
 
-    private Button QrRow(QrRecord qr)
+    private SurfaceButton QrTile(QrRecord qr)
     {
         var path = System.IO.Path.Combine(AppPaths.Default.Root, "QRCodes", System.IO.Path.GetFileName(qr.ImagePath));
-        var content = new StackPanel { Spacing = 4 };
-        if (File.Exists(path)) content.Children.Add(new Image { Width = 100, Height = 100, Source = ImageRendering.FromFile(path) });
-        content.Children.Add(Label(qr.Content, 12, _palette.TextPrimary));
+        FrameworkElement content;
+        if (File.Exists(path))
+        {
+            var decode = (int)Math.Ceiling(TrayPanelLayout.TileSide * Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)));
+            content = new Image { Source = ImageRendering.FromFile(path, decode), Stretch = Stretch.Uniform, Margin = new Thickness(8) };
+        }
+        else
+        {
+            var missing = Label(qr.Content, 11, _palette.TextMuted);
+            missing.TextWrapping = TextWrapping.Wrap;
+            missing.MaxLines = 4;
+            missing.Margin = new Thickness(8);
+            missing.VerticalAlignment = VerticalAlignment.Center;
+            content = missing;
+        }
         async Task Copy()
         {
             try { await _copyImage(await File.ReadAllBytesAsync(path)); Hide(); }
             catch (Exception error) { Log.Error("托盘复制二维码失败", error); Notice?.Invoke(this, L("无法读取二维码图片", "Unable to read QR code image")); }
         }
-        var button = ItemButton(content, padding: 10);
+        var button = ItemButton(content, padding: 0);
+        button.Height = TrayPanelLayout.TileSide;
+        button.SetTooltip(qr.Content.Length > 200 ? qr.Content[..200] : qr.Content, syncAutomationName: false);
         AutomationProperties.SetName(button, L("复制二维码，", "Copy QR code, ") + qr.Content);
         button.Click += async (_, _) => await Copy();
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items =>
@@ -1037,7 +1076,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                     File.Delete(path);
                     Reload(keepSelection: true);
                 }
-                catch (Exception error) { Log.Error("托盘删除二维码失败", error); Notice?.Invoke(this, "无法删除二维码"); }
+                catch (Exception error) { Log.Error("托盘删除二维码失败", error); Notice?.Invoke(this, L("无法删除二维码", "Could not delete QR code")); }
                 return Task.CompletedTask;
             }));
         });
@@ -1045,11 +1084,10 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         return button;
     }
 
-    private Button RecordButton(ClipboardRecord record, UIElement content)
+    private SurfaceButton RecordButton(ClipboardRecord record, UIElement content, double padding = 10, Action<Palette, bool, bool, bool>? stateHook = null)
     {
-        var isTile = _tab == HistoryTab.Image;
-        if (!isTile && _sync is not null) content = WithOutgoingBadge(record.Id, content);
-        var button = ItemButton(content, padding: isTile ? 0 : 10, cornerRadius: isTile ? _palette.CardCorner : _palette.ControlCorner);
+        if (_sync is not null) content = WithOutgoingBadge(record.Id, content);
+        var button = ItemButton(content, padding, stateHook);
         AutomationProperties.SetName(button, record.Preview.Length > 120 ? record.Preview[..120] : record.Preview);
         button.Click += async (_, _) => await PasteAsync(record, stripFormatting: IsDown(VirtualKey.Shift));
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items => PopulateRecordMenuItems(items, record, button));
@@ -1058,13 +1096,171 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         return button;
     }
 
-    private Button ItemButton(UIElement content, double padding, double? cornerRadius = null) => new()
+    /// <summary>托盘里的一行或一格：常态 BgElevated，悬停 BgHover，选中强调色描边（Spec §4.3 Tier B）。</summary>
+    private SurfaceButton ItemButton(UIElement content, double padding, Action<Palette, bool, bool, bool>? stateHook = null)
     {
-        Content = content, Padding = new Thickness(padding),
-        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        Background = Palette.Brush(_palette.BgHighlight), Foreground = Palette.Brush(_palette.TextPrimary),
-        BorderBrush = Palette.CardBorderBrush(_palette, selected: false, hover: false), CornerRadius = new CornerRadius(cornerRadius ?? _palette.ControlCorner),
-    };
+        var button = InteractiveSurfaceButton(
+            _palette,
+            content,
+            action: null,
+            cornerRadius: _palette.TileCorner,
+            padding: new Thickness(padding),
+            pressScale: 1,
+            contentHorizontalAlignment: HorizontalAlignment.Stretch,
+            contentVerticalAlignment: VerticalAlignment.Stretch,
+            customPainter: static (p, hover, pressed, selected) =>
+            {
+                var fill = pressed ? Palette.BlendTint(p.BgElevated, p.Accent, Palette.PressedFillOpacity)
+                    : hover ? p.BgHover
+                    : selected && !p.UsesHardShadow ? Palette.BlendTint(p.BgElevated, p.Accent, 0.05)
+                    : p.BgElevated;
+                var border = selected ? Palette.Alpha(p.Accent, Palette.CardSelectedBorderOpacity)
+                    : hover ? Palette.Alpha(p.Accent, 0.48)
+                    : p.Border;
+                return (fill, border, selected ? p.SelectionBorderWidth : 1);
+            },
+            stateHook: stateHook);
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        return button;
+    }
+
+    private static string TileTip(ClipboardRecord record, DateTimeOffset now) =>
+        $"{record.Source.Label} · {TimeLabel.Format(record.CreatedAt, now)}";
+
+    /// <summary>图片页的方格：只放缩略图，收藏夹圆点压在右上角的底衬上。</summary>
+    private SurfaceButton ImageTile(ClipboardRecord record, DateTimeOffset now)
+    {
+        var path = _history.ImageFilePath(record);
+        FrameworkElement picture;
+        if (path is not null && File.Exists(path))
+        {
+            // 铺满方格会裁掉长边，按 1.5 倍边长解码（与 mac 的 256 最长边相当）。
+            var decode = (int)Math.Ceiling(TrayPanelLayout.TileSide * 1.5 * Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)));
+            picture = new Border
+            {
+                CornerRadius = new CornerRadius(_palette.TileCorner),
+                Child = new Image { Source = ImageRendering.FromFile(path, decode), Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+        }
+        else
+        {
+            var missing = Label(L("图片文件不可用", "Image unavailable"), 11, _palette.TextMuted);
+            missing.HorizontalAlignment = HorizontalAlignment.Center;
+            missing.VerticalAlignment = VerticalAlignment.Center;
+            picture = missing;
+        }
+        var content = new Grid { Children = { picture } };
+        var colors = ColorIndexesFor(record.Id);
+        if (colors.Length > 0)
+        {
+            content.Children.Add(new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 6, 6, 0),
+                Padding = new Thickness(5, 3, 5, 3),
+                CornerRadius = new CornerRadius(_palette.PillCorner),
+                Background = Palette.Brush(_palette.BgBase, 0.85),
+                Child = BuildFolderDots(colors, _palette),
+            });
+        }
+        var tile = RecordButton(record, content, padding: 0);
+        tile.Height = TrayPanelLayout.TileSide;
+        tile.SetTooltip(TileTip(record, now), syncAutomationName: false);
+        _imageTiles.Add((tile, record));
+        return tile;
+    }
+
+    /// <summary>「全部收藏」的等高双行卡：左侧选中指示条，右侧颜色块或缩略图，底部来源和收藏夹圆点。</summary>
+    private SurfaceButton FavoriteCard(ClipboardRecord record, DateTimeOffset now)
+    {
+        var preview = Label(string.IsNullOrWhiteSpace(record.Preview) ? RecordLabels.KindTitle(record) : record.Preview, 13, _palette.TextPrimary);
+        preview.TextWrapping = TextWrapping.Wrap;
+        preview.TextTrimming = TextTrimming.CharacterEllipsis;
+        preview.MaxLines = 2;
+        preview.LineHeight = 18;
+        preview.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        preview.Height = 36;
+
+        var detail = new SourceBadge(record.Source, _sync, _palette.TextMuted, time: TimeLabel.Format(record.CreatedAt, now));
+        _timeLabels.Add((detail, record));
+        var footer = new Grid { ColumnSpacing = 8 };
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var formatting = ClipboardTextFormattingInfo.For(record);
+        FrameworkElement meta = detail.Element;
+        if (formatting.BadgeTitle is { } badgeTitle)
+        {
+            meta = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children = { HistoryCard.BuildFormattingBadge(formatting, badgeTitle, _palette), detail.Element },
+            };
+        }
+        footer.Children.Add(meta);
+        var colors = ColorIndexesFor(record.Id);
+        if (colors.Length > 0)
+        {
+            var dots = BuildFolderDots(colors, _palette);
+            Grid.SetColumn(dots, 1);
+            footer.Children.Add(dots);
+        }
+
+        var rail = new Border
+        {
+            Width = _palette.AccentBarWidth,
+            Margin = new Thickness(0, 8, 0, 8),
+            CornerRadius = new CornerRadius(_palette.TileCorner > 0 ? _palette.AccentBarWidth / 2 : 0),
+            Background = Palette.Brush(_palette.Accent),
+            Opacity = 0,
+        };
+        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = { preview, footer } };
+        var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(0, 0, 8, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(rail);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        if (FavoriteThumbnail(record) is { } thumbnail)
+        {
+            Grid.SetColumn(thumbnail, 2);
+            row.Children.Add(thumbnail);
+        }
+        var card = RecordButton(record, row, padding: 0, stateHook: (_, _, _, selected) => rail.Opacity = selected ? 1 : 0);
+        card.Height = TrayPanelLayout.FavoriteCardHeight;
+        return card;
+    }
+
+    private Border? FavoriteThumbnail(ClipboardRecord record)
+    {
+        var thumbnail = new Border
+        {
+            Width = TrayPanelLayout.FavoriteThumbnailSide,
+            Height = TrayPanelLayout.FavoriteThumbnailSide,
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(_palette.MediaCorner),
+        };
+        if (RecordLabels.ColorOf(record) is { } color)
+        {
+            thumbnail.Background = Palette.Brush(Color.FromArgb(0xFF, color.R, color.G, color.B));
+            thumbnail.BorderBrush = Palette.Brush(_palette.Border);
+            thumbnail.BorderThickness = new Thickness(1);
+            return thumbnail;
+        }
+        if (record.Kind != ClipboardKind.Image) return null;
+        var path = _history.ImageFilePath(record);
+        thumbnail.Background = Palette.Brush(_palette.BgHighlight);
+        thumbnail.Child = path is not null && File.Exists(path)
+            ? new Image
+            {
+                Source = ImageRendering.FromFile(path, (int)Math.Ceiling(TrayPanelLayout.FavoriteThumbnailSide * 1.5 * Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)))),
+                Stretch = Stretch.UniformToFill,
+            }
+            : Glyph(Icons.Image, 14, _palette.TextDim);
+        return thumbnail;
+    }
 
     private void ShowContextMenu(FrameworkElement anchor, ContextRequestedEventArgs args, Action<IList<MenuFlyoutItemBase>> populate)
     {
@@ -1357,15 +1553,17 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     // ───────────── 键盘选择 ─────────────
 
-    private void Register(Control item, Func<Task> activate, ClipboardRecord? record = null)
+    private void Register(SurfaceButton item, Func<Task> activate, ClipboardRecord? record = null)
     {
         _items.Add(item);
         _activations.Add(activate);
         _itemRecords.Add(record);
     }
 
-    /// <summary>图片是两列网格，上下键按行移动。</summary>
-    private int VerticalStep => _tab == HistoryTab.Image ? ImageColumns : 1;
+    private bool IsGridTab => _tab is HistoryTab.Image or HistoryTab.QrCodes;
+
+    /// <summary>图片和二维码是两列网格，上下键按行移动。</summary>
+    private int VerticalStep => IsGridTab ? TrayPanelLayout.Columns : 1;
 
     private void MoveSelection(int delta)
     {
@@ -1381,10 +1579,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _selected = Math.Clamp(_selected, 0, _items.Count - 1);
         for (var index = 0; index < _items.Count; index++)
         {
-            var selected = _showSelection && index == _selected;
-            _items[index].BorderBrush = Palette.CardBorderBrush(_palette, selected, hover: false);
-            // 选中描边同卡片：按主题的 SelectionBorderWidth（DESIGN 第 2 节）。
-            _items[index].BorderThickness = new Thickness(selected ? _palette.SelectionBorderWidth : 1);
+            _items[index].SetSelected(_showSelection && index == _selected);
         }
         if (scroll && _showSelection) _items[_selected].StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
     }
@@ -1398,6 +1593,9 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     private async void OnPreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        var focused = FocusedElement();
+        // 输入法组词时一个键都不拦（含下面的确认框和收藏夹编辑器）。
+        if (_ime.IsComposing(focused) || (int)args.Key == PanelKeyPolicy.ImeProcessKey) return;
         if (_deleteDialog is { } dialog)
         {
             if (dialog.HandleKey(args.Key)) args.Handled = true;
@@ -1417,9 +1615,25 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             }
             return;
         }
-        var focused = _root.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
         var editing = focused as TextBox;
         var ctrl = IsDown(VirtualKey.Control);
+        switch (PanelKeyPolicy.Route((int)args.Key, FocusArea(focused), composing: false, ctrl, IsDown(VirtualKey.Menu)))
+        {
+            case PanelKeyRoute.Yield:
+                return;
+            case PanelKeyRoute.EnterControls:
+                args.Handled = true;
+                (FocusManager.FindFirstFocusableElement(_buttonRow) as Control)?.Focus(FocusState.Keyboard);
+                return;
+            case PanelKeyRoute.LeaveControls:
+                args.Handled = true;
+                _search.Focus(FocusState.Programmatic);
+                return;
+            case PanelKeyRoute.LeaveThenPanel:
+                _search.Focus(FocusState.Programmatic);
+                editing = _search;
+                break;
+        }
         var modifiers = (ctrl ? HotKey.ModControl : 0) | (IsDown(VirtualKey.Menu) ? HotKey.ModAlt : 0)
             | (IsDown(VirtualKey.Shift) ? HotKey.ModShift : 0)
             | (IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows) ? HotKey.ModWin : 0);
@@ -1465,12 +1679,10 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             case VirtualKey.Left or VirtualKey.Right:
                 // 输入框有文字时左右键留给输入框移动光标。
                 if (editing is { Text.Length: > 0 }) return;
-                if (_tab == HistoryTab.Image) MoveSelection(args.Key == VirtualKey.Right ? 1 : -1);
+                if (IsGridTab) MoveSelection(args.Key == VirtualKey.Right ? 1 : -1);
                 else SwitchTab(args.Key == VirtualKey.Right ? 1 : -1);
                 break;
             case VirtualKey.Enter:
-                // 待办快速新增框自己处理回车。
-                if (editing is not null && !ReferenceEquals(editing, _search)) return;
                 args.Handled = true;
                 await ActivateSelectedAsync();
                 return;
@@ -1478,6 +1690,23 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 return;
         }
         args.Handled = true;
+    }
+
+    private object? FocusedElement() => _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
+
+    private PanelFocusArea FocusArea(object? focused) =>
+        ReferenceEquals(focused, _search) ? PanelFocusArea.Search
+        : focused is TextBox ? PanelFocusArea.TextInput
+        : focused is ButtonBase { FocusState: FocusState.Keyboard } ? PanelFocusArea.Control // 只认用键盘走到的按钮
+        : PanelFocusArea.Content;
+
+    private bool IsFocusWithin(DependencyObject container)
+    {
+        for (var element = FocusedElement() as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (ReferenceEquals(element, container)) return true;
+        }
+        return false;
     }
 
     private static bool IsDown(VirtualKey key) =>
@@ -1501,7 +1730,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         if (_deleteDialog is not null || DeleteScope is not { } scope) return;
         var state = new HistoryDeleteConfirmation(scope.Filter, scope.Favorites, _tab.Title());
         _deleteDialog = new DeleteConfirmationView(_palette, state, _history.CountRecords, DeleteConfirmed, () => CloseDeleteConfirmation(), withScrim: true);
-        Grid.SetRowSpan(_deleteDialog.Element, 4);
+        Grid.SetRowSpan(_deleteDialog.Element, 3);
         _root.Children.Add(_deleteDialog.Element);
     }
 
@@ -1539,7 +1768,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     /// <summary>托盘顶栏贴图控制双胶囊（对齐 macOS pinControlsBar）：取消全部贴图穿透 + 恢复最近关闭的贴图。</summary>
     private UIElement BuildPinControlsBar(bool hasClickThrough, bool hasRecentlyClosed)
     {
-        Border? clickThroughPill = hasClickThrough
+        SurfaceButton? clickThroughPill = hasClickThrough
             ? BuildPinControlCapsule(
                 Icons.Select,
                 L("取消全部贴图穿透", "Disable All Pin Click-Through"),
@@ -1555,7 +1784,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 })
             : null;
 
-        Border? reopenPill = hasRecentlyClosed
+        SurfaceButton? reopenPill = hasRecentlyClosed
             ? BuildPinControlCapsule(
                 Icons.Undo,
                 L("恢复最近关闭的贴图", "Reopen Closed Pin"),
@@ -1590,7 +1819,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         return single;
     }
 
-    private Border BuildPinControlCapsule(
+    private SurfaceButton BuildPinControlCapsule(
         string glyph,
         string text,
         Color foreground,
@@ -1613,29 +1842,16 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         content.Children.Add(icon);
         content.Children.Add(label);
 
-        var pill = new Border
-        {
-            Padding = new Thickness(9, 5, 9, 5),
-            CornerRadius = new CornerRadius(_palette.PillCorner),
-            Background = Palette.Brush(normalBg),
-            BorderBrush = Palette.Brush(border),
-            BorderThickness = new Thickness(1),
-            Child = content,
-        };
-        ToolTipService.SetToolTip(pill, text);
-        AutomationProperties.SetName(pill, text);
-
-        var hovering = false;
-        pill.PointerEntered += (_, _) => { hovering = true; pill.Background = Palette.Brush(hoverBg); };
-        pill.PointerExited += (_, _) => { hovering = false; pill.Background = Palette.Brush(normalBg); };
-        pill.PointerPressed += (_, _) => pill.Background = Palette.Brush(pressedBg);
-        pill.PointerReleased += (_, _) => pill.Background = Palette.Brush(hovering ? hoverBg : normalBg);
-        pill.Tapped += (_, e) =>
-        {
-            e.Handled = true;
-            onTap();
-        };
-        return pill;
+        return InteractiveSurfaceButton(
+            _palette,
+            content,
+            onTap,
+            height: PanelToolbarLayout.ControlHeight,
+            cornerRadius: _palette.PillCorner,
+            padding: new Thickness(10, 0, 10, 0),
+            automationName: text,
+            tooltip: text,
+            customPainter: (_, hover, pressed, _) => (pressed ? pressedBg : hover ? hoverBg : normalBg, border, 1.0));
     }
 
     private async Task ReopenClosedPinFromBarAsync()
@@ -1655,7 +1871,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     {
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(2, 0, 0, 0) };
         header.Children.Add(Label(L("收藏夹", "Folders"), 10, _palette.TextMuted, FontWeights.SemiBold));
-        header.Children.Add(Label(folders.Count.ToString(), 10, _palette.TextDim, FontWeights.SemiBold));
+        header.Children.Add(Label(folders.Count.ToString(), 10, _palette.TextMuted, FontWeights.SemiBold));
         _list.Children.Add(header);
 
         for (var i = 0; i < folders.Count; i += 2)
@@ -1682,12 +1898,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         }
     }
 
-    private Button FolderTileButton(ClipboardGroupSummary summary)
+    private SurfaceButton FolderTileButton(ClipboardGroupSummary summary)
     {
         var tint = Palette.GroupColor(summary.Group.ColorIndex);
         var isCollecting = _history.CollectingGroupId == summary.Id;
 
-        var bar = new Border { Width = 3, Background = Palette.Brush(tint), CornerRadius = _palette.ControlCorner > 0 ? new CornerRadius(1.5, 0, 0, 1.5) : new CornerRadius(0) };
+        // 色条内缩成胶囊形，不和瓷砖圆角打架。
+        var bar = new Border { Width = 3, Margin = new Thickness(0, 10, 0, 10), Background = Palette.Brush(tint), CornerRadius = new CornerRadius(_palette.TileCorner > 0 ? 1.5 : 0) };
         var icon = Glyph(Icons.Folder, 13, tint);
         icon.VerticalAlignment = VerticalAlignment.Center;
         var name = Label(summary.Group.Name, 12, _palette.TextPrimary, FontWeights.SemiBold);
@@ -1698,7 +1915,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         text.Children.Add(name);
         text.Children.Add(sub);
 
-        var inner = new Grid { ColumnSpacing = 7, Padding = new Thickness(7, 7, 6, 7) };
+        var inner = new Grid { ColumnSpacing = 8, Padding = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         inner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         inner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Grid.SetColumn(text, 1);
@@ -1713,6 +1930,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         tile.Children.Add(inner);
 
         var button = ItemButton(tile, padding: 0);
+        button.Height = TrayPanelLayout.FolderTileHeight;
         AutomationProperties.SetName(button, L($"收藏夹，{summary.Group.Name}，{summary.MemberCount} 条", $"Folder, {summary.Group.Name}, {summary.MemberCount} items"));
         button.Click += (_, _) =>
         {
@@ -1886,14 +2104,14 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private async Task SetMembershipAsync(IReadOnlyList<Guid> recordIds, Guid groupId, bool isMember)
     {
         try { await Task.Run(() => _history.SetGroupMembership(recordIds, groupId, isMember)); }
-        catch (Exception error) { Log.Error("托盘修改收藏夹失败", error); if (!_destroying) Notice?.Invoke(this, "无法修改收藏夹"); }
+        catch (Exception error) { Log.Error("托盘修改收藏夹失败", error); if (!_destroying) Notice?.Invoke(this, L("无法修改收藏夹", "Could not update folder")); }
     }
 
     private async Task DeleteGroupAsync(Guid groupId)
     {
         if (_folderGrid?.OpenFolderId == groupId) _folderGrid.ClosePopup(refocusParent: false);
         try { await Task.Run(() => _history.DeleteGroup(groupId)); }
-        catch (Exception error) { Log.Error("托盘删除收藏夹失败", error); if (!_destroying) Notice?.Invoke(this, "无法删除收藏夹"); }
+        catch (Exception error) { Log.Error("托盘删除收藏夹失败", error); if (!_destroying) Notice?.Invoke(this, L("无法删除收藏夹", "Could not delete folder")); }
     }
 
     private void BeginNewGroup(IReadOnlyList<Guid> recordIds)
@@ -1923,7 +2141,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             () => CloseGroupEditor(),
             withScrim: true,
             cardWidth: 312);
-        Grid.SetRowSpan(_groupEditor.Element, 4);
+        Grid.SetRowSpan(_groupEditor.Element, 3);
         _root.Children.Add(_groupEditor.Element);
     }
 

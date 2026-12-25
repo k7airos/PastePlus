@@ -61,6 +61,7 @@ internal sealed partial class SurfaceButton : Button
     private bool _pressed;
     private bool _loading;
     private double _preLoadingMinWidth;
+    private bool _dimmed;
 
     public SurfaceButton(
         Palette palette,
@@ -307,7 +308,13 @@ internal sealed partial class SurfaceButton : Button
         var hover = activeEnabled && !_loading && _hover;
         var pressed = activeEnabled && !_loading && _pressed;
 
-        Opacity = activeEnabled || !DimWhenDisabled ? 1.0 : Palette.DisabledOpacity;
+        // 只在禁用半透明状态变化时写 Opacity：拖拽时外部把整行调淡，悬停重绘不能把它改回去。
+        var dimmed = !activeEnabled && DimWhenDisabled;
+        if (dimmed != _dimmed)
+        {
+            _dimmed = dimmed;
+            Opacity = dimmed ? Palette.DisabledOpacity : 1.0;
+        }
 
         var (fill, border, borderWidth) = _customPainter is not null
             ? _customPainter(_palette, hover, pressed, _selected)
@@ -444,6 +451,30 @@ internal sealed partial class SurfaceButton : Button
                 return (neutralFill, neutralBorder, 1.0);
             }
         }
+    }
+}
+
+/// <summary>记录窗口里哪个输入框正在用输入法组词；组词期间根级快捷键一个都不拦。</summary>
+internal sealed class ImeCompositionTracker
+{
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, object> _tracked = new();
+    private TextBox? _composing;
+
+    /// <summary>挂在窗口根元素的 GotFocus 上：任何输入框拿到焦点时订阅它的组词事件。</summary>
+    public void Attach(UIElement root) => root.GotFocus += (_, e) =>
+    {
+        if (e.OriginalSource is not TextBox box || _tracked.TryGetValue(box, out _)) return;
+        _tracked.Add(box, box);
+        box.TextCompositionStarted += (_, _) => _composing = box;
+        box.TextCompositionEnded += (_, _) => Release(box);
+        box.LostFocus += (_, _) => Release(box);
+    };
+
+    public bool IsComposing(object? focused) => _composing is not null && ReferenceEquals(focused, _composing);
+
+    private void Release(TextBox box)
+    {
+        if (ReferenceEquals(_composing, box)) _composing = null;
     }
 }
 
@@ -1112,7 +1143,8 @@ internal static class PanelControls
     /// <summary>取 <see cref="IconButton"/> / <see cref="ActionPillButton"/> 外层里的真实按钮，用来切换选中态、图标或加载态。</summary>
     public static SurfaceButton? SurfaceButtonOf(Border wrapper) => wrapper.Child as SurfaceButton;
 
-    private static Border WrapCompatibleBorder(SurfaceButton inner)
+    /// <summary>给调用方持有 <see cref="Border"/> 字段的场景包一层（IsHitTestVisible / ToolTip 转给内层按钮）。</summary>
+    public static Border WrapCompatibleBorder(SurfaceButton inner)
     {
         var wrapper = new Border
         {

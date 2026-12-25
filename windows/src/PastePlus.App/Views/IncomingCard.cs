@@ -31,10 +31,10 @@ internal sealed class IncomingCard : IPanelCard
         Transfer = transfer;
         var item = transfer.Item;
 
-        _title = Label("", 12, palette.TextMuted, FontWeights.SemiBold);
-        _age = Label("", 10, palette.TextDim, FontWeights.Medium);
+        _title = Label("", 12, palette.TextSecondary, FontWeights.SemiBold);
+        _age = Label("", 10, palette.TextMuted, FontWeights.Medium);
         _age.VerticalAlignment = VerticalAlignment.Center;
-        var badge = new Border { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center, Child = Glyph(Icons.Lock, 10, palette.TextMuted) };
+        var badge = new Border { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center, Child = Glyph(Icons.Lock, 10, palette.TextSecondary) };
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -46,7 +46,7 @@ internal sealed class IncomingCard : IPanelCard
         header.Children.Add(badge);
 
         _ring = new TransferRing(palette, 40);
-        var name = Centered(item.Title, 11, palette.TextPrimary);
+        var name = Centered(item.Title, 12, palette.TextPrimary);
         _amount = Centered("", 10, palette.TextMuted);
         _outlook = Centered("", 10, palette.TextMuted);
         var body = new StackPanel
@@ -55,7 +55,7 @@ internal sealed class IncomingCard : IPanelCard
             Children = { _ring.Element, name, new StackPanel { Children = { _amount, _outlook } } },
         };
 
-        _source = new SourceBadge(item.Source, sync, palette.TextDim, FontWeights.Medium);
+        _source = new SourceBadge(item.Source, sync, palette.TextMuted, FontWeights.Medium);
         var footer = _source.Element;
 
         // 悬挂时夹子压在卡片顶部，内容从夹子下沿开始。
@@ -172,16 +172,16 @@ internal sealed class IncomingTrayItem
             ClipboardKind.Image => Icons.Image,
             ClipboardKind.File => Icons.Document,
             _ => Icons.Text,
-        }, 13, palette.TextDim);
+        }, 13, palette.TextMuted);
         var source = new SourceBadge(item.Source, sync, palette.TextMuted);
         var texts = new StackPanel
         {
             Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
-            Children = { Label(item.Title, 13, palette.TextMuted), source.Element },
+            Children = { Label(item.Title, 13, palette.TextSecondary), source.Element },
         };
         var state = Label("", 10, palette.TextMuted, FontWeights.Medium);
         var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(10) };
-        FrameworkElement[] cells = [kind, texts, state, Glyph(Icons.Lock, 10, palette.TextDim)];
+        FrameworkElement[] cells = [kind, texts, state, Glyph(Icons.Lock, 10, palette.TextMuted)];
         for (var column = 0; column < cells.Length; column++)
         {
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = cells[column] == texts ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
@@ -213,7 +213,7 @@ internal sealed class IncomingTrayItem
     {
         var ring = new TransferRing(palette, 44);
         ring.Element.VerticalAlignment = VerticalAlignment.Center;
-        var badge = Glyph(Icons.Lock, 10, palette.TextDim);
+        var badge = Glyph(Icons.Lock, 10, palette.TextMuted);
         badge.HorizontalAlignment = HorizontalAlignment.Right;
         badge.VerticalAlignment = VerticalAlignment.Top;
         badge.Margin = new Thickness(0, 8, 8, 0);
@@ -225,7 +225,7 @@ internal sealed class IncomingTrayItem
     private static Border Surface(UIElement content, Palette palette, double corner) => new()
     {
         CornerRadius = new CornerRadius(corner),
-        Background = Palette.Brush(palette.BgHighlight),
+        Background = Palette.Brush(palette.BgElevated),
         BorderBrush = Palette.CardBorderBrush(palette, selected: false, hover: false),
         BorderThickness = new Thickness(1),
         Child = content,
@@ -257,7 +257,7 @@ internal sealed class TransferRing
             Data = geometry, Stroke = Palette.Brush(palette.Accent), StrokeThickness = Thickness,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
         };
-        _percent = Label("", side * 0.26, palette.TextPrimary, FontWeights.SemiBold);
+        _percent = Label("", Math.Max(10, Math.Round(side * 0.26)), palette.TextPrimary, FontWeights.SemiBold);
         _percent.HorizontalAlignment = HorizontalAlignment.Center;
         _percent.VerticalAlignment = VerticalAlignment.Center;
         Element = new Grid

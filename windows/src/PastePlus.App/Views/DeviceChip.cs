@@ -62,7 +62,7 @@ internal sealed class DeviceChip
         _tile.Element.RenderTransform = _bump;
         _tile.Element.RenderTransformOrigin = new Point(0.5, 0.5);
         _ring = new DeviceRing(palette, side);
-        _resultGlyph = Glyph(Icons.Check, side * 0.5, palette.AccentForeground);
+        _resultGlyph = Glyph(Icons.Check, side * 0.5, palette.SuccessForeground);
         (_resultGlyph.HorizontalAlignment, _resultGlyph.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
         _result = new Border
         {
@@ -73,7 +73,7 @@ internal sealed class DeviceChip
 
         var isTile = _style == DeviceBarStyle.Tiles;
         _name = Label("", isTile ? 11 : NameSize, palette.TextPrimary, FontWeights.SemiBold);
-        _hint = Label("", isTile ? 9.5 : HintSize, palette.TextMuted, FontWeights.Medium);
+        _hint = Label("", isTile ? 10 : HintSize, palette.TextMuted, FontWeights.Medium);
         foreach (var label in new[] { _name, _hint })
         {
             label.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -228,16 +228,17 @@ internal sealed class DeviceChip
     public void Finish(OutgoingPhase outcome)
     {
         _outcome = outcome;
-        var (tint, glyph) = outcome switch
+        var (tint, fill, ink, glyph) = outcome switch
         {
-            OutgoingPhase.Delivered => (_palette.Success, Icons.Check),
-            OutgoingPhase.Failed => (_palette.Danger, Icons.Warning),
-            _ => (default(Color), ""),
+            OutgoingPhase.Delivered => (_palette.Success, _palette.Success, _palette.SuccessForeground, Icons.Check),
+            OutgoingPhase.Failed => (_palette.Danger, _palette.DangerFill, _palette.DangerForeground, Icons.Warning),
+            _ => (default(Color), default(Color), default(Color), ""),
         };
         if (glyph.Length > 0)
         {
             _resultGlyph.Glyph = glyph;
-            _result.Background = Palette.Brush(tint);
+            _resultGlyph.Foreground = Palette.Brush(ink);
+            _result.Background = Palette.Brush(fill);
             if (outcome == OutgoingPhase.Delivered) _ring.Complete(tint); else _ring.SetColor(tint);
             Motion.To(_tile.Element, "Opacity", 0, 0.12);
             Motion.To(_result, "Opacity", 1, 0.14);

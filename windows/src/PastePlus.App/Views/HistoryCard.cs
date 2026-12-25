@@ -102,10 +102,12 @@ internal sealed class HistoryCard : IPanelCard
         layout.Children.Add(content);
 
         if (hanging) _bar.Visibility = Visibility.Collapsed;
+        // 标准卡：顶部色带离选中描边留出间隙。挂卡：顶部中央是挂件，改在左肩放色点。
         _stripeHost = new Border
         {
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(hanging ? 10 : 12, 3, hanging ? 10 : 12, 0),
+            HorizontalAlignment = hanging ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
+            Margin = hanging ? new Thickness(12, 5, 0, 0) : new Thickness(12, 4, 12, 0),
             IsHitTestVisible = false,
             Visibility = Visibility.Collapsed,
         };
@@ -177,7 +179,7 @@ internal sealed class HistoryCard : IPanelCard
             _stripeHost.Visibility = Visibility.Collapsed;
             return;
         }
-        _stripeHost.Child = BuildGroupStripe(_groupColors, _palette);
+        _stripeHost.Child = _hanging ? BuildFolderDots(_groupColors, _palette) : BuildGroupStripe(_groupColors, _palette);
         _stripeHost.Visibility = Visibility.Visible;
     }
 
@@ -214,10 +216,13 @@ internal sealed class HistoryCard : IPanelCard
         Element.BorderThickness = new Thickness(highlighted ? _palette.SelectionBorderWidth : 1);
         if (_hanging)
         {
+            // 挂卡没有左轨：选中用强调色 0.14 叠底 + 1.0 全框（Spec §4.3 Tier A）。
             if (_color is null)
             {
-                Element.Background = Palette.CardSurfaceBrush(_palette, selected: false);
-                Element.BorderBrush = highlighted ? Palette.Brush(_palette.Accent) : Palette.CardBorderBrush(_palette, selected: false, hover: false);
+                Element.Background = highlighted
+                    ? Palette.Brush(Palette.BlendTint(_palette.BgElevated, _palette.Accent, Palette.SelectedFillOpacity))
+                    : Palette.CardSurfaceBrush(_palette, selected: false);
+                Element.BorderBrush = Palette.CardBorderBrush(_palette, highlighted, hover: false, fullAccent: true);
             }
             else
             {
@@ -351,6 +356,7 @@ internal sealed class HistoryCard : IPanelCard
                     _ => L($"{System.IO.Path.GetFileName(files[0].TrimEnd('\\'))} 等 {files.Length} 项", $"{System.IO.Path.GetFileName(files[0].TrimEnd('\\'))} +{files.Length - 1} more"),
                 }, 2);
                 name.FontSize = 12;
+                name.LineHeight = 16;
                 name.Margin = new Thickness(0, 6, 0, 0);
                 var body = new Grid();
                 body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -370,7 +376,7 @@ internal sealed class HistoryCard : IPanelCard
                 // 大图不会按原尺寸占内存；面板常驻复用卡片，解码一次之后重开不再解码。
                 var imageFrame = new Border
                 {
-                    CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
+                    CornerRadius = new CornerRadius(_palette.MediaCorner),
                     Background = Palette.Brush(_palette.BgHighlight),
                 };
                 imageFrame.Child = new Image
@@ -413,6 +419,8 @@ internal sealed class HistoryCard : IPanelCard
     {
         Text = text,
         FontSize = 13,
+        LineHeight = 19,
+        LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
         Foreground = Palette.Brush(_ink),
         TextWrapping = TextWrapping.Wrap,
         TextTrimming = TextTrimming.CharacterEllipsis,
@@ -438,11 +446,11 @@ internal sealed class HistoryCard : IPanelCard
             : palette.KindTint(ClipboardKind.Text);
         var pill = new Border
         {
-            CornerRadius = new CornerRadius(999),
+            CornerRadius = new CornerRadius(palette.PillCorner),
             Padding = new Thickness(5, 1, 5, 1),
-            Background = Palette.Brush(Palette.Alpha(tint, 0.14)),
+            Background = Palette.Brush(Palette.BlendTint(palette.BgElevated, tint, Palette.SemanticCapsuleOpacity)),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = Label(title, 9, tint, FontWeights.Medium),
+            Child = Label(title, 10, tint, FontWeights.Medium),
         };
         ToolTipService.SetToolTip(pill, formatting.Tooltip);
         return pill;
