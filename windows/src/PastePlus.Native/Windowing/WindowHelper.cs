@@ -73,15 +73,18 @@ public static unsafe partial class WindowHelper
         PInvoke.DwmSetWindowAttribute((HWND)(void*)window, DWMWINDOWATTRIBUTE.DWMWA_CLOAK, &value, sizeof(int));
     }
 
-    /// <summary>Windows 11 上切换无边框窗口的系统圆角；Windows 10 上调用无效果，也不会出错。</summary>
-    public static void SetRoundedCorners(nint window, bool rounded)
+    /// <summary>Windows 11 上按主题切换窗口 DWM 圆角偏好（true → DWMWCP_ROUND 8epx，false → DWMWCP_DONOTROUND 0epx）；Windows 10 上忽略不报错。</summary>
+    public static void SetCornerPreference(nint hwnd, bool rounded)
     {
         var preference = (int)(rounded ? DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_ROUND : DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_DONOTROUND);
-        PInvoke.DwmSetWindowAttribute((HWND)(void*)window, DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, &preference, sizeof(int));
+        PInvoke.DwmSetWindowAttribute((HWND)(void*)hwnd, DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, &preference, sizeof(int));
     }
 
+    /// <summary>兼容别名：与 <see cref="SetCornerPreference"/> 等价。</summary>
+    public static void SetRoundedCorners(nint window, bool rounded) => SetCornerPreference(window, rounded);
+
     /// <summary>Windows 11 上让无边框窗口也显示系统圆角；Windows 10 上调用无效果，也不会出错。</summary>
-    public static void UseRoundedCorners(nint window) => SetRoundedCorners(window, true);
+    public static void UseRoundedCorners(nint window) => SetCornerPreference(window, true);
 
     /// <summary>
     /// Win32 降级隐藏任务栏与 Alt+Tab 入口：加上 WS_EX_TOOLWINDOW 并移除 WS_EX_APPWINDOW。

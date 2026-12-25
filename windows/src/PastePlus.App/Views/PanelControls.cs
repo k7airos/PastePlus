@@ -1,25 +1,455 @@
 using System.Diagnostics;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using PastePlus.Core.Models;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Settings;
 using PastePlus.Native.Windowing;
+using Windows.System;
 using Windows.UI;
 using Windows.UI.Text;
-using Windows.UI.ViewManagement;
 
 namespace PastePlus.App.Views;
 
+/// <summary>可聚焦主题按钮的六态着色语义档位（Design System 2.0 §5.1）。</summary>
+internal enum SurfaceButtonTone
+{
+    Neutral,
+    Ghost,
+    Primary,
+    Danger,
+    DangerSubtle,
+}
+
 /// <summary>
-/// 面板和设置窗口共用的小控件，外观对应 mac 版 PanelComponents：图标按钮、筛选胶囊、状态胶囊。
-/// 都用 Border 拼出来，悬停、选中状态由代码切换颜色，不依赖 XAML 模板。
+/// 真实 WinUI <see cref="Button"/> 无障碍交互原语（Design System 2.0 §5.1）：
+/// 清空系统默认闪烁模板，内部由单层 <see cref="Surface"/> 承载六态（Rest/Hover/Pressed/Selected/Disabled 0.40/Loading）
+/// 与按压微缩放（图标 0.94 / 胶囊 0.98；Pixel 与 Brutalism 禁缩放），
+/// 完整保留 Tab 键盘焦点链（1px BgBase 隔离缝 + 2px Accent@1.0 外环）、Space/Enter 激活及 UIA Button 角色。
+/// </summary>
+internal sealed partial class SurfaceButton : Button
+{
+    private static readonly Dictionary<InputSystemCursorShape, InputSystemCursor> Cursors = [];
+
+    private const double HardShadowOffset = 2;
+
+    private readonly CompositeTransform _transform = new();
+    /// <summary>像素主题的 2×2 实色硬影（mac 版 ThemeButtonInteraction）：按下时按钮下沉、影子收起。</summary>
+    private readonly Border _hardShadow = new()
+    {
+        IsHitTestVisible = false,
+        Visibility = Visibility.Collapsed,
+        RenderTransform = new TranslateTransform { X = HardShadowOffset, Y = HardShadowOffset },
+    };
+    private Palette _palette;
+    private SurfaceButtonTone _tone;
+    private double _pressScale;
+    private Func<Palette, bool, bool, bool, (Color Fill, Color Border, double BorderWidth)>? _customPainter;
+    private Action<Palette, bool, bool, bool>? _stateHook;
+    private UIElement? _normalBody;
+    private FontIcon? _glyphIcon;
+    private bool _selected;
+    private bool _hover;
+    private bool _pressed;
+    private bool _loading;
+    private double _preLoadingMinWidth;
+
+    public SurfaceButton(
+        Palette palette,
+        UIElement content,
+        Action? onClick,
+        SurfaceButtonTone tone = SurfaceButtonTone.Neutral,
+        double? cornerRadius = null,
+        Thickness? surfacePadding = null,
+        double pressScale = Palette.CapsulePressScale,
+        string? automationName = null,
+        string? tooltip = null,
+        bool selected = false,
+        bool enabled = true,
+        HorizontalAlignment contentHorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment contentVerticalAlignment = VerticalAlignment.Center,
+        Func<Palette, bool, bool, bool, (Color Fill, Color Border, double BorderWidth)>? customPainter = null,
+        Action<Palette, bool, bool, bool>? stateHook = null)
+    {
+        _palette = palette;
+        _tone = tone;
+        _pressScale = pressScale;
+        _selected = selected;
+        _customPainter = customPainter;
+        _stateHook = stateHook;
+        _normalBody = content;
+        _glyphIcon = content as FontIcon;
+
+        var radius = new CornerRadius(cornerRadius ?? palette.ControlCorner);
+
+        MinWidth = 0;
+        MinHeight = 0;
+        Padding = new Thickness(0);
+        BorderThickness = new Thickness(0);
+        CornerRadius = radius;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
+        IsTabStop = true;
+        // 鼠标点击不抢走搜索框等当前焦点（与原来的 Border 按钮一致），Tab 键盘焦点照常。
+        AllowFocusOnInteraction = false;
+        IsEnabled = enabled;
+
+        PanelControls.ClearNativeButtonChrome(this);
+        PanelControls.ApplyFocusVisual(this, palette);
+
+        BodyHost = new Grid
+        {
+            HorizontalAlignment = contentHorizontalAlignment,
+            VerticalAlignment = contentVerticalAlignment,
+        };
+        BodyHost.Children.Add(content);
+
+        Surface = new Border
+        {
+            Padding = surfacePadding ?? new Thickness(0),
+            CornerRadius = radius,
+            RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5),
+            RenderTransform = _transform,
+            Child = BodyHost,
+        };
+        var layers = new Grid();
+        layers.Children.Add(_hardShadow);
+        layers.Children.Add(Surface);
+        Content = layers;
+
+        if (!string.IsNullOrEmpty(tooltip))
+        {
+            ToolTipService.SetToolTip(this, tooltip);
+        }
+        var accessible = !string.IsNullOrEmpty(automationName) ? automationName : tooltip;
+        if (!string.IsNullOrEmpty(accessible))
+        {
+            AutomationProperties.SetName(this, accessible);
+        }
+
+        // 点按钮不能顺带触发外层卡片 / 行的 Tapped。
+        Tapped += (_, e) => e.Handled = true;
+
+        if (onClick is not null)
+        {
+            Click += (_, _) =>
+            {
+                if (!IsEnabled || _loading) return;
+                onClick();
+            };
+        }
+
+        PointerEntered += (_, _) =>
+        {
+            if (!IsEnabled || _loading)
+            {
+                UpdateCursor(false);
+                return;
+            }
+            _hover = true;
+            UpdateCursor(true);
+            Paint(animateScale: true);
+        };
+        PointerExited += (_, _) =>
+        {
+            if (!_hover) return;
+            _hover = false;
+            Paint(animateScale: true);
+        };
+        // IsPressed 同时覆盖鼠标、触摸和键盘 Space / Enter。
+        RegisterPropertyChangedCallback(IsPressedProperty, (_, _) =>
+        {
+            var pressed = IsPressed && IsEnabled && !_loading;
+            if (_pressed == pressed) return;
+            _pressed = pressed;
+            Paint(animateScale: true);
+        });
+
+        IsEnabledChanged += (_, _) =>
+        {
+            if (!IsEnabled)
+            {
+                _hover = false;
+                _pressed = false;
+            }
+            UpdateCursor(IsEnabled && !_loading);
+            Paint(animateScale: false);
+        };
+
+        Paint(animateScale: false);
+    }
+
+    public Border Surface { get; }
+
+    public Grid BodyHost { get; }
+
+    /// <summary>外层包装容器已设置禁用半透明时，可将此标志设为 false 防止双重透明度叠加。</summary>
+    public bool DimWhenDisabled { get; set; } = true;
+
+    public bool Selected
+    {
+        get => _selected;
+        set => SetSelected(value);
+    }
+
+    public bool IsLoading
+    {
+        get => _loading;
+        set => SetLoading(value);
+    }
+
+    public void SetSelected(bool selected)
+    {
+        if (_selected == selected) return;
+        _selected = selected;
+        Paint(animateScale: false);
+    }
+
+    public void SetPalette(Palette palette, double? cornerRadius = null)
+    {
+        _palette = palette;
+        var radius = new CornerRadius(cornerRadius ?? palette.ControlCorner);
+        CornerRadius = radius;
+        Surface.CornerRadius = radius;
+        PanelControls.ApplyFocusVisual(this, palette);
+        Paint(animateScale: false);
+    }
+
+    public void SetGlyph(string glyph)
+    {
+        if (_glyphIcon is not null) _glyphIcon.Glyph = glyph;
+    }
+
+    public void SetTooltip(string tooltip, bool syncAutomationName = true)
+    {
+        ToolTipService.SetToolTip(this, tooltip);
+        if (syncAutomationName) AutomationProperties.SetName(this, tooltip);
+    }
+
+    public void SetBody(UIElement content)
+    {
+        _normalBody = content;
+        _glyphIcon = content as FontIcon;
+        if (!_loading)
+        {
+            BodyHost.Children.Clear();
+            BodyHost.Children.Add(content);
+            Paint(animateScale: false);
+        }
+    }
+
+    public void SetLoading(bool loading)
+    {
+        if (_loading == loading) return;
+        _loading = loading;
+        BodyHost.Children.Clear();
+        if (loading)
+        {
+            _pressed = false;
+            _preLoadingMinWidth = MinWidth;
+            if (ActualWidth > MinWidth) MinWidth = ActualWidth;
+            var ringColor = _tone switch
+            {
+                SurfaceButtonTone.Primary => _palette.AccentForeground,
+                SurfaceButtonTone.Danger => _palette.DangerForeground,
+                SurfaceButtonTone.DangerSubtle => _palette.Danger,
+                _ => _palette.TextPrimary,
+            };
+            BodyHost.Children.Add(new ProgressRing
+            {
+                Width = 12,
+                Height = 12,
+                IsActive = true,
+                Foreground = Palette.Brush(ringColor),
+            });
+        }
+        else
+        {
+            MinWidth = _preLoadingMinWidth;
+            if (_normalBody is not null) BodyHost.Children.Add(_normalBody);
+        }
+        IsTabStop = !loading && IsEnabled;
+        UpdateCursor(IsEnabled && !loading);
+        Paint(animateScale: false);
+    }
+
+    public void RefreshVisuals() => Paint(animateScale: false);
+
+    private void UpdateCursor(bool interactive)
+    {
+        var shape = interactive ? InputSystemCursorShape.Hand : InputSystemCursorShape.Arrow;
+        try
+        {
+            if (!Cursors.TryGetValue(shape, out var cursor))
+            {
+                cursor = InputSystemCursor.Create(shape);
+                Cursors[shape] = cursor;
+            }
+            ProtectedCursor = cursor;
+        }
+        catch
+        {
+            // 窗口尚未附着输入线程时安全忽略，下次指针移入时自动应用。
+        }
+    }
+
+    private void Paint(bool animateScale)
+    {
+        var activeEnabled = IsEnabled;
+        var hover = activeEnabled && !_loading && _hover;
+        var pressed = activeEnabled && !_loading && _pressed;
+
+        Opacity = activeEnabled || !DimWhenDisabled ? 1.0 : Palette.DisabledOpacity;
+
+        var (fill, border, borderWidth) = _customPainter is not null
+            ? _customPainter(_palette, hover, pressed, _selected)
+            : ResolveToneColors(_palette, _tone, hover, pressed, _selected);
+
+        // 只有底色能过渡：WinUI 的 Border 没有描边画刷过渡。
+        Surface.BackgroundTransition = Motion.ColorTransition(pressed ? Motion.PressMs : Motion.HoverMs);
+        Surface.Background = Palette.Brush(fill);
+        Surface.BorderBrush = Palette.Brush(border);
+        Surface.BorderThickness = new Thickness(borderWidth);
+
+        // 透明底（常态 Ghost）不画影子，否则影子会变成一整块色块。
+        var usesHardShadow = _palette.UsesHardShadow;
+        _hardShadow.Visibility = usesHardShadow && activeEnabled && !pressed && fill.A > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _hardShadow.CornerRadius = Surface.CornerRadius;
+        _hardShadow.Background = Palette.Brush(_palette.Border);
+        _transform.TranslateY = usesHardShadow && pressed ? HardShadowOffset : 0;
+
+        if (_glyphIcon is not null && _stateHook is null)
+        {
+            var iconColor = _tone switch
+            {
+                SurfaceButtonTone.Primary => _palette.AccentForeground,
+                SurfaceButtonTone.Danger => _palette.DangerForeground,
+                SurfaceButtonTone.DangerSubtle => _palette.Danger,
+                SurfaceButtonTone.Ghost => _selected
+                    ? _palette.Accent
+                    : (hover || pressed) ? _palette.TextPrimary : _palette.TextSecondary,
+                _ => _selected
+                    ? _palette.Accent
+                    : (hover || pressed) ? _palette.TextPrimary : _palette.TextSecondary,
+            };
+            _glyphIcon.Foreground = Palette.Brush(iconColor);
+        }
+
+        _stateHook?.Invoke(_palette, hover, pressed, _selected);
+
+        var canScale = _pressScale < 0.999
+            && !_palette.UsesHardShadow
+            && !_palette.UsesFlatSelectionAccent
+            && Motion.AnimationsEnabled;
+        var targetScale = pressed && canScale ? _pressScale : 1.0;
+
+        if (animateScale && canScale)
+        {
+            var duration = Motion.PressMs / 1000.0;
+            Motion.To(_transform, "ScaleX", targetScale, duration);
+            Motion.To(_transform, "ScaleY", targetScale, duration);
+        }
+        else
+        {
+            _transform.ScaleX = targetScale;
+            _transform.ScaleY = targetScale;
+        }
+    }
+
+    /// <summary>中性控件悬停：常态底色叠 TextPrimary@0.08（Spec §5.1）。</summary>
+    internal static Color NeutralHoverFill(Palette palette) =>
+        Palette.BlendTint(palette.BgHighlight, palette.TextPrimary, Palette.HoverOverlayOpacity);
+
+    /// <summary>中性控件按下：常态底色叠 Accent@0.20；硬阴影（像素）主题用实色 bgHover。</summary>
+    internal static Color NeutralPressedFill(Palette palette) =>
+        palette.UsesHardShadow ? palette.BgHover : Palette.BlendTint(palette.BgHighlight, palette.Accent, Palette.PressedFillOpacity);
+
+    private static (Color Fill, Color Border, double BorderWidth) ResolveToneColors(
+        Palette palette,
+        SurfaceButtonTone tone,
+        bool hover,
+        bool pressed,
+        bool selected)
+    {
+        var transparent = Color.FromArgb(0, 0, 0, 0);
+        switch (tone)
+        {
+            case SurfaceButtonTone.Primary:
+            {
+                var fill = hover || pressed
+                    ? Palette.SolidButtonFill(palette.Accent, palette.AccentForeground, pressed)
+                    : palette.Accent;
+                var border = hover || pressed ? palette.Accent : Palette.Alpha(palette.Accent, 0.72);
+                return (fill, border, 1.0);
+            }
+            case SurfaceButtonTone.Danger:
+            {
+                var fill = hover || pressed
+                    ? Palette.SolidButtonFill(palette.DangerFill, palette.DangerForeground, pressed)
+                    : palette.DangerFill;
+                var border = palette.IsDark
+                    ? Palette.Alpha(palette.Danger, pressed ? 0.90 : hover ? 0.78 : 0.65)
+                    : palette.DangerFill;
+                return (fill, border, 1.0);
+            }
+            case SurfaceButtonTone.DangerSubtle:
+            {
+                // 底色固定为规范的 danger@0.10，悬停 / 按下只加深描边：底色再加深会让危险色文字跌破 4.5:1。
+                var fill = Palette.BlendTint(palette.BgElevated, palette.Danger, Palette.SemanticCapsuleOpacity);
+                var border = pressed
+                    ? palette.Danger
+                    : Palette.Alpha(palette.Danger, hover ? 0.64 : 0.42);
+                return (fill, border, 1.0);
+            }
+            case SurfaceButtonTone.Ghost:
+            {
+                if (selected)
+                {
+                    var selectedFill = pressed
+                        ? (palette.UsesHardShadow ? palette.BgHover : Palette.Alpha(palette.Accent, 0.28))
+                        : hover
+                            ? (palette.UsesHardShadow ? palette.BgHover : Palette.Alpha(palette.Accent, 0.22))
+                            : palette.SelectedFill;
+                    return (selectedFill, palette.Accent, palette.SelectionBorderWidth);
+                }
+                var ghostFill = pressed ? palette.PressedFill : hover ? palette.BgHover : transparent;
+                // 保持与选中态等厚透明边框，彻底避免胶囊/按钮切换选中时产生 0.5–1px 宽度跳动。
+                return (ghostFill, transparent, palette.SelectionBorderWidth);
+            }
+            default:
+            {
+                if (selected)
+                {
+                    var selectedFill = pressed
+                        ? (palette.UsesHardShadow ? palette.BgHover : Palette.Alpha(palette.Accent, 0.28))
+                        : hover
+                            ? (palette.UsesHardShadow ? palette.BgHover : Palette.Alpha(palette.Accent, 0.22))
+                            : palette.SelectedFill;
+                    return (selectedFill, palette.Accent, palette.SelectionBorderWidth);
+                }
+                var neutralFill = pressed ? NeutralPressedFill(palette) : hover ? NeutralHoverFill(palette) : palette.BgHighlight;
+                var neutralBorder = pressed
+                    ? Palette.Alpha(palette.Accent, 0.64)
+                    : hover
+                        ? Palette.Alpha(palette.Accent, 0.48)
+                        : palette.Border;
+                return (neutralFill, neutralBorder, 1.0);
+            }
+        }
+    }
+}
+
+/// <summary>
+/// 面板和设置窗口共用的小控件（Design System 2.0），外观对应 mac 版 PanelComponents：
+/// 全部交互控件底层均基于真实 WinUI <see cref="Button"/>（<see cref="SurfaceButton"/>），支持 Tab 键盘焦点环、Space/Enter 与无障碍朗读。
 /// </summary>
 internal static class PanelControls
 {
@@ -49,6 +479,7 @@ internal static class PanelControls
         public const string Favorite = "";
         public const string Download = "";
         public const string Pin = "\uE718";
+        public const string More = "\uE712";        // mac ellipsis（更多操作）
         public const string ChevronDown = "\uE70D"; // mac chevron.down（下拉菜单）
         public const string ChevronRight = "\uE76C"; // mac chevron.right（折叠展开）
         public const string Info = "\uE946";        // mac info.circle（提示与引导）
@@ -82,22 +513,60 @@ internal static class PanelControls
         public const string Network = "\uE968";     // mac point.3.connected.trianglepath.dotted（组网工具）
     }
 
+    /// <summary>清空 WinUI Button 控件模板内置的灰底闪烁与默认边框画刷。</summary>
+    public static void ClearNativeButtonChrome(Button button)
+    {
+        var transparent = Palette.Brush(Colors.Transparent);
+        foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
+        {
+            button.Resources["ButtonBackground" + state] = transparent;
+            button.Resources["ButtonBorderBrush" + state] = transparent;
+        }
+    }
+
+    /// <summary>为任意 Control 挂载 Design System 2.0 标准键盘双层焦点外环（1px BgBase 隔离缝 + 2px Accent@1.0 外环，外扩 -3）。</summary>
+    public static void ApplyFocusVisual(Control control, Palette palette)
+    {
+        control.UseSystemFocusVisuals = true;
+        control.FocusVisualPrimaryBrush = Palette.Brush(palette.Accent);
+        control.FocusVisualPrimaryThickness = new Thickness(2);
+        control.FocusVisualSecondaryBrush = Palette.Brush(palette.BgBase);
+        control.FocusVisualSecondaryThickness = new Thickness(1);
+        control.FocusVisualMargin = new Thickness(-3);
+    }
+
     /// <summary>
     /// 窗口里用到的系统控件（勾选框、开关、切换按钮、强调按钮、普通按钮、输入框、下拉框）换成主题配色：
-    /// 强调色永远是 Palette.Accent，不跟随 Windows 系统强调色（DESIGN 第 0 节第 5 条）。
-    /// 放在窗口根元素的 Resources 上，控件模板按轻量样式向上查找；单个控件自己设置的资源优先。
+    /// 强调色永远是 Palette.Accent，开启态开关圆球与复选框勾强制绑定 AccentForeground，
+    /// 并统一覆写全局 FocusVisual 双色外环（-3, 2px Accent + 1px BgBase）。
     /// </summary>
     public static void ApplySystemControlTheme(FrameworkElement root, Palette palette)
     {
         var resources = root.Resources;
+        var accentFull = Palette.Brush(palette.Accent);
+        var bgBase = Palette.Brush(palette.BgBase);
         var onAccent = Palette.Brush(palette.AccentForeground);
-        resources["AccentFillColorDefaultBrush"] = Palette.Brush(palette.Accent);
+
+        root.FocusVisualPrimaryBrush = accentFull;
+        root.FocusVisualPrimaryThickness = new Thickness(2);
+        root.FocusVisualSecondaryBrush = bgBase;
+        root.FocusVisualSecondaryThickness = new Thickness(1);
+        root.FocusVisualMargin = new Thickness(-3);
+
+        resources["SystemControlFocusVisualPrimaryBrush"] = accentFull;
+        resources["SystemControlFocusVisualSecondaryBrush"] = bgBase;
+        resources["AccentFillColorDefaultBrush"] = accentFull;
         resources["AccentFillColorSecondaryBrush"] = Palette.Brush(palette.Accent, 0.9);
         resources["AccentFillColorTertiaryBrush"] = Palette.Brush(palette.Accent, 0.8);
         resources["TextOnAccentFillColorPrimaryBrush"] = onAccent;
+        resources["TextOnAccentFillColorSecondaryBrush"] = onAccent;
+
         foreach (var (state, opacity) in new[] { ("", 1.0), ("PointerOver", 0.9), ("Pressed", 0.8) })
         {
             var accent = Palette.Brush(palette.Accent, opacity);
+            var solidAccent = Palette.Brush(state.Length == 0
+                ? palette.Accent
+                : Palette.SolidButtonFill(palette.Accent, palette.AccentForeground, pressed: state == "Pressed"));
             foreach (var kind in new[] { "Checked", "Indeterminate" })
             {
                 resources["CheckBoxCheckBackgroundFill" + kind + state] = accent;
@@ -107,28 +576,35 @@ internal static class PanelControls
             resources["ToggleSwitchFillOn" + state] = accent;
             resources["ToggleSwitchStrokeOn" + state] = accent;
             resources["ToggleSwitchKnobFillOn" + state] = onAccent;
-            resources["ToggleButtonBackgroundChecked" + state] = accent;
+            resources["ToggleButtonBackgroundChecked" + state] = solidAccent;
             resources["ToggleButtonForegroundChecked" + state] = onAccent;
-            resources["ToggleButtonBorderBrushChecked" + state] = accent;
-            resources["AccentButtonBackground" + state] = accent;
+            resources["ToggleButtonBorderBrushChecked" + state] = solidAccent;
+            resources["AccentButtonBackground" + state] = solidAccent;
             resources["AccentButtonForeground" + state] = onAccent;
             resources["AccentButtonBorderBrush" + state] = Palette.Brush(palette.Accent, 0.72);
             resources["SliderThumbBackground" + state] = accent;
             resources["SliderTrackValueFill" + state] = accent;
             resources["SliderTrackFill" + state] = Palette.Brush(palette.Border);
-            // 普通按钮：常态 bgHighlight + border，悬停 bgHover + accent@0.48，按下 PressedFill（同 IconButton）。
-            resources["ButtonBackground" + state] = Palette.Brush(state switch { "PointerOver" => palette.BgHover, "Pressed" => palette.PressedFill, _ => palette.BgHighlight });
+            // 普通按钮：与 SurfaceButton 的中性档同一套底色，悬停描边 accent@0.48。
+            resources["ButtonBackground" + state] = Palette.Brush(state switch
+            {
+                "PointerOver" => SurfaceButton.NeutralHoverFill(palette),
+                "Pressed" => SurfaceButton.NeutralPressedFill(palette),
+                _ => palette.BgHighlight,
+            });
             resources["ButtonBorderBrush" + state] = state == "PointerOver" ? Palette.Brush(palette.Accent, 0.48) : Palette.Brush(palette.Border);
             resources["ButtonForeground" + state] = Palette.Brush(palette.TextPrimary);
         }
-        resources["TextControlBorderBrushFocused"] = Palette.Brush(palette.Accent, 0.6);
-        resources["ComboBoxItemPillFillBrush"] = Palette.Brush(palette.Accent);
+        resources["ToggleSwitchKnobFillOnDisabled"] = Palette.Brush(palette.AccentForeground, Palette.DisabledOpacity);
+        resources["TextControlBorderBrushFocused"] = accentFull;
+        // 输入框焦点用内聚 1.5 Accent 描边，不画外环（Spec §5.1）。
+        resources["TextControlBorderThemeThicknessFocused"] = new Thickness(1.5);
+        resources["ComboBoxItemPillFillBrush"] = accentFull;
     }
 
     /// <summary>
     /// 按主题为普通窗口配置背景材质与根底色：全部 5 套形态在 SurfaceOpacity &lt; 0.995 时尝试启用系统 DesktopAcrylicBackdrop，
     /// 不支持亚克力或完全不透明时安全回退不透明色；严禁覆盖 FloatingWindow（晾衣架 / 钉图）的 TransparentBackdrop。
-    /// 原地修改已有 LinearGradientBrush / SolidColorBrush 颜色，避免拖动不透明度滑块时闪烁。
     /// </summary>
     public static void ApplyWindowBackdrop(
         Window window,
@@ -137,7 +613,6 @@ internal static class PanelControls
         bool useElevatedRoot = false,
         bool manageWindowCorners = false)
     {
-        // 严禁覆盖 FloatingWindow（晾衣架 / 钉图）的 TransparentBackdrop。
         if (window.SystemBackdrop is TransparentBackdrop) return;
 
         var hasNativeAcrylic = false;
@@ -171,7 +646,6 @@ internal static class PanelControls
             }
         }
 
-        // 原地更新已有画刷颜色，避免拖动不透明度滑块时反复替换 Background 画刷触发亚克力单帧闪烁。
         if (palette.Style == ThemeStyle.Glass)
         {
             var currentBrush = GetBackground(root);
@@ -200,7 +674,7 @@ internal static class PanelControls
         if (manageWindowCorners)
         {
             var hwnd = Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
-            WindowHelper.SetRoundedCorners(hwnd, palette.PanelCorner > 0);
+            WindowHelper.SetCornerPreference(hwnd, palette.PanelCorner > 0);
         }
     }
 
@@ -275,6 +749,16 @@ internal static class PanelControls
     /// <summary>更新单行按钮文字，保持 CharacterEllipsis 与 NoWrap。</summary>
     public static void SetButtonText(Button button, string text)
     {
+        if (button is SurfaceButton surfaceButton)
+        {
+            // 图标 + 文字的胶囊只换文字；直接改 Content 会把承载六态的 Surface 换掉。
+            var body = surfaceButton.BodyHost.Children.FirstOrDefault();
+            var innerLabel = body as TextBlock ?? (body as Panel)?.Children.OfType<TextBlock>().LastOrDefault();
+            if (innerLabel is null) return;
+            innerLabel.Text = text;
+            AutomationProperties.SetName(surfaceButton, text);
+            return;
+        }
         if (button.Content is TextBlock label) label.Text = text;
         else button.Content = SingleLineContent(text);
     }
@@ -284,64 +768,152 @@ internal static class PanelControls
     {
         var button = new Button
         {
-            Content = content, Padding = new Thickness(0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(palette.ControlCorner),
+            Content = content,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(palette.ControlCorner),
             HorizontalContentAlignment = HorizontalAlignment.Left,
         };
-        foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" }) button.Resources["ButtonBackground" + state] = Palette.Brush(Color.FromArgb(0, 0, 0, 0));
+        ClearNativeButtonChrome(button);
+        ApplyFocusVisual(button, palette);
         return button;
     }
 
-    /// <summary>截图工具按钮支持 Tab、空格与屏幕阅读器，沿用面板颜色和尺寸。</summary>
-    public static Button ToolButton(Palette palette, string glyph, string title, Action action)
+    /// <summary>
+    /// 通用无障碍可聚焦按钮原语工厂（供侧栏导航、主题卡、配色芯片、搜索结果行、工具按钮、截图按钮全量复用）。
+    /// 返回真实 <see cref="SurfaceButton"/>（继承自 <see cref="Button"/>）。
+    /// </summary>
+    public static SurfaceButton InteractiveSurfaceButton(
+        Palette palette,
+        UIElement content,
+        Action? action,
+        SurfaceButtonTone tone = SurfaceButtonTone.Neutral,
+        double? width = null,
+        double? height = null,
+        double? minWidth = null,
+        double? minHeight = null,
+        double? cornerRadius = null,
+        Thickness? padding = null,
+        double pressScale = Palette.CapsulePressScale,
+        string? automationName = null,
+        string? tooltip = null,
+        bool selected = false,
+        bool enabled = true,
+        HorizontalAlignment contentHorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment contentVerticalAlignment = VerticalAlignment.Center,
+        Func<Palette, bool, bool, bool, (Color Fill, Color Border, double BorderWidth)>? customPainter = null,
+        Action<Palette, bool, bool, bool>? stateHook = null)
     {
-        var button = new Button
-        {
-            Width = 30, Height = 30, Padding = new Thickness(0), CornerRadius = new CornerRadius(palette.ControlCorner),
-            Background = Palette.Brush(palette.BgHighlight), BorderBrush = Palette.Brush(palette.Border),
-            Content = Glyph(glyph, 13, palette.TextSecondary),
-            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        ToolTipService.SetToolTip(button, title);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
-        button.Click += (_, _) => action();
+        var button = new SurfaceButton(
+            palette,
+            content,
+            action,
+            tone: tone,
+            cornerRadius: cornerRadius,
+            surfacePadding: padding,
+            pressScale: pressScale,
+            automationName: automationName,
+            tooltip: tooltip,
+            selected: selected,
+            enabled: enabled,
+            contentHorizontalAlignment: contentHorizontalAlignment,
+            contentVerticalAlignment: contentVerticalAlignment,
+            customPainter: customPainter,
+            stateHook: stateHook);
+        if (width is { } w) button.Width = w;
+        if (height is { } h) button.Height = h;
+        if (minWidth is { } mw) button.MinWidth = mw;
+        if (minHeight is { } mh) button.MinHeight = mh;
         return button;
     }
 
-    /// <summary>30×30 图标按钮：常态 bgHighlight + border，悬停 bgHover + accent@0.48，按下 PressedFill。</summary>
-    public static Border IconButton(Palette palette, string glyph, string tooltip, Action action)
+    /// <summary>
+    /// 28×28 无框 Ghost 顶栏图标按钮（Spec §5.1 / §6.1）：
+    /// 常态透明底 + 0 描边 + TextSecondary 图标；Hover BgHover + TextPrimary；
+    /// Active (selected) 显现 Accent@0.14 + SelectionBorderWidth Accent@1.0 实框 + Accent 图标；
+    /// 按下微缩放 0.94（Pixel/Brutal 禁缩放），完整支持 Tab 双层焦点环与 ToolTip。
+    /// </summary>
+    public static SurfaceButton ToolbarGhostIconButton(
+        Palette palette,
+        string glyph,
+        string tooltip,
+        Action action,
+        bool active = false,
+        bool enabled = true,
+        double size = 28,
+        double iconSize = 13)
     {
-        var button = new Border
-        {
-            Width = 30,
-            Height = 30,
-            CornerRadius = new CornerRadius(palette.ControlCorner),
-            BorderThickness = new Thickness(1),
-            Child = Glyph(glyph, 13, palette.TextSecondary),
-        };
-        void Paint(bool hover, bool pressed)
-        {
-            button.Background = Palette.Brush(pressed ? palette.PressedFill : hover ? palette.BgHover : palette.BgHighlight);
-            button.BorderBrush = Palette.Brush(hover ? Palette.Alpha(palette.Accent, 0.48) : palette.Border);
-        }
-        Paint(false, false);
-        button.PointerEntered += (_, _) => Paint(true, false);
-        button.PointerExited += (_, _) => Paint(false, false);
-        button.PointerPressed += (_, _) => Paint(true, true);
-        button.PointerReleased += (_, _) => Paint(true, false);
-        button.Tapped += (_, e) =>
-        {
-            e.Handled = true;
-            action();
-        };
-        ToolTipService.SetToolTip(button, tooltip);
-        return button;
+        var icon = Glyph(glyph, iconSize, active ? palette.Accent : palette.TextSecondary);
+        return InteractiveSurfaceButton(
+            palette,
+            icon,
+            action,
+            tone: SurfaceButtonTone.Ghost,
+            width: size,
+            height: size,
+            cornerRadius: palette.ControlCorner,
+            pressScale: Palette.IconPressScale,
+            automationName: tooltip,
+            tooltip: tooltip,
+            selected: active,
+            enabled: enabled);
     }
 
-    /// <summary>工具栏里分隔两组按钮的竖线。</summary>
+    /// <summary>直接返回真实 <see cref="SurfaceButton"/> 的带底框图标按钮（默认 30×30，紧凑顶栏可传 size: 28）。</summary>
+    public static SurfaceButton CreateIconButton(
+        Palette palette,
+        string glyph,
+        string tooltip,
+        Action action,
+        double size = 30,
+        double iconSize = 13,
+        bool selected = false,
+        bool enabled = true)
+    {
+        var icon = Glyph(glyph, iconSize, selected ? palette.Accent : palette.TextSecondary);
+        return InteractiveSurfaceButton(
+            palette,
+            icon,
+            action,
+            tone: SurfaceButtonTone.Neutral,
+            width: size,
+            height: size,
+            cornerRadius: palette.ControlCorner,
+            pressScale: Palette.IconPressScale,
+            automationName: tooltip,
+            tooltip: tooltip,
+            selected: selected,
+            enabled: enabled);
+    }
+
+    /// <summary>截图工具按钮支持 Tab、空格、六态与屏幕阅读器。</summary>
+    public static Button ToolButton(Palette palette, string glyph, string title, Action action) =>
+        CreateIconButton(palette, glyph, title, action, size: 28, iconSize: 14);
+
+    /// <summary>
+    /// 图标按钮（保持返回 <see cref="Border"/> 兼容既有字段签名，内部承载真实可聚焦 <see cref="SurfaceButton"/>）：
+    /// 常态 bgHighlight + border，悬停 bgHover + accent@0.48，按下 PressedFill + 0.94 缩放，禁用透明度 0.40。
+    /// </summary>
+    public static Border IconButton(
+        Palette palette,
+        string glyph,
+        string tooltip,
+        Action action,
+        double size = 30,
+        double iconSize = 13,
+        bool enabled = true)
+    {
+        var inner = CreateIconButton(palette, glyph, tooltip, action, size: size, iconSize: iconSize, enabled: enabled);
+        return WrapCompatibleBorder(inner);
+    }
+
+    /// <summary>工具栏里分隔两组按钮的 1×16 竖线（Spec §6.1）。</summary>
     public static Border ToolbarDivider(Palette palette) => new()
     {
         Width = 1,
-        Height = 18,
+        Height = 16,
         Margin = new Thickness(4, 0, 4, 0),
         VerticalAlignment = VerticalAlignment.Center,
         Background = Palette.Brush(palette.Border),
@@ -352,7 +924,7 @@ internal static class PanelControls
     {
         var text = Label("", 12, palette.TextSecondary, FontWeights.SemiBold);
         text.VerticalAlignment = VerticalAlignment.Center;
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         content.Children.Add(Glyph(glyph, 10, palette.TextSecondary));
         content.Children.Add(text);
         var chip = new Border
@@ -365,65 +937,66 @@ internal static class PanelControls
             BorderThickness = new Thickness(1),
             Child = content,
         };
-        content.VerticalAlignment = VerticalAlignment.Center;
         return (chip, text);
     }
 
     /// <summary>
-    /// 筛选胶囊：左侧 7×7 彩色圆点 + 12pt semibold 文字。选中时 SelectedFill 底、accent@0.54 描边，
-    /// 未选中透明，悬停 bgHighlight。
+    /// 筛选胶囊（Spec §3.1 / §4.3 / §5.1）：基于真实 <see cref="SurfaceButton"/>，支持 Tab 双层焦点环与 Space/Enter。
+    /// 选中态：SelectedFill 底 + SelectionBorderWidth Accent@1.0 实色描边 + TextPrimary SemiBold 文字；
+    /// 未选中：透明底，悬停 BgHover + TextSecondary。
     /// </summary>
     public sealed class FilterPill
     {
-        private readonly Palette _palette;
         private readonly Ellipse _dot;
         private readonly TextBlock _text;
-        private bool _selected;
-        private bool _hover;
 
         /// <param name="compact">窄窗口（托盘）用：去掉类型圆点、左右 8，对应 mac PanelFilterButton 的 isCompact。</param>
         public FilterPill(Palette palette, string title, Color tint, Action selected, bool compact = false)
         {
-            _palette = palette;
-            _dot = new Ellipse { Width = 7, Height = 7, Fill = Palette.Brush(tint), VerticalAlignment = VerticalAlignment.Center, Visibility = compact ? Visibility.Collapsed : Visibility.Visible };
+            _dot = new Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Fill = Palette.Brush(tint),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = compact ? Visibility.Collapsed : Visibility.Visible,
+            };
             _text = Label(title, 12, palette.TextMuted, FontWeights.SemiBold);
             _text.VerticalAlignment = VerticalAlignment.Center;
-            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            var content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
             content.Children.Add(_dot);
             content.Children.Add(_text);
-            Element = new Border
-            {
-                Height = 28,
-                Padding = new Thickness(compact ? 8 : 10, 0, compact ? 8 : 10, 0),
-                CornerRadius = new CornerRadius(palette.PillCorner),
-                BorderThickness = new Thickness(1),
-                Child = content,
-            };
-            Element.PointerEntered += (_, _) => { _hover = true; Paint(); };
-            Element.PointerExited += (_, _) => { _hover = false; Paint(); };
-            Element.Tapped += (_, e) =>
-            {
-                e.Handled = true;
-                selected();
-            };
-            Paint();
+
+            Button = InteractiveSurfaceButton(
+                palette,
+                content,
+                selected,
+                tone: SurfaceButtonTone.Ghost,
+                height: 28,
+                cornerRadius: palette.PillCorner,
+                padding: new Thickness(compact ? 8 : 10, 0, compact ? 8 : 10, 0),
+                pressScale: Palette.CapsulePressScale,
+                automationName: title,
+                stateHook: (p, hover, pressed, isSelected) =>
+                {
+                    _dot.Opacity = isSelected ? 1.0 : 0.65;
+                    _text.Foreground = Palette.Brush(
+                        isSelected
+                            ? p.TextPrimary
+                            : (hover || pressed) ? p.TextSecondary : p.TextMuted);
+                });
         }
 
-        public Border Element { get; }
+        public SurfaceButton Button { get; }
 
-        public void SetSelected(bool selected)
-        {
-            _selected = selected;
-            Paint();
-        }
+        public Button Element => Button;
 
-        private void Paint()
-        {
-            _dot.Opacity = _selected ? 1 : 0.55;
-            _text.Foreground = Palette.Brush(_selected ? _palette.TextPrimary : _palette.TextMuted);
-            Element.Background = Palette.Brush(_selected ? _palette.SelectedFill : _hover ? _palette.BgHighlight : Colors.Transparent);
-            Element.BorderBrush = Palette.Brush(_selected ? Palette.Alpha(_palette.Accent, 0.54) : Colors.Transparent);
-        }
+        public void SetSelected(bool selected) => Button.SetSelected(selected);
     }
 
     /// <summary>选中项的强调竖条：粗野主义纯色、赛博朋克/像素双段撞色、其余平滑垂直渐变。</summary>
@@ -475,12 +1048,33 @@ internal static class PanelControls
         };
     }
 
-    /// <summary>胶囊操作按钮（对应 mac CapsuleActionButtonStyle）：用于多选操作条、表单确认等。</summary>
-    public static Border ActionPillButton(
-        Palette palette, string text, string? glyph, Action action,
-        bool prominent = false, bool danger = false, bool enabled = true)
+    /// <summary>直接返回真实 <see cref="SurfaceButton"/> 的胶囊操作按钮（高默认 28，设置行可传 height: 30，禁用透明度 0.40）。</summary>
+    public static SurfaceButton CreateActionPillButton(
+        Palette palette,
+        string text,
+        string? glyph,
+        Action action,
+        bool prominent = false,
+        bool danger = false,
+        bool enabled = true,
+        double height = 28,
+        double minWidth = 0)
     {
-        var fg = prominent ? palette.AccentForeground : danger ? palette.Danger : palette.TextPrimary;
+        var tone = (prominent, danger) switch
+        {
+            (true, true) => SurfaceButtonTone.Danger,
+            (true, false) => SurfaceButtonTone.Primary,
+            (false, true) => SurfaceButtonTone.DangerSubtle,
+            _ => SurfaceButtonTone.Neutral,
+        };
+        var fg = tone switch
+        {
+            SurfaceButtonTone.Danger => palette.DangerForeground,
+            SurfaceButtonTone.Primary => palette.AccentForeground,
+            SurfaceButtonTone.DangerSubtle => palette.Danger,
+            _ => palette.TextPrimary,
+        };
+
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         if (glyph is not null)
         {
@@ -492,47 +1086,60 @@ internal static class PanelControls
         label.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(label);
 
-        var button = new Border
-        {
-            Height = 28,
-            Padding = new Thickness(11, 0, 11, 0),
-            CornerRadius = new CornerRadius(palette.ControlCorner),
-            BorderThickness = new Thickness(1),
-            Opacity = enabled ? 1 : 0.42,
-            IsHitTestVisible = enabled,
-            Child = row,
-        };
-        void Paint(bool hover, bool pressed)
-        {
-            if (prominent)
-            {
-                button.Background = Palette.Brush(palette.Accent, pressed ? 0.80 : hover ? 0.92 : 1.0);
-                button.BorderBrush = Palette.Brush(palette.Accent, 0.72);
-            }
-            else
-            {
-                button.Background = Palette.Brush(pressed ? palette.PressedFill : hover ? palette.BgHover : palette.BgHighlight);
-                button.BorderBrush = Palette.Brush(hover ? Palette.Alpha(palette.Accent, 0.48) : palette.Border);
-            }
-        }
-        Paint(false, false);
-        if (enabled)
-        {
-            button.PointerEntered += (_, _) => Paint(true, false);
-            button.PointerExited += (_, _) => Paint(false, false);
-            button.PointerPressed += (_, _) => Paint(true, true);
-            button.PointerReleased += (_, _) => Paint(true, false);
-            button.Tapped += (_, e) =>
-            {
-                e.Handled = true;
-                action();
-            };
-        }
-        AutomationProperties.SetName(button, text);
-        return button;
+        return InteractiveSurfaceButton(
+            palette,
+            row,
+            action,
+            tone: tone,
+            height: height,
+            minWidth: minWidth > 0 ? minWidth : null,
+            cornerRadius: palette.ControlCorner,
+            padding: new Thickness(12, 0, 12, 0),
+            pressScale: Palette.CapsulePressScale,
+            automationName: text,
+            enabled: enabled);
     }
 
-    /// <summary>正在收集的收藏夹胶囊提示（对应 mac GroupCollectingChip）。</summary>
+    /// <summary>胶囊操作按钮（保持返回 <see cref="Border"/> 兼容既有调用方，内部承载真实可聚焦 <see cref="SurfaceButton"/>）。</summary>
+    public static Border ActionPillButton(
+        Palette palette, string text, string? glyph, Action action,
+        bool prominent = false, bool danger = false, bool enabled = true)
+    {
+        var inner = CreateActionPillButton(palette, text, glyph, action, prominent: prominent, danger: danger, enabled: enabled, height: 28);
+        return WrapCompatibleBorder(inner);
+    }
+
+    /// <summary>取 <see cref="IconButton"/> / <see cref="ActionPillButton"/> 外层里的真实按钮，用来切换选中态、图标或加载态。</summary>
+    public static SurfaceButton? SurfaceButtonOf(Border wrapper) => wrapper.Child as SurfaceButton;
+
+    private static Border WrapCompatibleBorder(SurfaceButton inner)
+    {
+        var wrapper = new Border
+        {
+            Padding = new Thickness(0),
+            BorderThickness = new Thickness(0),
+            Background = Palette.Brush(Colors.Transparent),
+            Child = inner,
+        };
+        wrapper.RegisterPropertyChangedCallback(UIElement.IsHitTestVisibleProperty, (_, _) =>
+        {
+            inner.DimWhenDisabled = wrapper.Opacity >= 0.99;
+            inner.IsEnabled = wrapper.IsHitTestVisible;
+        });
+        // 内层按钮的提示会盖住外层的，调用方给外层换提示时同步进去。
+        wrapper.RegisterPropertyChangedCallback(ToolTipService.ToolTipProperty, (_, _) =>
+        {
+            if (ToolTipService.GetToolTip(wrapper) is string tooltip) inner.SetTooltip(tooltip);
+        });
+        wrapper.RegisterPropertyChangedCallback(AutomationProperties.NameProperty, (_, _) =>
+        {
+            var assigned = AutomationProperties.GetName(wrapper);
+            if (!string.IsNullOrEmpty(assigned)) AutomationProperties.SetName(inner, assigned);
+        });
+        return wrapper;
+    }
+
+    /// <summary>正在收集的收藏夹胶囊提示（高 28，停止钮升级为 24×24 可聚焦无障碍热区）。</summary>
     public static Border GroupCollectingChip(ClipboardGroup group, Palette palette, Action onStop)
     {
         var tint = Palette.GroupColor(group.ColorIndex);
@@ -541,23 +1148,14 @@ internal static class PanelControls
         text.MaxWidth = 140;
         text.VerticalAlignment = VerticalAlignment.Center;
         ToolTipService.SetToolTip(text, L($"正在收集到「{group.Name}」", $"Collecting into \"{group.Name}\""));
-        var stopIcon = Glyph(Icons.Stop, 10, palette.TextMuted);
-        var stop = new Border
-        {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(Math.Min(9, palette.ControlCorner)),
-            Background = Palette.Brush(Colors.Transparent),
-            Child = stopIcon,
-        };
-        stop.PointerEntered += (_, _) => stopIcon.Foreground = Palette.Brush(palette.TextPrimary);
-        stop.PointerExited += (_, _) => stopIcon.Foreground = Palette.Brush(palette.TextMuted);
-        stop.Tapped += (_, e) =>
-        {
-            e.Handled = true;
-            onStop();
-        };
-        ToolTipService.SetToolTip(stop, L("停止收集", "Stop Collecting"));
+
+        var stop = ToolbarGhostIconButton(
+            palette,
+            Icons.Stop,
+            L("停止收集", "Stop Collecting"),
+            onStop,
+            size: 24,
+            iconSize: 10);
 
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         content.Children.Add(dot);
@@ -565,10 +1163,10 @@ internal static class PanelControls
         content.Children.Add(stop);
         return new Border
         {
-            Height = 26,
-            Padding = new Thickness(9, 0, 7, 0),
-            CornerRadius = new CornerRadius(Math.Min(13, palette.PillCorner)),
-            Background = Palette.Brush(tint, 0.16),
+            Height = 28,
+            Padding = new Thickness(10, 0, 4, 0),
+            CornerRadius = new CornerRadius(Math.Min(14, palette.PillCorner)),
+            Background = Palette.Brush(tint, 0.14),
             BorderBrush = Palette.Brush(tint, 0.45),
             BorderThickness = new Thickness(1),
             Child = content,
@@ -587,7 +1185,7 @@ internal static class PanelControls
             {
                 Height = 3,
                 VerticalAlignment = VerticalAlignment.Top,
-                CornerRadius = new CornerRadius(1.5),
+                CornerRadius = new CornerRadius(palette.CardCorner == 0 ? 0 : 1.5),
                 Background = Palette.Brush(Palette.GroupColor(colorIndexes[i])),
             };
             Grid.SetColumn(bar, i);
@@ -596,7 +1194,7 @@ internal static class PanelControls
         if (colorIndexes.Count > shownCount)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var extra = Label($"+{colorIndexes.Count - shownCount}", 10, palette.TextMuted, FontWeights.Bold);
+            var extra = Label($"+{colorIndexes.Count - shownCount}", 10, palette.TextMuted, FontWeights.SemiBold);
             extra.Margin = new Thickness(2, -3, 0, 0);
             Grid.SetColumn(extra, shownCount);
             grid.Children.Add(extra);
@@ -620,7 +1218,7 @@ internal static class PanelControls
         return row;
     }
 
-    /// <summary>多选模式下卡片右上角的勾选圆圈。</summary>
+    /// <summary>多选模式下卡片右上角的勾选圆圈（对勾强制使用 AccentForeground）。</summary>
     public static Border BuildMultiSelectBadge(bool isChecked, Palette palette) => new()
     {
         Width = 20,
@@ -714,16 +1312,17 @@ internal static class PanelControls
     }
 
     /// <summary>
-    /// 滑块式分段选择器（对齐 macOS SettingsSegmentedPicker）：
-    /// 外框 bgHighlight + borderSubtle；底层单块带边框选中指示器（bgElevated + accent@0.38）在各选项间平滑滑动，
-    /// 选项采用纯 Border 承接交互，避免 WinUI Button 悬停/按下模板导致闪烁。
+    /// 滑块式分段选择器（Spec §1.2 / §4.1 / §5.1）：
+    /// 外框高 28（ControlCorner），内部滑块高 24（SegmentedThumbCorner = max(0, ControlCorner - 2)），
+    /// 各分段为真实 WinUI <see cref="Button"/>（选中项作为 Roving TabStop 支持 Tab 聚焦，← / → / Home / End 键盘切段），
+    /// 并实时读取 <see cref="Motion.AnimationsEnabled"/>。
     /// </summary>
     public static SegmentedControl CreateSegmented(
         Palette palette,
         string[] titles,
         int selected,
         Action<int> changed,
-        double minItemWidth = 56,
+        double minItemWidth = 52,
         bool commitAfterSlide = false) =>
         new(palette, titles, selected, changed, minItemWidth, commitAfterSlide);
 
@@ -734,11 +1333,10 @@ internal static class PanelControls
         private readonly Palette _palette;
         private readonly Action<int> _changed;
         private readonly bool _commitAfterSlide;
-        private readonly bool _animationsEnabled = new UISettings().AnimationsEnabled;
         private readonly StackPanel _row;
         private readonly Border _indicator;
         private readonly TranslateTransform _indicatorTransform = new();
-        private readonly List<Border> _items = [];
+        private readonly List<Button> _items = [];
         private readonly List<TextBlock> _labels = [];
         private int _selected;
         private int _hovered = -1;
@@ -758,7 +1356,7 @@ internal static class PanelControls
             string[] titles,
             int selected,
             Action<int> changed,
-            double minItemWidth = 56,
+            double minItemWidth = 52,
             bool commitAfterSlide = false)
         {
             _palette = palette;
@@ -767,17 +1365,17 @@ internal static class PanelControls
             _selected = titles.Length == 0 ? 0 : Math.Clamp(selected, 0, titles.Length - 1);
 
             var outerCorner = palette.ControlCorner;
-            var innerCorner = Math.Max(0, outerCorner - 2);
-            var horizontalPad = minItemWidth < 56 ? 9 : 11;
+            var innerCorner = palette.SegmentedThumbCorner;
+            var horizontalPad = minItemWidth < 52 ? 9 : 11;
 
             _indicator = new Border
             {
                 HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Center,
                 Height = 24,
                 CornerRadius = new CornerRadius(innerCorner),
                 Background = Palette.Brush(palette.BgElevated),
-                BorderBrush = Palette.Brush(Palette.Alpha(palette.Accent, 0.38)),
+                BorderBrush = Palette.Brush(Palette.Alpha(palette.Accent, 0.48)),
                 BorderThickness = new Thickness(1),
                 IsHitTestVisible = false,
                 Opacity = 0,
@@ -788,6 +1386,7 @@ internal static class PanelControls
             {
                 Orientation = Orientation.Horizontal,
                 Spacing = SegmentSpacing,
+                VerticalAlignment = VerticalAlignment.Center,
             };
 
             for (var i = 0; i < titles.Length; i++)
@@ -803,16 +1402,23 @@ internal static class PanelControls
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center,
                 };
-                var item = new Border
+                var item = new Button
                 {
                     MinWidth = minItemWidth,
+                    MinHeight = 24,
                     Height = 24,
                     Padding = new Thickness(horizontalPad, 0, horizontalPad, 0),
+                    BorderThickness = new Thickness(0),
                     CornerRadius = new CornerRadius(innerCorner),
-                    Background = Palette.Brush(Colors.Transparent),
-                    Child = label,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    Content = label,
+                    AllowFocusOnInteraction = false,
                 };
+                ClearNativeButtonChrome(item);
+                ApplyFocusVisual(item, palette);
                 AutomationProperties.SetName(item, titles[i]);
+
                 item.PointerEntered += (_, _) =>
                 {
                     if (_hovered == index) return;
@@ -825,23 +1431,22 @@ internal static class PanelControls
                     _hovered = -1;
                     PaintLabels();
                 };
-                item.Tapped += (_, args) =>
-                {
-                    args.Handled = true;
-                    SelectFromUser(index);
-                };
+                item.Click += (_, _) => SelectFromUser(index);
+                item.PreviewKeyDown += (_, e) => OnSegmentKeyDown(e);
+
                 _items.Add(item);
                 _labels.Add(label);
                 _row.Children.Add(item);
             }
 
-            var host = new Grid();
+            var host = new Grid { VerticalAlignment = VerticalAlignment.Center };
             host.Children.Add(_indicator);
             host.Children.Add(_row);
 
             Root = new Border
             {
-                Padding = new Thickness(2),
+                Height = 28,
+                Padding = new Thickness(1), // 描边 1 + 内边距 1，两侧合计 4，正好放下 24 高滑块
                 CornerRadius = new CornerRadius(outerCorner),
                 Background = Palette.Brush(palette.BgHighlight),
                 BorderBrush = Palette.Brush(palette.BorderSubtle),
@@ -865,6 +1470,7 @@ internal static class PanelControls
             };
             Root.Unloaded += (_, _) => StopAnimation(runPendingCommit: false);
 
+            SyncTabStops();
             PaintLabels();
         }
 
@@ -878,14 +1484,33 @@ internal static class PanelControls
             var clamped = Math.Clamp(index, 0, _items.Count - 1);
             if (_selected == clamped && _positioned) return;
             _selected = clamped;
+            SyncTabStops();
             PaintLabels();
             MoveIndicatorToSelected(animate, onCompleted: null);
+        }
+
+        private void OnSegmentKeyDown(KeyRoutedEventArgs e)
+        {
+            if (_items.Count <= 1) return;
+            var next = e.Key switch
+            {
+                VirtualKey.Left => (_selected - 1 + _items.Count) % _items.Count,
+                VirtualKey.Right => (_selected + 1) % _items.Count,
+                VirtualKey.Home => 0,
+                VirtualKey.End => _items.Count - 1,
+                _ => -1,
+            };
+            if (next < 0) return;
+            e.Handled = true;
+            SelectFromUser(next);
+            _items[next].Focus(FocusState.Keyboard);
         }
 
         private void SelectFromUser(int index)
         {
             if (index < 0 || index >= _items.Count || index == _selected) return;
             _selected = index;
+            SyncTabStops();
             PaintLabels();
 
             if (_commitAfterSlide)
@@ -896,6 +1521,14 @@ internal static class PanelControls
             {
                 MoveIndicatorToSelected(animate: true, onCompleted: null);
                 _changed(index);
+            }
+        }
+
+        private void SyncTabStops()
+        {
+            for (var i = 0; i < _items.Count; i++)
+            {
+                _items[i].IsTabStop = i == _selected;
             }
         }
 
@@ -948,7 +1581,7 @@ internal static class PanelControls
                 return;
             }
 
-            if (!animate || !_animationsEnabled || !_positioned || _currentWidth <= 0)
+            if (!animate || !Motion.AnimationsEnabled || !_positioned || _currentWidth <= 0)
             {
                 StopAnimation(runPendingCommit: false);
                 ApplyIndicatorBounds(targetX, targetWidth);
@@ -975,7 +1608,7 @@ internal static class PanelControls
         {
             if (!_animating) return;
             var elapsedMs = Stopwatch.GetElapsedTime(_animStartTicks).TotalMilliseconds;
-            var progress = elapsedMs / SegmentedSlideMath.DurationMilliseconds;
+            var progress = elapsedMs / Motion.SelectMs;
             if (progress >= 1.0)
             {
                 ApplyIndicatorBounds(_toX, _toWidth);

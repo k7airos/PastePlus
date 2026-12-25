@@ -108,7 +108,6 @@ internal sealed class UtilitiesWindow : Window
         _palette = palette;
         HideBanner();
         BuildChrome();
-        if (_pinned && _pinButton.Child is FontIcon icon) icon.Foreground = Palette.Brush(_palette.Accent);
         Render();
     }
 
@@ -116,7 +115,6 @@ internal sealed class UtilitiesWindow : Window
     {
         HideBanner();
         BuildChrome();
-        if (_pinned && _pinButton.Child is FontIcon icon) icon.Foreground = Palette.Brush(_palette.Accent);
         Render();
     }
 
@@ -141,6 +139,8 @@ internal sealed class UtilitiesWindow : Window
         var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         _addButton = IconButton(_palette, "", L("新建待办（Ctrl+N）", "New Todo (Ctrl+N)"), () => _ = EditTodoAsync(null));
         _pinButton = IconButton(_palette, Icons.Pin, _pinned ? L("取消钉住待办面板", "Unpin Todos Panel") : L("钉住待办面板（总在最前）", "Pin Todos Panel (Always on Top)"), TogglePinned);
+        // 窗口重建（换主题 / 换语言）后按当前状态恢复选中。
+        SurfaceButtonOf(_pinButton)?.SetSelected(_pinned);
         right.Children.Add(_addButton);
         right.Children.Add(_pinButton);
         Grid.SetColumn(right, 2);
@@ -158,7 +158,7 @@ internal sealed class UtilitiesWindow : Window
     {
         _pinned = !_pinned;
         if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped) AppWindow.Presenter.As<OverlappedPresenter>().IsAlwaysOnTop = _pinned;
-        if (_pinButton.Child is FontIcon icon) icon.Foreground = Palette.Brush(_pinned ? _palette.Accent : _palette.TextSecondary);
+        SurfaceButtonOf(_pinButton)?.SetSelected(_pinned);
         ToolTipService.SetToolTip(_pinButton, _pinned ? L("取消钉住待办面板", "Unpin Todos Panel") : L("钉住待办面板（总在最前）", "Pin Todos Panel (Always on Top)"));
     }
 

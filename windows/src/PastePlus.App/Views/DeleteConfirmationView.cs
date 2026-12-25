@@ -1,74 +1,130 @@
-using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Models;
 using PastePlus.Core.Presentation;
 using Windows.System;
 using Windows.UI;
+using Windows.UI.Core;
 using static PastePlus.App.Views.PanelControls;
 
 namespace PastePlus.App.Views;
 
-/// <summary>
-/// 面板内的删除二次确认框（mac 版 HistoryDeleteConfirmationDialog），卡片栏、晾衣架和托盘窗口共用。
-/// 排版沿用系统提醒框：左侧图标，标题、条数和勾选项共用一条文字列；
-/// 分隔线下左侧是键盘提示，右侧是等宽的取消与删除按钮。焦点默认在取消。
-/// </summary>
-internal sealed class DeleteConfirmationView
+/// <summary>通用面板内非模态确认框的语义强调级别。</summary>
+internal enum ConfirmationTone
 {
-    private const double CardWidth = 292;
-    private const double IconSize = 30;
-    private const double ButtonWidth = 64;
+    Danger,
+    Warning,
+    Primary,
+}
 
-    private readonly Palette _palette;
-    private readonly HistoryDeleteConfirmation _state;
-    private readonly Func<HistoryDeletion, int> _count;
-    private readonly Action<HistoryDeletion> _confirm;
-    private readonly Action _cancel;
+/// <summary>通用面板内确认框的可选勾选条目。</summary>
+internal sealed record PanelConfirmationOption(
+    string Title,
+    bool IsChecked = false,
+    Action<bool>? OnChanged = null);
+
+/// <summary>通用面板内非模态确认框配置（统管清空历史、批量删除、移除同步设备、退出同步、删除 AI 服务）。</summary>
+internal sealed record PanelConfirmationConfig(
+    string Title,
+    string Detail,
+    string ConfirmText,
+    Action OnConfirm,
+    Action OnCancel,
+    string? CancelText = null,
+    string? IconGlyph = null,
+    ConfirmationTone Tone = ConfirmationTone.Danger,
+    IReadOnlyList<PanelConfirmationOption>? Options = null,
+    bool WithScrim = true,
+    bool InterceptHostKeys = true);
+
+/// <summary>
+/// 窗口内非模态主题化遮罩确认框（Design System 2.0 §6.3）：
+/// 宽 320，外框 PopoverCorner，标题 14/20 SemiBold，说明 12/16 Regular，
+/// 按钮 MinWidth 68 × Height 28（危险主按钮采用 DangerFill + DangerForeground #FFFFFF，勾选框对勾绑定 AccentForeground），
+/// 底部按键提示 10 Medium TextMuted；默认焦点落在「取消」，支持 ← / → / Tab / Enter / Esc（Esc Layer 2.5 仅关闭遮罩不关宿主窗）。
+/// </summary>
+internal sealed class PanelConfirmationView
+{
+    public const double DialogWidth = 320;
+    private const double IconSize = 32;
+    private const double MinButtonWidth = 68;
+    private const double ButtonHeight = 28;
+
+    private readonly Action _onConfirm;
+    private readonly Action _onCancel;
     private readonly TextBlock _title;
     private readonly TextBlock _detail;
-    private readonly Button _cancelButton;
-    private readonly Button _deleteButton;
-    private bool _countFailed;
+    private readonly SurfaceButton _cancelButton;
+    private readonly SurfaceButton _confirmButton;
+    private readonly List<CheckBox> _checkBoxes = [];
+    private bool _focusOnConfirm;
+    private bool _canConfirm = true;
 
-    /// <param name="withScrim">卡片栏和托盘用半透明遮罩挡住下层；晾衣架背景透明，只显示确认框本身。</param>
-    public DeleteConfirmationView(
-        Palette palette, HistoryDeleteConfirmation state, Func<HistoryDeletion, int> count,
-        Action<HistoryDeletion> confirm, Action cancel, bool withScrim)
+    public PanelConfirmationView(Palette palette, PanelConfirmationConfig config)
     {
-        _palette = palette;
-        _state = state;
-        _count = count;
-        _confirm = confirm;
-        _cancel = cancel;
+        _onConfirm = config.OnConfirm;
+        _onCancel = config.OnCancel;
 
-        _title = Label("", 13, palette.TextPrimary, FontWeights.SemiBold);
-        _detail = Label("", 11, palette.TextSecondary);
+        _title = Label(config.Title, 14, palette.TextPrimary, FontWeights.SemiBold);
+        _title.LineHeight = 20;
+        _title.TextWrapping = TextWrapping.Wrap;
+        _title.MaxLines = 2;
+
+        _detail = Label(config.Detail, 12, palette.TextSecondary);
+        _detail.LineHeight = 16;
         _detail.TextWrapping = TextWrapping.Wrap;
-        _detail.MaxLines = 2;
-        _detail.Margin = new Thickness(0, 3, 0, 0);
+        _detail.MaxLines = 3;
+        _detail.Margin = new Thickness(0, 4, 0, 0);
 
         var text = new StackPanel();
         text.Children.Add(_title);
         text.Children.Add(_detail);
-        var options = new StackPanel { Spacing = 2, Margin = new Thickness(0, 10, 0, 0) };
-        if (state.ShowsDeleteAllOption)
-            options.Children.Add(Option(L("删除全部历史记录", "Delete all history"), value => _state.SetDeleteAll(value)));
-        if (!state.IncludeFavoritesLocked)
-            options.Children.Add(Option(L("同时删除收藏和收藏夹", "Also delete starred items and folders"), value => _state.SetIncludeFavorites(value)));
-        if (options.Children.Count > 0) text.Children.Add(options);
 
+        if (config.Options is { Count: > 0 } optionSpecs)
+        {
+            var optionsPanel = new StackPanel { Spacing = 4, Margin = new Thickness(0, 10, 0, 0) };
+            foreach (var spec in optionSpecs)
+            {
+                var box = new CheckBox
+                {
+                    Content = spec.Title,
+                    FontSize = 12,
+                    MinHeight = 28,
+                    Padding = new Thickness(6, 0, 0, 0),
+                    Foreground = Palette.Brush(palette.TextPrimary),
+                    IsChecked = spec.IsChecked,
+                };
+                ApplyFocusVisual(box, palette);
+                box.GotFocus += (_, _) => _focusOnConfirm = false;
+                box.Click += (_, _) => spec.OnChanged?.Invoke(box.IsChecked == true);
+                _checkBoxes.Add(box);
+                optionsPanel.Children.Add(box);
+            }
+            text.Children.Add(optionsPanel);
+        }
+
+        var iconTint = config.Tone switch
+        {
+            ConfirmationTone.Warning => palette.Warning,
+            ConfirmationTone.Primary => palette.Accent,
+            _ => palette.Danger,
+        };
+        var glyph = config.IconGlyph ?? (config.Tone == ConfirmationTone.Warning ? Icons.Warning : Icons.Delete);
         var icon = new Border
         {
             Width = IconSize,
             Height = IconSize,
-            CornerRadius = new CornerRadius(IconSize / 2),
-            Background = Palette.Brush(palette.Danger, 0.14),
+            CornerRadius = new CornerRadius(palette.CardCorner == 0 ? 0 : IconSize / 2),
+            Background = Palette.Brush(iconTint, 0.14),
             VerticalAlignment = VerticalAlignment.Top,
-            Child = Glyph(Icons.Delete, 13, palette.Danger),
+            Child = Glyph(glyph, 14, iconTint),
         };
+
         var top = new Grid { ColumnSpacing = 12, Padding = new Thickness(16, 16, 16, 14) };
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(IconSize) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -76,19 +132,24 @@ internal sealed class DeleteConfirmationView
         top.Children.Add(icon);
         top.Children.Add(text);
 
-        _cancelButton = ChoiceButton(L("取消", "Cancel"), destructive: false);
-        _deleteButton = ChoiceButton(L("删除", "Delete"), destructive: true);
-        _cancelButton.Click += (_, _) => _cancel();
-        _deleteButton.Click += (_, _) => Confirm();
-        _cancelButton.GotFocus += (_, _) => _state.MoveFocus(toConfirm: false);
-        _deleteButton.GotFocus += (_, _) => _state.MoveFocus(toConfirm: true);
+        var cancelText = config.CancelText ?? L("取消", "Cancel");
+        _cancelButton = CreateChoiceButton(palette, cancelText, SurfaceButtonTone.Neutral, palette.TextPrimary, () => _onCancel());
+        var confirmTone = config.Tone == ConfirmationTone.Danger ? SurfaceButtonTone.Danger : SurfaceButtonTone.Primary;
+        var confirmFg = config.Tone == ConfirmationTone.Danger ? palette.DangerForeground : palette.AccentForeground;
+        _confirmButton = CreateChoiceButton(palette, config.ConfirmText, confirmTone, confirmFg, TryConfirm);
 
-        var hint = Label(L("← → 切换　Enter 执行", "← → Switch   Enter Confirm"), 10, palette.TextDim);
+        _cancelButton.GotFocus += (_, _) => _focusOnConfirm = false;
+        _confirmButton.GotFocus += (_, _) => _focusOnConfirm = true;
+
+        var hint = Label(L("← → 切换　Enter 执行", "← → Switch   Enter Confirm"), 10, palette.TextMuted, FontWeights.Medium);
+        hint.LineHeight = 14;
         hint.VerticalAlignment = VerticalAlignment.Center;
+
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(_cancelButton);
-        buttons.Children.Add(_deleteButton);
-        var footer = new Grid { Padding = new Thickness(16, 10, 16, 10) };
+        buttons.Children.Add(_confirmButton);
+
+        var footer = new Grid { Padding = new Thickness(16, 10, 16, 10), ColumnSpacing = 8 };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(buttons, 1);
@@ -102,149 +163,264 @@ internal sealed class DeleteConfirmationView
 
         Card = new Border
         {
-            Width = CardWidth,
-            CornerRadius = new CornerRadius(palette.CardCorner),
+            Width = DialogWidth,
+            CornerRadius = new CornerRadius(palette.PopoverCorner),
             Background = Palette.Brush(palette.BgElevated),
             BorderBrush = Palette.Brush(palette.Border),
             BorderThickness = new Thickness(1),
             Child = layout,
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Card, L("删除确认", "Confirm Delete"));
-        // 浮层阴影（DESIGN 第 2 节）：底板放在卡片下面，与卡片同尺寸。
-        // 晾衣架（不带遮罩、在透明分层窗口里）不加阴影：那里的合成阴影会画成一块深色矩形。
+        ApplySystemControlTheme(Card, palette);
+        AutomationProperties.SetName(Card, string.IsNullOrEmpty(config.Title) ? L("操作确认", "Confirm Action") : config.Title);
+
+        if (config.InterceptHostKeys)
+        {
+            Card.PreviewKeyDown += OnCardPreviewKeyDown;
+        }
+
         var host = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        if (withScrim)
+        if (config.WithScrim)
         {
             var shadowHost = new Border();
-            Palette.ApplyShadow(new RoundedShadow(shadowHost, (float)palette.CardCorner), palette, palette.BgElevated, radius: 12, opacity: palette.ElevatedShadowOpacity, offsetY: 4);
+            Palette.ApplyShadow(new RoundedShadow(shadowHost, (float)palette.PopoverCorner), palette, palette.BgElevated, radius: 14, opacity: palette.ElevatedShadowOpacity, offsetY: 6);
             host.Children.Add(shadowHost);
         }
         host.Children.Add(Card);
 
-        if (withScrim)
+        if (config.WithScrim)
         {
-            var scrim = new Grid { Background = Palette.Brush(Color.FromArgb(71, 0, 0, 0)) };
-            // 遮罩吞掉点击，不让下层卡片被选中；点遮罩不关闭，避免误触。
+            var scrim = new Grid { Background = Palette.Brush(Color.FromArgb(82, 0, 0, 0)) };
             scrim.Tapped += (_, e) => e.Handled = true;
             scrim.Children.Add(host);
             Element = scrim;
         }
-        else Element = host;
+        else
+        {
+            Element = host;
+        }
 
-        Element.Loaded += (_, _) => _cancelButton.Focus(FocusState.Keyboard);
-        Render();
-        RefreshCount();
+        Element.Loaded += (_, _) => FocusDefault();
     }
 
-    /// <summary>放进窗口的元素：带遮罩时是整层遮罩，否则就是确认框本身。</summary>
     public FrameworkElement Element { get; }
 
-    /// <summary>确认框本身，晾衣架用它登记鼠标命中区域。</summary>
     public Border Card { get; }
 
-    /// <summary>
-    /// 确认框打开期间由窗口先调用：左右键或 Tab 切换按钮，Enter 执行焦点按钮，Esc 取消。
-    /// 返回 false 的按键交给当前焦点控件（例如空格切换勾选框），不再触发面板自己的快捷键。
-    /// </summary>
+    public bool FocusedOnConfirm => _focusOnConfirm;
+
+    public void FocusDefault()
+    {
+        _focusOnConfirm = false;
+        _cancelButton.Focus(FocusState.Keyboard);
+    }
+
+    public void SetTitle(string title)
+    {
+        _title.Text = title;
+        if (!string.IsNullOrEmpty(title)) AutomationProperties.SetName(Card, title);
+    }
+
+    public void SetDetail(string detail) => _detail.Text = detail;
+
+    public void SetCanConfirm(bool canConfirm)
+    {
+        _canConfirm = canConfirm;
+        _confirmButton.IsEnabled = canConfirm;
+        if (!canConfirm && _focusOnConfirm)
+        {
+            FocusDefault();
+        }
+    }
+
+    public void MoveFocus(bool toConfirm)
+    {
+        if (toConfirm && !_canConfirm) toConfirm = false;
+        _focusOnConfirm = toConfirm;
+        var target = toConfirm ? _confirmButton : _cancelButton;
+        target.Focus(FocusState.Keyboard);
+    }
+
+    /// <summary>供宿主窗口优先拦截按键（Esc Layer 2.5 + Focus Trap）。</summary>
     public bool HandleKey(VirtualKey key)
     {
         switch (key)
         {
             case VirtualKey.Left:
-                _state.MoveFocus(toConfirm: false);
-                break;
+                MoveFocus(toConfirm: false);
+                return true;
             case VirtualKey.Right:
-                _state.MoveFocus(toConfirm: true);
-                break;
+                MoveFocus(toConfirm: _canConfirm);
+                return true;
             case VirtualKey.Tab:
-                _state.ToggleFocus();
-                break;
+                CycleFocus(backwards: InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down));
+                return true;
             case VirtualKey.Escape:
-                _cancel();
+                _onCancel();
                 return true;
             case VirtualKey.Enter:
-                if (_state.FocusedChoice == HistoryDeleteConfirmation.Choice.Confirm) Confirm();
-                else _cancel();
+                if (_focusOnConfirm) TryConfirm();
+                else _onCancel();
                 return true;
             default:
                 return false;
         }
-        FocusChoice();
-        return true;
     }
+
+    private void OnCardPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // 复选框聚焦时保留空格切换，仅拦截 Esc / Enter / 左右键 / Tab 构成模态焦点闭环。
+        if (e.Key == VirtualKey.Space) return;
+        if (HandleKey(e.Key))
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void CycleFocus(bool backwards)
+    {
+        var focusables = new List<Control>();
+        foreach (var box in _checkBoxes)
+        {
+            if (box.IsEnabled && box.Visibility == Visibility.Visible) focusables.Add(box);
+        }
+        focusables.Add(_cancelButton);
+        if (_canConfirm) focusables.Add(_confirmButton);
+        if (focusables.Count == 0) return;
+
+        var currentIndex = focusables.FindIndex(c => c.FocusState != FocusState.Unfocused);
+        var step = backwards ? focusables.Count - 1 : 1;
+        var nextIndex = currentIndex < 0 ? 0 : (currentIndex + step) % focusables.Count;
+        var next = focusables[nextIndex];
+        _focusOnConfirm = ReferenceEquals(next, _confirmButton);
+        next.Focus(FocusState.Keyboard);
+    }
+
+    private void TryConfirm()
+    {
+        if (_canConfirm) _onConfirm();
+    }
+
+    private static SurfaceButton CreateChoiceButton(
+        Palette palette,
+        string title,
+        SurfaceButtonTone tone,
+        Color foreground,
+        Action action)
+    {
+        var label = Label(title, 12, foreground, FontWeights.SemiBold);
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        return InteractiveSurfaceButton(
+            palette,
+            label,
+            action,
+            tone: tone,
+            height: ButtonHeight,
+            minWidth: MinButtonWidth,
+            cornerRadius: palette.ControlCorner,
+            padding: new Thickness(12, 0, 12, 0),
+            pressScale: Palette.CapsulePressScale,
+            automationName: title);
+    }
+}
+
+/// <summary>
+/// 历史记录批量删除二次确认框（基于通用 <see cref="PanelConfirmationView"/> 封装，保持全部既有构造与按键签名兼容）。
+/// </summary>
+internal sealed class DeleteConfirmationView
+{
+    private readonly HistoryDeleteConfirmation _state;
+    private readonly Func<HistoryDeletion, int> _count;
+    private readonly Action<HistoryDeletion> _confirm;
+    private readonly Action _cancel;
+    private readonly PanelConfirmationView _dialog;
+    private bool _countFailed;
+
+    /// <param name="withScrim">卡片栏、托盘和设置页用半透明遮罩挡住下层；晾衣架背景透明，只显示确认框本身。</param>
+    public DeleteConfirmationView(
+        Palette palette,
+        HistoryDeleteConfirmation state,
+        Func<HistoryDeletion, int> count,
+        Action<HistoryDeletion> confirm,
+        Action cancel,
+        bool withScrim)
+    {
+        _state = state;
+        _count = count;
+        _confirm = confirm;
+        _cancel = cancel;
+
+        var options = new List<PanelConfirmationOption>();
+        if (state.ShowsDeleteAllOption)
+        {
+            options.Add(new PanelConfirmationOption(
+                L("删除全部历史记录", "Delete all history"),
+                state.DeleteAll,
+                value =>
+                {
+                    _state.SetDeleteAll(value);
+                    Render();
+                    RefreshCount();
+                }));
+        }
+        if (!state.IncludeFavoritesLocked)
+        {
+            options.Add(new PanelConfirmationOption(
+                L("同时删除收藏和收藏夹", "Also delete starred items and folders"),
+                state.IncludeFavorites,
+                value =>
+                {
+                    _state.SetIncludeFavorites(value);
+                    Render();
+                    RefreshCount();
+                }));
+        }
+
+        _dialog = new PanelConfirmationView(
+            palette,
+            new PanelConfirmationConfig(
+                Title: state.Title,
+                Detail: state.Detail,
+                ConfirmText: L("删除", "Delete"),
+                OnConfirm: Confirm,
+                OnCancel: cancel,
+                CancelText: L("取消", "Cancel"),
+                IconGlyph: Icons.Delete,
+                Tone: ConfirmationTone.Danger,
+                Options: options,
+                WithScrim: withScrim,
+                // 历史/托盘宿主已在窗口级主动调用 HandleKey，关闭内部重复拦截避免按键双触发。
+                InterceptHostKeys: false));
+
+        Render();
+        RefreshCount();
+    }
+
+    public FrameworkElement Element => _dialog.Element;
+
+    public Border Card => _dialog.Card;
+
+    /// <summary>确认框打开期间由窗口先调用；焦点在哪个按钮上，Enter 就执行哪个，不另记一份状态。</summary>
+    public bool HandleKey(VirtualKey key) => _dialog.HandleKey(key);
 
     private void Confirm()
     {
         if (_state.CanConfirm) _confirm(_state.Deletion);
     }
 
-    private void FocusChoice()
-    {
-        var target = _state.FocusedChoice == HistoryDeleteConfirmation.Choice.Confirm ? _deleteButton : _cancelButton;
-        target.Focus(FocusState.Keyboard);
-    }
-
-    private CheckBox Option(string title, Action<bool> apply)
-    {
-        var box = new CheckBox
-        {
-            Content = title,
-            FontSize = 12,
-            MinHeight = 28,
-            Padding = new Thickness(6, 0, 0, 0),
-            Foreground = Palette.Brush(_palette.TextPrimary),
-            IsChecked = false,
-        };
-        box.Click += (_, _) =>
-        {
-            apply(box.IsChecked == true);
-            Render();
-            RefreshCount();
-        };
-        return box;
-    }
-
-    private Button ChoiceButton(string title, bool destructive)
-    {
-        var background = destructive ? _palette.Danger : _palette.BgHighlight;
-        var foreground = destructive ? Colors.White : _palette.TextPrimary;
-        var button = new Button
-        {
-            Content = SingleLineContent(title),
-            Width = ButtonWidth,
-            Height = 30,
-            Padding = new Thickness(0),
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            CornerRadius = new CornerRadius(_palette.ControlCorner),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            FocusVisualPrimaryBrush = Palette.Brush(_palette.Accent),
-            FocusVisualPrimaryThickness = new Thickness(2),
-        };
-        // 轻量样式：按状态覆盖 Button 模板里的画刷，悬停和按下只改变明暗。
-        foreach (var (state, opacity) in new[] { ("", 1.0), ("PointerOver", 0.88), ("Pressed", 0.76), ("Disabled", 0.4) })
-        {
-            button.Resources["ButtonBackground" + state] = Palette.Brush(background, opacity);
-            button.Resources["ButtonForeground" + state] = Palette.Brush(foreground, state == "Disabled" ? 0.6 : 1);
-            button.Resources["ButtonBorderBrush" + state] = Palette.Brush(destructive ? background : _palette.Border, opacity);
-        }
-        return button;
-    }
-
     private void Render()
     {
-        _title.Text = _state.Title;
-        _detail.Text = _countFailed && _state.MatchingCount is null ? L("删除后无法恢复。", "Deleted items cannot be recovered.") : _state.Detail;
-        _deleteButton.IsEnabled = _state.CanConfirm;
-        if (!_state.CanConfirm && _deleteButton.FocusState != FocusState.Unfocused) _cancelButton.Focus(FocusState.Keyboard);
+        _dialog.SetTitle(_state.Title);
+        _dialog.SetDetail(_countFailed && _state.MatchingCount is null
+            ? L("删除后无法恢复。", "Deleted items cannot be recovered.")
+            : _state.Detail);
+        _dialog.SetCanConfirm(_state.CanConfirm);
     }
 
-    /// <summary>每次范围变化都在后台重新统计；结果回来时范围已经又变了就丢弃。</summary>
     private async void RefreshCount()
     {
         var deletion = _state.Deletion;

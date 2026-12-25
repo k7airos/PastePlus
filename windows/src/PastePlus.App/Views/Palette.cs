@@ -7,11 +7,22 @@ using Windows.UI.ViewManagement;
 namespace PastePlus.App.Views;
 
 /// <summary>
-/// 两层主题的界面配色，与 mac 版 PanelDesign 的 5 套形态 + 9 套配色方案一一对应。
+/// 两层主题的界面配色（Design System 2.0），与 mac 版 PanelDesign 及 docs/design-tokens.json 的 5 套形态 × 9 套配色一一对应。
 /// 界面全部用代码构建，主题切换时各窗口按新的 Palette 刷新可见部分。
 /// </summary>
 internal sealed record Palette
 {
+    public const double DisabledOpacity = 0.40;
+    public const double HoverOverlayOpacity = 0.08;
+    public const double SelectedFillOpacity = 0.14;
+    public const double PressedFillOpacity = 0.20;
+    public const double SolidPressedOverlayOpacity = 0.14;
+    public const double SemanticCapsuleOpacity = 0.10;
+    public const double CardSelectedBorderOpacity = 0.80;
+    public const double ControlSelectedBorderOpacity = 1.0;
+    public const double IconPressScale = 0.94;
+    public const double CapsulePressScale = 0.98;
+
     public sealed record StyleInfo(ThemeStyle Style, string NameZh, string NameEn, string SubtitleZh, string SubtitleEn)
     {
         public string DisplayName => L(NameZh, NameEn);
@@ -65,18 +76,28 @@ internal sealed record Palette
     public required Color AccentSecondary { get; init; }
     public required Color AccentForeground { get; init; }
     public required Color Danger { get; init; }
+    public required Color DangerFill { get; init; }
+    public required Color DangerForeground { get; init; }
     public required Color Success { get; init; }
+    public required Color SuccessForeground { get; init; }
     public required Color Warning { get; init; }
     public required Color KindText { get; init; }
     public required Color KindLink { get; init; }
     public required Color KindImage { get; init; }
     public required Color QrTint { get; init; }
 
+    public double PanelCorner { get; init; } = 20;
+    public double PopoverCorner { get; init; } = 16;
     public double CardCorner { get; init; } = 12;
-    public double HangingCardCorner { get; init; } = 10;
-    public double ControlCorner { get; init; } = 9;
-    public double PillCorner { get; init; } = 14;
-    public double PanelCorner { get; init; } = 18;
+    public double HangingCardCorner { get; init; } = 12;
+    public double TileCorner { get; init; } = 8;
+    public double ControlCorner { get; init; } = 8;
+    public double SegmentedThumbCorner { get; init; } = 6;
+    public double ThemePreviewCorner { get; init; } = 4;
+    public double MediaCorner { get; init; } = 6;
+    public double PillCorner { get; init; } = 16;
+    /// <summary>挂载系统亚克力 / DWM 顶层无边框窗口的最外层圆角（Standard/Glass/Cyber 为 8epx，Pixel/Brutal 为 0epx）。</summary>
+    public double WindowOuterCorner { get; init; } = 8;
     public double SelectionBorderWidth { get; init; } = 1.5;
     public double AccentBarWidth { get; init; } = 3;
     public double ElevatedShadowOpacity { get; init; } = 0.32;
@@ -104,31 +125,40 @@ internal sealed record Palette
         NameEn = "Midnight Ink",
         IsDark = true,
         BgBase = Hex(0x0B0E14),
-        BgElevated = Hex(0x121722),
-        BgHighlight = Hex(0x1A2230),
+        BgElevated = Hex(0x131924),
+        BgHighlight = Hex(0x1C2434),
         BgHover = Hex(0x253044),
         BgSidebar = Hex(0x0F131C),
         TextPrimary = Hex(0xEEF2F8),
         TextSecondary = Hex(0xC7D0DF),
-        TextMuted = Hex(0x8390A3),
-        TextDim = Hex(0x5F6B7C),
+        TextMuted = Hex(0x94A3B8),
+        TextDim = Hex(0x738096),
         Border = Hex(0x2D394D),
         BorderSubtle = Color.FromArgb(19, 255, 255, 255), // 白 @0.075
         Accent = Hex(0xBB9AF7),
         AccentSecondary = Hex(0x7AA2F7),
         AccentForeground = Hex(0x101624),
         Danger = Hex(0xFF7A90),
+        DangerFill = Hex(0xD6304F),
+        DangerForeground = Hex(0xFFFFFF),
         Success = Hex(0x73D5A2),
+        SuccessForeground = Hex(0x0A1C14),
         Warning = Hex(0xF5C76A),
         KindText = Hex(0x78A9FF),
         KindLink = Hex(0xA995FF),
         KindImage = Hex(0x63C8BE),
         QrTint = Hex(0xB08CFF),
+        PanelCorner = 20,
+        PopoverCorner = 16,
         CardCorner = 12,
-        HangingCardCorner = 10,
-        ControlCorner = 9,
-        PillCorner = 14,
-        PanelCorner = 18,
+        HangingCardCorner = 12,
+        TileCorner = 8,
+        ControlCorner = 8,
+        SegmentedThumbCorner = 6,
+        ThemePreviewCorner = 4,
+        MediaCorner = 6,
+        PillCorner = 16,
+        WindowOuterCorner = 8,
         SelectionBorderWidth = 1.5,
         AccentBarWidth = 3,
         ElevatedShadowOpacity = 0.32,
@@ -145,32 +175,41 @@ internal sealed record Palette
         NameZh = "晨雾微光",
         NameEn = "Morning Paper",
         IsDark = false,
-        BgBase = Hex(0xF2F4F8),
+        BgBase = Hex(0xF0F3F7),
         BgElevated = Hex(0xFFFFFF),
-        BgHighlight = Hex(0xE9EDF4),
-        BgHover = Hex(0xDDE4EE),
-        BgSidebar = Hex(0xECEFF5),
+        BgHighlight = Hex(0xE8EDF4),
+        BgHover = Hex(0xDCE3EE),
+        BgSidebar = Hex(0xEAEFF6),
         TextPrimary = Hex(0x1B2430),
         TextSecondary = Hex(0x3A4656),
-        TextMuted = Hex(0x6F7D90),
-        TextDim = Hex(0x9BA6B4),
+        TextMuted = Hex(0x546275),
+        TextDim = Hex(0x768396),
         Border = Hex(0xC9D2DE),
         BorderSubtle = Color.FromArgb(18, 0, 0, 0), // 黑 @0.07
-        Accent = Hex(0x586FD6),
+        Accent = Hex(0x4C62CC),
         AccentSecondary = Hex(0x2B858A),
         AccentForeground = Hex(0xFFFFFF),
-        Danger = Hex(0xC94B67),
-        Success = Hex(0x27865E),
-        Warning = Hex(0xA56B00),
+        Danger = Hex(0xBF3956),
+        DangerFill = Hex(0xBF3956),
+        DangerForeground = Hex(0xFFFFFF),
+        Success = Hex(0x1F7A54),
+        SuccessForeground = Hex(0xFFFFFF),
+        Warning = Hex(0x965E08),
         KindText = Hex(0x386FC5),
         KindLink = Hex(0x7556B8),
         KindImage = Hex(0x267F78),
         QrTint = Hex(0x7659B5),
+        PanelCorner = 20,
+        PopoverCorner = 16,
         CardCorner = 12,
-        HangingCardCorner = 10,
-        ControlCorner = 9,
-        PillCorner = 14,
-        PanelCorner = 18,
+        HangingCardCorner = 12,
+        TileCorner = 8,
+        ControlCorner = 8,
+        SegmentedThumbCorner = 6,
+        ThemePreviewCorner = 4,
+        MediaCorner = 6,
+        PillCorner = 16,
+        WindowOuterCorner = 8,
         SelectionBorderWidth = 1.5,
         AccentBarWidth = 3,
         ElevatedShadowOpacity = 0.11,
@@ -187,32 +226,41 @@ internal sealed record Palette
         NameZh = "绯樱和纸",
         NameEn = "Sakura Paper",
         IsDark = false,
-        BgBase = Hex(0xFFF7FA),
+        BgBase = Hex(0xFDF2F6),
         BgElevated = Hex(0xFFFFFF),
-        BgHighlight = Hex(0xFFEBF2),
-        BgHover = Hex(0xFFE0EC),
-        BgSidebar = Hex(0xFFF2F7),
+        BgHighlight = Hex(0xFBE6EE),
+        BgHover = Hex(0xF5D8E4),
+        BgSidebar = Hex(0xFAECF2),
         TextPrimary = Hex(0x2E2429),
-        TextSecondary = Hex(0x5C4D55),
-        TextMuted = Hex(0x877680),
-        TextDim = Hex(0xB3A2AC),
-        Border = Hex(0xFAD3E1),
-        BorderSubtle = Color.FromArgb(31, 0xEE, 0x5E, 0x8F), // 0xEE5E8F @0.12
-        Accent = Hex(0xEE5E8F),
-        AccentSecondary = Hex(0xE66E85),
+        TextSecondary = Hex(0x56474F),
+        TextMuted = Hex(0x66565F),
+        TextDim = Hex(0x8A7882),
+        Border = Hex(0xEFC5D5),
+        BorderSubtle = Color.FromArgb(28, 0xC7, 0x3A, 0x6D), // 0xC73A6D @0.11
+        Accent = Hex(0xC73A6D),
+        AccentSecondary = Hex(0xBA3D56),
         AccentForeground = Hex(0xFFFFFF),
-        Danger = Hex(0xDF465B),
-        Success = Hex(0x2FA075),
-        Warning = Hex(0xC47E19),
-        KindText = Hex(0x4B84CE),
-        KindLink = Hex(0x8D6CD8),
-        KindImage = Hex(0x2F9E8F),
-        QrTint = Hex(0xE35D8D),
+        Danger = Hex(0xC42F47),
+        DangerFill = Hex(0xC42F47),
+        DangerForeground = Hex(0xFFFFFF),
+        Success = Hex(0x1C7B58),
+        SuccessForeground = Hex(0xFFFFFF),
+        Warning = Hex(0x965E08),
+        KindText = Hex(0x2F66B0),
+        KindLink = Hex(0x6A4CB8),
+        KindImage = Hex(0x1B7B6F),
+        QrTint = Hex(0xC73A6D),
+        PanelCorner = 20,
+        PopoverCorner = 16,
         CardCorner = 12,
-        HangingCardCorner = 10,
-        ControlCorner = 9,
-        PillCorner = 14,
-        PanelCorner = 18,
+        HangingCardCorner = 12,
+        TileCorner = 8,
+        ControlCorner = 8,
+        SegmentedThumbCorner = 6,
+        ThemePreviewCorner = 4,
+        MediaCorner = 6,
+        PillCorner = 16,
+        WindowOuterCorner = 8,
         SelectionBorderWidth = 1.5,
         AccentBarWidth = 3,
         ElevatedShadowOpacity = 0.08,
@@ -230,33 +278,42 @@ internal sealed record Palette
         NameEn = "Frosted Ice",
         IsDark = false,
         SurfaceOpacity = ThemeSurfaceOpacity.GlassDefaultOpacity,
-        BgBase = Hex(0xEAF3FD),
-        BgElevated = Color.FromArgb(148, 255, 255, 255), // 白 @0.58
-        BgHighlight = Color.FromArgb(107, 255, 255, 255), // 白 @0.42
-        BgHover = Color.FromArgb(173, 255, 255, 255), // 白 @0.68
-        BgSidebar = Color.FromArgb(158, 0xED, 0xF6, 0xFF), // 0xEDF6FF @0.62
-        TextPrimary = Hex(0x102033),
-        TextSecondary = Hex(0x34475D),
-        TextMuted = Hex(0x64778D),
-        TextDim = Hex(0x8A9AAF),
-        // 与 mac 差异：mac 在真实毛玻璃上用 white@0.82 描边；WinUI 上部分表面无原生模糊，改用冰蓝描边保证控件边界清晰可读。
-        Border = Color.FromArgb(230, 0xC4, 0xD9, 0xF0), // 0xC4D9F0 @0.90
-        BorderSubtle = Color.FromArgb(31, 0x10, 0x20, 0x33), // 0x102033 @0.12
-        Accent = Hex(0x0A84FF),
+        BgBase = Hex(0xF3F6FA),
+        BgElevated = Alpha(Hex(0xFFFFFF), 0.88),
+        BgHighlight = Alpha(Hex(0xE8EEF5), 0.76),
+        BgHover = Alpha(Hex(0xDCE4F0), 0.88),
+        BgSidebar = Alpha(Hex(0xECF1F8), 0.78),
+        TextPrimary = Hex(0x111A26),
+        TextSecondary = Hex(0x344152),
+        TextMuted = Hex(0x515F71),
+        TextDim = Hex(0x738092),
+        // 与 mac 差异：WinUI 上部分表面无原生模糊，使用冷雾灰蓝描边保证控件边界在白底上清晰可辨。
+        Border = Color.FromArgb(204, 0xCD, 0xD8, 0xE6), // 0xCDD8E6 @0.80
+        BorderSubtle = Color.FromArgb(28, 0x11, 0x1A, 0x26), // 0x111A26 @0.11
+        Accent = Hex(0x006AD6),
         AccentSecondary = Hex(0x6E5CF6),
         AccentForeground = Hex(0xFFFFFF),
-        Danger = Hex(0xD92D55),
-        Success = Hex(0x16845B),
-        Warning = Hex(0xA96700),
-        KindText = Hex(0x0A72D8),
+        Danger = Hex(0xC9264B),
+        DangerFill = Hex(0xC9264B),
+        DangerForeground = Hex(0xFFFFFF),
+        Success = Hex(0x147A54),
+        SuccessForeground = Hex(0xFFFFFF),
+        Warning = Hex(0x9A5E00),
+        KindText = Hex(0x006AD6),
         KindLink = Hex(0x6750C9),
-        KindImage = Hex(0x148072),
-        QrTint = Hex(0x735ACB),
-        CardCorner = 16,
+        KindImage = Hex(0x147A6E),
+        QrTint = Hex(0x6750C9),
+        PanelCorner = 24,
+        PopoverCorner = 20,
+        CardCorner = 14,
         HangingCardCorner = 14,
-        ControlCorner = 12,
-        PillCorner = 14,
-        PanelCorner = 20,
+        TileCorner = 10,
+        ControlCorner = 10,
+        SegmentedThumbCorner = 8,
+        ThemePreviewCorner = 6,
+        MediaCorner = 6,
+        PillCorner = 16,
+        WindowOuterCorner = 8,
         SelectionBorderWidth = 1.5,
         AccentBarWidth = 3,
         ElevatedShadowOpacity = 0.13,
@@ -272,32 +329,41 @@ internal sealed record Palette
         NameEn = "Obsidian Glass",
         IsDark = true,
         SurfaceOpacity = ThemeSurfaceOpacity.GlassDefaultOpacity,
-        BgBase = Hex(0x0D1420),
-        BgElevated = Color.FromArgb(158, 0x18, 0x23, 0x36), // 0x182336 @0.62
-        BgHighlight = Color.FromArgb(122, 0x22, 0x30, 0x47), // 0x223047 @0.48
-        BgHover = Color.FromArgb(184, 0x2B, 0x3D, 0x59), // 0x2B3D59 @0.72
-        BgSidebar = Color.FromArgb(168, 0x10, 0x19, 0x29), // 0x101929 @0.66
-        TextPrimary = Hex(0xEEF5FF),
-        TextSecondary = Hex(0xC1D1E6),
-        TextMuted = Hex(0x8498B3),
-        TextDim = Hex(0x5B6F8A),
-        Border = Color.FromArgb(61, 255, 255, 255), // 白 @0.24
-        BorderSubtle = Color.FromArgb(36, 255, 255, 255), // 白 @0.14
-        Accent = Hex(0x38A3FF),
+        BgBase = Hex(0x0E1218),
+        BgElevated = Alpha(Hex(0x1A202B), 0.78),
+        BgHighlight = Alpha(Hex(0x242C3A), 0.72),
+        BgHover = Alpha(Hex(0x2E3747), 0.80),
+        BgSidebar = Alpha(Hex(0x121720), 0.74),
+        TextPrimary = Hex(0xEEF3FA),
+        TextSecondary = Hex(0xC3CCD9),
+        TextMuted = Hex(0x9AA6B8),
+        TextDim = Hex(0x748094),
+        Border = Color.FromArgb(46, 0xDC, 0xE8, 0xFF), // 0xDCE8FF @0.18
+        BorderSubtle = Color.FromArgb(31, 0xDC, 0xE8, 0xFF), // 0xDCE8FF @0.12
+        Accent = Hex(0x3EA6FF),
         AccentSecondary = Hex(0x8F7BFF),
-        AccentForeground = Hex(0xFFFFFF),
+        AccentForeground = Hex(0x081320),
         Danger = Hex(0xFF6B8B),
+        DangerFill = Hex(0xD6304F),
+        DangerForeground = Hex(0xFFFFFF),
         Success = Hex(0x4ADE9B),
+        SuccessForeground = Hex(0x081D14),
         Warning = Hex(0xFBBF49),
         KindText = Hex(0x60B2FF),
         KindLink = Hex(0xA896FF),
         KindImage = Hex(0x4FD1C5),
         QrTint = Hex(0xA28BFF),
-        CardCorner = 16,
+        PanelCorner = 24,
+        PopoverCorner = 20,
+        CardCorner = 14,
         HangingCardCorner = 14,
-        ControlCorner = 12,
-        PillCorner = 14,
-        PanelCorner = 20,
+        TileCorner = 10,
+        ControlCorner = 10,
+        SegmentedThumbCorner = 8,
+        ThemePreviewCorner = 6,
+        MediaCorner = 6,
+        PillCorner = 16,
+        WindowOuterCorner = 8,
         SelectionBorderWidth = 1.5,
         AccentBarWidth = 3,
         ElevatedShadowOpacity = 0.34,
@@ -319,25 +385,34 @@ internal sealed record Palette
         BgSidebar = Hex(0x0D1014),
         TextPrimary = Hex(0xEAFBFF),
         TextSecondary = Hex(0xC3D4D9),
-        TextMuted = Hex(0x82949B),
-        TextDim = Hex(0x536168),
+        TextMuted = Hex(0x93A6AE),
+        TextDim = Hex(0x6D7E86),
         Border = Hex(0x168D99),
         BorderSubtle = Color.FromArgb(61, 0x00, 0xF0, 0xFF), // 0x00F0FF @0.24
         Accent = Hex(0xFCEE0A),
         AccentSecondary = Hex(0x00F0FF),
         AccentForeground = Hex(0x08090B),
-        Danger = Hex(0xFF2A4F),
+        Danger = Hex(0xFF4769),
+        DangerFill = Hex(0xD62848),
+        DangerForeground = Hex(0xFFFFFF),
         Success = Hex(0x34F5A4),
+        SuccessForeground = Hex(0x061912),
         Warning = Hex(0xFCEE0A),
         KindText = Hex(0x00F0FF),
         KindLink = Hex(0xB892FF),
         KindImage = Hex(0x34F5A4),
-        QrTint = Hex(0xFF2A4F),
-        CardCorner = 8,
-        HangingCardCorner = 6,
-        ControlCorner = 6,
-        PillCorner = 6,
+        QrTint = Hex(0xFF4769),
         PanelCorner = 14,
+        PopoverCorner = 12,
+        CardCorner = 8,
+        HangingCardCorner = 8,
+        TileCorner = 6,
+        ControlCorner = 6,
+        SegmentedThumbCorner = 4,
+        ThemePreviewCorner = 2,
+        MediaCorner = 4,
+        PillCorner = 6,
+        WindowOuterCorner = 8,
         SelectionBorderWidth = 1.5,
         AccentBarWidth = 3,
         ElevatedShadowOpacity = 0.34,
@@ -358,30 +433,39 @@ internal sealed record Palette
         BgBase = Hex(0x17182B),
         BgElevated = Hex(0x262A43),
         BgHighlight = Hex(0x343B5A),
-        BgHover = Hex(0x465273),
+        BgHover = Hex(0x424E70),
         BgSidebar = Hex(0x111322),
         TextPrimary = Hex(0xFFF3C4),
-        TextSecondary = Hex(0xCAD1C5),
-        TextMuted = Hex(0x8B9BB4),
-        TextDim = Hex(0x596681),
+        TextSecondary = Hex(0xD2D8CE),
+        TextMuted = Hex(0xB4C2DA),
+        TextDim = Hex(0x7C8CA8),
         // 与 mac 差异：mac 使用深色外框 + 内斜角双描边；WinUI Border 为单层描边，用 #596681 兼顾轮廓与对比度。
         Border = Hex(0x596681),
         BorderSubtle = Color.FromArgb(140, 0x59, 0x66, 0x81), // 0x596681 @0.55
         Accent = Hex(0xFFD35A),
         AccentSecondary = Hex(0x55C4D3),
         AccentForeground = Hex(0x17182B),
-        Danger = Hex(0xE05263),
+        Danger = Hex(0xF47A88),
+        DangerFill = Hex(0xDA3351),
+        DangerForeground = Hex(0xFFFFFF),
         Success = Hex(0x64C260),
+        SuccessForeground = Hex(0x101F12),
         Warning = Hex(0xF29B42),
         KindText = Hex(0x55C4D3),
         KindLink = Hex(0xA98AD4),
         KindImage = Hex(0x64C260),
         QrTint = Hex(0xFFD35A),
+        PanelCorner = 0,
+        PopoverCorner = 0,
         CardCorner = 0,
         HangingCardCorner = 0,
+        TileCorner = 0,
         ControlCorner = 0,
+        SegmentedThumbCorner = 0,
+        ThemePreviewCorner = 0,
+        MediaCorner = 0,
         PillCorner = 0,
-        PanelCorner = 0,
+        WindowOuterCorner = 0,
         SelectionBorderWidth = 2.0,
         AccentBarWidth = 4,
         ElevatedShadowOpacity = 0.78,
@@ -397,34 +481,43 @@ internal sealed record Palette
         NameZh = "暗黑工业",
         NameEn = "Carbon Signal",
         IsDark = true,
-        UsesMonospaceLabels = true,
+        UsesMonospaceLabels = false,
         UsesFlatSelectionAccent = true,
         BgBase = Hex(0x0A0A0A),
-        BgElevated = Hex(0x0A0A0A),
-        BgHighlight = Hex(0x171717),
-        BgHover = Hex(0x242424),
+        BgElevated = Hex(0x121212),
+        BgHighlight = Hex(0x1A1A1A),
+        BgHover = Hex(0x262626),
         BgSidebar = Hex(0x0A0A0A),
         TextPrimary = Hex(0xFFFFFF),
-        TextSecondary = Hex(0xFFFFFF),
-        TextMuted = Color.FromArgb(184, 255, 255, 255), // 白 @0.72
-        TextDim = Color.FromArgb(117, 255, 255, 255), // 白 @0.46
+        TextSecondary = Hex(0xEDEDED),
+        TextMuted = Hex(0xB8B8B8),
+        TextDim = Hex(0x8F8F8F),
         Border = Color.FromArgb(107, 255, 255, 255), // 白 @0.42
         BorderSubtle = Color.FromArgb(64, 255, 255, 255), // 白 @0.25
         Accent = Hex(0xF25C2A),
         AccentSecondary = Hex(0x38D9E8),
         AccentForeground = Hex(0x0A0A0A),
-        Danger = Hex(0xFF3B5C),
+        Danger = Hex(0xFF4D6A),
+        DangerFill = Hex(0xD6304F),
+        DangerForeground = Hex(0xFFFFFF),
         Success = Hex(0x2CE59B),
+        SuccessForeground = Hex(0x061A12),
         Warning = Hex(0xF5A623),
         KindText = Hex(0x38D9E8),
         KindLink = Hex(0xFF6B8B),
         KindImage = Hex(0xF25C2A),
         QrTint = Hex(0x38D9E8),
+        PanelCorner = 0,
+        PopoverCorner = 0,
         CardCorner = 0,
         HangingCardCorner = 0,
+        TileCorner = 0,
         ControlCorner = 0,
+        SegmentedThumbCorner = 0,
+        ThemePreviewCorner = 0,
+        MediaCorner = 0,
         PillCorner = 0,
-        PanelCorner = 0,
+        WindowOuterCorner = 0,
         SelectionBorderWidth = 2.0,
         AccentBarWidth = 6,
         ElevatedShadowOpacity = 0,
@@ -439,7 +532,7 @@ internal sealed record Palette
         NameZh = "报刊白纸",
         NameEn = "Newsprint",
         IsDark = false,
-        UsesMonospaceLabels = true,
+        UsesMonospaceLabels = false,
         UsesFlatSelectionAccent = true,
         BgBase = Hex(0xF5F3EC),
         BgElevated = Hex(0xFFFFFF),
@@ -448,25 +541,34 @@ internal sealed record Palette
         BgSidebar = Hex(0xEFECE3),
         TextPrimary = Hex(0x0A0A0A),
         TextSecondary = Hex(0x1F1F1F),
-        TextMuted = Hex(0x525252),
-        TextDim = Hex(0x7A7A7A),
+        TextMuted = Hex(0x4F4F4F),
+        TextDim = Hex(0x707070),
         Border = Hex(0x0A0A0A),
         BorderSubtle = Color.FromArgb(115, 0x0A, 0x0A, 0x0A), // 0x0A0A0A @0.45
-        Accent = Hex(0xD9381E),
+        Accent = Hex(0xC93218),
         AccentSecondary = Hex(0x1D4ED8),
         AccentForeground = Hex(0xFFFFFF),
-        Danger = Hex(0xC81E3A),
+        Danger = Hex(0xC01C37),
+        DangerFill = Hex(0xC01C37),
+        DangerForeground = Hex(0xFFFFFF),
         Success = Hex(0x0F7A53),
-        Warning = Hex(0xB85D00),
+        SuccessForeground = Hex(0xFFFFFF),
+        Warning = Hex(0xA95600),
         KindText = Hex(0x1D4ED8),
         KindLink = Hex(0xB8255F),
         KindImage = Hex(0x0F7A53),
         QrTint = Hex(0x1D4ED8),
+        PanelCorner = 0,
+        PopoverCorner = 0,
         CardCorner = 0,
         HangingCardCorner = 0,
+        TileCorner = 0,
         ControlCorner = 0,
+        SegmentedThumbCorner = 0,
+        ThemePreviewCorner = 0,
+        MediaCorner = 0,
         PillCorner = 0,
-        PanelCorner = 0,
+        WindowOuterCorner = 0,
         SelectionBorderWidth = 2.0,
         AccentBarWidth = 6,
         ElevatedShadowOpacity = 0,
@@ -547,11 +649,11 @@ internal sealed record Palette
 
     public ElementTheme ElementTheme => IsDark ? ElementTheme.Dark : ElementTheme.Light;
 
-    /// <summary>选中项的填充：硬阴影（像素）主题用实色 bgHighlight，其余用 accent @0.14。</summary>
-    public Color SelectedFill => UsesHardShadow ? BgHighlight : Alpha(Accent, 0.14);
+    /// <summary>小控件选中填充：像素硬阴影主题用实色 bgHighlight，其余用 accent @0.14。</summary>
+    public Color SelectedFill => UsesHardShadow ? BgHighlight : Alpha(Accent, SelectedFillOpacity);
 
-    /// <summary>按下态的填充：硬阴影（像素）主题用实色 bgHover，其余用 accent @0.20。</summary>
-    public Color PressedFill => UsesHardShadow ? BgHover : Alpha(Accent, 0.20);
+    /// <summary>按下态的填充：像素硬阴影主题用实色 bgHover，其余用 accent @0.20。</summary>
+    public Color PressedFill => UsesHardShadow ? BgHover : Alpha(Accent, PressedFillOpacity);
 
     public Color KindTint(Core.Models.ClipboardKind kind) => kind switch
     {
@@ -570,6 +672,26 @@ internal sealed record Palette
         return Color.FromArgb(0xFF, Blend(foreground.R, background.R), Blend(foreground.G, background.G), Blend(foreground.B, background.B));
     }
 
+    /// <summary>保持 baseColor 原有不透明度，仅将其 RGB 向 overlay 色做微幅混合（如选中大卡叠 5% 强调柔光而不下陷变暗）。</summary>
+    public static Color BlendTint(Color baseColor, Color overlay, double amount)
+    {
+        var t = Math.Clamp(amount, 0.0, 1.0);
+        var inv = 1.0 - t;
+        byte Mix(byte src, byte dst) => (byte)Math.Clamp(Math.Round(src * inv + dst * t), 0, 255);
+        return Color.FromArgb(baseColor.A, Mix(baseColor.R, overlay.R), Mix(baseColor.G, overlay.G), Mix(baseColor.B, overlay.B));
+    }
+
+    /// <summary>
+    /// 实底按钮的悬停 / 按下底色：叠“前景反色”（浅色字叠黑、深色字叠白），交互时文字对比度只升不降。
+    /// 判断方式与 mac 版 solidButtonOverlay 相同。
+    /// </summary>
+    public static Color SolidButtonFill(Color fill, Color foreground, bool pressed)
+    {
+        var lightForeground = 0.2126 * foreground.R + 0.7152 * foreground.G + 0.0722 * foreground.B > 127.5;
+        var overlay = lightForeground ? Color.FromArgb(0xFF, 0, 0, 0) : Color.FromArgb(0xFF, 255, 255, 255);
+        return BlendTint(fill, overlay, pressed ? SolidPressedOverlayOpacity : HoverOverlayOpacity);
+    }
+
     /// <summary>计算流光玻璃（冰蓝 / 曜石）的 3 段窗口渐变底色，供创建画刷与原地更新共用。</summary>
     public static (Color Stop0, Color Stop1, Color Stop2) GlassWindowBackdropColors(
         Palette palette,
@@ -586,9 +708,9 @@ internal sealed record Palette
         Color Tint(byte r, byte g, byte b) => Color.FromArgb(alpha, r, g, b);
         if (palette.IsDark)
         {
-            return (Tint(0x0D, 0x16, 0x26), Tint(0x11, 0x1C, 0x30), Tint(0x17, 0x1B, 0x33));
+            return (Tint(0x0E, 0x12, 0x18), Tint(0x13, 0x19, 0x23), Tint(0x17, 0x1D, 0x2B));
         }
-        return (Tint(0xEC, 0xF5, 0xFF), Tint(0xE6, 0xF0, 0xFD), Tint(0xEC, 0xEA, 0xFD));
+        return (Tint(0xF5, 0xF8, 0xFC), Tint(0xEF, 0xF4, 0xFA), Tint(0xF2, 0xF1, 0xFA));
     }
 
     /// <summary>流光玻璃主题（亮色冰蓝 / 暗色曜石）的窗口底色渐变：有原生亚克力且半透明时叠加，否则回退不透明渐变。</summary>
@@ -608,20 +730,29 @@ internal sealed record Palette
         };
     }
 
-    /// <summary>卡片表面画刷：流光玻璃未选中时带轻微磨砂高光，其余形态返回带当前表面不透明度的纯色画刷。</summary>
+    /// <summary>
+    /// 卡片表面画刷（Spec §4.3）：选中态保持 <see cref="BgElevated"/> 抬升底色（最多叠极轻 5% 强调柔光），
+    /// 严禁在浅色模式替换为半透明 SelectedFill 导致卡片变暗下陷。
+    /// </summary>
     public static Brush CardSurfaceBrush(Palette palette, bool selected)
     {
-        if (selected || palette.Style != ThemeStyle.Glass)
+        var surface = selected && !palette.UsesHardShadow
+            ? BlendTint(palette.BgElevated, palette.Accent, 0.05)
+            : palette.BgElevated;
+
+        if (palette.Style != ThemeStyle.Glass)
         {
-            return Brush(selected ? palette.SelectedFill : palette.BgElevated);
+            return Brush(surface);
         }
+
         var topAlpha = (byte)Math.Clamp(
-            Math.Round(ThemeSurfaceOpacity.EffectiveAlpha(palette.IsDark ? 0.74 : 0.72, palette.SurfaceOpacity, ThemeStyle.Glass) * 255.0),
+            Math.Round(ThemeSurfaceOpacity.EffectiveAlpha(palette.IsDark ? 0.80 : 0.92, palette.SurfaceOpacity, ThemeStyle.Glass) * 255.0),
             0,
             255);
-        var topColor = palette.IsDark
-            ? Color.FromArgb(topAlpha, 0x24, 0x34, 0x4D)
+        var baseTop = palette.IsDark
+            ? Color.FromArgb(topAlpha, 0x22, 0x2A, 0x38)
             : Color.FromArgb(topAlpha, 255, 255, 255);
+        var topColor = selected ? BlendTint(baseTop, palette.Accent, 0.05) : baseTop;
         return new LinearGradientBrush
         {
             StartPoint = new Windows.Foundation.Point(0, 0),
@@ -629,16 +760,19 @@ internal sealed record Palette
             GradientStops =
             {
                 new GradientStop { Color = topColor, Offset = 0 },
-                new GradientStop { Color = palette.BgElevated, Offset = 1 },
+                new GradientStop { Color = surface, Offset = 1 },
             },
         };
     }
 
-    /// <summary>卡片描边画刷：流光玻璃常态返回对角高光渐变，选中/悬停及其他形态返回纯色画刷。</summary>
-    public static Brush CardBorderBrush(Palette palette, bool selected, bool hover)
+    /// <summary>
+    /// 卡片描边画刷（Spec §4.3）：内容大卡选中采用 Accent@0.80（配左轨 Accent@1.0），
+    /// <paramref name="fullAccent"/> 为 true 时（Tier A 小控件/单选主题卡/无左轨挂卡）采用 Accent@1.0。
+    /// </summary>
+    public static Brush CardBorderBrush(Palette palette, bool selected, bool hover, bool fullAccent = false)
     {
-        if (selected) return Brush(palette.Accent);
-        if (hover) return Brush(palette.Accent, 0.40);
+        if (selected) return Brush(palette.Accent, fullAccent ? ControlSelectedBorderOpacity : CardSelectedBorderOpacity);
+        if (hover) return Brush(palette.Accent, 0.48);
         if (palette.Style == ThemeStyle.Glass)
         {
             if (palette.IsDark)
@@ -649,9 +783,9 @@ internal sealed record Palette
                     EndPoint = new Windows.Foundation.Point(1, 1),
                     GradientStops =
                     {
-                        new GradientStop { Color = Color.FromArgb(72, 255, 255, 255), Offset = 0 },
-                        new GradientStop { Color = Color.FromArgb(107, 0x4C, 0x6B, 0x94), Offset = 0.52 },
-                        new GradientStop { Color = Alpha(palette.AccentSecondary, 0.32), Offset = 1 },
+                        new GradientStop { Color = Color.FromArgb(64, 255, 255, 255), Offset = 0 },
+                        new GradientStop { Color = Color.FromArgb(51, 0xDC, 0xE8, 0xFF), Offset = 0.52 },
+                        new GradientStop { Color = Alpha(palette.AccentSecondary, 0.28), Offset = 1 },
                     },
                 };
             }
@@ -661,9 +795,9 @@ internal sealed record Palette
                 EndPoint = new Windows.Foundation.Point(1, 1),
                 GradientStops =
                 {
-                    new GradientStop { Color = Color.FromArgb(235, 255, 255, 255), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(224, 0xC4, 0xD9, 0xF0), Offset = 0.52 },
-                    new GradientStop { Color = Alpha(palette.AccentSecondary, 0.28), Offset = 1 },
+                    new GradientStop { Color = Color.FromArgb(240, 255, 255, 255), Offset = 0 },
+                    new GradientStop { Color = Color.FromArgb(214, 0xCD, 0xD8, 0xE6), Offset = 0.52 },
+                    new GradientStop { Color = Alpha(palette.AccentSecondary, 0.24), Offset = 1 },
                 },
             };
         }
@@ -706,7 +840,7 @@ internal sealed record Palette
     public static SolidColorBrush Brush(Color color, double opacity) => Brush(Alpha(color, opacity));
 
     public static Color Alpha(Color color, double opacity) =>
-        Color.FromArgb((byte)Math.Round(color.A * opacity), color.R, color.G, color.B);
+        Color.FromArgb((byte)Math.Clamp(Math.Round(color.A * opacity), 0, 255), color.R, color.G, color.B);
 
     /// <summary>系统“应用模式”为深色时，系统前景色是白色。</summary>
     public static bool SystemPrefersDark()
