@@ -26,6 +26,7 @@ public sealed class AppPaths
     public string Root { get; }
     public string Database => Path.Combine(Root, FolderLocations.DatabaseFileName);
     public string Images => Path.Combine(Root, "Images");
+    public string QrCodes => Path.Combine(Root, "QRCodes");
     public string Pins => Path.Combine(Root, PastePlus.Core.Presentation.PinPersistence.PinsFolderName);
     public string Logs => Path.Combine(Root, "Logs");
     /// <summary>跨设备同步的名单、密钥和收到的文件。</summary>

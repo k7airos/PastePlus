@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -10,6 +11,7 @@ using PastePlus.Core.Presentation;
 using PastePlus.Core.Records;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
+using PastePlus.Native.Windowing;
 using Windows.UI;
 using static PastePlus.App.Views.PanelControls;
 
@@ -46,6 +48,11 @@ public sealed partial class SettingsWindow
     private bool _suppressLimitsSync;
     private ClipboardHistoryLimits? _pendingCleanupLimits;
     private DeleteConfirmationView? _clearDialog;
+    private bool _backupBusy;
+    private int _backupUiGeneration;
+    private string? _pendingBackupImportPath;
+    private BackupInspection? _pendingBackupInspection;
+    private bool _awaitingBackupReplaceConfirm;
 
     private void BuildStorage(StackPanel page)
     {
@@ -442,7 +449,317 @@ public sealed partial class SettingsWindow
         RegisterSearchTarget("history_data_location", dataLocationGroup);
         page.Children.Add(dataLocationGroup);
 
-        // 4. 清空历史
+        // 4. 备份与恢复（macOS / Windows .ppbackup 互通）
+        var backupStatus = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
+        backupStatus.TextWrapping = TextWrapping.Wrap;
+        backupStatus.Margin = new Thickness(4, 0, 4, 0);
+        backupStatus.Visibility = Visibility.Collapsed;
+
+        var backupPreviewTitle = Label("", 12, _palette.TextPrimary, FontWeights.SemiBold);
+        backupPreviewTitle.TextWrapping = TextWrapping.Wrap;
+        var backupPreviewMeta = Label("", 11, _palette.TextSecondary, FontWeights.Medium);
+        backupPreviewMeta.TextWrapping = TextWrapping.Wrap;
+        var backupPreviewCounts = Label("", 11, _palette.TextMuted, FontWeights.Medium);
+        backupPreviewCounts.TextWrapping = TextWrapping.Wrap;
+        var backupPreviewNote = Label("", 11, _palette.TextMuted, FontWeights.Medium);
+        backupPreviewNote.TextWrapping = TextWrapping.Wrap;
+
+        Button exportBackupBtn = null!;
+        Button importBackupBtn = null!;
+        Button backupCancelBtn = null!;
+        Button backupReplaceBtn = null!;
+        Button backupMergeBtn = null!;
+        Border backupPreviewBanner = null!;
+
+        void SetBackupBusy(bool busy)
+        {
+            _backupBusy = busy;
+            var enabled = !busy;
+            exportBackupBtn.IsEnabled = enabled;
+            importBackupBtn.IsEnabled = enabled;
+            backupCancelBtn.IsEnabled = enabled;
+            backupReplaceBtn.IsEnabled = enabled;
+            backupMergeBtn.IsEnabled = enabled;
+        }
+
+        void ResetReplaceConfirmVisual()
+        {
+            _awaitingBackupReplaceConfirm = false;
+            backupReplaceBtn.Content = L("覆盖恢复", "Replace");
+            backupPreviewNote.Text = L(
+                "合并导入保留本机现有数据并按内容去重；覆盖恢复会先自动生成本机数据库备份，且均不覆盖本机设置。",
+                "Merge keeps existing data and deduplicates by content; Replace saves a safety backup first. Neither overwrites local settings.");
+            backupPreviewNote.Foreground = Palette.Brush(_palette.TextMuted);
+            backupPreviewBanner.Background = Palette.Brush(_palette.Accent, 0.08);
+            backupPreviewBanner.BorderBrush = Palette.Brush(_palette.Accent, 0.32);
+        }
+
+        void HideBackupPreview()
+        {
+            _pendingBackupImportPath = null;
+            _pendingBackupInspection = null;
+            ResetReplaceConfirmVisual();
+            backupPreviewBanner.Visibility = Visibility.Collapsed;
+        }
+
+        void ShowBackupPreview(string path, BackupInspection inspection)
+        {
+            _pendingBackupImportPath = path;
+            _pendingBackupInspection = inspection;
+            var m = inspection.Manifest;
+            var platformLabel = string.Equals(m.Platform, "macos", StringComparison.OrdinalIgnoreCase) ? "macOS" : "Windows";
+            var createdText = m.TryParseCreatedAt(out var dt)
+                ? dt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)
+                : m.CreatedAt;
+            var sizeText = ClipboardRecordFactory.FormatBytes(inspection.ArchiveSizeBytes);
+
+            backupPreviewTitle.Text = L($"已读取备份：{System.IO.Path.GetFileName(path)}", $"Backup Ready: {System.IO.Path.GetFileName(path)}");
+            backupPreviewMeta.Text = L(
+                $"来源：{platformLabel}（v{m.AppVersion}）· 时间：{createdText} · 大小：{sizeText}",
+                $"Source: {platformLabel} (v{m.AppVersion}) · Created: {createdText} · Size: {sizeText}");
+            backupPreviewCounts.Text = L(
+                $"包含 {m.RecordCount} 条记录（收藏 {m.FavoriteCount}）、{m.GroupCount} 个收藏夹、{m.TodoCount} 条待办、{m.QrCodeCount} 个二维码、{m.ImageFileCount} 个图片文件。",
+                $"Contains {m.RecordCount} items ({m.FavoriteCount} favorites), {m.GroupCount} collections, {m.TodoCount} todos, {m.QrCodeCount} QR codes, and {m.ImageFileCount} image files.");
+            ResetReplaceConfirmVisual();
+            backupPreviewBanner.Visibility = Visibility.Visible;
+            ScheduleBringIntoView(backupPreviewBanner);
+        }
+
+        void SetBackupStatus(string message, Color color)
+        {
+            backupStatus.Text = message;
+            backupStatus.Foreground = Palette.Brush(color);
+            backupStatus.Visibility = Visibility.Visible;
+        }
+
+        async Task RunBackupExportAsync()
+        {
+            if (_closed || _backupBusy) return;
+            var initialDir = ExportPaths.ResolveExportDirectory(_settings.Current);
+            string? destination;
+            try
+            {
+                destination = SaveFileDialog.Choose(
+                    Hwnd,
+                    BackupArchive.FileExtension,
+                    L("导出 PastePlus 本地备份", "Export PastePlus Backup"),
+                    initialDir);
+            }
+            catch (Exception error)
+            {
+                Log.Error("打开备份保存框失败", error);
+                SetBackupStatus(L($"无法打开保存文件对话框：{error.Message}", $"Unable to open save dialog: {error.Message}"), _palette.Danger);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(destination)) return;
+
+            var generation = _backupUiGeneration;
+            SetBackupBusy(true);
+            SetBackupStatus(L("正在导出备份…", "Exporting backup…"), _palette.TextMuted);
+            try
+            {
+                var qrDir = _paths.QrCodes;
+                var version = AppInfo.Version;
+                var result = await Task.Run(() => _history.ExportBackup(destination, qrDir, version));
+                if (_closed || generation != _backupUiGeneration) return;
+                var sizeText = ClipboardRecordFactory.FormatBytes(result.ArchiveSizeBytes);
+                SetBackupStatus(
+                    L(
+                        $"已导出备份至 {System.IO.Path.GetFileName(result.ArchivePath)}（{result.Manifest.RecordCount} 条记录、{result.Manifest.ImageFileCount} 个图片文件，共 {sizeText}）。",
+                        $"Exported backup to {System.IO.Path.GetFileName(result.ArchivePath)} ({result.Manifest.RecordCount} items, {result.Manifest.ImageFileCount} image files, {sizeText})."),
+                    _palette.Success);
+            }
+            catch (Exception error)
+            {
+                Log.Error("导出本地备份失败", error);
+                if (_closed || generation != _backupUiGeneration) return;
+                SetBackupStatus(L($"导出备份失败：{error.Message}", $"Backup export failed: {error.Message}"), _palette.Danger);
+            }
+            finally
+            {
+                if (!_closed && generation == _backupUiGeneration) SetBackupBusy(false);
+                else _backupBusy = false;
+            }
+        }
+
+        async Task RunBackupPickAsync()
+        {
+            if (_closed || _backupBusy) return;
+            var initialDir = ExportPaths.ResolveExportDirectory(_settings.Current);
+            string? picked;
+            try
+            {
+                picked = OpenFileDialog.Choose(
+                    Hwnd,
+                    L("选择 PastePlus 备份文件", "Choose PastePlus Backup"),
+                    [
+                        (L("PastePlus 备份文件 (*.ppbackup;*.zip)", "PastePlus Backup Files (*.ppbackup;*.zip)"), "*.ppbackup;*.zip"),
+                        ("PastePlus Backup (*.ppbackup)", "*.ppbackup"),
+                        ("ZIP (*.zip)", "*.zip"),
+                    ],
+                    initialDir);
+            }
+            catch (Exception error)
+            {
+                Log.Error("打开备份选择框失败", error);
+                SetBackupStatus(L($"无法打开文件选择框：{error.Message}", $"Unable to open file picker: {error.Message}"), _palette.Danger);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(picked)) return;
+
+            var generation = _backupUiGeneration;
+            SetBackupBusy(true);
+            SetBackupStatus(L("正在校验备份文件…", "Inspecting backup archive…"), _palette.TextMuted);
+            try
+            {
+                var inspection = await Task.Run(() => _history.InspectBackup(picked));
+                if (_closed || generation != _backupUiGeneration) return;
+                backupStatus.Visibility = Visibility.Collapsed;
+                ShowBackupPreview(picked, inspection);
+            }
+            catch (Exception error)
+            {
+                Log.Error("预检本地备份失败", error);
+                if (_closed || generation != _backupUiGeneration) return;
+                HideBackupPreview();
+                SetBackupStatus(L($"读取备份失败：{error.Message}", $"Failed to read backup: {error.Message}"), _palette.Danger);
+            }
+            finally
+            {
+                if (!_closed && generation == _backupUiGeneration) SetBackupBusy(false);
+                else _backupBusy = false;
+            }
+        }
+
+        async Task RunBackupImportAsync(BackupImportMode mode)
+        {
+            if (_closed || _backupBusy || _pendingBackupImportPath is not { } archivePath) return;
+            var generation = _backupUiGeneration;
+            SetBackupBusy(true);
+            SetBackupStatus(
+                mode == BackupImportMode.Merge
+                    ? L("正在合并导入备份…", "Merging backup…")
+                    : L("正在备份当前数据库并覆盖恢复…", "Creating safety backup and restoring…"),
+                _palette.TextMuted);
+            try
+            {
+                var qrDir = _paths.QrCodes;
+                var result = await Task.Run(() => _history.ImportBackup(archivePath, qrDir, mode));
+                if (_closed || generation != _backupUiGeneration) return;
+                HideBackupPreview();
+                UpdateUsage();
+                if (mode == BackupImportMode.Merge)
+                {
+                    SetBackupStatus(
+                        L(
+                            $"合并导入完成：新增 {result.ImportedRecordCount} 条记录（合并重复 {result.MergedDuplicateRecordCount} 条）、{result.ImportedGroupCount} 个收藏夹、{result.ImportedTodoCount} 条待办、{result.ImportedQrCodeCount} 个二维码，补齐 {result.CopiedImageFileCount} 个图片文件。",
+                            $"Merge complete: added {result.ImportedRecordCount} items ({result.MergedDuplicateRecordCount} duplicates merged), {result.ImportedGroupCount} collections, {result.ImportedTodoCount} todos, {result.ImportedQrCodeCount} QR codes, and {result.CopiedImageFileCount} image files."),
+                        _palette.Success);
+                }
+                else
+                {
+                    SetBackupStatus(
+                        L(
+                            $"覆盖恢复完成：已恢复 {result.ImportedRecordCount} 条记录、{result.ImportedGroupCount} 个收藏夹、{result.ImportedTodoCount} 条待办、{result.ImportedQrCodeCount} 个二维码（本机设置保持不变）。",
+                            $"Replace complete: restored {result.ImportedRecordCount} items, {result.ImportedGroupCount} collections, {result.ImportedTodoCount} todos, and {result.ImportedQrCodeCount} QR codes (local settings preserved)."),
+                        _palette.Success);
+                }
+            }
+            catch (Exception error)
+            {
+                Log.Error("导入本地备份失败", error);
+                if (_closed || generation != _backupUiGeneration) return;
+                SetBackupStatus(L($"导入备份失败：{error.Message}", $"Backup import failed: {error.Message}"), _palette.Danger);
+            }
+            finally
+            {
+                if (!_closed && generation == _backupUiGeneration) SetBackupBusy(false);
+                else _backupBusy = false;
+            }
+        }
+
+        exportBackupBtn = ActionButton(L("导出备份…", "Export Backup…"), accent: false, () => _ = RunBackupExportAsync());
+        importBackupBtn = ActionButton(L("导入备份…", "Import Backup…"), accent: false, () => _ = RunBackupPickAsync());
+        AutomationProperties.SetName(exportBackupBtn, L("导出备份", "Export Backup"));
+        AutomationProperties.SetName(importBackupBtn, L("导入备份", "Import Backup"));
+
+        var backupGroup = Group(
+            L("备份与恢复", "Backup & Restore"),
+            null,
+            Row(
+                L("导出本地备份", "Export Local Backup"),
+                L("打包剪贴板历史、收藏夹、待办、二维码及图片，支持 macOS 与 Windows 互通", "Packages history, collections, todos, QR codes, and images; interoperable across macOS and Windows"),
+                exportBackupBtn),
+            Row(
+                L("从备份恢复", "Restore from Backup"),
+                L("支持 .ppbackup 与 .zip，恢复时不会覆盖本机设置", "Supports .ppbackup and .zip; local settings are never overwritten"),
+                importBackupBtn));
+        RegisterSearchTarget("history_backup_restore", backupGroup);
+        page.Children.Add(backupGroup);
+
+        backupCancelBtn = ActionButton(L("取消", "Cancel"), accent: false, HideBackupPreview);
+        backupReplaceBtn = ActionButton(L("覆盖恢复", "Replace"), accent: false, () =>
+        {
+            if (_backupBusy) return;
+            if (!_awaitingBackupReplaceConfirm)
+            {
+                _awaitingBackupReplaceConfirm = true;
+                backupReplaceBtn.Content = L("再次点击确认覆盖", "Confirm Replace");
+                backupPreviewNote.Text = L(
+                    "警告：当前历史、收藏夹、待办与二维码将被替换为备份内容（覆盖前会自动保存本机数据库安全备份，本机设置不受影响）。再次点击「确认覆盖」执行。",
+                    "Warning: current history, collections, todos, and QR codes will be replaced (a safety backup is created first; local settings are kept). Click Confirm Replace again to proceed.");
+                backupPreviewNote.Foreground = Palette.Brush(_palette.Warning);
+                backupPreviewBanner.Background = Palette.Brush(_palette.Warning, 0.11);
+                backupPreviewBanner.BorderBrush = Palette.Brush(_palette.Warning, 0.42);
+                return;
+            }
+            _ = RunBackupImportAsync(BackupImportMode.Replace);
+        });
+        backupMergeBtn = ActionButton(L("合并导入（推荐）", "Merge (Recommended)"), accent: true, () => _ = RunBackupImportAsync(BackupImportMode.Merge));
+        AutomationProperties.SetName(backupCancelBtn, L("取消", "Cancel"));
+        AutomationProperties.SetName(backupReplaceBtn, L("覆盖恢复", "Replace"));
+        AutomationProperties.SetName(backupMergeBtn, L("合并导入", "Merge"));
+
+        var backupPreviewTextStack = new StackPanel { Spacing = 3 };
+        backupPreviewTextStack.Children.Add(backupPreviewTitle);
+        backupPreviewTextStack.Children.Add(backupPreviewMeta);
+        backupPreviewTextStack.Children.Add(backupPreviewCounts);
+        backupPreviewTextStack.Children.Add(backupPreviewNote);
+
+        var backupPreviewActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        backupPreviewActions.Children.Add(backupCancelBtn);
+        backupPreviewActions.Children.Add(backupReplaceBtn);
+        backupPreviewActions.Children.Add(backupMergeBtn);
+
+        var backupPreviewRoot = new StackPanel { Spacing = 10 };
+        backupPreviewRoot.Children.Add(backupPreviewTextStack);
+        backupPreviewRoot.Children.Add(backupPreviewActions);
+
+        backupPreviewBanner = new Border
+        {
+            Padding = new Thickness(16, 12, 16, 12),
+            CornerRadius = new CornerRadius(_palette.CardCorner),
+            Background = Palette.Brush(_palette.Accent, 0.08),
+            BorderBrush = Palette.Brush(_palette.Accent, 0.32),
+            BorderThickness = new Thickness(1),
+            Visibility = Visibility.Collapsed,
+            Child = backupPreviewRoot,
+        };
+        page.Children.Add(backupPreviewBanner);
+        page.Children.Add(backupStatus);
+
+        if (_pendingBackupImportPath is not null && _pendingBackupInspection is not null)
+        {
+            ShowBackupPreview(_pendingBackupImportPath, _pendingBackupInspection);
+        }
+        SetBackupBusy(_backupBusy);
+
+        // 5. 清空历史
         var clearStatus = Label("", 12, _palette.TextMuted, FontWeights.SemiBold);
         clearStatus.TextWrapping = TextWrapping.Wrap;
         clearStatus.Margin = new Thickness(4, 0, 4, 0);
@@ -797,6 +1114,8 @@ public sealed partial class SettingsWindow
     {
         _usageRequestGeneration++;
         _limitsApplyGeneration++;
+        _backupUiGeneration++;
+        _awaitingBackupReplaceConfirm = false;
         _limitsAutoApplyDebouncer?.Dispose();
         _limitsAutoApplyDebouncer = null;
         _pendingCleanupLimits = null;

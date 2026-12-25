@@ -384,6 +384,28 @@ public sealed class HistoryService : IAsyncDisposable
     /// <summary>只读预览新历史配额将清理的记录数与释放空间，不修改数据库。</summary>
     public CleanupResult PreviewCleanup(ClipboardHistoryLimits limits) => _store.PreviewCleanup(limits);
 
+    /// <summary>导出本地备份（<c>.ppbackup</c>），与 macOS 100% 互通。</summary>
+    public BackupExportResult ExportBackup(string destinationPath, string qrCodesDirectory, string appVersion, DateTimeOffset? now = null) =>
+        BackupArchive.Export(_store, _images.Directory, qrCodesDirectory, destinationPath, appVersion, now);
+
+    /// <summary>预检备份文件并读取清单摘要，不修改本机数据。</summary>
+    public BackupInspection InspectBackup(string archivePath) =>
+        BackupArchive.Inspect(archivePath);
+
+    /// <summary>从备份文件导入数据（合并或覆盖，绝不覆盖本机设置），完成后触发变更通知。</summary>
+    public BackupImportResult ImportBackup(string archivePath, string qrCodesDirectory, BackupImportMode mode, DateTimeOffset? now = null)
+    {
+        var result = BackupArchive.Import(archivePath, _store, _images.Directory, qrCodesDirectory, mode, now);
+        lock (_collectingGate)
+        {
+            if (_collectingGroupId is { } collecting && !_store.GroupExists(collecting))
+                _collectingGroupId = null;
+        }
+        Log.Info($"本地备份导入完成（模式 {mode}，新增 {result.ImportedRecordCount}，合并 {result.MergedDuplicateRecordCount}，收藏夹 {result.ImportedGroupCount}，待办 {result.ImportedTodoCount}，二维码 {result.ImportedQrCodeCount}）");
+        NotifyChanged();
+        return result;
+    }
+
     /// <summary>按天数等预算清理过期记录。启动时和之后每天调用一次。</summary>
     public CleanupResult RunMaintenance()
     {
