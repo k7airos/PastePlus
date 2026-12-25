@@ -263,7 +263,7 @@ public sealed partial class SettingsWindow : Window
         var targetKey = trimmed.ToLowerInvariant() switch
         {
             "theme" or "主题" or "主題" or "appearance" or "外观" or "外觀" => "theme",
-            "quick-actions" or "快速操作" => "hotkeys",
+            "quick-actions" or "自定义快捷键" or "快速操作" => "hotkeys",
             "shortcuts" => "hotkeys",
             "ai" or "agent" => "agents",
             "history" => "storage",
@@ -271,6 +271,7 @@ public sealed partial class SettingsWindow : Window
             _ => null,
         };
         if (trimmed.Equals("quick-actions", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("自定义快捷键", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("快速操作", StringComparison.OrdinalIgnoreCase))
         {
             _expandedAdvancedSections.Add("hotkeys");

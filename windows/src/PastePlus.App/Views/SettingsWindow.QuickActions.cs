@@ -17,11 +17,11 @@ public sealed partial class SettingsWindow
         if (_settings.Current.QuickActions.Count == 0)
         {
             var emptyQuickGroup = GroupWithHelp(
-                L("快速操作", "Quick Actions"),
+                L("自定义快捷键", "Custom Shortcuts"),
                 footnote,
                 null,
                 Row(
-                    L("快速操作规则", "Quick Action Rules"),
+                    L("自定义快捷键规则", "Custom Shortcut Rules"),
                     null,
                     ActionButton(L("添加规则", "Add Rule"), false, () =>
                     {

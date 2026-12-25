@@ -778,8 +778,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         catch (Exception error)
         {
-            Log.Error("快速操作失败", error);
-            _notifier.Show("PastePlus", L("无法完成快速操作，请检查记录文件和目标应用。", "Quick action failed. Check the item file and target app."));
+            Log.Error("自定义快捷键执行失败", error);
+            _notifier.Show("PastePlus", L("无法完成自定义快捷键的操作，请检查记录文件和目标应用。", "Custom shortcut failed. Check the item file and target app."));
         }
     }
 

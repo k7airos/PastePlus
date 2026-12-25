@@ -206,9 +206,9 @@ public static class SettingsSearchCatalog
             SectionId: "hotkeys",
             SectionTitle: SectionTitle("hotkeys"),
             GroupTitle: L("高级设置", "Advanced"),
-            Title: L("快速操作规则（直接粘贴 / 下载 / 钉图第 1–5 项）", "Quick Action Rules (#1–#5 Paste / Download / Pin)"),
+            Title: L("自定义快捷键规则（直接粘贴 / 下载 / 钉图第 1–5 项）", "Custom Shortcut Rules (#1–#5 Paste / Download / Pin)"),
             Summary: L("绑定全局快捷键直接处理指定分类的前 5 条记录", "Bind hotkeys to paste, download, or pin items #1–#5 from full history"),
-            Keywords: "shortcuts hotkeys 快捷键 quick action paste download pin 快速操作 直接粘贴 第1项",
+            Keywords: "shortcuts hotkeys 快捷键 custom shortcut 自定义快捷键 quick action paste download pin 快速操作 直接粘贴 第1项",
             ExpandAdvanced: true,
             TargetId: "quick_actions"),
         new(
