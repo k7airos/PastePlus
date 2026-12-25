@@ -52,7 +52,8 @@ struct PanelConfirmationConfig: Equatable {
 }
 
 extension HistoryDeleteConfirmation {
-    /// 确认框打开期间接管面板按键：左右键或 Tab 切换按钮，回车执行焦点按钮，Esc 取消。
+    /// 确认框打开期间接管面板按键：左右键切换按钮，Tab 走遍勾选框和按钮，空格切换勾选，
+    /// 回车只执行焦点所在的按钮（焦点在勾选框上时无动作），Esc 取消。
     /// 返回 nil 表示不处理（例如 ⌘ 组合键），其余按键一律吞掉，避免落到搜索框或列表。
     mutating func handleKey(_ event: NSEvent) -> HistoryDeleteKeyResult? {
         let modifiers = event.modifierFlags
@@ -61,14 +62,17 @@ extension HistoryDeleteConfirmation {
         guard modifiers.isEmpty else { return nil }
         switch event.keyCode {
         case 123:
-            moveFocus(toConfirm: false)
+            if focusedOption == nil { moveFocus(toConfirm: false) }
         case 124:
-            moveFocus(toConfirm: true)
+            if focusedOption == nil { moveFocus(toConfirm: true) }
         case 48:
-            toggleFocus()
+            advanceFocus(backward: event.modifierFlags.contains(.shift))
+        case 49:
+            if !event.isARepeat { toggleFocusedOption() }
         case 53:
             return .cancel
         case 36, 76:
+            if focusedOption != nil { return .handled }
             guard focusedChoice == .confirm, canConfirm else { return .cancel }
             return .confirm(deletion)
         default:
@@ -76,21 +80,61 @@ extension HistoryDeleteConfirmation {
         }
         return .handled
     }
+
+    /// 勾选框的显示顺序：删除全部（可选），同时删除收藏（可选）。
+    private mutating func toggleFocusedOption() {
+        guard let focusedOption else { return }
+        if showsDeleteAllOption && focusedOption == 0 {
+            setDeleteAll(!deleteAll)
+        } else {
+            setIncludeFavorites(!includeFavorites)
+        }
+    }
+}
+
+/// 确认框里的附加勾选项。
+struct PanelConfirmationOption {
+    var title: String
+    var isOn: Bool
+    var isEnabled = true
+    var toggle: () -> Void
 }
 
 /// 通用窗口内非模态主题化确认框（宽 320pt，严格遵循五套主题几何、WCAG AA 危险按钮与焦点环规范）。
-struct PanelConfirmationDialog<Accessory: View>: View {
+/// 勾选项可用 Tab / Shift+Tab 到达、空格切换；回车只触发焦点所在的按钮。
+struct PanelConfirmationDialog: View {
     var config: PanelConfirmationConfig
-    var externalFocus: Binding<PanelConfirmationChoice>? = nil
+    var externalFocus: Binding<PanelConfirmationChoice>?
+    /// 与 `externalFocus` 配套：焦点所在的勾选项序号。
+    var externalOptionFocus: Binding<Int?>?
     var onCancel: () -> Void
-    var onSecondary: (() -> Void)? = nil
+    var onSecondary: (() -> Void)?
     var onConfirm: () -> Void
-    @ViewBuilder var accessory: () -> Accessory
+    var options: [PanelConfirmationOption]
+
+    init(
+        config: PanelConfirmationConfig,
+        externalFocus: Binding<PanelConfirmationChoice>? = nil,
+        externalOptionFocus: Binding<Int?>? = nil,
+        onCancel: @escaping () -> Void,
+        onSecondary: (() -> Void)? = nil,
+        onConfirm: @escaping () -> Void,
+        options: [PanelConfirmationOption] = []
+    ) {
+        self.config = config
+        self.externalFocus = externalFocus
+        self.externalOptionFocus = externalOptionFocus
+        self.onCancel = onCancel
+        self.onSecondary = onSecondary
+        self.onConfirm = onConfirm
+        self.options = options
+    }
 
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var internalFocus: PanelConfirmationChoice = .cancel
+    @State private var internalOptionFocus: Int?
     @FocusState private var isDialogKeyFocused: Bool
 
     private let dialogWidth: CGFloat = 320
@@ -101,6 +145,19 @@ struct PanelConfirmationDialog<Accessory: View>: View {
         externalFocus?.wrappedValue ?? internalFocus
     }
 
+    private var focusedOption: Int? {
+        externalFocus == nil ? internalOptionFocus : externalOptionFocus?.wrappedValue
+    }
+
+    private var focus: PanelConfirmationFocus {
+        if let focusedOption { return .option(focusedOption) }
+        return switch focusedChoice {
+        case .cancel: .cancel
+        case .secondary: .secondary
+        case .confirm: .confirm
+        }
+    }
+
     private func setFocusedChoice(_ choice: PanelConfirmationChoice) {
         if let externalFocus {
             externalFocus.wrappedValue = choice
@@ -109,9 +166,11 @@ struct PanelConfirmationDialog<Accessory: View>: View {
         }
     }
 
+    private var hasSecondary: Bool { config.secondaryTitle != nil && onSecondary != nil }
+
     private var availableChoices: [PanelConfirmationChoice] {
         var choices: [PanelConfirmationChoice] = [.cancel]
-        if config.secondaryTitle != nil, onSecondary != nil {
+        if hasSecondary {
             choices.append(.secondary)
         }
         if config.canConfirm {
@@ -147,7 +206,9 @@ struct PanelConfirmationDialog<Accessory: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
 
-                    accessory()
+                    if !options.isEmpty {
+                        optionList
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -233,6 +294,8 @@ struct PanelConfirmationDialog<Accessory: View>: View {
             isEnabled: externalFocus == nil,
             isFocused: $isDialogKeyFocused,
             onMove: moveFocus(delta:),
+            onTab: advanceFocus(backward:),
+            onSpace: toggleFocusedOption,
             onExecute: executeFocusedChoice,
             onCancel: onCancel
         ))
@@ -247,7 +310,24 @@ struct PanelConfirmationDialog<Accessory: View>: View {
         case destructive
     }
 
+    private var optionList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(options.indices, id: \.self) { index in
+                ConfirmationOptionCheckbox(
+                    title: options[index].title,
+                    isOn: options[index].isOn,
+                    isFocused: focusedOption == index,
+                    action: options[index].toggle
+                )
+                .disabled(!options[index].isEnabled)
+            }
+        }
+        .padding(.top, 10)
+    }
+
+    /// 左右键只在按钮之间移动，焦点在勾选框上时不响应。
     private func moveFocus(delta: Int) {
+        guard focusedOption == nil else { return }
         let choices = availableChoices
         guard !choices.isEmpty else { return }
         let currentIndex = choices.firstIndex(of: focusedChoice) ?? 0
@@ -255,7 +335,37 @@ struct PanelConfirmationDialog<Accessory: View>: View {
         setFocusedChoice(choices[nextIndex])
     }
 
+    private func advanceFocus(backward: Bool) {
+        let order = PanelConfirmationFocus.order(
+            optionsEnabled: options.map(\.isEnabled),
+            hasSecondary: hasSecondary,
+            canConfirm: config.canConfirm
+        )
+        switch focus.advanced(in: order, backward: backward) {
+        case let .option(index):
+            setFocusedChoice(.cancel)
+            internalOptionFocus = index
+        case .cancel:
+            internalOptionFocus = nil
+            setFocusedChoice(.cancel)
+        case .secondary:
+            internalOptionFocus = nil
+            setFocusedChoice(.secondary)
+        case .confirm:
+            internalOptionFocus = nil
+            setFocusedChoice(.confirm)
+        }
+    }
+
+    /// 焦点在勾选框上时切换它并返回 true。
+    private func toggleFocusedOption() -> Bool {
+        guard let focusedOption, options.indices.contains(focusedOption) else { return false }
+        options[focusedOption].toggle()
+        return true
+    }
+
     private func executeFocusedChoice() {
+        guard focusedOption == nil else { return }
         switch focusedChoice {
         case .cancel:
             onCancel()
@@ -277,7 +387,7 @@ struct PanelConfirmationDialog<Accessory: View>: View {
         enabled: Bool,
         action: @escaping () -> Void
     ) -> ViewPart<some View> { ViewPart {
-        let isFocused = focusedChoice == choice
+        let isFocused = focusedOption == nil && focusedChoice == choice
         return ConfirmationChoiceButton(
             title: title,
             isFocused: isFocused,
@@ -290,30 +400,12 @@ struct PanelConfirmationDialog<Accessory: View>: View {
     } }
 }
 
-extension PanelConfirmationDialog where Accessory == EmptyView {
-    init(
-        config: PanelConfirmationConfig,
-        externalFocus: Binding<PanelConfirmationChoice>? = nil,
-        onCancel: @escaping () -> Void,
-        onSecondary: (() -> Void)? = nil,
-        onConfirm: @escaping () -> Void
-    ) {
-        self.init(
-            config: config,
-            externalFocus: externalFocus,
-            onCancel: onCancel,
-            onSecondary: onSecondary,
-            onConfirm: onConfirm
-        ) {
-            EmptyView()
-        }
-    }
-}
-
 private struct DialogKeyboardModifier: ViewModifier {
     var isEnabled: Bool
     var isFocused: FocusState<Bool>.Binding
     var onMove: (Int) -> Void
+    var onTab: (_ backward: Bool) -> Void
+    var onSpace: () -> Bool
     var onExecute: () -> Void
     var onCancel: () -> Void
 
@@ -334,9 +426,13 @@ private struct DialogKeyboardModifier: ViewModifier {
                     onMove(1)
                     return .handled
                 }
-                .onKeyPress(keys: [.tab]) { press in
-                    onMove(press.modifiers.contains(.shift) ? -1 : 1)
+                // Shift+Tab 在 macOS 上是单独的 backtab 字符。
+                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                    onTab(press.key != .tab || press.modifiers.contains(.shift))
                     return .handled
+                }
+                .onKeyPress(keys: [.space], phases: .down) { _ in
+                    onSpace() ? .handled : .ignored
                 }
                 .onKeyPress(.return) {
                     onExecute()
@@ -479,33 +575,13 @@ struct HistoryDeleteConfirmationDialog: View {
                 canConfirm: state.canConfirm
             ),
             externalFocus: focusBinding,
+            externalOptionFocus: Binding(get: { state.focusedOption }, set: { state.focusOption($0) }),
             onCancel: onCancel,
             onConfirm: {
                 if state.canConfirm { onConfirm(state.deletion) }
-            }
-        ) {
-            if showsOptions {
-                VStack(alignment: .leading, spacing: 4) {
-                    if state.showsDeleteAllOption {
-                        DeleteOptionCheckbox(
-                            title: L("删除全部历史记录", "Delete all history"),
-                            isOn: state.deleteAll
-                        ) {
-                            state.setDeleteAll(!state.deleteAll)
-                        }
-                    }
-                    if !state.includeFavoritesLocked {
-                        DeleteOptionCheckbox(
-                            title: L("同时删除收藏和收藏夹", "Also delete favorites & collections"),
-                            isOn: state.includeFavorites
-                        ) {
-                            state.setIncludeFavorites(!state.includeFavorites)
-                        }
-                    }
-                }
-                .padding(.top, 10)
-            }
-        }
+            },
+            options: options
+        )
         .task(id: state.deletion) {
             let deletion = state.deletion
             let count = await countMatching(deletion)
@@ -523,8 +599,23 @@ struct HistoryDeleteConfirmationDialog: View {
         )
     }
 
-    private var showsOptions: Bool {
-        state.showsDeleteAllOption || !state.includeFavoritesLocked
+    /// 顺序要和按键处理里的序号一致。
+    private var options: [PanelConfirmationOption] {
+        var options: [PanelConfirmationOption] = []
+        if state.showsDeleteAllOption {
+            options.append(PanelConfirmationOption(title: L("删除全部历史记录", "Delete all history"), isOn: state.deleteAll) {
+                state.setDeleteAll(!state.deleteAll)
+            })
+        }
+        if !state.includeFavoritesLocked {
+            options.append(PanelConfirmationOption(
+                title: L("同时删除收藏和收藏夹", "Also delete favorites & collections"),
+                isOn: state.includeFavorites
+            ) {
+                state.setIncludeFavorites(!state.includeFavorites)
+            })
+        }
+        return options
     }
 
     private var title: String {
@@ -543,9 +634,10 @@ struct HistoryDeleteConfirmationDialog: View {
 }
 
 /// 与面板主题一致的勾选项：方框与文字垂直居中，整行可点，对勾严格使用 `accentForeground`。
-private struct DeleteOptionCheckbox: View {
+private struct ConfirmationOptionCheckbox: View {
     var title: String
     var isOn: Bool
+    var isFocused: Bool
     var action: () -> Void
 
     @ObservedObject private var theme = PanelThemeController.shared
@@ -580,13 +672,19 @@ private struct DeleteOptionCheckbox: View {
                 Text(title)
                     .font(PanelDesign.detailFont)
                     .foregroundStyle(PanelDesign.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(minHeight: PanelDesign.hitTargetMicro)
+            .padding(.horizontal, 4)
             .contentShape(Rectangle())
+            .panelFocusRing(isFocused: isFocused && isEnabled, role: .control)
         }
         .buttonStyle(.plain)
-        .panelControlFocusRing(corner: boxCorner)
+        .focusEffectDisabled()
+        // 焦点环留出的内边距不改变左对齐。
+        .padding(.horizontal, -4)
         .opacity(isEnabled ? 1 : PanelDesign.disabledOpacity)
         .onHover { isHovering = isEnabled ? $0 : false }
         .onChange(of: isEnabled) { _, enabled in

@@ -48,6 +48,8 @@ final class AgentRuntimeHost: @unchecked Sendable {
     private var ephemeralSessions: [String: EphemeralSession] = [:]
     private var allowOnceCallers: Set<String> = []
     private var pendingPromptWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
+    /// 每个调用方当前那一问的编号；作废的弹窗回调不能放行后来的请求。
+    private var pendingPromptIDs: [String: UUID] = [:]
     private var activeConnectionCount = 0
     private var executableHashCache: [String: ExecutableHashCacheEntry] = [:]
 
@@ -170,7 +172,18 @@ final class AgentRuntimeHost: @unchecked Sendable {
         listenFD = -1
         activeSocketURL = nil
         pendingPromptWaiters.removeAll()
+        pendingPromptIDs.removeAll()
         stateLock.unlock()
+
+        // 调用方已按拒绝放行，屏幕上的授权弹窗一并收起。
+        let staleKeys = Array(drainedWaiters.keys)
+        if !staleKeys.isEmpty {
+            Task { @MainActor in
+                for key in staleKeys {
+                    NonModalAlert.dismiss(group: Self.promptGroup(key))
+                }
+            }
+        }
 
         for (_, waiters) in drainedWaiters {
             for waiter in waiters {
@@ -608,18 +621,23 @@ final class AgentRuntimeHost: @unchecked Sendable {
         return hex
     }
 
+    private static func promptGroup(_ key: String) -> String { "agent-caller-\(key)" }
+
     private func promptCallerApproval(callerPath: String, sha256: String) async -> Bool {
         let key = "\(callerPath)#\(sha256)"
+        let promptID = UUID()
         return await withCheckedContinuation { continuation in
             let shouldPresentPrompt: Bool = stateLock.withLock {
                 var waiters = pendingPromptWaiters[key] ?? []
                 waiters.append(continuation)
                 pendingPromptWaiters[key] = waiters
+                if waiters.count == 1 { pendingPromptIDs[key] = promptID }
                 return waiters.count == 1
             }
             guard shouldPresentPrompt else { return }
 
             Task { @MainActor in
+                guard self.isCurrentPrompt(promptID, for: key) else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()
                 alert.alertStyle = .informational
@@ -636,32 +654,43 @@ final class AgentRuntimeHost: @unchecked Sendable {
                 alert.addButton(withTitle: L("拒绝", "Deny"))
 
                 // 不进模态循环：等授权期间全局快捷键照常可用。每个调用方单独一组，互不顶掉。
-                NonModalAlert.show(alert, group: "agent-caller-\(key)") { response in
-                    let allowed: Bool
-                    switch response {
-                    case .alertFirstButtonReturn:
+                NonModalAlert.show(
+                    alert,
+                    group: Self.promptGroup(key),
+                    defaultButtonIndex: AgentCallerApprovalPolicy.defaultButtonIndex,
+                    guardsKeyboard: true
+                ) { response in
+                    guard self.isCurrentPrompt(promptID, for: key) else { return }
+                    let decision = AgentCallerApprovalPolicy.decision(
+                        buttonIndex: response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                    )
+                    switch decision {
+                    case .allowAlways:
                         var map = UserDefaults.standard.dictionary(forKey: Self.authorizedCallersDefaultsKey) as? [String: String] ?? [:]
                         map[callerPath] = sha256
                         UserDefaults.standard.set(map, forKey: Self.authorizedCallersDefaultsKey)
-                        allowed = true
-                    case .alertSecondButtonReturn:
+                    case .allowOnce:
                         self.stateLock.withLock {
                             _ = self.allowOnceCallers.insert(key)
                         }
-                        allowed = true
-                    default:
-                        allowed = false
+                    case .deny:
+                        break
                     }
 
                     let waiters = self.stateLock.withLock {
-                        self.pendingPromptWaiters.removeValue(forKey: key) ?? []
+                        self.pendingPromptIDs[key] = nil
+                        return self.pendingPromptWaiters.removeValue(forKey: key) ?? []
                     }
                     for waiter in waiters {
-                        waiter.resume(returning: allowed)
+                        waiter.resume(returning: decision != .deny)
                     }
                 }
             }
         }
+    }
+
+    private func isCurrentPrompt(_ promptID: UUID, for key: String) -> Bool {
+        stateLock.withLock { pendingPromptIDs[key] == promptID }
     }
 
     // MARK: - Method Dispatch

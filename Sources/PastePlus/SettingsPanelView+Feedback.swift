@@ -57,16 +57,13 @@ struct SettingsFeedbackOverlay: View {
                             let option = isOptionOn
                             self.confirmation = nil
                             confirmation.perform(option)
-                        }
-                    ) {
-                        if let title = confirmation.optionTitle {
-                            Toggle(title, isOn: $isOptionOn)
-                                .toggleStyle(.checkbox)
-                                .font(PanelDesign.detailFont)
-                                .disabled(!confirmation.optionEnabled)
-                                .padding(.top, 10)
-                        }
-                    }
+                        },
+                        options: confirmation.optionTitle.map { title in
+                            [PanelConfirmationOption(title: title, isOn: isOptionOn, isEnabled: confirmation.optionEnabled) {
+                                isOptionOn.toggle()
+                            }]
+                        } ?? []
+                    )
                 }
                 .onAppear { isOptionOn = false }
                 .ignoresSafeArea()
