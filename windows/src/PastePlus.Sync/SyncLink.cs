@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 
@@ -24,7 +25,8 @@ internal abstract record SyncFrame
 }
 
 /// <summary>
-/// 两台设备之间的一条直连：分帧、握手、加解密。消息的含义由 <see cref="SyncEngine"/> 处理。
+/// 两台设备之间的一条连接：分帧、握手、加解密。消息的含义由 <see cref="SyncEngine"/> 处理。
+/// 直连和经过中继的完全一样，中继只是把字节原样递过去，看到的是握手之后的密文。
 /// 所有成员都只在引擎的队列上使用，收发循环把结果投递回那条队列。
 /// <code>
 /// 帧：长度 u32 | 内容
@@ -59,7 +61,9 @@ internal sealed class SyncLink
     private readonly Func<IReadOnlyList<SyncLinkMode>>? _incomingModes;
     private readonly Channel<SyncBuffer> _outgoing = Channel.CreateUnbounded<SyncBuffer>(new() { SingleReader = true });
     private readonly CancellationTokenSource _closed = new();
+    private readonly SyncRelayDial? _dial;
     private Socket? _socket;
+    private SyncPipe? _pipe;
     private SyncHandshake? _handshake;
     private SyncHandshake.Session? _session;
     private bool _isClosing;
@@ -71,7 +75,14 @@ internal sealed class SyncLink
     /// <summary>主动拨号。</summary>
     public SyncLink(int number, SyncEndpoint endpoint, SyncLinkMode mode, SyncDeviceIdentity identity, SyncQueue queue)
     {
-        (Number, Endpoint, Mode, _identity, _queue) = (number, endpoint, mode, identity, queue);
+        (Number, Endpoint, Mode, _identity, _queue, IsInitiator) = (number, endpoint, mode, identity, queue, true);
+    }
+
+    /// <summary>中继接通的连接。已经知道该用哪把钥匙，两边都不用试。</summary>
+    public SyncLink(int number, SyncRelayDial dial, SyncSpaceKey key, bool isInitiator, SyncDeviceIdentity identity, SyncQueue queue)
+    {
+        (Number, _dial, _identity, _queue, IsInitiator) = (number, dial, identity, queue, isInitiator);
+        if (isInitiator) Mode = new SyncLinkMode(key); else _incomingModes = () => [new SyncLinkMode(key)];
     }
 
     /// <summary>接听。</summary>
@@ -86,7 +97,10 @@ internal sealed class SyncLink
     /// <summary>主动拨号时用的地址。</summary>
     public SyncEndpoint? Endpoint { get; }
 
-    public bool IsInitiator => Endpoint is not null;
+    public bool IsInitiator { get; }
+
+    /// <summary>经过中继。</summary>
+    public bool IsRelayed => _dial is not null;
     public SyncLinkMode? Mode { get; private set; }
     public byte[]? RemotePublicKey { get; private set; }
     public byte[]? Transcript { get; private set; }
@@ -104,6 +118,10 @@ internal sealed class SyncLink
     public SyncHello? RemoteHello { get; set; }
     public bool DidSendHello { get; set; }
     public bool IsRegistered { get; set; }
+    /// <summary>经过中继时，对方在中继上的代号。</summary>
+    public string? RelayTag { get; init; }
+    /// <summary>正等着用户同意新设备加入。</summary>
+    public bool IsWaitingForApproval { get; set; }
 
     /// <summary>在这条连接上要过的内容。</summary>
     public SyncFetchQueue Fetches { get; } = new();
@@ -114,7 +132,7 @@ internal sealed class SyncLink
     public Action<SyncLink, int, int>? OnPartial { get; set; }
     public Action<SyncLink, SyncError>? OnClose { get; set; }
 
-    /// <summary>对方的 IP，不带网卡后缀。</summary>
+    /// <summary>对方的 IP，不带网卡后缀。经过中继时不知道。</summary>
     public string? RemoteHost { get; private set; }
 
     /// <summary>下次还能直接用的 IP。IPv6 的链路本地地址离开网卡名就没有意义，不记。</summary>
@@ -128,7 +146,36 @@ internal sealed class SyncLink
     /// <param name="timeout">连上之后，最多等多久完成握手。能不能连上另外计时。</param>
     public void Start(double timeout)
     {
-        if (_socket is { } accepted) Run(accepted, timeout); else _ = ConnectAsync(Endpoint!.Value, timeout);
+        if (_dial is not null) _ = ConnectAsync(_dial, timeout);
+        else if (_socket is { } accepted) Run(accepted, timeout);
+        else _ = ConnectAsync(Endpoint!.Value, timeout);
+    }
+
+    private async Task ConnectAsync(SyncRelayDial dial, double timeout)
+    {
+        WebSocket socket;
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_closed.Token);
+            limit.CancelAfter(TimeSpan.FromSeconds(ConnectTimeout + 1));
+            socket = await dial(limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (SyncRelayClient.IsConnectionError(error))
+        {
+            _queue.Post(() => Close());
+            return;
+        }
+        _queue.Post(() =>
+        {
+            if (IsClosed)
+            {
+                socket.Dispose();
+                return;
+            }
+            DidConnect = true;
+            Run(new SyncWebSocketPipe(socket), timeout);
+            if (IsInitiator) BeginHandshake();
+        });
     }
 
     private async Task ConnectAsync(SyncEndpoint endpoint, double timeout)
@@ -183,8 +230,14 @@ internal sealed class SyncLink
             Close();
             return;
         }
-        _ = ReceiveAsync(socket);
-        _ = SendAsync(socket);
+        Run(new SyncSocketPipe(socket), timeout);
+    }
+
+    private void Run(SyncPipe pipe, double timeout)
+    {
+        _pipe = pipe;
+        _ = ReceiveAsync(pipe);
+        _ = SendAsync(pipe);
         // 从连上开始计时。网络刚恢复或者线路很差时，光是连上就要好几秒，不能刚连上就放弃。
         _queue.PostDelayed(timeout, () =>
         {
@@ -201,7 +254,7 @@ internal sealed class SyncLink
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
     }
 
-    private static bool IsConnectionError(Exception error) => error is SocketException or OperationCanceledException or ObjectDisposedException or IOException;
+    private static bool IsConnectionError(Exception error) => error is SocketException or WebSocketException or OperationCanceledException or ObjectDisposedException or IOException;
 
     public void Close(SyncError reason = SyncError.Closed)
     {
@@ -209,6 +262,7 @@ internal sealed class SyncLink
         IsClosed = true;
         _outgoing.Writer.TryComplete();
         _closed.Cancel();
+        _pipe?.Dispose();
         _socket?.Dispose();
         _session?.Sending.Dispose();
         _session?.Receiving.Dispose();
@@ -224,7 +278,7 @@ internal sealed class SyncLink
         _isClosing = true;
         // 发送循环发完后只关闭自己这个方向，等对方也关闭才算结束。直接关掉的话，对方可能来不及读到最后一句。
         _outgoing.Writer.TryComplete();
-        if (_socket is null) Close(); else _queue.PostDelayed(1, () => Close());
+        if (_pipe is null) Close(); else _queue.PostDelayed(1, () => Close());
     }
 
     // MARK: 握手
@@ -281,14 +335,14 @@ internal sealed class SyncLink
 
     // MARK: 收发
 
-    private async Task ReceiveAsync(Socket socket)
+    private async Task ReceiveAsync(SyncPipe pipe)
     {
         var header = new byte[4];
         try
         {
             while (true)
             {
-                if (!await FillAsync(socket, header).ConfigureAwait(false)) break;
+                if (!await FillAsync(pipe, header).ConfigureAwait(false)) break;
                 var count = BinaryPrimitives.ReadUInt32BigEndian(header);
                 // 上一帧处理完才会读下一帧，所以这里看到的一定是最新的状态。
                 if (count == 0 || count > (_session is null ? SyncProtocol.MaximumHandshakeFrame : SyncProtocol.MaximumFrame))
@@ -297,7 +351,7 @@ internal sealed class SyncLink
                     return;
                 }
                 var frame = SyncBuffer.Rent((int)count);
-                if (!await FillAsync(socket, frame.Memory).ConfigureAwait(false)) break;
+                if (!await FillAsync(pipe, frame.Memory).ConfigureAwait(false)) break;
                 if (!await _queue.InvokeAsync(() => Receive(frame)).ConfigureAwait(false)) return;
             }
         }
@@ -316,12 +370,12 @@ internal sealed class SyncLink
         _queue.Post(() => Close());
     }
 
-    private async Task<bool> FillAsync(Socket socket, Memory<byte> buffer)
+    private async Task<bool> FillAsync(SyncPipe pipe, Memory<byte> buffer)
     {
         var total = buffer.Length;
         while (buffer.Length > 0)
         {
-            var got = await socket.ReceiveAsync(buffer, SocketFlags.None, _closed.Token).ConfigureAwait(false);
+            var got = await pipe.ReceiveAsync(buffer, _closed.Token).ConfigureAwait(false);
             if (got == 0) return false;
             buffer = buffer[got..];
             if (buffer.Length < SmallFrame || SyncClock.Now - _lastPart < 0.3) continue;
@@ -462,19 +516,16 @@ internal sealed class SyncLink
         _outgoing.Writer.TryWrite(frame);
     }
 
-    private async Task SendAsync(Socket socket)
+    private async Task SendAsync(SyncPipe pipe)
     {
         try
         {
             await foreach (var frame in _outgoing.Reader.ReadAllAsync(_closed.Token).ConfigureAwait(false))
             {
-                for (var rest = frame.Memory; rest.Length > 0;)
-                {
-                    rest = rest[await socket.SendAsync(rest, SocketFlags.None, _closed.Token).ConfigureAwait(false)..];
-                }
+                await pipe.SendAsync(frame.Memory, _closed.Token).ConfigureAwait(false);
                 frame.Dispose();
             }
-            socket.Shutdown(SocketShutdown.Send);
+            pipe.EndSending();
         }
         catch (Exception error) when (IsConnectionError(error))
         {

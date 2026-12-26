@@ -23,6 +23,8 @@ namespace PastePlus.Sync;
 [JsonSerializable(typeof(SyncFetch))]
 [JsonSerializable(typeof(SyncRekey))]
 [JsonSerializable(typeof(SyncDirectReport))]
+[JsonSerializable(typeof(SyncWait))]
+[JsonSerializable(typeof(SyncRelayMessage))]
 [JsonSerializable(typeof(SyncPairingMessage))]
 [JsonSerializable(typeof(SyncState))]
 [JsonSerializable(typeof(SyncSecrets))]
@@ -73,6 +75,7 @@ internal static class SyncJson
         SyncRejection.OutdatedCode => "outdated",
         SyncRejection.Duplicate => "duplicate",
         SyncRejection.Left => "left",
+        SyncRejection.Declined => "declined",
         _ => "stopped",
     };
 
@@ -83,6 +86,7 @@ internal static class SyncJson
         "outdated" => SyncRejection.OutdatedCode,
         "duplicate" => SyncRejection.Duplicate,
         "left" => SyncRejection.Left,
+        "declined" => SyncRejection.Declined,
         _ => SyncRejection.Stopped,
     };
 }

@@ -47,6 +47,11 @@ public sealed partial class SyncEngine
         var id = _policy.StartDelivery(clip.Fingerprint, SyncClock.Now, SyncClock.WallMillis);
         var entry = Pack(clip, id, isDirect: true);
         status = status with { Total = entry.Blobs.Sum(blob => blob.Reference.Size) };
+        if (RelayLimits(device) is { } limit && status.Total > limit.Transfer)
+        {
+            Emit(new SyncEvent.DeliveryChanged(status with { Phase = SyncDeliveryPhase.Failed, Failure = SyncError.RelayLimit }));
+            return;
+        }
         _deliveries[id] = new SyncDelivery(entry, status);
         Log($"delivering {status.Total} bytes to {device}");
         SaveSoon();

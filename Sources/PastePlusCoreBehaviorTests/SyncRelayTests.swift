@@ -71,7 +71,13 @@ enum SyncRelayTests {
         ("three devices", threeDevicesShareOneRelay),
     ]
 
-    private static let windowsTests: [(String, @Sendable (String, String) async throws -> Void)] = []
+    private static let windowsTests: [(String, @Sendable (String, String) async throws -> Void)] = [
+        ("windows joins", windowsJoinsThroughTheRelay),
+        ("windows approves", windowsApprovesNewDevices),
+        ("windows content", windowsContentArrivesIntact),
+        ("windows direct", windowsPrefersDirectConnections),
+        ("windows key change", windowsLearnsTheNewKey),
+    ]
 
     /// 互相不知道地址的设备，只能靠中继找到对方。
     static func device(_ name: String, automaticLimit: Int64 = 1 << 30) throws -> SyncTestDevice {
@@ -338,5 +344,134 @@ enum SyncRelayTests {
             let text = try await from.copy("从\(from.name)复制")
             for device in to { await device.expect("收到") { $0.clipboard == text } }
         }
+    }
+
+    // MARK: - 与 Windows 版
+
+    private static func joinPC(_ pc: SyncWindowsPeer, to mac: SyncTestDevice, _ relay: SyncTestRelay) {
+        pc.run("join", ["code": mac.engine.recoveryCode!, "relay": relay.address, "access": SyncTestRelay.code])
+    }
+
+    private static func expectRelayed(_ mac: SyncTestDevice, _ pc: SyncWindowsPeer, line: Int = #line) async {
+        await waitUntil("\(mac.name) 与 \(pc.name) 经过中继连上", line: line) {
+            mac.status.devices.first { $0.id == pc.id }?.connection == .relay && pc.now.status?.devices?.first { $0.id == mac.status.deviceID }?.route == "Relay"
+        }
+    }
+
+    private static func pairWithWindows(_ relay: SyncTestRelay, _ windows: String) async throws -> (SyncTestDevice, SyncWindowsPeer) {
+        let mac = try await host("Mac", relay)
+        let pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)
+        await pc.expect("启动") { $0.status?.id != nil }
+        joinPC(pc, to: mac, relay)
+        await mac.expect("问要不要同意") { $0.status.joinRequests.first?.name == "PC" }
+        await pc.expect("知道在等谁") { $0.status?.waits?.first?.name == "Mac" }
+        expectEqual(mac.status.joinRequests[0].digits, pc.now.status!.waits![0].digits, "两边数字一样")
+        expectEqual(mac.status.joinRequests[0].platform, .windows)
+        mac.engine.answerJoinRequest(pc.id, approves: true)
+        await expectRelayed(mac, pc)
+        return (mac, pc)
+    }
+
+    private static func windowsJoinsThroughTheRelay(_ program: String, _ windows: String) async throws {
+        let relay = try await SyncTestRelay(program)
+        let (mac, pc) = try await pairWithWindows(relay, windows)
+        defer { mac.shutDown(); pc.shutDown(); relay.stop() }
+        let first = try await mac.copy("从 Mac 复制 🍎")
+        await pc.expect("收到") { $0.clipboard == first }
+        let second = await pc.copy("从 PC 复制 🪟")
+        await mac.expect("收到") { $0.clipboard == second }
+        // 重启后不用再同意；中继重启后自己连回来。
+        pc.run("restart")
+        await mac.expect("断开") { $0.status.devices.first?.connection.isConnected == false }
+        await expectRelayed(mac, pc)
+        relay.stop()
+        await pc.expect("断开") { !$0.isConnected(to: mac.status.deviceID) }
+        try await relay.start()
+        await expectRelayed(mac, pc)
+        let third = await pc.copy("重启以后")
+        await mac.expect("收到") { $0.clipboard == third }
+        // 在 Mac 上停用，PC 跟着停。
+        mac.engine.setRelay(address: "", code: "")
+        await pc.expect("跟着停用") { $0.status?.relay == "Off" }
+    }
+
+    private static func windowsApprovesNewDevices(_ program: String, _ windows: String) async throws {
+        let relay = try await SyncTestRelay(program)
+        let pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)
+        let mac = try device("Mac"), stranger = try device("陌生人")
+        defer { [mac, stranger].forEach { $0.shutDown() }; pc.shutDown(); relay.stop() }
+        await pc.expect("启动") { $0.status?.id != nil }
+        pc.run("create")
+        pc.run("relay", ["relay": relay.address, "access": SyncTestRelay.code])
+        await pc.expect("登录中继") { $0.status?.relay == "Online" }
+        let code = await pc.ask("code").text!
+        try mac.engine.joinSpace(recoveryCode: code, relay: relay.settings)
+        mac.engine.start()
+        await mac.expect("等待同意") { $0.status.joinWaits.first?.name == "PC" }
+        await pc.expect("问要不要同意") { $0.status?.requests?.first?.name == "Mac" }
+        expectEqual(pc.now.status!.requests![0].digits, mac.status.joinWaits[0].digits)
+        pc.run("answer", ["id": mac.status.deviceID, "approves": true])
+        await expectRelayed(mac, pc)
+        try stranger.engine.joinSpace(recoveryCode: code, relay: relay.settings)
+        stranger.engine.start()
+        await pc.expect("又问一次") { $0.status?.requests?.first?.name == "陌生人" }
+        pc.run("answer", ["id": stranger.status.deviceID, "approves": false])
+        await stranger.expect("知道被拒绝") { $0.status.issues == [.declined] && !$0.status.isConfigured }
+        await mac.expect("不用再问") { $0.status.joinRequests.isEmpty }
+        expectEqual(mac.status.devices.count, 1)
+    }
+
+    private static func windowsContentArrivesIntact(_ program: String, _ windows: String) async throws {
+        let relay = try await SyncTestRelay(program, ["-auto-mb", "10", "-transfer-mb", "12", "-rate-kbps", "20000"])
+        let source = try folder()
+        let (mac, pc) = try await pairWithWindows(relay, windows)
+        defer { mac.shutDown(); pc.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        let content = try file(9 << 20, in: source)
+        try await mac.copy(SyncClipContent(kind: .files, files: [content]))
+        await pc.expect("收全") { $0.clips.last?.files?.count == 1 }
+        expectTrue(FileManager.default.contentsEqual(atPath: content.path, andPath: pc.now.clips.last!.files![0]))
+        let back = try file(8 << 20, in: source)
+        await pc.copy(["kind": "files", "files": [back.path]])
+        await mac.expect("收全") { $0.received.last?.content.files.count == 1 }
+        expectTrue(FileManager.default.contentsEqual(atPath: back.path, andPath: mac.now.received.last!.content.files[0].path))
+        let large = try file(13 << 20, in: source)
+        try await mac.copy(SyncClipContent(kind: .files, files: [large]))
+        await pc.expect("告诉用户太大") { $0.notices.contains { $0.text == "TooLargeForRelay" && $0.size == 12 << 20 } }
+        let token = UUID().uuidString.lowercased()
+        pc.run("deliver", ["kind": "files", "files": [large.path], "to": mac.status.deviceID, "token": token])
+        await pc.expect("指定发送也不行") { $0.deliveries.contains { $0.id == token && $0.reason == "RelayLimit" } }
+    }
+
+    private static func windowsPrefersDirectConnections(_ program: String, _ windows: String) async throws {
+        let relay = try await SyncTestRelay(program)
+        let (mac, pc) = try await pairWithWindows(relay, windows)
+        let cable = try await SyncTestCable(to: mac.endpoint)
+        defer { mac.shutDown(); pc.shutDown(); cable.close(); relay.stop() }
+        pc.run("connect", ["port": Int(cable.endpoint.port)])
+        await waitUntil("换成直连") { mac.status.devices.first?.connection == .lan || mac.status.devices.first?.connection == .other }
+        await pc.expect("换成直连") { $0.status?.devices?.first?.route == "Other" }
+        cable.cut()
+        await expectRelayed(mac, pc)
+        let text = await pc.copy("直连断了以后")
+        await mac.expect("收到") { $0.clipboard == text }
+    }
+
+    private static func windowsLearnsTheNewKey(_ program: String, _ windows: String) async throws {
+        let relay = try await SyncTestRelay(program)
+        let (mac, pc) = try await pairWithWindows(relay, windows)
+        let other = try device("丙")
+        defer { [mac, other].forEach { $0.shutDown() }; pc.shutDown(); relay.stop() }
+        try await join(other, to: mac, relay)
+        await pc.expect("认识丙") { $0.status?.devices?.count == 2 }
+        pc.run("stop")
+        await mac.expect("PC 离线") { $0.status.devices.first { $0.name == "PC" }?.connection.isConnected == false }
+        mac.engine.remove(device: other.status.deviceID)
+        await other.expect("知道被移除") { $0.status.issues == [.removed] }
+        pc.run("start")
+        await expectRelayed(mac, pc)
+        let code = await pc.ask("code").text
+        expectEqual(code, mac.engine.recoveryCode)
+        let text = await pc.copy("换钥匙以后")
+        await mac.expect("收到") { $0.clipboard == text }
     }
 }

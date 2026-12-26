@@ -39,6 +39,7 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
         EnvelopeKey = Derive("envelope");
         LinkKeys = [Derive("link-psk0"), Derive("link-psk3")];
         LanTagKey = Derive("lan-tag");
+        RelayTagKey = Derive("relay-tag");
     }
 
     /// <summary>19 字节，最后 2 比特恒为 0。</summary>
@@ -50,6 +51,7 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
     internal byte[] EnvelopeKey { get; }
     internal byte[][] LinkKeys { get; }
     private byte[] LanTagKey { get; }
+    private byte[] RelayTagKey { get; }
 
     public static SyncSpaceKey Create()
     {
@@ -112,6 +114,13 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
         var digest = SyncBytes.Sha256(ChecksumLabel, seed);
         return digest[0] << 2 | digest[1] >> 6;
     }
+
+    /// <summary>登录中继用的 Ed25519 私钥。</summary>
+    internal byte[] RelayKey => Derive("relay-auth");
+
+    /// <summary>设备在中继上的代号。只有同一空间的设备对得上是谁，换钥匙后跟着变。</summary>
+    internal string RelayTag(string device) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(RelayTagKey, Encoding.UTF8.GetBytes(device)).AsSpan(0, 16));
 
     private byte[] Derive(string info, int count = 32) =>
         HKDF.DeriveKey(HashAlgorithmName.SHA256, Seed, count, Salt, Encoding.UTF8.GetBytes(info));

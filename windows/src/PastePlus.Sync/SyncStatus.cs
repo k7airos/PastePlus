@@ -14,6 +14,8 @@ public enum SyncConnection
     Connecting,
     Lan,
     Tailscale,
+    /// <summary>经过中继服务器。</summary>
+    Relay,
     /// <summary>连着，但说不准走的是哪种网络，例如别的组网工具。</summary>
     Other,
 }
@@ -38,7 +40,7 @@ public sealed record SyncDeviceStatus(
     /// <summary>现在就能指定发给它。</summary>
     public bool TakesDeliveries => IsConnected && Direct == SyncDirectSupport.Ready;
 
-    public bool IsConnected => Connection is SyncConnection.Lan or SyncConnection.Tailscale or SyncConnection.Other;
+    public bool IsConnected => Connection is SyncConnection.Lan or SyncConnection.Tailscale or SyncConnection.Relay or SyncConnection.Other;
 }
 
 /// <summary>需要用户处理的问题，一直显示到解决为止。</summary>
@@ -48,6 +50,8 @@ public enum SyncIssue
     Removed,
     /// <summary>输入的恢复码已经更换。</summary>
     OutdatedCode,
+    /// <summary>用恢复码加入时，其他设备上的人没有同意。</summary>
+    Declined,
     CannotListen,
     /// <summary>名单或钥匙存不进磁盘。这次运行期间照常同步，并且一直在重试。</summary>
     CannotSave,
@@ -55,6 +59,8 @@ public enum SyncIssue
 
 /// <param name="IsLookingForDevices">用恢复码加入后，还没有连上过任何设备。</param>
 /// <param name="Addresses">其他设备手动添加本机时可以输入的地址。</param>
+/// <param name="JoinRequests">想加入的新设备，要用户在这里同意或拒绝。</param>
+/// <param name="JoinWaits">本机正等着其他设备上的人同意。</param>
 public sealed record SyncStatus(
     bool IsConfigured,
     bool IsRunning,
@@ -65,15 +71,19 @@ public sealed record SyncStatus(
     IReadOnlyList<SyncDeviceStatus> Devices,
     IReadOnlyList<SyncIssue> Issues,
     int? Port,
-    IReadOnlyList<string> Addresses)
+    IReadOnlyList<string> Addresses,
+    SyncRelayStatus Relay,
+    IReadOnlyList<SyncJoinRequest> JoinRequests,
+    IReadOnlyList<SyncJoinWait> JoinWaits)
 {
-    public static readonly SyncStatus Empty = new(false, false, false, "", "", 0, [], [], null, []);
+    public static readonly SyncStatus Empty = new(false, false, false, "", "", 0, [], [], null, [], new(), [], []);
 
     /// <summary>记录类型默认按引用比较列表，这里要比较内容，没有变化就不通知界面。</summary>
     public bool Equals(SyncStatus? other) => other is not null
         && (IsConfigured, IsRunning, IsLookingForDevices, DeviceId, DeviceName, DeviceColor, Port)
             == (other.IsConfigured, other.IsRunning, other.IsLookingForDevices, other.DeviceId, other.DeviceName, other.DeviceColor, other.Port)
-        && Devices.SequenceEqual(other.Devices) && Issues.SequenceEqual(other.Issues) && Addresses.SequenceEqual(other.Addresses);
+        && Devices.SequenceEqual(other.Devices) && Issues.SequenceEqual(other.Issues) && Addresses.SequenceEqual(other.Addresses)
+        && Relay == other.Relay && JoinRequests.SequenceEqual(other.JoinRequests) && JoinWaits.SequenceEqual(other.JoinWaits);
 
     public override int GetHashCode() => HashCode.Combine(DeviceId, IsConfigured, IsRunning, Devices.Count);
 }
@@ -86,6 +96,8 @@ public enum SyncNoticeKind
     AnotherToolIsCarrying,
     SendingPaused,
     PeerNeedsUpgrade,
+    /// <summary>只能走中继，而这份内容太大，没有接收。</summary>
+    TooLargeForRelay,
 }
 
 /// <summary>收到的内容的概要，用在提示和卡片里。</summary>
@@ -171,7 +183,8 @@ public abstract record SyncEvent
     public sealed record StatusChanged(SyncStatus Status) : SyncEvent;
 
     /// <summary>一次性的提示。</summary>
-    public sealed record Notice(SyncNoticeKind Kind, string DeviceName = "") : SyncEvent;
+    /// <param name="Limit">中继允许的大小，只在 <see cref="SyncNoticeKind.TooLargeForRelay"/> 时有。</param>
+    public sealed record Notice(SyncNoticeKind Kind, string DeviceName = "", long Limit = 0) : SyncEvent;
 
     public sealed record ClipReceived(SyncIncomingClip Clip) : SyncEvent;
 

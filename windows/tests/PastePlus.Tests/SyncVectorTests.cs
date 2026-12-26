@@ -64,6 +64,29 @@ public class SyncVectorTests
     }
 
     [Fact]
+    public void DevicesSignInToTheRelayTheSameWay()
+    {
+        foreach (var vector in All("relay"))
+        {
+            var key = SyncSpaceKey.FromSeed(Hex(vector, "seed"))!;
+            var (host, nonce) = (Text(vector, "host"), Hex(vector, "nonce"));
+            var claim = SyncRelayIdentity.Claim(key, Text(vector, "device"), host, nonce);
+            Assert.Equal(Text(vector, "publicKey"), claim.Key);
+            Assert.Equal(Text(vector, "tag"), claim.Device);
+            byte[] signed = [.. Encoding.UTF8.GetBytes($"pasteplus-relay-v1\n{host}\n"), .. nonce, .. Encoding.ASCII.GetBytes(claim.Device)];
+            foreach (var signature in new[] { Hex(vector, "signature"), Convert.FromHexString(claim.Sig) })
+            {
+                var verifier = new Org.BouncyCastle.Crypto.Signers.Ed25519Signer();
+                verifier.Init(forSigning: false, new Ed25519PublicKeyParameters(Hex(vector, "publicKey")));
+                verifier.BlockUpdate(signed, 0, signed.Length);
+                Assert.True(verifier.VerifySignature(signature));
+            }
+            Assert.Equal(Text(vector, "digits"), SyncRelayIdentity.ApprovalDigits(Hex(vector, "transcript")));
+        }
+        foreach (var vector in All("relayAddresses")) Assert.Equal(Optional(vector, "address"), SyncRelayAddress.Parse(Text(vector, "input"))?.Text);
+    }
+
+    [Fact]
     public void SpaceKeysAreDerivedTheSameWay()
     {
         foreach (var vector in All("spaceKeys"))

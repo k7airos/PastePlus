@@ -43,6 +43,10 @@ internal sealed record SyncTiming
     public double Doubt { get; init; } = 3;
     public double Handshake { get; init; } = 15;
     public double DialStagger { get; init; } = 0.15;
+    /// <summary>直连先试这么久，还没通就同时请中继接通。</summary>
+    public double RelayDelay { get; init; } = 0.6;
+    /// <summary>走上中继以后，过多久再试一次直连。</summary>
+    public double DirectRetry { get; init; } = 10;
     public double Housekeeping { get; init; } = 5;
     /// <summary>断开不久的设备重试得勤一些，之后逐步放慢。</summary>
     public IReadOnlyList<(double Within, double Delay)> Retry { get; init; } = [(20, 1.5), (120, 5), (600, 15), (double.PositiveInfinity, 60)];

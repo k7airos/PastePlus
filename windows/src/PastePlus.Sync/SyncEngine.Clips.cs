@@ -198,7 +198,7 @@ public sealed partial class SyncEngine
 
     /// <summary>走组网工具时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。</summary>
     private int InlineBudget => Configuration.InlineBudget
-        ?? (MainLinks().Exists(link => SyncAddress.Kind(link.RemoteHost ?? "") == SyncNetworkKind.Overlay) ? 12 << 10 : SyncProtocol.InlineBudget);
+        ?? (MainLinks().Exists(link => link.IsRelayed || SyncAddress.Kind(link.RemoteHost ?? "") == SyncNetworkKind.Overlay) ? 12 << 10 : SyncProtocol.InlineBudget);
 
     private SyncOutgoingStore.Entry Pack(SyncLocalClip clip, SyncTimestamp id, bool isDirect = false)
     {
@@ -363,7 +363,12 @@ public sealed partial class SyncEngine
         {
             Deliver(local.Content, transfer);
         }
-        else if (draft.TransferSize <= _preferences.AutomaticLimit)
+        else if (RelayLimits(id) is { } limit && draft.TransferSize > limit.Transfer)
+        {
+            Log($"too large for the relay: {draft.TransferSize}");
+            if (isNewest) Emit(new SyncEvent.Notice(SyncNoticeKind.TooLargeForRelay, NameOf(id), limit.Transfer));
+        }
+        else if (draft.TransferSize <= Math.Min(_preferences.AutomaticLimit, RelayLimits(id)?.Automatic ?? long.MaxValue))
         {
             // 已经有更新的复制也照样接收，传完只进历史。
             Begin(transfer);
@@ -491,7 +496,13 @@ public sealed partial class SyncEngine
             Report(transfer, SyncTransferPhase.Waiting);
             return;
         }
-        transfer.WaitingSince = null;
+        if (RelayLimits(transfer.PeerId) is { } limit && transfer.Draft.TransferSize > limit.Transfer)
+        {
+            End(transfer, SyncTransferPhase.Failed, SyncError.RelayLimit);
+            return;
+        }
+        // 中继正忙时会来回试几次，一直没有接通的话要记着等了多久。
+        if (!main.IsRelayed || transfer.IsSmall) transfer.WaitingSince = null;
         Report(transfer, SyncTransferPhase.Running);
         // 不大的直接走传消息的连接，不用等另一条连上，也不用排在大文件后面。
         if (transfer.IsSmall && (bulk is null || IsBusy(bulk)))
@@ -504,16 +515,31 @@ public sealed partial class SyncEngine
             Use(bulk, transfer);
             return;
         }
-        if (main.IsInitiator) OpenBulk(transfer.PeerId); else Send(new SyncDial(), main);
+        // 经过中继时两边都能请它接通，由要内容的一方来。
+        if (main.IsInitiator || main.IsRelayed) OpenBulk(transfer.PeerId); else Send(new SyncDial(), main);
         transfer.Fallback?.Cancel();
         transfer.Fallback = Queue.PostDelayed(Configuration.Timing.BulkPatience, () =>
         {
-            if (transfer is { Link: null, IsOver: false } && _peers.GetValueOrDefault(transfer.PeerId)?.Main is { } current) Use(current, transfer);
+            if (transfer is not { Link: null, IsOver: false } || _peers.GetValueOrDefault(transfer.PeerId)?.Main is not { } current) return;
+            if (!current.IsRelayed)
+            {
+                Use(current, transfer);
+                return;
+            }
+            // 中继给传消息的连接限了速，不能拿来传大内容，过一会儿再请它接通。
+            transfer.WaitingSince ??= SyncClock.Now;
+            FindLink(transfer);
+            if (transfer is { Link: null, IsOver: false }) Report(transfer, SyncTransferPhase.Waiting);
         });
     }
 
     private void OpenBulk(string id)
     {
+        if (_peers.GetValueOrDefault(id)?.Main?.IsRelayed == true)
+        {
+            OpenRelayedBulk(id);
+            return;
+        }
         if (_peers.GetValueOrDefault(id) is not { Main.Endpoint: { } endpoint } peer || Record(id) is not { } record
             || peer.Bulk.Exists(link => !link.IsClosed)) return;
         Open([endpoint], record.PublicKey, SyncLinkPurpose.Bulk, link =>
@@ -559,6 +585,7 @@ public sealed partial class SyncEngine
         if (transfer.IsOver) return;
         transfer.Fallback?.Cancel();
         transfer.Link = link;
+        transfer.WaitingSince = null;
         // 从已经收到的地方接着要；还在路上的旧数据按序号丢弃。
         transfer.NextRequest = transfer.NextArrival;
         transfer.Pace.Note(transfer.Status.Completed, SyncClock.Now);

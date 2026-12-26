@@ -59,6 +59,8 @@ public sealed partial class SyncEngine
         Queue = new SyncQueue(error => Log($"unexpected {error.GetType().Name}: {error.StackTrace}"));
         _files = new SyncQueue(error => Log($"unexpected {error.GetType().Name} on files: {error.StackTrace}"));
         _transport = new SyncTransport(this);
+        _relay = new SyncRelayClient(Queue);
+        ListenToRelay();
         // 还没有启动（用户关着同步）时，设置页也要能看到名单。
         Queue.Post(EmitStatus);
     }
@@ -97,13 +99,16 @@ public sealed partial class SyncEngine
     });
 
     /// <summary>用恢复码加入。不在同一局域网时，还要用 <see cref="Connect"/> 给出另一台设备的地址。</summary>
+    /// <param name="relay">不在同一个网络时要经过的中继。空间里已经设过的话，以那边的为准。</param>
     /// <exception cref="SyncCodeException">恢复码输入有误。</exception>
-    public void JoinSpace(string recoveryCode)
+    public void JoinSpace(string recoveryCode, (string Address, string Code)? relay = null)
     {
         var key = SyncSpaceKey.FromRecoveryCode(recoveryCode);
         Queue.Post(() =>
         {
-            if (!Vault.IsConfigured) Join(key, epoch: 0, [], []);
+            if (Vault.IsConfigured) return;
+            if (relay is { } chosen) Vault.Relay = new SyncRelaySettings(chosen.Address, chosen.Code, ChangedAt: 1);
+            Join(key, epoch: 0, [], []);
         });
     }
 
@@ -174,10 +179,11 @@ public sealed partial class SyncEngine
         Vault.State.JoinedAt = now;
         Vault.State.Devices = [.. devices.Where(device => device.Id != Vault.Identity.Id)];
         Vault.State.Removed = [.. removed];
-        _issues.RemoveAll(issue => issue is SyncIssue.Removed or SyncIssue.OutdatedCode);
+        _issues.RemoveAll(issue => issue is SyncIssue.Removed or SyncIssue.OutdatedCode or SyncIssue.Declined);
         Vault.Adopt(key, epoch, now);
         SaveNow();
         if (_isRunning) _transport.RefreshAdvertisement(); else StartNetwork();
+        UpdateRelay();
         DialEveryone();
         EmitStatus();
     }
@@ -190,7 +196,11 @@ public sealed partial class SyncEngine
         _manualEndpoints.Clear();
         _outgoing.Clear();
         (_currentArrival, _lastLocal) = (null, null);
-        _issues.RemoveAll(issue => issue is not (SyncIssue.Removed or SyncIssue.OutdatedCode));
+        _issues.RemoveAll(issue => issue is not (SyncIssue.Removed or SyncIssue.OutdatedCode or SyncIssue.Declined));
+        _approvals.Clear();
+        _approved.Clear();
+        _joinWaits.Clear();
+        _lastRelayedDial.Clear();
         SaveNow();
         EmitStatus();
     }
@@ -203,7 +213,10 @@ public sealed partial class SyncEngine
         Vault.Adopt(SyncSpaceKey.Create(), Vault.State.Epoch + 1, SyncClock.WallMillis);
         SaveNow();
         foreach (var link in MainLinks()) SendRekey(link);
+        // 正等着同意的设备拿的是旧恢复码。
+        foreach (var approval in _approvals.Values.ToList()) approval.Link.Close();
         _transport.RefreshAdvertisement();
+        UpdateRelay();
         DialEveryone();
         EmitStatus();
     }
@@ -218,6 +231,7 @@ public sealed partial class SyncEngine
     {
         if (!_isRunning) return;
         if (RefreshOwnEndpoints() && _ownEndpoints.Count > 0) Reconnect();
+        else if (_relay.State != SyncRelayState.Online) _relay.Reconnect();
         EmitStatus();
     }
 
@@ -246,7 +260,7 @@ public sealed partial class SyncEngine
         {
             // 问它没有回音，还不能算断线，但也别说还连着。线路慢时晚几秒很正常，所以多等一会儿再改口。
             var isInDoubt = main.HasBeenSilent(timing.Doubt * 2) && !peer.IsTransferring(timing.Probe);
-            return isInDoubt ? SyncConnection.Connecting : SyncAddress.Route(main.RemoteHost ?? "");
+            return isInDoubt ? SyncConnection.Connecting : main.IsRelayed ? SyncConnection.Relay : SyncAddress.Route(main.RemoteHost ?? "");
         }
         if (peer.SaidGoodbye) return SyncConnection.Stopped;
         return SyncClock.Now - peer.LostAt < timing.Reconnecting ? SyncConnection.Connecting : SyncConnection.Offline;
@@ -301,6 +315,8 @@ public sealed partial class SyncEngine
             state.DescribeItselfAs(settled);
             hasChanged = true;
         }
+        // 别的设备上已经同意了，这里不用再问。
+        foreach (var id in _approvals.Keys.Where(id => Record(id) is not null).ToList()) Approve(id);
         foreach (var name in joined) Emit(new SyncEvent.Notice(SyncNoticeKind.DeviceJoined, name));
         if (!hasChanged) return;
         BroadcastInfo(except: from);
@@ -360,7 +376,8 @@ public sealed partial class SyncEngine
         var colors = Colors();
         var status = new SyncStatus(
             Vault.IsConfigured, _isRunning, Vault.IsConfigured && Vault.State.Epoch == 0, Vault.Identity.Id, Vault.State.Name, colors[Vault.Identity.Id],
-            [.. Vault.State.Devices.Select(Describe)], [.. _issues], _transport.Port, [.. _ownEndpoints.Select(endpoint => endpoint.Host)]);
+            [.. Vault.State.Devices.Select(Describe)], [.. _issues], _transport.Port, [.. _ownEndpoints.Select(endpoint => endpoint.Host)],
+            RelayStatus, [.. _approvals.Values.Select(item => item.Request).OrderBy(request => request.Id, StringComparer.Ordinal)], [.. _joinWaits.Values]);
         if (status.Equals(_lastStatus)) return;
         _lastStatus = status;
         Emit(new SyncEvent.StatusChanged(status));
@@ -403,6 +420,7 @@ public sealed partial class SyncEngine
         _isRunning = true;
         _transport.Start();
         ScheduleHousekeeping();
+        UpdateRelay();
         DiscardUnfinishedFiles();
         CleanReceivedFiles();
         DialEveryone();
@@ -427,6 +445,7 @@ public sealed partial class SyncEngine
         _peers.Clear();
         foreach (var link in _links.Values.ToList()) link.CloseAfterSending();
         _transport.Stop();
+        UpdateRelay();
         _ownEndpoints = [];
         EmitStatus();
     }
@@ -466,13 +485,21 @@ public sealed partial class SyncEngine
             }
             if (peer.Main?.HasBeenSilent(timing.Doubt) == true && !peer.IsTransferring(timing.Probe)) Dial(peer.Id);
         }
+        // 等人点同意可能要几分钟，这期间也要有动静，否则中继会当成断线。
+        foreach (var link in _links.Values.Where(link => link.IsWaitingForApproval && now - link.LastReceived >= heartbeat).ToList()) link.Probe(timing.Probe);
+        // 旧钥匙过期之后，不再守着它的空间。
+        UpdateRelay();
         // 一直没有数据进来时，也要让界面上的速度跟着降下来。
         foreach (var transfer in _transfers.Values.Where(item => item is { Status.Phase: SyncTransferPhase.Running, Draft.TransferSize: > 0 }))
         {
             Report(transfer, SyncTransferPhase.Running);
         }
         // 用恢复码加入后还没找到任何设备：附近有的话隔一会儿再试一次。
-        if (Vault.State.Devices.Count == 0) _transport.EvaluateServices();
+        if (Vault.State.Devices.Count == 0)
+        {
+            _transport.EvaluateServices();
+            DialUnknownThroughRelay();
+        }
         ExpireOutgoing(now);
         SyncBuffer.Trim();
         if (now - _lastCleaning > 3600) CleanReceivedFiles();
@@ -520,8 +547,11 @@ internal sealed class SyncPeer(string id)
     /// <summary>对方主动说了要停止同步，不用急着重连。</summary>
     public bool SaidGoodbye { get; set; }
 
-    /// <summary>没有连接，或者现有的连接问了还没有回音。</summary>
-    public bool NeedsDial => Main?.IsAwaitingPong ?? true;
+    /// <summary>没有连接，或者现有的连接问了还没有回音。走着中继的也一直找机会换成直连。</summary>
+    public bool NeedsDial => Main is not { IsAwaitingPong: false, IsRelayed: false };
+
+    /// <summary>已经请中继接通传大内容的连接，还没有回音。</summary>
+    public bool IsCallingBulk { get; set; }
 
     public SyncDirectSupport Direct { get; set; }
 

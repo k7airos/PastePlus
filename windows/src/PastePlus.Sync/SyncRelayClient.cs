@@ -1,0 +1,328 @@
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Threading.Channels;
+
+namespace PastePlus.Sync;
+
+internal enum SyncRelayRefusal
+{
+    Offline,
+    Busy,
+    Quota,
+    Access,
+    Unreachable,
+}
+
+/// <summary>打开一条已经由中继接通的连接，打开后对面就是另一台设备。</summary>
+internal delegate Task<WebSocket> SyncRelayDial(CancellationToken cancellation);
+
+/// <summary>
+/// 与中继之间常驻的控制连接：登录、知道谁在线、请中继接通另一台设备。内容不走这里。
+/// 只在引擎的队列上使用。
+/// </summary>
+internal sealed class SyncRelayClient(SyncQueue queue)
+{
+    /// <param name="Keys">现在的空间密钥在前，后面是还没过期的旧钥匙：离线很久的设备拿着旧钥匙回来，也要找得到它。</param>
+    public sealed record Setup(SyncRelaySettings Settings, IReadOnlyList<SyncSpaceKey> Keys, string Device)
+    {
+        public bool Equals(Setup? other) => other is not null && Settings == other.Settings && Device == other.Device && Keys.SequenceEqual(other.Keys);
+        public override int GetHashCode() => HashCode.Combine(Settings, Device);
+    }
+
+    /// <summary>另一台设备请中继接通本机。</summary>
+    public sealed record Caller(SyncSpaceKey Key, string Tag, SyncLinkPurpose Purpose);
+
+    private const double PingInterval = 25;
+    private const double Patience = 12;
+    private static readonly double[] Delays = [1, 2, 5, 10, 30];
+
+    private SyncRelayAddress? _address;
+    private Connection? _connection;
+    private List<HashSet<string>> _present = [];
+    private readonly Dictionary<string, Action<SyncRelayDial?, SyncRelayRefusal?>> _requests = [];
+    private int _failures;
+    private SyncDelayedAction? _retry;
+    private double _lastHeard;
+
+    public Setup? Current { get; private set; }
+    public SyncRelayLimits Limits { get; private set; } = new();
+    public SyncRelayState State { get; private set; }
+
+    public Action? OnChange { get; set; }
+    /// <summary>有设备上线了。</summary>
+    public Action<SyncSpaceKey, string>? OnPresent { get; set; }
+    public Action<Caller, SyncRelayDial>? OnCall { get; set; }
+    public Action<string>? Log { get; set; }
+
+    /// <summary>一条控制连接。收到的消息都投递到队列上。</summary>
+    private sealed class Connection
+    {
+        public Channel<byte[]> Outgoing { get; } = Channel.CreateUnbounded<byte[]>(new() { SingleReader = true });
+        public CancellationTokenSource Closed { get; } = new();
+
+        public void Close()
+        {
+            Outgoing.Writer.TryComplete();
+            Closed.Cancel();
+        }
+    }
+
+    // MARK: 启停
+
+    /// <summary>设置、钥匙或身份变了就重新登录，没变则什么也不做。null 表示不用中继。</summary>
+    public void Update(Setup? next)
+    {
+        if (Equals(next, Current)) return;
+        Current = next;
+        _address = next is null ? null : SyncRelayAddress.Parse(next.Settings.Address);
+        _failures = 0;
+        Drop();
+        if (_address is null) Set(SyncRelayState.Off); else Connect();
+    }
+
+    /// <summary>网络变了或刚唤醒：原来的连接多半已经不通，直接换一条。</summary>
+    public void Reconnect()
+    {
+        if (_address is null) return;
+        _failures = 0;
+        Drop();
+        Connect();
+    }
+
+    private void Set(SyncRelayState state)
+    {
+        if (State == state) return;
+        State = state;
+        OnChange?.Invoke();
+    }
+
+    private void Drop()
+    {
+        _retry?.Cancel();
+        _retry = null;
+        _connection?.Close();
+        _connection = null;
+        _present = [];
+        var waiting = _requests.Values.ToList();
+        _requests.Clear();
+        foreach (var reply in waiting) reply(null, SyncRelayRefusal.Unreachable);
+    }
+
+    private void Connect()
+    {
+        if (_address is not { } address) return;
+        if (State is SyncRelayState.Off or SyncRelayState.Online) Set(SyncRelayState.Connecting);
+        var connection = new Connection();
+        _connection = connection;
+        _ = Task.Run(() => RunAsync(address, connection));
+        queue.PostDelayed(Patience, () =>
+        {
+            if (_connection == connection && State != SyncRelayState.Online) Lose(SyncRelayState.Unreachable);
+        });
+    }
+
+    private async Task RunAsync(SyncRelayAddress address, Connection connection)
+    {
+        try
+        {
+            using var socket = await address.OpenAsync("/v1/control", token: null, connection.Closed.Token).ConfigureAwait(false);
+            var sending = SendAsync(socket, connection);
+            var buffer = new byte[64 << 10];
+            var count = 0;
+            while (true)
+            {
+                if (count == buffer.Length) throw new SyncException(SyncError.TooLarge);
+                var got = await socket.ReceiveAsync(buffer.AsMemory(count), connection.Closed.Token).ConfigureAwait(false);
+                if (got.MessageType == WebSocketMessageType.Close) break;
+                count += got.Count;
+                if (!got.EndOfMessage) continue;
+                var message = SyncJson.Decode(buffer.AsSpan(0, count), SyncJson.Wire.SyncRelayMessage);
+                count = 0;
+                queue.Post(() =>
+                {
+                    if (_connection != connection) return;
+                    _lastHeard = SyncClock.Now;
+                    Handle(message);
+                });
+            }
+        }
+        catch (Exception error) when (error is SyncException || IsConnectionError(error))
+        {
+        }
+        queue.Post(() =>
+        {
+            if (_connection == connection) Lose(SyncRelayState.Unreachable);
+        });
+    }
+
+    private static async Task SendAsync(WebSocket socket, Connection connection)
+    {
+        try
+        {
+            await foreach (var message in connection.Outgoing.Reader.ReadAllAsync(connection.Closed.Token).ConfigureAwait(false))
+            {
+                await socket.SendAsync(message, WebSocketMessageType.Text, endOfMessage: true, connection.Closed.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error) when (IsConnectionError(error))
+        {
+            // 收的那一边会同时发现，由它处理。
+        }
+    }
+
+    internal static bool IsConnectionError(Exception error) =>
+        error is WebSocketException or HttpRequestException or SocketException or OperationCanceledException or ObjectDisposedException or IOException or InvalidOperationException;
+
+    /// <summary>断开了，过一会儿再连。准入码不对之类的问题重试也没用，隔久一点。</summary>
+    private void Lose(SyncRelayState? problem)
+    {
+        if (_connection is null) return;
+        Drop();
+        _failures++;
+        var delay = problem is SyncRelayState.AccessDenied or SyncRelayState.Incompatible or SyncRelayState.TooManyDevices
+            ? 120 : Delays[Math.Min(_failures, Delays.Length) - 1];
+        // 偶尔断一下不用说，连着几次都不行才算有问题。
+        if (problem is { } reason && (reason != SyncRelayState.Unreachable || _failures >= 3)) Set(reason);
+        else if (State == SyncRelayState.Online) Set(SyncRelayState.Connecting);
+        // 服务器重启后，不要让所有设备在同一刻涌回来。
+        _retry = queue.PostDelayed(delay * (0.7 + Random.Shared.NextDouble() * 0.6), Connect);
+    }
+
+    // MARK: 收发
+
+    private void Send(SyncRelayMessage message) => _connection?.Outgoing.Writer.TryWrite(SyncJson.Encode(message, SyncJson.Wire.SyncRelayMessage));
+
+    private void Handle(SyncRelayMessage message)
+    {
+        if (Current is not { } setup || _address is not { } address) return;
+        switch (message.Type)
+        {
+            case "challenge":
+                if (Nonce(message.Nonce) is not { } nonce)
+                {
+                    Lose(SyncRelayState.Incompatible);
+                    return;
+                }
+                Send(new SyncRelayMessage("auth", V: 1, Access: setup.Settings.Code,
+                    Spaces: [.. setup.Keys.Select(key => SyncRelayIdentity.Claim(key, setup.Device, address.Host, nonce))]));
+                break;
+            case "ready":
+                _failures = 0;
+                Limits = message.Limits ?? new SyncRelayLimits();
+                _present = [.. setup.Keys.Select(_ => new HashSet<string>(StringComparer.Ordinal))];
+                foreach (var item in message.Present ?? [])
+                {
+                    if (item.Space >= 0 && item.Space < _present.Count) _present[item.Space].Add(item.Device);
+                }
+                Log?.Invoke($"relay ready, {_present.Sum(tags => tags.Count)} others online");
+                KeepAlive(_connection!);
+                Set(SyncRelayState.Online);
+                foreach (var (index, tags) in _present.Index().ToList())
+                {
+                    foreach (var tag in tags.ToList()) OnPresent?.Invoke(setup.Keys[index], tag);
+                }
+                break;
+            case "join" when Place(message) is { } place:
+                _present[place.Space].Add(place.Tag);
+                OnPresent?.Invoke(setup.Keys[place.Space], place.Tag);
+                break;
+            case "leave" when Place(message) is { } place:
+                _present[place.Space].Remove(place.Tag);
+                break;
+            case "session" when message.Id is { } id && _requests.Remove(id, out var reply):
+                if (message.Token is { } token) reply(Session(address, token), null); else reply(null, SyncRelayRefusal.Unreachable);
+                break;
+            case "refused" when message.Id is { } id && _requests.Remove(id, out var reply):
+                reply(null, message.Reason switch
+                {
+                    "offline" => SyncRelayRefusal.Offline,
+                    "quota" => SyncRelayRefusal.Quota,
+                    "access" => SyncRelayRefusal.Access,
+                    _ => SyncRelayRefusal.Busy,
+                });
+                break;
+            case "incoming" when Place(message) is { } place && message.Token is { } ticket:
+                OnCall?.Invoke(new Caller(setup.Keys[place.Space], place.Tag, message.Kind == "bulk" ? SyncLinkPurpose.Bulk : SyncLinkPurpose.Main), Session(address, ticket));
+                break;
+            case "denied":
+                Log?.Invoke($"relay denied: {message.Reason}");
+                Lose(message.Reason switch
+                {
+                    "access" => SyncRelayState.AccessDenied,
+                    "devices" => SyncRelayState.TooManyDevices,
+                    "version" or "signature" => SyncRelayState.Incompatible,
+                    "busy" => SyncRelayState.Busy,
+                    // 被本机的另一条连接顶替，或者以后新增的原因。
+                    _ => null,
+                });
+                break;
+        }
+    }
+
+    private static byte[]? Nonce(string? text)
+    {
+        try
+        {
+            return text is { Length: >= 32 } ? Convert.FromHexString(text) : null;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static SyncRelayDial Session(SyncRelayAddress address, string token) => cancellation => address.OpenAsync("/v1/session", token, cancellation);
+
+    private (int Space, string Tag)? Place(SyncRelayMessage message) =>
+        message is { Space: { } space, Device: { } tag } && space >= 0 && space < _present.Count ? (space, tag) : null;
+
+    private void KeepAlive(Connection connection) => queue.PostDelayed(PingInterval, () =>
+    {
+        if (_connection != connection) return;
+        // 上一次问的还没有回音。
+        if (SyncClock.Now - _lastHeard > PingInterval * 1.8)
+        {
+            Lose(SyncRelayState.Unreachable);
+            return;
+        }
+        Send(new SyncRelayMessage("ping"));
+        KeepAlive(connection);
+    });
+
+    // MARK: 接通
+
+    /// <summary>同一空间里在线的其他设备。</summary>
+    public IReadOnlyList<string> Others(SyncSpaceKey key) =>
+        Current?.Keys.Index().FirstOrDefault(item => item.Item.Equals(key)) is { Item: not null } found && found.Index < _present.Count ? [.. _present[found.Index]] : [];
+
+    /// <summary>这台设备现在在哪个空间里。拿着新钥匙的优先。</summary>
+    public SyncSpaceKey? KeyFor(string device)
+    {
+        if (State != SyncRelayState.Online || Current is not { } setup) return null;
+        for (var index = 0; index < _present.Count; index++)
+        {
+            if (_present[index].Contains(setup.Keys[index].RelayTag(device))) return setup.Keys[index];
+        }
+        return null;
+    }
+
+    /// <summary>请中继接通一台设备。</summary>
+    public void Call(string tag, SyncSpaceKey key, SyncLinkPurpose purpose, Action<SyncRelayDial?, SyncRelayRefusal?> reply)
+    {
+        var space = Current?.Keys.ToList().FindIndex(item => item.Equals(key)) ?? -1;
+        if (State != SyncRelayState.Online || space < 0)
+        {
+            reply(null, SyncRelayRefusal.Unreachable);
+            return;
+        }
+        var id = SyncBytes.RandomId();
+        _requests[id] = reply;
+        Send(new SyncRelayMessage("open", Id: id, Space: space, Device: tag, Kind: purpose == SyncLinkPurpose.Bulk ? "bulk" : "main"));
+        queue.PostDelayed(Patience, () =>
+        {
+            if (_requests.Remove(id, out var waiting)) waiting(null, SyncRelayRefusal.Unreachable);
+        });
+    }
+}

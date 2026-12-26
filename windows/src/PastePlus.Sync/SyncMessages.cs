@@ -21,6 +21,7 @@ internal abstract record SyncMessage
         SyncDial => ("""{"type":"dial"}"""u8.ToArray(), []),
         SyncRekey value => (Tagged("rekey", value, SyncJson.Wire.SyncRekey), []),
         SyncDirectReport value => (Tagged("direct", value, SyncJson.Wire.SyncDirectReport), []),
+        SyncWait value => (Tagged("wait", value, SyncJson.Wire.SyncWait), []),
         SyncBye value => (Tagged("bye", new SyncByeReason(SyncJson.Name(value.Reason)), SyncJson.Wire.SyncByeReason), []),
         _ => throw new SyncException(SyncError.Malformed),
     };
@@ -36,6 +37,7 @@ internal abstract record SyncMessage
         "dial" => new SyncDial(),
         "rekey" => SyncJson.Decode(meta, SyncJson.Wire.SyncRekey),
         "direct" => SyncJson.Decode(meta, SyncJson.Wire.SyncDirectReport),
+        "wait" => SyncJson.Decode(meta, SyncJson.Wire.SyncWait),
         "bye" => new SyncBye(SyncJson.Rejection(SyncJson.Decode(meta, SyncJson.Wire.SyncByeReason).Reason)),
         // 更高版本新增的消息，忽略即可。
         _ => new SyncUnknownMessage(),
@@ -63,15 +65,22 @@ internal enum SyncLinkPurpose
 /// <summary>握手后的第一条消息。对方可能还拿着旧钥匙，甚至已经被移除，所以只放确认身份必需的内容。</summary>
 /// <param name="Epoch">第几代空间密钥；用恢复码加入、还不知道是第几代时为 0。</param>
 /// <param name="Instance">每次启动都不同。钥匙相同而它不同，说明有另一台电脑用着同一个身份。</param>
-internal sealed record SyncHello(string Device, int Epoch, string KeyID, SyncLinkPurpose Purpose, string Instance) : SyncMessage;
+/// <param name="Name">经过中继时带上，对方不认识这台设备的话，要拿给用户看。</param>
+internal sealed record SyncHello(
+    string Device, int Epoch, string KeyID, SyncLinkPurpose Purpose, string Instance,
+    string? Name = null, [property: JsonPropertyName("os")] SyncPlatform? Platform = null) : SyncMessage;
+
+/// <summary>新设备要等用户同意时，告诉它在哪台设备上等。</summary>
+internal sealed record SyncWait(string Name) : SyncMessage;
 
 /// <summary>确认是同一空间的设备以后才交换的内容。</summary>
 /// <param name="Clock">见过的最大时刻。两台电脑的时钟可能差几小时，对齐之后，后复制的才总是排在后面。</param>
 /// <param name="Latest">本机自己最近的一次复制，只在它仍是当前共享内容时才带上。</param>
+/// <param name="Relay">中继的地址和准入码，整个空间共用。</param>
 /// <param name="Receives">本机现在愿不愿意接收。没有这一项的是早期版本，还不认识「指定发给一台设备」。</param>
 internal sealed record SyncInfo(
     IReadOnlyList<SyncDeviceRecord> Devices, IReadOnlyList<string> Removed, SyncTimestamp? Clock = null, SyncLatest? Latest = null,
-    bool? Receives = null) : SyncMessage;
+    bool? Receives = null, SyncRelaySettings? Relay = null) : SyncMessage;
 
 /// <param name="Age">多少毫秒以前复制的，由发送方按自己的时钟算好，不跨设备比较时钟。</param>
 internal sealed record SyncLatest(SyncTimestamp Id, long Age);
@@ -177,6 +186,8 @@ internal sealed record SyncDirectReport(
         SyncError.DiskFull => "diskFull",
         SyncError.SourceUnavailable => "source",
         SyncError.TimedOut => "timedOut",
+        SyncError.RelayLimit => "relayLimit",
+        SyncError.RelayQuota => "relayQuota",
         _ => "malformed",
     });
 
@@ -197,6 +208,8 @@ internal sealed record SyncDirectReport(
         "diskFull" => SyncError.DiskFull,
         "source" => SyncError.SourceUnavailable,
         "timedOut" => SyncError.TimedOut,
+        "relayLimit" => SyncError.RelayLimit,
+        "relayQuota" => SyncError.RelayQuota,
         _ => SyncError.Malformed,
     };
 }

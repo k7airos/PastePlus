@@ -3,12 +3,15 @@ import PastePlusSync
 
 /// Windows 版的同步核心，跑在单独的进程里，用逐行的 JSON 操控。见 windows/tools/PastePlus.SyncPeer。
 final class SyncWindowsPeer: @unchecked Sendable {
-    struct Device: Decodable { let id, name, platform, direct: String; let color: Int; let isConnected: Bool }
+    struct Device: Decodable { let id, name, platform, direct, route: String; let color: Int; let isConnected: Bool }
+    struct Joining: Decodable { let id: String?; let name, digits: String }
 
     /// 各种事件共用一个类型，没有的字段就是空的。
     struct Event: Decodable {
         let event: String
-        var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason: String?
+        var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason, relay: String?
+        var requests, waits: [Joining]?
+        var quota: Bool?
         var html, rtf, native, image: Data?
         var isConfigured, isCurrent, isSent, isDirect: Bool?
         var port: UInt16?
@@ -27,6 +30,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
         var offers: [Event] = []
         var transfers: [Event] = []
         var deliveries: [Event] = []
+        var notices: [Event] = []
         /// 对命令的答复，按收到的顺序。
         var replies: [Event] = []
 
@@ -79,6 +83,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
             case "offer": snapshot.offers.append(event)
             case "transfer": snapshot.transfers.append(event)
             case "delivery": snapshot.deliveries.append(event)
+            case "notice": snapshot.notices.append(event)
             case "clip":
                 snapshot.clips.append(event)
                 if event.isCurrent == true { snapshot.clipboard = event.fingerprint }

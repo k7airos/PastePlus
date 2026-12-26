@@ -52,6 +52,7 @@ public sealed partial class SyncEngine
             Dial(device.Id, evenIfConnected: true);
         }
         DialManualEndpoints();
+        _relay.Reconnect();
         EmitStatus();
     }
 
@@ -77,7 +78,9 @@ public sealed partial class SyncEngine
         var peer = Peer(id);
         if (peer.Attempt is not null || (!peer.NeedsDial && !evenIfConnected)) return;
         var candidates = Candidates(record, peer);
-        if (candidates.Count == 0)
+        // 已经有能用的连接时，再拨只是为了换成直连。
+        var relayKey = peer.Main is { IsAwaitingPong: false } ? null : _relay.KeyFor(id);
+        if (candidates.Count == 0 && relayKey is null)
         {
             ScheduleDial(id, RetryDelay(peer));
             return;
@@ -88,7 +91,7 @@ public sealed partial class SyncEngine
             if (current is not null) current.Attempt = null;
             if (link is not null) Begin(link);
             else if (current is { NeedsDial: true }) ScheduleDial(id, RetryDelay(current));
-        });
+        }, relayKey is null ? null : (id, relayKey));
     }
 
     /// <summary>顺序：上次连通的地址、自动发现的位置、局域网地址、组网工具地址。</summary>
@@ -137,9 +140,21 @@ public sealed partial class SyncEngine
 
     /// <summary>依次错开开拨，第一条握手成功、身份也对得上的胜出，其余取消。</summary>
     /// <param name="publicKey">应当接电话的设备；null 表示谁都可以。</param>
-    private SyncDialAttempt Open(IReadOnlyList<SyncEndpoint> endpoints, byte[]? publicKey, SyncLinkPurpose purpose, Action<SyncLink?> settle)
+    /// <param name="route">直连一时不通的话，同时请中继接通这台设备。</param>
+    private SyncDialAttempt Open(
+        IReadOnlyList<SyncEndpoint> endpoints, byte[]? publicKey, SyncLinkPurpose purpose, Action<SyncLink?> settle,
+        (string Device, SyncSpaceKey Key)? route = null)
     {
-        var attempt = new SyncDialAttempt(endpoints.Count);
+        var attempt = new SyncDialAttempt(endpoints.Count + (route is null ? 0 : 1));
+        if (route is { } relayed)
+        {
+            attempt.Pending.Add(Queue.PostDelayed(endpoints.Count == 0 ? 0 : Configuration.Timing.RelayDelay, () => Call(relayed.Device, relayed.Key, purpose, (link, _) =>
+            {
+                if (attempt.IsOver) link?.Close();
+                else if (link is null) GiveUp(attempt, settle);
+                else Start(link, publicKey, attempt, settle, retry: null);
+            })));
+        }
         foreach (var (index, endpoint) in endpoints.Index())
         {
             attempt.Pending.Add(Queue.PostDelayed(
@@ -154,6 +169,19 @@ public sealed partial class SyncEngine
     {
         if (attempt.IsOver || keys.Length == 0) return;
         var link = new SyncLink(MakeLinkNumber(), endpoint, new SyncLinkMode(keys.Span[0]), Vault.Identity, Queue) { Purpose = purpose };
+        // 连上了却马上被断开，多半是对方不认这把钥匙。用旧钥匙再试，好把换钥匙的消息送到。
+        Start(link, publicKey, attempt, settle, keys.Length < 2 ? null : () => Open(endpoint, keys[1..], publicKey, purpose, attempt, settle));
+    }
+
+    private static void GiveUp(SyncDialAttempt attempt, Action<SyncLink?> settle)
+    {
+        if (--attempt.Remaining > 0 || attempt.IsOver) return;
+        attempt.Finish(winner: null);
+        settle(null);
+    }
+
+    private void Start(SyncLink link, byte[]? publicKey, SyncDialAttempt attempt, Action<SyncLink?> settle, Action? retry)
+    {
         attempt.Links.Add(link);
         link.OnOpen = _ =>
         {
@@ -171,7 +199,7 @@ public sealed partial class SyncEngine
                 // 这个地址现在属于另一台自己的设备：照样可以用，但不算这次拨号成功。
                 attempt.Links.Remove(link);
                 Begin(link);
-                GiveUp();
+                GiveUp(attempt, settle);
             }
         };
         link.OnClose = (_, reason) =>
@@ -180,18 +208,9 @@ public sealed partial class SyncEngine
             if (attempt.IsOver) return;
             // 拨不通很平常（对方关机、地址过期），只记连上了却被拒绝的。
             if (link.DidConnect) Log($"dial #{link.Number} refused: {reason}");
-            // 连上了却马上被断开，多半是对方不认这把钥匙。用旧钥匙再试，好把换钥匙的消息送到。
-            if (link.DidConnect && reason != SyncError.TimedOut && keys.Length > 1) Open(endpoint, keys[1..], publicKey, purpose, attempt, settle);
-            else GiveUp();
+            if (link.DidConnect && reason != SyncError.TimedOut && retry is not null) retry(); else GiveUp(attempt, settle);
         };
         link.Start(Configuration.Timing.Handshake);
-
-        void GiveUp()
-        {
-            if (--attempt.Remaining > 0 || attempt.IsOver) return;
-            attempt.Finish(winner: null);
-            settle(null);
-        }
     }
 
     // MARK: 接听
@@ -262,7 +281,7 @@ public sealed partial class SyncEngine
         if (link.IsInitiator) SendHello(link);
         Queue.PostDelayed(Configuration.Timing.Handshake, () =>
         {
-            if (!link.IsRegistered) link.Close(SyncError.TimedOut);
+            if (link is { IsRegistered: false, IsWaitingForApproval: false }) link.Close(SyncError.TimedOut);
         });
     }
 
@@ -274,7 +293,8 @@ public sealed partial class SyncEngine
             return;
         }
         link.DidSendHello = true;
-        Send(new SyncHello(Vault.Identity.Id, Vault.State.Epoch, space.KeyId, link.Purpose, _instance), link);
+        Send(new SyncHello(Vault.Identity.Id, Vault.State.Epoch, space.KeyId, link.Purpose, _instance,
+            link.IsRelayed ? Vault.State.Name : null, link.IsRelayed ? SyncPlatform.Windows : null), link);
     }
 
     private void Receive(SyncHello hello, SyncLink link)
@@ -311,6 +331,23 @@ public sealed partial class SyncEngine
             Reject(link, Vault.State.Removed.Contains(hello.Device) ? SyncRejection.Removed : SyncRejection.OutdatedCode);
             return;
         }
+        if (known is null && link.IsRelayed && (Vault.State.Epoch > 0 || hello.Epoch == 0) && !_approved.Contains(hello.Device))
+        {
+            // 两台都还没有加入的设备互相帮不上忙。
+            if (Vault.State.Epoch > 0) AskToJoin(hello, link); else link.Close();
+            return;
+        }
+        Welcome(hello, link);
+    }
+
+    /// <summary>已经确认是自己的设备：对齐钥匙，然后开始用这条连接。</summary>
+    private void Welcome(SyncHello hello, SyncLink link)
+    {
+        if (Vault.Space is not { } space)
+        {
+            link.Close();
+            return;
+        }
         if (hello.KeyID != space.KeyId)
         {
             // 两台设备在断开期间各自移除过别的设备，代数相同、钥匙不同：编号较小的一方再换一次。
@@ -335,8 +372,9 @@ public sealed partial class SyncEngine
     /// </summary>
     private void SettleDuplicates(SyncLink link, string id)
     {
-        if (Peer(id).Main is not { IsClosed: false, IsAwaitingPong: false } old || old == link || old.IsInitiator == link.IsInitiator
-            || link.IsInitiator == IsLower(Vault.Identity.Id, id))
+        if (Peer(id).Main is not { IsClosed: false, IsAwaitingPong: false } old || old == link
+            // 一条直连、一条走中继时，总是留直连。
+            || (old.IsRelayed != link.IsRelayed ? old.IsRelayed : old.IsInitiator == link.IsInitiator || link.IsInitiator == IsLower(Vault.Identity.Id, id)))
         {
             Register(link, id);
             return;
@@ -364,6 +402,8 @@ public sealed partial class SyncEngine
         var old = peer.Main;
         peer.Main = link;
         link.IsRegistered = true;
+        link.IsWaitingForApproval = false;
+        _joinWaits.Remove(link.Number);
         peer.Attempt?.Cancel();
         peer.Attempt = null;
         peer.Retry?.Cancel();
@@ -379,11 +419,20 @@ public sealed partial class SyncEngine
             if (link.RemoteEndpoint is { } remote) Vault.State.Reachable[id] = remote;
             _manualEndpoints.RemoveAll(endpoint => endpoint == link.Endpoint || endpoint == link.RemoteEndpoint);
         }
-        Log($"connected #{link.Number} {(link.IsInitiator ? "to" : "from")} {id} via {SyncAddress.Kind(link.RemoteHost ?? "")}");
+        Log($"connected #{link.Number} {(link.IsInitiator ? "to" : "from")} {id} via {(link.IsRelayed ? "Relay" : SyncAddress.Kind(link.RemoteHost ?? ""))}");
         Vault.State.LastSeen[id] = SyncClock.WallMillis;
         SendInfo(link);
         SaveSoon();
         EmitStatus();
+        if (link.IsRelayed)
+        {
+            ScheduleDial(id, Configuration.Timing.DirectRetry);
+        }
+        else
+        {
+            // 换成直连以后，正在走中继的大内容也跟着换过来。
+            foreach (var bulk in peer.Bulk.Where(bulk => bulk.IsRelayed).ToList()) bulk.Close();
+        }
         ResumeTransfers(id);
         ResumeDeliveries(peer, link);
     }
@@ -391,6 +440,11 @@ public sealed partial class SyncEngine
     private void DidClose(SyncLink link, SyncError reason)
     {
         _links.Remove(link.Number);
+        if (link.IsWaitingForApproval)
+        {
+            ForgetApproval(link);
+            EmitStatus();
+        }
         Log($"closed #{link.Number} {link.Purpose} {link.PeerId ?? "?"}: {reason}");
         if (link.PeerId is not { } id || !_peers.TryGetValue(id, out var peer)) return;
         peer.Bulk.Remove(link);
@@ -419,6 +473,7 @@ public sealed partial class SyncEngine
         Vault.State.JoinedAt = SyncClock.WallMillis;
         SaveNow();
         _transport.RefreshAdvertisement();
+        UpdateRelay();
         EmitStatus();
         Reconnect();
     }
@@ -491,6 +546,7 @@ public sealed partial class SyncEngine
             case SyncHello hello: Receive(hello, link); return;
             case SyncRekey rekey: Receive(rekey, link); return;
             case SyncBye bye: Receive(bye.Reason, link); return;
+            case SyncWait wait: Receive(wait, link); return;
         }
         // 其余消息只接受已经确认过身份的设备。
         if (!link.IsRegistered || link.PeerId is not { } id) return;
@@ -508,7 +564,7 @@ public sealed partial class SyncEngine
     // MARK: 名单、改名与换钥匙
 
     private void SendInfo(SyncLink link) => Send(
-        new SyncInfo([SelfRecord, .. Vault.State.Devices], Vault.State.Removed, _policy.Latest, _outgoing.LatestInfo(_policy), _preferences.Receives), link);
+        new SyncInfo([SelfRecord, .. Vault.State.Devices], Vault.State.Removed, _policy.Latest, _outgoing.LatestInfo(_policy), _preferences.Receives, Vault.Relay), link);
 
     private void BroadcastInfo(string? except = null)
     {
@@ -530,7 +586,13 @@ public sealed partial class SyncEngine
             false => SyncDirectSupport.Off,
             null => SyncDirectSupport.Outdated,
         };
+        _approved.Remove(id);
         Merge(info.Devices, info.Removed, id);
+        if (info.Relay is { IsValid: true } theirs && theirs.ChangedAt > (Vault.Relay?.ChangedAt ?? 0))
+        {
+            Adopt(theirs);
+            BroadcastInfo(except: id);
+        }
         if (!Vault.State.Reachable.ContainsKey(id) && link.LastingHost is { } host && own.Addresses.Count > 0)
         {
             Vault.State.Reachable[id] = new SyncEndpoint(host, own.Addresses[0].Port);
@@ -580,6 +642,7 @@ public sealed partial class SyncEngine
         if (!link.IsRegistered && link.RemoteHello is { } hello) Receive(hello, link);
         DialEveryone();
         SaveNow();
+        UpdateRelay();
         EmitStatus();
     }
 
@@ -591,6 +654,9 @@ public sealed partial class SyncEngine
         {
             case SyncRejection.OutdatedCode when Vault.State.Epoch == 0:
                 Expel(SyncIssue.OutdatedCode);
+                return;
+            case SyncRejection.Declined when Vault.State.Epoch == 0:
+                Expel(SyncIssue.Declined);
                 return;
             // 只有名单里的设备说了才算。它不再认识本机，说明本机已经不在同步里了。
             case SyncRejection.Removed or SyncRejection.OutdatedCode when known is not null:

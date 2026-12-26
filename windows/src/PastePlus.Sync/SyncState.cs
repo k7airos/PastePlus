@@ -10,8 +10,9 @@ public interface ISyncSecretStore
 }
 
 /// <summary>不能写进普通文件的内容，见 <see cref="ISyncSecretStore"/>。</summary>
+/// <param name="Relay">准入码等于花钱的凭据，和钥匙放在一起。</param>
 /// <param name="Retired">换掉的旧钥匙，只用来认出还没换新钥匙的设备，30 天后删除。</param>
-internal sealed record SyncSecrets(string DeviceId, byte[] PrivateKey, byte[]? Seed, IReadOnlyList<SyncRetiredKey> Retired);
+internal sealed record SyncSecrets(string DeviceId, byte[] PrivateKey, byte[]? Seed, IReadOnlyList<SyncRetiredKey> Retired, SyncRelaySettings? Relay = null);
 
 internal sealed record SyncRetiredKey(byte[] Seed, long RetiredAt);
 
@@ -63,6 +64,8 @@ internal sealed class SyncVault
         State = Load(_file) ?? new SyncState { Name = name, RenamedAt = now, Host = host };
         var stored = Decode(secrets.Read());
         Space = stored?.Seed is { } seed ? SyncSpaceKey.FromSeed(seed) : null;
+        Relay = stored?.Relay;
+        _hasUnsavedSecrets = false;
         foreach (var item in stored?.Retired ?? [])
         {
             if (now - item.RetiredAt < RetiredKeyLifetime && SyncSpaceKey.FromSeed(item.Seed) is { } key) _retired.Add((key, item.RetiredAt));
@@ -80,6 +83,18 @@ internal sealed class SyncVault
     }
 
     public SyncState State { get; private set; }
+
+    /// <summary>中继的地址和准入码。</summary>
+    public SyncRelaySettings? Relay
+    {
+        get;
+        set
+        {
+            _hasUnsavedSecrets |= field != value;
+            field = value;
+        }
+    }
+
     public SyncDeviceIdentity Identity { get; private set; }
     public SyncSpaceKey? Space { get; private set; }
 
@@ -107,6 +122,7 @@ internal sealed class SyncVault
     public void Forget()
     {
         Space = null;
+        Relay = null;
         _retired.Clear();
         Identity = SyncDeviceIdentity.Create();
         // 颜色也忘掉：下次加入的可能是另一组设备，要重新分一种没人用的。
@@ -126,7 +142,7 @@ internal sealed class SyncVault
         if (_hasUnsavedSecrets)
         {
             var secrets = new SyncSecrets(
-                Identity.Id, Identity.PrivateKey.GetEncoded(), Space?.Seed, [.. _retired.Select(item => new SyncRetiredKey(item.Key.Seed, item.RetiredAt))]);
+                Identity.Id, Identity.PrivateKey.GetEncoded(), Space?.Seed, [.. _retired.Select(item => new SyncRetiredKey(item.Key.Seed, item.RetiredAt))], Relay);
             _secrets.Write(SyncJson.Encode(secrets, SyncJson.Wire.SyncSecrets));
             _hasUnsavedSecrets = false;
         }

@@ -50,7 +50,7 @@ async Task RunAsync(JsonObject command)
                 Port = 0,
                 IsLoopbackOnly = true,
                 SharesAddresses = command["sharesAddresses"]!.GetValue<bool>(),
-                Timing = new SyncTiming { Heartbeat = 0.6, Probe = 2, Housekeeping = 0.1, Retry = [(double.PositiveInfinity, 0.15)] },
+                Timing = new SyncTiming { Heartbeat = 0.6, Probe = 2, Housekeeping = 0.1, DirectRetry = 0.3, Retry = [(double.PositiveInfinity, 0.15)] },
             };
             engine = Open(configuration);
             engine.Start();
@@ -63,7 +63,9 @@ async Task RunAsync(JsonObject command)
         case "start": engine!.Start(); break;
         case "stop": engine!.Stop(); break;
         case "create": engine!.CreateSpace(); break;
-        case "join": engine!.JoinSpace(Text("code")!); break;
+        case "join": engine!.JoinSpace(Text("code")!, Text("relay") is { } relay ? (relay, Text("access")!) : null); break;
+        case "relay": engine!.SetRelay(Text("relay")!, Text("access")!); break;
+        case "answer": engine!.AnswerJoinRequest(Text("id")!, command["approves"]!.GetValue<bool>()); break;
         case "code": Send("code", new() { ["text"] = await engine!.RecoveryCodeAsync() }); break;
         case "connect": engine!.Connect(Endpoint()); break;
         case "refresh": engine!.RefreshConnections(); break;
@@ -133,11 +135,14 @@ async Task ReadAsync(SyncEngine from)
                 Send("status", new()
                 {
                     ["id"] = status.DeviceId, ["name"] = status.DeviceName, ["color"] = status.DeviceColor, ["isConfigured"] = status.IsConfigured, ["port"] = status.Port,
+                    ["relay"] = status.Relay.State.ToString(), ["quota"] = status.Relay.IsQuotaUsedUp,
+                    ["requests"] = new JsonArray([.. status.JoinRequests.Select(item => new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["digits"] = item.Digits })]),
+                    ["waits"] = new JsonArray([.. status.JoinWaits.Select(item => new JsonObject { ["name"] = item.Name, ["digits"] = item.Digits })]),
                     ["issues"] = new JsonArray([.. status.Issues.Select(issue => (JsonNode)issue.ToString())]),
                     ["devices"] = new JsonArray([.. status.Devices.Select(device => new JsonObject
                     {
                         ["id"] = device.Id, ["name"] = device.Name, ["platform"] = device.Platform.ToString(),
-                        ["color"] = device.Color, ["isConnected"] = device.IsConnected, ["direct"] = device.Direct.ToString(),
+                        ["color"] = device.Color, ["isConnected"] = device.IsConnected, ["route"] = device.Connection.ToString(), ["direct"] = device.Direct.ToString(),
                     })]),
                 });
                 break;
@@ -174,7 +179,7 @@ async Task ReadAsync(SyncEngine from)
                 });
                 break;
             case SyncEvent.Notice notice:
-                Send("notice", new() { ["text"] = notice.Kind.ToString(), ["name"] = notice.DeviceName });
+                Send("notice", new() { ["text"] = notice.Kind.ToString(), ["name"] = notice.DeviceName, ["size"] = notice.Limit });
                 break;
         }
     }
