@@ -59,6 +59,7 @@
 - **选中态胶囊文字铁律**：凡底色为 `Accent@0.12–0.14` 的选中态胶囊/选项，图标用 `accent`，**文字一律用 `textPrimary SemiBold`**（避免浅色主题下彩字压彩底回落至 `3.7–4.0:1`）。
 - **语义色胶囊底铁律**：承载 `danger` / `success` / `warning` 文字的胶囊底采用 `该语义色 @ 0.10` 叠于 `bgElevated`，文字对合成底必须 `≥ 4.5:1`；`accent` 胶囊不论底色透明度，文字一律用 `textPrimary`（`sakura` / `glassLight` 的 `accent` 文字在 `@0.10` 底上只有 `4.28` / `4.48`）。
 - **实底按钮叠色铁律**：Hover / Pressed 叠「前景反色」——浅色前景叠黑、深色前景叠白，保证交互时文字对比度只升不降（禁止叠前景色本身）。
+- **液态玻璃主按钮（macOS 26+）**：窗口不是键盘焦点窗口时，系统会抽掉玻璃染色，主按钮必须改用 `accent` 实色填充；只有焦点窗口才用带染色的玻璃。验收时聚焦与失焦两种状态都要看。
 
 ### 3.2 全 9 套配色终版 Hex 矩阵（90/90 项 Python WCAG 2.1 验证 100% 达标）
 
@@ -143,6 +144,7 @@
 ### 6.1 主历史面板、晾衣架、托盘、收藏夹与同步
 - **标准历史 `44` 顶栏**：全元素统一 **`28`** 高；左区 `[回到最新 Ghost]`（统一 `arrow.left.to.line`）+ `SearchField(28, 宽 200–240, 短占位)` + 筛选胶囊（`spacing: 4`）；右区采用 **方案 B 精炼 8 钮 Ghost 化**：`[星标] [贴图] [收藏夹] [⋯ 更多(待办/二维码/文本处理)] | 1×16 | [多选] [删除] [设置] [关闭]`。
 - **历史卡片（`176×176`）**：正文 `13 Regular` + `lineSpacing: 2.5`（Win `LineHeight: 19`）；头部次要与底部元数据统一 **`10 Medium`**；macOS 文件卡片补齐 1–2 行 `11 Medium` 文件名；Windows 选中卡保持 `BgElevated` 不变暗；收藏夹顶部色带避让 2pt/1.5pt 选中边框与晾衣架中央物理挂件（晾衣架移至底沿或肩部避开中央 `44pt` 挂件区）。
+- **多选勾选圈（macOS）**：直径 `18`，距卡片右缘 `12`；标准卡片距顶 `9`，晾衣架卡片距顶 `16`（`pegClearance`），与头部文字垂直居中；头部右侧让出 `直径 + 4`。标准卡片的收藏夹色带在勾选圈左侧 `6` 处收住，不从圈上穿过。
 - **晾衣架**：收起态：Windows 纯文字胶囊高 `32`；macOS 含搜索框，与展开态同高 `40`（短占位不截断）；展开态 `28` 高控件 + 上下各 `6` 内边距 + Ghost 分组 + `maxWidth: viewportWidth - 32` 防 13" 屏溢出；修复多选对勾 `accentForeground`、空状态图标 `pointSize: 24`、检查器 `PanelChromeShape(role: .panel)`；自定义背景图 scrim 保底收紧为 **浅色 `0.94 - t*0.24`（默认 `0.83` / 下限 `0.70`）、暗色 `0.92 - t*0.26`（默认 `0.80` / 下限 `0.66`）**。
 - **菜单栏下拉 / 托盘紧凑窗**：宽度双端 1:1 统一 **`360`**（`(360-16-8)/2 = 168` 整 8px 网格）；搜索行全元素 `28` 高对齐；「收藏」页上半区 2 列高 `56` 收藏夹瓷砖，下半区「全部收藏」**统一为单列高密双行等高卡（高 `64–72`、`13 Regular`、`BgElevated` 常态 + `BgHover` 悬停、颜色实块/右 `44×44` 缩略图、独立底栏 `[⌘1..9] [元数据] [● FolderDots]`）**；「图片」与「二维码」页双端统一 2 列纯净 `1:1`（`168×168`）缩略图格（Windows 废除塞 `HistoryCard`）；补全 Windows 缺失居中空状态与 3 处 `L(zh, en)`。
 - **收藏夹网格与同步**：`FolderGridPopover` 外圆角 `popoverCorner` > 瓷砖 `tileCorner`，顶栏 4 钮升至 `24×24` Ghost 热区，文字全 `≥ 10`；`IncomingCard` 彻底弃用 `textDim`（标题 `textSecondary`、时间/来源 `textMuted`、文件名 `textPrimary`）；`DeviceBar` 送达/失败用 `successForeground` / `dangerForeground`、`.tiles` 提示升至 `10pt`、`OutgoingBadge` 与 `SyncHUD` 接入 `PanelChromeShape` 且失败色双端统一 `danger`。
@@ -166,8 +168,9 @@
 - **截图第二行工具属性条（纯工具/标注属性，定高 `28`）**：
   - 字号 **`11`**（`monospacedDigit`，百分比槽宽 `≥ 34`）、色板视觉 `14×14` / 热区 mac `20×20` Win `24×24`、滑块轨高 `3` / 圆点 `12` / 热区高 `24`（支持方向键步进）、开关 `28×16`（热区 `24`）。
   - 退回 `Select` 且无选中标注，或展开录屏/OCR 子面板时**整条隐藏**。
+  - 滑块（macOS）：圆点全程落在轨道内（行程 = 轨宽 − `12`），两端不超出轨道、不压住左侧读数；焦点环画在 `18` 高的内框外侧，不被 `28` 高胶囊裁掉；与按钮一致，仅在系统开启「键盘导航」时参与焦点。
 - **高反差三明治选区框**：内 `1.5px Accent@1.0` + 外 `1px White@0.75` + 最外 `1px Black@0.55`（任意背景 `≥ 4.6:1`）；手柄热区 `≥ 20×20`；短边 `< 60` 隐中点手柄。
-- **Tooltip 与浮层**：截图 `.screenSaver` 层全量纯图标控件走应用内 `ScreenshotToolbarTooltip`（`500ms` 首显 / `300ms` 宽限内 `100ms` 连切 / 键盘聚焦触发），禁原生 `.help()`；AI 悬停快捷气泡加 **`250ms`** 驻留延迟；录屏弹窗 `recordToggle` 加 `Spacer()` 双列右对齐、废除 `"Sens."` 与 `"3-2-1"` 硬缩写、接入 `PanelChromeShape`；截图底部状态提示 `1.6s`（成功）/ `4.0s`（错误）自动淡出。
+- **Tooltip 与浮层**：截图 `.screenSaver` 层全量纯图标控件走应用内 `ScreenshotToolbarTooltip`（`500ms` 首显 / `300ms` 宽限内 `100ms` 连切 / 键盘聚焦触发），禁原生 `.help()`；AI 悬停快捷气泡加 **`250ms`** 驻留延迟；录屏弹窗 `recordToggle` 加 `Spacer()` 双列右对齐（标题只画一次：自绘 `ToggleStyle` 不认 `labelsHidden()`，开关标题留空并用 `accessibilityLabel` 朗读）、废除 `"Sens."` 与 `"3-2-1"` 硬缩写、接入 `PanelChromeShape`；截图底部状态提示 `1.6s`（成功）/ `4.0s`（错误）自动淡出。
 - **两级破坏性确认 & 10 层 Esc 栈**：
   - Level 1 可逆（单条删除 + Agent 清空对话）：零弹窗 + `5s` 撤销横幅（`⌘Z/Ctrl+Z`）；
   - Level 2 不可逆（清空历史、批量删除、移除同步设备、退出同步、删除 AI 服务）：统一窗口内非模态 **`PanelConfirmationDialog`（宽 `320`、按钮 `minWidth: 68 × 28`、`dangerFill + #FFFFFF`、默认焦点 `[取消]`、Focus Trap）**，彻底清零 `NSAlert.runModal()` 与 Win32 `MessageBox`；

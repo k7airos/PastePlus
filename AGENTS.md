@@ -65,6 +65,16 @@ The local control plane (`--control-plane`), demo data (`--demo-seed`), self-cap
 - **Sorting with a closure:** use `stableSorted(by:)`, which shares one copy of the algorithm. Keep the standard `sorted(by:)` in per-frame, per-pixel, and pointer-tracking code.
 - **Hot loops:** if a per-pixel or per-frame function gets measurably slower, mark that one function `@_optimize(speed)` instead of changing the global flags.
 
+### UI design specification
+
+Read the design system before changing any interface, on either platform:
+
+- `docs/ui-review/DESIGN-SYSTEM-SPEC.md` — shared source of truth for spacing, type, color, corners, control states, motion, and per-screen layout.
+- `docs/design-tokens.json` — machine-readable token values, checked by the unit tests on both platforms. Change the tokens and both implementations together.
+- `windows/DESIGN.md` — how the specification maps to WinUI 3.
+
+When a UI change adds or alters a rule, update the specification in the same change. Check the result in all five theme styles, not only the default one.
+
 ## Testing & Commit Guidelines
 
 - Use a new branch and dedicated `git worktree` by default for new tasks and bug fixes (do not develop directly on `main`).
