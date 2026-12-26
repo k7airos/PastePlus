@@ -1,5 +1,7 @@
+using PastePlus.Core.Localization;
 using PastePlus.Core.Services;
 using PastePlus.Sync;
+using static PastePlus.Core.Localization.AppLocalization;
 
 namespace PastePlus.Tests;
 
@@ -19,12 +21,15 @@ public sealed class SyncMarketTests
         Assert.False(SyncMarket.IsOfficial(""));
     }
 
+    /// <summary>只在问服务器行不行时才会听到的回答，不会一直是这个状态。</summary>
+    private static readonly SyncRelayState[] Answers = [SyncRelayState.TrialUnavailable, SyncRelayState.UnknownInvite];
+
     [Fact]
     public void EveryStateIsExplainedDifferently()
     {
         string[] texts =
         [
-            .. Enum.GetValues<SyncRelayState>().Where(state => state != SyncRelayState.Off).Select(state => SyncMarket.Describe(Relay(state), true, true, 0)),
+            .. Enum.GetValues<SyncRelayState>().Except([SyncRelayState.Off, .. Answers]).Select(state => SyncMarket.Describe(Relay(state), true, true, 0)),
             .. Enum.GetValues<SyncRelayExhaustion>().Select(exhaustion => SyncMarket.Describe(Relay(SyncRelayState.Online, exhaustion), true, true, 1)),
             SyncMarket.Describe(Relay(SyncRelayState.Online), true, true, 2),
             SyncMarket.Describe(Relay(SyncRelayState.Online), true, false, 0),
@@ -33,6 +38,65 @@ public sealed class SyncMarketTests
         Assert.Equal(texts.Length, texts.Distinct().Count());
         Assert.DoesNotContain(texts, string.IsNullOrWhiteSpace);
     }
+
+    /// <summary>刚填完就被拒绝，要说清楚是哪一种，也不能说「正在重试」：没有保存，不会自己再试。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EveryRefusalIsExplainedDifferently(bool isOfficial)
+    {
+        using var _ = WithResolvedLanguage(ResolvedAppLanguage.ZhHans);
+        var refusals = Enum.GetValues<SyncRelayState>().Except([SyncRelayState.Off, SyncRelayState.Connecting, SyncRelayState.Online, SyncRelayState.UnknownInvite])
+            .Select(state => SyncMarket.Refuse(state, isOfficial)).ToArray();
+        Assert.Equal(refusals.Length, refusals.Distinct().Count());
+        Assert.DoesNotContain(refusals, text => text.Contains("重试", StringComparison.Ordinal));
+        Assert.Contains(isOfficial ? "开通码" : "邀请码", SyncMarket.Refuse(SyncRelayState.AccessDenied, isOfficial));
+    }
+
+    [Theory]
+    [InlineData(14 * 24, true, "试用还剩 14 天", "14 days left in trial")]
+    [InlineData(5, true, "试用还剩不到 1 天", "Less than a day left in trial")]
+    [InlineData(-1, true, "试用已结束", "Trial ended")]
+    [InlineData(3 * 24, false, "还有 3 天到期", "3 days left")]
+    [InlineData(5, false, "还有不到 1 天到期", "Less than a day left")]
+    [InlineData(-1, false, "已到期", "Expired")]
+    public void RemainingTimeIsPlain(int hours, bool isTrial, string chinese, string english)
+    {
+        var plan = new SyncRelayPlan(DateTimeOffset.UtcNow.AddHours(hours).ToUnixTimeSeconds(), isTrial);
+        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal(chinese, SyncMarket.Describe(plan));
+        using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.Equal(english, SyncMarket.Describe(plan));
+    }
+
+    [Fact]
+    public void LongPlansNameTheDay()
+    {
+        var plan = new SyncRelayPlan(new DateTimeOffset(new DateTime(2099, 3, 5, 12, 0, 0, DateTimeKind.Local)).ToUnixTimeSeconds());
+        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("用到 2099 年 3 月 5 日", SyncMarket.Describe(plan));
+        using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.Equal("Good until Mar 5, 2099", SyncMarket.Describe(plan));
+        // 到期以后，这一句就是状态本身，不用再说一遍。
+        var ended = Relay(SyncRelayState.Expired) with { Plan = new SyncRelayPlan(1, IsTrial: true) };
+        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("试用已结束，同一 Wi-Fi 下照常同步\nrelay.example.com", SyncMarket.Summary(ended, true, true, 0));
+        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans))
+            Assert.Equal("已连接，需要时会自动使用\n用到 2099 年 3 月 5 日\nrelay.example.com", SyncMarket.Summary(Relay(SyncRelayState.Online) with { Plan = plan }, true, true, 0));
+    }
+
+    /// <summary>刚从订单里复制的开通码，打开输入框就已经填好。别的文字不能填进去。</summary>
+    [Theory]
+    [InlineData(" k7m2p-9qxrt-4hd8w-abcde\r\n", "K7M2P-9QXRT-4HD8W-ABCDE")]
+    [InlineData("K7M2P-9QXRT", null)]
+    [InlineData("开通码 K7M2P-9QXRT-4HD8W-ABCDE", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void CopiedActivationCodesAreRecognised(string? copied, string? code) => Assert.Equal(code, SyncMarket.CodeIn(copied));
+
+    /// <summary>抄错的连接码要说是连接码不对，而不是地址不对。电脑的名字和地址不算。</summary>
+    [Theory]
+    [InlineData("K7M2P-9QXR", true)]
+    [InlineData("K7M2P-9QXRT@relay", true)]
+    [InlineData("kairos-mac", false)]
+    [InlineData("100.64.0.3", false)]
+    [InlineData("[fd7a::1]:47631", false)]
+    public void MistypedConnectionCodesAreNotAddresses(string text, bool looksLikeInvite) => Assert.Equal(looksLikeInvite, SyncMarket.LooksLikeInvite(text));
 
     [Theory]
     [InlineData(0, 200L << 20, "0 KB / 200 MB")]

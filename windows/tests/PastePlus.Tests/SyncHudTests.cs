@@ -197,6 +197,36 @@ public sealed class SyncHudTests
         Assert.True(_hud.IsEmpty);
     }
 
+    /// <summary>补收的一条接一条地来，停下来以后合在一起说一次。</summary>
+    [Fact]
+    public void CatchingUpIsReportedOnce()
+    {
+        _hud.DidCatchUp("x", "书房的 Mac");
+        _hud.DidCatchUp("x", "书房的 Mac");
+        _hud.DidCatchUp("y", "公司的电脑");
+        Assert.True(_hud.IsEmpty);
+        RunScheduled();
+        Assert.Equal(2, _hud.Messages.Count);
+        Assert.Contains("2", _hud.Messages[0].Title);
+        Assert.Contains("1", _hud.Messages[1].Title);
+
+        // 下一次重新数。
+        _hud.DidCatchUp("x", "书房的 Mac");
+        RunScheduled();
+        Assert.Contains("1", _hud.Messages[^1].Title);
+    }
+
+    /// <summary>离开了几天回来，只看到最新的那句。</summary>
+    [Fact]
+    public void NewerPlanReminderReplacesTheOlderOne()
+    {
+        _hud.Remind("还有 2 天到期", "照常同步");
+        _hud.Remind("已到期", "照常同步");
+        var message = Assert.Single(_hud.Messages);
+        Assert.Equal("已到期", message.Title);
+        Assert.IsType<SyncHudAction.OpenSettings>(message.Action);
+    }
+
     [Theory]
     [InlineData(SyncError.RelayLimit)]
     [InlineData(SyncError.RelayQuota)]

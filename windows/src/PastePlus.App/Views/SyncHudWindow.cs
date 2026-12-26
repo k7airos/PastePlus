@@ -296,6 +296,8 @@ internal sealed class SyncHudWindow : Window
         SyncHudIcon.Paused => Icons.Pause,
         SyncHudIcon.Send => Icons.Send,
         SyncHudIcon.Cancelled => Icons.Close,
+        SyncHudIcon.History => Icons.History,
+        SyncHudIcon.Market => Icons.Market,
         _ => Icons.Warning,
     };
 }

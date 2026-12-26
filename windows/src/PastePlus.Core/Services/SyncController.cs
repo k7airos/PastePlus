@@ -41,6 +41,8 @@ public sealed class SyncController
     private Task _sharing = Task.CompletedTask;
     private int _shareNumber;
     private int _publishedNumber;
+    /// <summary>发出去的复制在历史里的指纹。其他设备错过了、回头来补收时，靠它找到那条记录。</summary>
+    private readonly List<(SyncTimestamp Id, Task<string?> Hash)> _published = [];
     private Task _recording = Task.CompletedTask;
     /// <summary>正在接收的内容，包括刚开始、还没在历史里占位的。</summary>
     private readonly Dictionary<SyncTimestamp, IncomingTransfer> _receiving = [];
@@ -182,6 +184,7 @@ public sealed class SyncController
         Log = message => Log.Info($"同步：{message}"),
         FilesToKeep = () => Task.Run(_history.FavoriteFiles),
         IsOnClipboard = fingerprint => OnUiThread(() => HoldsAsync(fingerprint)),
+        Recall = id => OnUiThread(() => RecallAsync(id)),
     });
 
     /// <summary>到界面线程上做一件事。出错时返回默认值。</summary>
@@ -295,6 +298,14 @@ public sealed class SyncController
                     L($"「{name}」的 PastePlus 版本不同，请更新到最新版", $"“{name}” runs a different PastePlus version. Please update."),
                     null, SyncHudIcon.Update);
                 break;
+            case SyncNoticeKind.RelayPlan when notice.Plan is { } plan:
+                Hud.Remind(
+                    $"{SyncMarket.NameOf(Status.Relay)}{L("：", ": ")}{SyncMarket.Describe(plan)}",
+                    plan.IsOver
+                        ? L("同一 Wi-Fi 下照常同步。想在别处也能用，可以续上，或者自己搭服务器。",
+                            "Sync still works on the same network. To use it anywhere, renew or host your own server.")
+                        : L("到期以后，同一 Wi-Fi 下照常同步。", "After that, sync still works on the same network."));
+                break;
         }
     }
 
@@ -365,12 +376,42 @@ public sealed class SyncController
         _publishedNumber = number;
         _current = new Current(clip.Fingerprint, change.Sequence, clip.Content.Html is not null || clip.Content.Rtf is not null);
         var publication = await engine.PublishAsync(clip);
+        if (publication.Id is { } id) Remember(id, copy.Payload);
         if (publication.IsSent)
         {
             foreach (var device in Status.Devices.Where(device => device.IsConnected)) Carried?.Invoke(this, new SyncPulse(device.Id, IsOutgoing: true));
         }
         return publication.Origin is { } origin ? Source(origin) : null;
     }
+
+    private void Remember(SyncTimestamp id, ClipboardPayload payload)
+    {
+        var limits = _settings.Current.HistoryLimits;
+        _published.Add((id, Task.Run(() =>
+        {
+            try { return ClipboardRecordFactory.Create(payload, limits, DateTimeOffset.UtcNow, null).ContentHash; }
+            catch (ClipboardRejectedException) { return null; }
+        })));
+        if (_published.Count > 50) _published.RemoveAt(0);
+    }
+
+    /// <summary>有设备错过了这次复制，现在来补收。已经从历史里删掉的就不给了。</summary>
+    private async Task<SyncLocalClip?> RecallAsync(SyncTimestamp id)
+    {
+        if (_published.Find(copy => copy.Id == id).Hash is not { } hashing || await hashing is not { } hash) return null;
+        try
+        {
+            return await Task.Run(() => _history.FindRecord(hash) is { } record ? Prepare(record, SyncPresence.Away) : null);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>历史里的一条记录。要读图片和文件，在后台调用。</summary>
+    private SyncLocalClip? Prepare(ClipboardRecord record, SyncPresence presence) =>
+        SyncLocalClip.Prepare(ClipboardSyncContent.Outgoing(_history.Read(record)), presence, SyncClock.Now, record.SourceName, _platform.Fingerprint);
 
     /// <summary>历史里记录来源的写法。</summary>
     internal static SourceApp Source(SyncClipOrigin origin) =>
@@ -436,8 +477,7 @@ public sealed class SyncController
                 while (delivery.IsBusy) await Task.Delay(60);
                 if (!delivery.IsUnfinished(token)) continue;
                 if (_engine is not { } engine) throw new SyncException(SyncError.Closed);
-                var clip = await Task.Run(() => SyncLocalClip.Prepare(
-                    ClipboardSyncContent.Outgoing(_history.Read(record)), SyncPresence.Acting, SyncClock.Now, record.SourceName, _platform.Fingerprint));
+                var clip = await Task.Run(() => Prepare(record, SyncPresence.Acting));
                 // 准备的这会儿用户已经取消了。
                 if (!delivery.IsUnfinished(token)) continue;
                 if (clip is null) throw new SyncException(SyncError.SourceUnavailable);
@@ -469,6 +509,12 @@ public sealed class SyncController
     {
         Pulse(clip.Origin.DeviceId);
         var payload = await ClipboardSyncContent.IncomingAsync(clip.Content, _platform.ToPngAsync);
+        // 错过之后补收的只进历史，剪贴板不动。
+        if (clip.CopiedAt is not null)
+        {
+            _recording = RecordAsync(_recording, clip, payload);
+            return;
+        }
         var isReady = payload is not null && await WriteAsync(engine, clip, payload);
         Hud.DidReceive(clip, isReady);
         if (clip.IsDirect && payload is not null) Hud.Announce(clip, Devices.NameOf(clip.Origin.DeviceId) ?? clip.Origin.DeviceName, isReady);
@@ -514,7 +560,11 @@ public sealed class SyncController
         var transfer = _receiving.GetValueOrDefault(clip.Id);
         if (transfer is not null) transfer.HasArrived = true;
         await previous;
-        if (payload is not null) await _history.RecordReceivedAsync(payload, Source(clip.Origin), transfer?.Item, clip.IsDirect);
+        var record = payload is null ? null : await _history.RecordReceivedAsync(payload, Source(clip.Origin), transfer?.Item, clip.IsDirect, clip.CopiedAt);
+        if (record is not null && clip.CopiedAt is not null)
+        {
+            Hud.DidCatchUp(clip.Origin.DeviceId, Devices.NameOf(clip.Origin.DeviceId) ?? clip.Origin.DeviceName);
+        }
         Forget(clip.Id);
     }
 
@@ -581,7 +631,11 @@ public sealed class SyncController
 
     public Task<string?> RecoveryCodeAsync() => _engine?.RecoveryCodeAsync() ?? Task.FromResult<string?>(null);
 
-    public bool CopyRecoveryCode(string code) => _clipboard.TryWriteSecret(code);
+    /// <summary>复制恢复码、连接码，不进历史，也不发给其他设备。</summary>
+    public bool CopySecret(string code) => _clipboard.TryWriteSecret(code);
+
+    /// <summary>剪贴板上现在的文字，用来认出刚复制的连接码和开通码。</summary>
+    public Task<string?> CopiedTextAsync() => _history.CurrentTextAsync();
 
     public void CreateSpace()
     {
@@ -591,7 +645,34 @@ public sealed class SyncController
 
     public Task<SyncRelaySettings?> RelaySettingsAsync() => _engine?.RelaySettingsAsync() ?? Task.FromResult<SyncRelaySettings?>(null);
 
-    public void SetRelay(string address, string code) => _engine?.SetRelay(address, code);
+    /// <summary>先问过服务器，它说行才保存。</summary>
+    /// <returns>没有成功的原因。</returns>
+    public Task<SyncRelayState?> UseRelayAsync(string address, string code) =>
+        _engine?.UseRelayAsync(address, code) ?? Task.FromResult<SyncRelayState?>(SyncRelayState.Unreachable);
+
+    public Task<SyncRelayState?> StartTrialAsync() =>
+        _engine is { } engine && SyncMarket.OfficialAddress is { } address ? engine.StartTrialAsync(address) : Task.FromResult<SyncRelayState?>(SyncRelayState.TrialUnavailable);
+
+    /// <summary>停用，其他设备也跟着停用。官方的留着开通码，之后点一下就能重新开启。</summary>
+    public async Task LeaveRelayAsync()
+    {
+        var code = SyncMarket.IsOfficial(Status.Relay.Address) ? (await RelaySettingsAsync())?.Code : null;
+        _engine?.SetRelay("", code ?? "");
+    }
+
+    public async Task<SyncRelayState?> ResumeRelayAsync() =>
+        await UseRelayAsync(SyncMarket.OfficialAddress ?? "", (await RelaySettingsAsync())?.Code ?? "");
+
+    /// <summary>给不在同一 Wi-Fi 的电脑一个连接码。要先连着服务器。</summary>
+    public void CreateInvite() => _engine?.CreateInvite();
+
+    public void WithdrawInvite() => _engine?.WithdrawInvite();
+
+    public void JoinWith(SyncInvite invite)
+    {
+        TurnOn();
+        WithEngine(engine => engine.JoinWith(invite));
+    }
 
     public void Answer(SyncJoinRequest request, bool approves) => _engine?.AnswerJoinRequest(request.Id, approves);
 

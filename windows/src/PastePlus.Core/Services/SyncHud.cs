@@ -16,6 +16,8 @@ public enum SyncHudIcon
     Warning,
     Send,
     Cancelled,
+    History,
+    Market,
 }
 
 /// <summary>卡片上的按钮。</summary>
@@ -52,6 +54,8 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     private readonly List<OutgoingDelivery> _outgoing = [];
     /// <summary>同一台设备接连指定发来几份时合在一起说。</summary>
     private (string Device, int Count, double At)? _announced;
+    /// <summary>刚补收了几条，按设备分开数。</summary>
+    private readonly Dictionary<string, int> _caughtUp = [];
 
     public IReadOnlyList<SyncEvent.Offered> Offers => _offers;
     public IReadOnlyList<SyncTransferStatus> Transfers => _transfers;
@@ -225,6 +229,23 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
             icon, files.Count > 0 ? new SyncHudAction.Reveal(files[0]) : null, device);
     }
 
+    // ───────────── 错过之后补收的内容 ─────────────
+
+    /// <summary>补收的一条接一条地来，停下来以后合在一起说。</summary>
+    public void DidCatchUp(string device, string name)
+    {
+        var count = _caughtUp[device] = _caughtUp.GetValueOrDefault(device) + 1;
+        _schedule(TimeSpan.FromSeconds(3), () =>
+        {
+            if (_caughtUp.GetValueOrDefault(device) != count) return;
+            _caughtUp.Remove(device);
+            Show(
+                L($"补收了「{name}」的 {count} 条复制", count == 1 ? $"Caught up on 1 copy from “{name}”" : $"Caught up on {count} copies from “{name}”"),
+                L("是没连上的时候复制的，已经放进历史", "Copied while the two were apart. Saved to History."),
+                SyncHudIcon.History);
+        });
+    }
+
     // ───────────── 发出去的内容 ─────────────
 
     public void Follow(OutgoingDelivery delivery)
@@ -296,6 +317,13 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
         _messages.Add(message);
         Refresh();
         DismissLater(message);
+    }
+
+    /// <summary>服务器快到期或者到期了。上一次说的还没有人看到的话，已经过时了。</summary>
+    public void Remind(string title, string detail)
+    {
+        _messages.RemoveAll(message => message.Icon == SyncHudIcon.Market);
+        Show(title, detail, SyncHudIcon.Market, new SyncHudAction.OpenSettings());
     }
 
     private void DismissLater(Message message)

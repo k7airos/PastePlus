@@ -1405,6 +1405,15 @@ public sealed partial class HistoryStore : IDisposable
             $"SELECT {RecordColumns} FROM clipboard_records WHERE id = $id LIMIT 1",
             [("$id", Key(id))]).FirstOrDefault();
 
+    public ClipboardRecord? FindByContent(string contentHash)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            return FindByHash(contentHash);
+        }
+    }
+
     private ClipboardRecord? FindByHash(string hash) =>
         ReadRecords(
             $"SELECT {RecordColumns} FROM clipboard_records WHERE content_hash = $hash ORDER BY created_at DESC, id DESC LIMIT 1",

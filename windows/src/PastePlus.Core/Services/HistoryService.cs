@@ -110,6 +110,12 @@ public sealed class HistoryService : IAsyncDisposable
     /// <summary>按主键查询单条记录（不受当前面板分页与筛选影响）。</summary>
     public ClipboardRecord? FindRecord(Guid id) => _store.FindById(id);
 
+    /// <summary>按内容指纹找一条记录。</summary>
+    public ClipboardRecord? FindRecord(string contentHash) => _store.FindByContent(contentHash);
+
+    /// <summary>剪贴板上现在的文字。</summary>
+    public async Task<string?> CurrentTextAsync() => (await _clipboard.ReadCurrentPlainTextAsync())?.Text;
+
     public HistoryUsage Usage() => _store.Usage();
 
     /// <summary>图片记录在磁盘上的完整路径，用于显示缩略图。</summary>
@@ -475,10 +481,12 @@ public sealed class HistoryService : IAsyncDisposable
 
     /// <summary>把其他设备发来的内容记进历史。暂停监听时不记录，除非是有人指定发到这里来的：不记下就找不到了。</summary>
     /// <param name="replacing">这条记录在历史里占着位置的卡片。</param>
-    public Task<ClipboardRecord?> RecordReceivedAsync(ClipboardPayload payload, SourceApp source, IncomingHistoryItem? replacing = null, bool isDirect = false) =>
+    /// <param name="copiedAt">错过之后补收的：当时是什么时候复制的。</param>
+    public Task<ClipboardRecord?> RecordReceivedAsync(
+        ClipboardPayload payload, SourceApp source, IncomingHistoryItem? replacing = null, bool isDirect = false, DateTimeOffset? copiedAt = null) =>
         _settings.Current.IsMonitoringPaused && !isDirect
             ? Task.FromResult<ClipboardRecord?>(null)
-            : Task.Run(() => IngestAsync(payload, source, replacing: replacing));
+            : Task.Run(() => IngestAsync(payload, source, replacing: replacing, copiedAt: copiedAt));
 
     /// <summary>收藏的记录引用的全部文件；暂时读不出来时返回 null。</summary>
     public IReadOnlyList<string>? FavoriteFiles()
@@ -499,7 +507,7 @@ public sealed class HistoryService : IAsyncDisposable
         _settings.Current.IsMonitoringPaused ? Task.CompletedTask : IngestAsync(null, source, isExternalCapture: true);
 
     private async Task<ClipboardRecord?> IngestAsync(
-        ClipboardPayload? payload, SourceApp? source, bool isExternalCapture = false, IncomingHistoryItem? replacing = null)
+        ClipboardPayload? payload, SourceApp? source, bool isExternalCapture = false, IncomingHistoryItem? replacing = null, DateTimeOffset? copiedAt = null)
     {
         var settings = _settings.Current;
         try
@@ -511,6 +519,8 @@ public sealed class HistoryService : IAsyncDisposable
             var record = ClipboardRecordFactory.Create(payload, settings.HistoryLimits, _clock.GetUtcNow(), source);
             // 留在原来的位置上，不因为传得久就跑到后来的复制前面。
             if (replacing is not null) record = record with { Id = replacing.Id, CreatedAt = replacing.StartedAt };
+            // 补收的也排在当时复制的位置上。
+            if (copiedAt is { } then) record = record with { CreatedAt = then };
             if (isExternalCapture)
             {
                 var copy = new LocalCopy(payload, source, IsOwn: false);

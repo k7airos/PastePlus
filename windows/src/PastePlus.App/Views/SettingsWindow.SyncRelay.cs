@@ -16,60 +16,92 @@ public sealed partial class SettingsWindow
 {
     private enum MarketChoice { None, Official, Own }
 
-    /// <summary>正在填哪个集市，以及打开编辑那一刻的地址和邀请码；没有在填时为 null。</summary>
+    /// <summary>正在填哪个集市，以及打开编辑那一刻的地址和码；没有在填时为 null。</summary>
     private (MarketChoice Choice, string Address, string Code)? _syncMarketDraft;
+    /// <summary>刚才那一次为什么没成。</summary>
+    private string? _syncMarketError;
+    /// <summary>正在问服务器行不行。</summary>
+    private bool _syncMarketIsAsking;
 
     private StackPanel BuildSyncRelay(SyncPart part)
     {
-        var rows = new List<FrameworkElement>();
-        if (_sync.Status.Relay.Address.Length > 0)
+        var current = _sync.Status.Relay.Address is not { Length: > 0 } address ? MarketChoice.None
+            : SyncMarket.IsOfficial(address) ? MarketChoice.Official : MarketChoice.Own;
+        var list = new StackPanel();
+        if (current != MarketChoice.None)
         {
-            rows.Add(BuildSyncMarket(part));
+            list.Children.Add(BuildSyncMarket(part, current));
+            list.Children.Add(BuildSyncMarketForm(part, current));
         }
-        else
+        else if (SyncMarket.OfficialAddress is not null)
         {
-            if (SyncMarket.OfficialAddress is not null)
-            {
-                rows.Add(SyncMarketOption(MarketChoice.Official, SyncMarket.OfficialName, L("加入就能用，内测期间需要邀请码", "Just join. The beta needs an invite code"), L("加入…", "Join…")));
-            }
-            rows.Add(SyncMarketOption(MarketChoice.Own, SyncMarket.OwnName,
-                L("有服务器的话，可以自己搭一个", "Host it yourself if you have a server"), L("设置…", "Set Up…")));
+            list.Children.Add(BuildSyncOfficialMarket(part));
+            list.Children.Add(BuildSyncMarketForm(part, MarketChoice.Official));
+        }
+        if (current != MarketChoice.Own)
+        {
+            var isFirst = list.Children.Count == 0;
+            // 官方的到期以后，也可以改用自己的服务器。
+            list.Children.Add(part.Nested(
+                () => current == MarketChoice.None || _syncMarketDraft?.Choice == MarketChoice.Own || _sync.Status.Relay.State == SyncRelayState.Expired ? true : null,
+                own => BuildSyncOwnMarket(own, isFirst)));
         }
         var group = Group(
             L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
-            L("在一台电脑上加入，其他电脑会自动跟上。内容全程加密，服务器看不到。",
-                "Join on one computer and the others follow. Everything is encrypted, so the server can't read it."),
-            [.. rows]);
+            L("在一台电脑上设置好，其他电脑会自动跟上。内容全程加密，服务器看不到。",
+                "Set it up on one computer and the others follow. Everything is encrypted, so the server can't read it."),
+            list);
         RegisterSearchTarget("sync_relay", group);
         return group;
     }
 
-    private StackPanel SyncMarketOption(MarketChoice choice, string title, string detail, string action)
+    /// <summary>还没有用官方的：免费试用、输入开通码，停用过的可以重新开启。</summary>
+    private Grid BuildSyncOfficialMarket(SyncPart part)
     {
-        FrameworkElement button = new Border();
-        if (_syncMarketDraft?.Choice != choice)
-        {
-            var open = ActionButton(action, accent: choice == MarketChoice.Official, () => EditSyncMarket(choice));
-            open.IsEnabled = IsSyncOn;
-            button = open;
-        }
-        var texts = new StackPanel { Spacing = 3, Children = { SyncMarketName(title), SyncDetail(detail) } };
-        return SyncMarketRow(new SyncMarketTile(_palette, choice == MarketChoice.Official).Element, texts, button, _syncMarketDraft?.Choice == choice);
+        var pitch = SyncDetail("");
+        part.OnRefresh(() => pitch.Text = SyncMarket.Pitch(_sync.Status, IsSyncOn));
+        var actions = part.Nested(
+            () => _syncMarketDraft?.Choice == MarketChoice.Official ? null : (_sync.Status.Relay.IsPaused, _sync.Status.Relay.HasTried),
+            row =>
+            {
+                var relay = _sync.Status.Relay;
+                if (relay.IsPaused) return SyncAskButton(row, L("重新开启", "Turn Back On"), () => AskSyncMarket(isOfficial: true, _sync.ResumeRelayAsync));
+                var enter = SyncMarketButton(row, L("输入开通码", "Enter Code"), accent: relay.HasTried, () => EditSyncMarket(MarketChoice.Official));
+                return relay.HasTried ? enter
+                    : Buttons(enter, SyncAskButton(row, L("免费试用", "Free Trial"), () => AskSyncMarket(isOfficial: true, _sync.StartTrialAsync)));
+            });
+        return SyncMarketRow(
+            new SyncMarketTile(_palette, isOfficial: true).Element, new StackPanel { Spacing = 3, Children = { SyncMarketName(SyncMarket.OfficialName), pitch } }, actions);
     }
 
-    /// <summary>已经加入的集市。状态一直在变，所以原地更新。</summary>
-    private StackPanel BuildSyncMarket(SyncPart part)
+    private StackPanel BuildSyncOwnMarket(SyncPart part, bool isFirst)
     {
-        var isOfficial = SyncMarket.IsOfficial(_sync.Status.Relay.Address);
-        var tile = new SyncMarketTile(_palette, isOfficial);
+        var list = new StackPanel();
+        if (!isFirst) list.Children.Add(SettingsDivider());
+        var texts = new StackPanel
+        {
+            Spacing = 3,
+            Children = { SyncMarketName(SyncMarket.OwnName), SyncDetail(L("有服务器的话，可以自己搭一个，一直免费", "Host it yourself if you have a server. Always free")) },
+        };
+        list.Children.Add(SyncMarketRow(
+            new SyncMarketTile(_palette, isOfficial: false).Element, texts,
+            part.Nested(() => _syncMarketDraft?.Choice == MarketChoice.Own ? null : true,
+                row => SyncMarketButton(row, L("设置…", "Set Up…"), accent: false, () => EditSyncMarket(MarketChoice.Own)))));
+        list.Children.Add(BuildSyncMarketForm(part, MarketChoice.Own));
+        return list;
+    }
+
+    /// <summary>正在用的集市。状态一直在变，所以原地更新。</summary>
+    private Grid BuildSyncMarket(SyncPart part, MarketChoice current)
+    {
+        var tile = new SyncMarketTile(_palette, current == MarketChoice.Official);
         var (name, summary) = (SyncMarketName(""), SyncDetail(""));
         var shares = part.Nested(() => IsSyncOn && _sync.Status.Relay is { State: SyncRelayState.Online, Usage: { } usage } ? usage : null, _ => BuildSyncShares(_sync.Status.Relay.Usage!));
         part.OnRefresh(() =>
         {
             var status = _sync.Status;
             name.Text = SyncMarket.NameOf(status.Relay);
-            var state = SyncMarket.Describe(status.Relay, IsSyncOn, status.HasNetwork, status.Devices.Count(device => device.Connection == SyncConnection.Relay));
-            summary.Text = isOfficial ? state : $"{state}\n{status.Relay.Address.Replace("https://", "", StringComparison.Ordinal)}";
+            summary.Text = SyncMarket.Summary(status.Relay, IsSyncOn, status.HasNetwork, status.Devices.Count(device => device.Connection == SyncConnection.Relay));
             tile.Update(!IsSyncOn || !status.HasNetwork ? SyncDeviceLight.Off : status.Relay.State switch
             {
                 SyncRelayState.Online when status.Relay.Exhaustion is null => SyncDeviceLight.On,
@@ -77,22 +109,46 @@ public sealed partial class SettingsWindow
                 _ => SyncDeviceLight.Off,
             });
         });
-        FrameworkElement actions = _syncMarketDraft is not null ? new Border() : part.Nested(() => (IsSyncOn, SyncMarket.IsRefused(_sync.Status.Relay)), _ =>
-        {
-            var leave = ActionButton(L("停用…", "Turn Off…"), accent: false, ConfirmLeavingMarket);
-            leave.IsEnabled = IsSyncOn;
-            // 官方集市的地址改不了，只有邀请码出了问题才需要重填。
-            if (isOfficial && !SyncMarket.IsRefused(_sync.Status.Relay)) return leave;
-            var change = ActionButton(L("更改…", "Change…"), accent: false, () => EditSyncMarket(isOfficial ? MarketChoice.Official : MarketChoice.Own));
-            change.IsEnabled = IsSyncOn;
-            return Buttons(change, leave);
-        });
-        return SyncMarketRow(tile.Element, new StackPanel { Spacing = 3, Children = { name, summary, shares } }, actions, _syncMarketDraft is not null);
+        var actions = part.Nested(
+            () => _syncMarketDraft?.Choice == current ? null : (SyncMarket.ChangeTitle(_sync.Status.Relay), _sync.Status.Relay.State == SyncRelayState.Expired),
+            row =>
+            {
+                var leave = SyncMarketButton(row, L("停用…", "Turn Off…"), accent: false, ConfirmLeavingMarket);
+                return SyncMarket.ChangeTitle(_sync.Status.Relay) is not { } change ? leave
+                    : Buttons(SyncMarketButton(row, change, accent: _sync.Status.Relay.State == SyncRelayState.Expired, () => EditSyncMarket(current)), leave);
+            });
+        return SyncMarketRow(tile.Element, new StackPanel { Spacing = 3, Children = { name, summary, shares } }, actions);
     }
 
-    private StackPanel SyncMarketRow(FrameworkElement tile, FrameworkElement texts, FrameworkElement action, bool isEditing)
+    private Button SyncMarketButton(SyncPart part, string title, bool accent, Action action)
     {
-        var line = new Grid { ColumnSpacing = 12 };
+        var button = ActionButton(title, accent, action);
+        part.OnRefresh(() => button.IsEnabled = IsSyncOn && !_syncMarketIsAsking);
+        return button;
+    }
+
+    /// <summary>要等服务器回话的按钮。等的时候转圈，宽度不变。</summary>
+    /// <param name="fields">填完整了才能点。</param>
+    private Grid SyncAskButton(SyncPart part, string title, Action action, SyncMarketFields? fields = null)
+    {
+        var button = ActionButton(title, accent: true, action);
+        var (label, spinner) = ((UIElement)button.Content, SyncSpinner());
+        spinner.HorizontalAlignment = HorizontalAlignment.Center;
+        void Update()
+        {
+            button.IsEnabled = IsSyncOn && !_syncMarketIsAsking && fields?.IsComplete != false;
+            label.Opacity = _syncMarketIsAsking ? 0 : 1;
+            spinner.IsActive = _syncMarketIsAsking;
+            spinner.Visibility = _syncMarketIsAsking ? Visibility.Visible : Visibility.Collapsed;
+        }
+        part.OnRefresh(Update);
+        if (fields is not null) fields.Changed += Update;
+        return new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { button, spinner } };
+    }
+
+    private static Grid SyncMarketRow(FrameworkElement tile, FrameworkElement texts, FrameworkElement action)
+    {
+        var line = new Grid { ColumnSpacing = 12, Padding = new Thickness(16, 12, 16, 12) };
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -102,9 +158,7 @@ public sealed partial class SettingsWindow
         line.Children.Add(tile);
         line.Children.Add(texts);
         line.Children.Add(action);
-        var row = new StackPanel { Spacing = 10, Padding = new Thickness(16, 12, 16, 12), Children = { line } };
-        if (isEditing && _syncMarketDraft is { } draft) BuildSyncMarketEditor(row, draft);
-        return row;
+        return line;
     }
 
     private TextBlock SyncMarketName(string text)
@@ -150,17 +204,40 @@ public sealed partial class SettingsWindow
     {
         try
         {
-            var current = _sync.Status.Relay.Address.Length > 0 ? await _sync.RelaySettingsAsync() : null;
-            if (_closed) return;
-            ShowSyncMarketEditor((choice, choice == MarketChoice.Own ? current?.Address ?? "" : "", current?.Code ?? ""));
+            var relay = _sync.Status.Relay;
+            var isCurrent = relay.Address.Length > 0 && SyncMarket.IsOfficial(relay.Address) == (choice == MarketChoice.Official);
+            var settings = isCurrent ? await _sync.RelaySettingsAsync() : null;
+            // 官方的只在码不对时留着，好让人改；续费要填的是新的。刚复制了一个就直接用它。
+            var code = choice == MarketChoice.Own || SyncMarket.IsRefused(relay) && relay.State != SyncRelayState.Expired ? settings?.Code : null;
+            if (choice == MarketChoice.Official) code = SyncMarket.CodeIn(await _sync.CopiedTextAsync()) ?? code;
+            if (_closed || _renderSync is null) return;
+            ShowSyncMarketEditor((choice, choice == MarketChoice.Own ? settings?.Address ?? "" : "", code ?? ""));
         }
         catch (Exception error) { Log.Error("读取集市设置失败", error); }
     }
 
     private void ShowSyncMarketEditor((MarketChoice, string, string)? draft)
     {
-        _syncMarketDraft = draft;
+        (_syncMarketDraft, _syncMarketError) = (draft, null);
         _renderSync?.Invoke();
+    }
+
+    /// <summary>先问过服务器，它说行才算数。</summary>
+    private async void AskSyncMarket(bool isOfficial, Func<Task<SyncRelayState?>> question)
+    {
+        if (_syncMarketIsAsking) return;
+        (_syncMarketIsAsking, _syncMarketError) = (true, null);
+        _renderSync?.Invoke();
+        try
+        {
+            var problem = await question();
+            // 已经离开这一页的话，不用再说了。
+            if (problem is null || _renderSync is null) _syncMarketDraft = null;
+            else _syncMarketError = SyncMarket.Refuse(problem.Value, isOfficial);
+        }
+        catch (Exception error) { Log.Error("设置集市失败", error); }
+        _syncMarketIsAsking = false;
+        if (!_closed) _renderSync?.Invoke();
     }
 
     private void ConfirmLeavingMarket() => ConfirmIrreversible(
@@ -168,35 +245,57 @@ public sealed partial class SettingsWindow
         L("所有设备都会停用。之后要连同一个 Wi-Fi，或者用 Tailscale 才能同步。",
             "It turns off on all your devices. After that, they only sync on the same network or through Tailscale."),
         L("停用", "Turn Off"),
-        () => _sync.SetRelay("", ""));
+        async () =>
+        {
+            try { await _sync.LeaveRelayAsync(); }
+            catch (Exception error) { Log.Error("停用集市失败", error); }
+        });
 
-    private void BuildSyncMarketEditor(StackPanel content, (MarketChoice Choice, string Address, string Code) draft)
-    {
-        var error = SyncErrorText();
-        var fields = new SyncMarketFields(draft.Address, draft.Code);
-        fields.Show(draft.Choice);
-        void Save()
+    /// <summary>写在它那一行的下面。没有在填时，只说刚才为什么没成。</summary>
+    private StackPanel BuildSyncMarketForm(SyncPart part, MarketChoice choice) => part.Nested(
+        () => _syncMarketDraft is { } draft ? draft.Choice == choice ? draft : null : choice != MarketChoice.Own ? _syncMarketError : null,
+        form =>
         {
-            if (!fields.IsComplete || fields.Parse(error) is not { } chosen) return;
-            _sync.SetRelay(chosen.Address, chosen.Code);
-            ShowSyncMarketEditor(null);
-        }
-        var save = ActionButton(_sync.Status.Relay.Address.Length > 0 || draft.Choice == MarketChoice.Own ? L("保存", "Save") : L("加入", "Join"), accent: true, Save);
-        save.IsEnabled = fields.IsComplete;
-        fields.Changed += () => save.IsEnabled = fields.IsComplete;
-        foreach (var input in fields.Inputs) OnEnter(input, Save);
-        content.Children.Add(fields.Element);
-        content.Children.Add(error);
-        FrameworkElement help = new Border();
-        if (draft.Choice == MarketChoice.Own)
-        {
-            help = SyncMarketLink(L("搭建方法", "How to Set It Up"), SyncMarket.HostingPage);
+            var error = SyncErrorText();
+            error.Margin = new Thickness(0);
+            form.OnRefresh(() => ShowSyncError(error, _syncMarketError));
+            var content = new StackPanel { Spacing = 10, Margin = new Thickness(66, 0, 16, 14) };
+            if (_syncMarketDraft is not { } draft)
+            {
+                content.Children.Add(error);
+                return content;
+            }
+            var fields = new SyncMarketFields(draft.Address, draft.Code);
+            fields.Show(choice);
+            void Save()
+            {
+                if (_syncMarketIsAsking || !fields.IsComplete) return;
+                if (fields.Settings is { } chosen)
+                {
+                    AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code));
+                    return;
+                }
+                _syncMarketError = SyncMarketFields.InvalidAddress;
+                _renderSync?.Invoke();
+            }
+            foreach (var input in fields.Inputs)
+            {
+                OnEnter(input, Save);
+                form.OnRefresh(() => input.IsEnabled = !_syncMarketIsAsking);
+            }
+            FrameworkElement help = new Border();
+            if (choice == MarketChoice.Own) help = SyncMarketLink(L("搭建方法", "How to Set It Up"), SyncMarket.HostingPage);
+            else if (SyncMarket.ShopPage is { } shop) help = SyncMarketLink(L("购买开通码", "Buy a Code"), shop);
             help.HorizontalAlignment = HorizontalAlignment.Left;
-        }
-        content.Children.Add(SyncLine(help, Buttons(ActionButton(L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)), save)));
-    }
+            content.Children.Add(fields.Element);
+            content.Children.Add(error);
+            content.Children.Add(SyncLine(help, Buttons(
+                SyncMarketButton(form, L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)),
+                SyncAskButton(form, choice == MarketChoice.Own ? L("保存", "Save") : L("开通", "Activate"), Save, fields))));
+            return content;
+        });
 
-    /// <summary>地址和邀请码，加入同步时和设置里用的是同一组输入框。官方集市只要填邀请码。</summary>
+    /// <summary>地址和邀请码，加入同步时和设置里用的是同一组输入框。官方集市只要填开通码。</summary>
     private sealed class SyncMarketFields
     {
         private readonly TextBox _address;
@@ -207,8 +306,7 @@ public sealed partial class SettingsWindow
         {
             _address = new TextBox { Text = address, PlaceholderText = L("地址，例如 relay.example.com", "Address, e.g. relay.example.com") };
             AutomationProperties.SetName(_address, L("服务器地址", "Server address"));
-            _code = new TextBox { Text = code, PlaceholderText = L("邀请码", "Invite code"), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
-            AutomationProperties.SetName(_code, L("邀请码", "Invite code"));
+            _code = new TextBox { Text = code, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
             Element = new Grid { ColumnSpacing = 8 };
             Element.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Element.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -235,19 +333,67 @@ public sealed partial class SettingsWindow
             _address.Visibility = choice == MarketChoice.Own ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumn(_code, choice == MarketChoice.Own ? 1 : 0);
             _code.Width = choice == MarketChoice.Own ? SettingsLayout.StandardSlot : double.NaN;
+            _code.PlaceholderText = choice == MarketChoice.Own ? L("邀请码", "Invite code") : L("开通码", "Activation code");
+            AutomationProperties.SetName(_code, _code.PlaceholderText);
             Changed?.Invoke();
         }
 
-        /// <summary>地址不对时在 <paramref name="error"/> 里说明并返回 null。</summary>
-        public (string Address, string Code)? Parse(TextBlock error)
+        /// <summary>地址不对时是 null。</summary>
+        public (string Address, string Code)? Settings
         {
-            var address = _choice == MarketChoice.Official ? SyncMarket.OfficialAddress : SyncRelayAddress.Parse(_address.Text)?.Text;
-            ShowSyncError(error, address is null
-                ? L("服务器地址不对，要以 https 开头。家里的服务器可以用 http。", "Invalid server address. Use an https address; http is only allowed on your own network.")
-                : null);
-            return address is null ? null : (address, _code.Text.Trim());
+            get
+            {
+                var address = _choice == MarketChoice.Official ? SyncMarket.OfficialAddress : SyncRelayAddress.Parse(_address.Text)?.Text;
+                return address is null ? null : (address, _code.Text.Trim());
+            }
         }
+
+        public static string InvalidAddress =>
+            L("服务器地址不对，要以 https 开头。家里的服务器可以用 http。", "Invalid server address. Use an https address; http is only allowed on your own network.");
     }
+
+    /// <summary>给不在同一 Wi-Fi 的电脑一个连接码，在那边输入就能加入。</summary>
+    private StackPanel BuildSyncInvite(SyncPart part) => part.Nested(
+        () => _sync.Status.Invite is { } open ? open.Invite : _sync.Status.Relay.State == SyncRelayState.Online ? true : _sync.Status.Relay.Address.Length == 0 ? false : null,
+        _ =>
+        {
+            if (_sync.Status.Invite?.Invite is not { } invite)
+            {
+                return _sync.Status.Relay.State != SyncRelayState.Online
+                    ? SyncText(L("不在同一 Wi-Fi 的话，先设置好下面的「不在同一 Wi-Fi 也能同步」。", "On another network? First set up “Sync Across Different Networks” below."))
+                    : SyncLine(
+                        SyncText(L("不在同一 Wi-Fi？用连接码添加，不用两台都在手边。", "On another network? Use a connection code. You don't need both computers at hand.")),
+                        ActionButton(L("生成连接码", "Get a Code"), accent: false, _sync.CreateInvite));
+            }
+            var text = invite.Text(SyncMarket.OfficialAddress);
+            var code = Label(text, 20, _palette.TextPrimary, FontWeights.SemiBold);
+            code.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+            code.TextWrapping = TextWrapping.Wrap;
+            code.IsTextSelectionEnabled = true;
+            AutomationProperties.SetName(code, L("连接码", "Connection Code"));
+            Button copy = null!;
+            copy = ActionButton(L("复制", "Copy"), accent: true, async () =>
+            {
+                try
+                {
+                    if (!_sync.CopySecret(text)) return;
+                    SetButtonText(copy, L("已复制", "Copied"));
+                    await Task.Delay(1500);
+                    if (!_closed) SetButtonText(copy, L("复制", "Copy"));
+                }
+                catch (Exception error) { Log.Error("复制连接码失败", error); }
+            });
+            return new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    SyncLine(code, copy),
+                    SyncText(L("在另一台电脑上点「加入已有的设备」，输入这个连接码。24 小时内有效，只能用一次，别发给其他人。",
+                        "On the other computer, click Join Existing Devices and enter this code. It works once within 24 hours. Don't share it with anyone else.")),
+                },
+            };
+        });
 
     /// <summary>新设备经过中继加入时，要先在已有的设备上核对数字、点同意。</summary>
     private StackPanel BuildSyncApprovals()
