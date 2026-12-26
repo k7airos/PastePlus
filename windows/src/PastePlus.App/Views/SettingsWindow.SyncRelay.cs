@@ -16,7 +16,7 @@ public sealed partial class SettingsWindow
 {
     private enum MarketChoice { None, Official, Own }
 
-    /// <summary>正在填哪个集市，以及打开编辑那一刻的地址和入场码；没有在填时为 null。</summary>
+    /// <summary>正在填哪个集市，以及打开编辑那一刻的地址和邀请码；没有在填时为 null。</summary>
     private (MarketChoice Choice, string Address, string Code)? _syncMarketDraft;
 
     private StackPanel BuildSyncRelay(SyncPart part)
@@ -30,15 +30,15 @@ public sealed partial class SettingsWindow
         {
             if (SyncMarket.OfficialAddress is not null)
             {
-                rows.Add(SyncMarketOption(MarketChoice.Official, SyncMarket.OfficialName, L("开箱即用。内测期间需要入场码", "Ready to use. An entry code is needed during the beta"), L("加入…", "Join…")));
+                rows.Add(SyncMarketOption(MarketChoice.Official, SyncMarket.OfficialName, L("加入就能用，内测期间需要邀请码", "Just join. The beta needs an invite code"), L("加入…", "Join…")));
             }
             rows.Add(SyncMarketOption(MarketChoice.Own, SyncMarket.OwnName,
-                L("自己架一台中继服务器，内容只经过你的机器", "Run your own relay server, so content only passes through your machine"), L("设置…", "Set Up…")));
+                L("有服务器的话，可以自己搭一个", "Host it yourself if you have a server"), L("设置…", "Set Up…")));
         }
         var group = Group(
-            L("集市 · 中继服务器", "Market · Relay Server"),
-            L("两台电脑不在同一个网络时，到集市碰面。内容在你的电脑上加密后才出门，集市打不开；别人看不到你，也看不到你的内容。在一台电脑上加入，其他电脑会自动跟上。",
-                "When your computers aren't on the same network, they meet at the market. Content is encrypted before it leaves your computer, so the market can't open it, and nobody else can see you or your content. Join on one computer and the others follow."),
+            L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
+            L("在一台电脑上加入，其他电脑会自动跟上。内容全程加密，服务器看不到。",
+                "Join on one computer and the others follow. Everything is encrypted, so the server can't read it."),
             [.. rows]);
         RegisterSearchTarget("sync_relay", group);
         return group;
@@ -79,9 +79,9 @@ public sealed partial class SettingsWindow
         });
         FrameworkElement actions = _syncMarketDraft is not null ? new Border() : part.Nested(() => (IsSyncOn, SyncMarket.IsRefused(_sync.Status.Relay)), _ =>
         {
-            var leave = ActionButton(L("离开…", "Leave…"), accent: false, ConfirmLeavingMarket);
+            var leave = ActionButton(L("停用…", "Turn Off…"), accent: false, ConfirmLeavingMarket);
             leave.IsEnabled = IsSyncOn;
-            // 官方集市的地址改不了，只有入场码出了问题才需要重填。
+            // 官方集市的地址改不了，只有邀请码出了问题才需要重填。
             if (isOfficial && !SyncMarket.IsRefused(_sync.Status.Relay)) return leave;
             var change = ActionButton(L("更改…", "Change…"), accent: false, () => EditSyncMarket(isOfficial ? MarketChoice.Official : MarketChoice.Own));
             change.IsEnabled = IsSyncOn;
@@ -114,12 +114,12 @@ public sealed partial class SettingsWindow
         return name;
     }
 
-    /// <summary>今天和这个月的份额用了多少。服务器没有设上限就不显示。</summary>
+    /// <summary>今天和这个月的流量用了多少。服务器没有设上限就不显示。</summary>
     private StackPanel BuildSyncShares(SyncRelayUsage usage)
     {
         var list = new StackPanel { Spacing = 6, Margin = new Thickness(0, 5, 0, 0) };
-        if (usage.DayLimit > 0) list.Children.Add(Share(L("今天的份额", "Today's share"), usage.Day, usage.DayLimit));
-        if (usage.MonthLimit > 0) list.Children.Add(Share(L("本月的份额", "This month's share"), usage.Month, usage.MonthLimit));
+        if (usage.DayLimit > 0) list.Children.Add(Share(L("今日流量", "Data today"), usage.Day, usage.DayLimit));
+        if (usage.MonthLimit > 0) list.Children.Add(Share(L("本月流量", "Data this month"), usage.Month, usage.MonthLimit));
         if (list.Children.Count == 0) list.Visibility = Visibility.Collapsed;
         return list;
 
@@ -164,10 +164,10 @@ public sealed partial class SettingsWindow
     }
 
     private void ConfirmLeavingMarket() => ConfirmIrreversible(
-        L($"离开「{SyncMarket.NameOf(_sync.Status.Relay)}」？", $"Leave “{SyncMarket.NameOf(_sync.Status.Relay)}”?"),
-        L("你的所有设备都会一起离开。之后只有在同一个网络里，或者用 Tailscale 等工具时才能同步。",
-            "All your devices leave together. After that, they only sync on the same network or through tools like Tailscale."),
-        L("离开", "Leave"),
+        L($"停用「{SyncMarket.NameOf(_sync.Status.Relay)}」？", $"Turn off “{SyncMarket.NameOf(_sync.Status.Relay)}”?"),
+        L("所有设备都会停用。之后要连同一个 Wi-Fi，或者用 Tailscale 才能同步。",
+            "It turns off on all your devices. After that, they only sync on the same network or through Tailscale."),
+        L("停用", "Turn Off"),
         () => _sync.SetRelay("", ""));
 
     private void BuildSyncMarketEditor(StackPanel content, (MarketChoice Choice, string Address, string Code) draft)
@@ -181,7 +181,7 @@ public sealed partial class SettingsWindow
             _sync.SetRelay(chosen.Address, chosen.Code);
             ShowSyncMarketEditor(null);
         }
-        var save = ActionButton(_sync.Status.Relay.Address.Length > 0 ? L("保存", "Save") : L("加入", "Join"), accent: true, Save);
+        var save = ActionButton(_sync.Status.Relay.Address.Length > 0 || draft.Choice == MarketChoice.Own ? L("保存", "Save") : L("加入", "Join"), accent: true, Save);
         save.IsEnabled = fields.IsComplete;
         fields.Changed += () => save.IsEnabled = fields.IsComplete;
         foreach (var input in fields.Inputs) OnEnter(input, Save);
@@ -190,7 +190,7 @@ public sealed partial class SettingsWindow
         content.Children.Add(SyncLine(new Border(), Buttons(ActionButton(L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)), save)));
     }
 
-    /// <summary>地址和入场码，加入同步时和设置里用的是同一组输入框。官方集市只要填入场码。</summary>
+    /// <summary>地址和邀请码，加入同步时和设置里用的是同一组输入框。官方集市只要填邀请码。</summary>
     private sealed class SyncMarketFields
     {
         private readonly TextBox _address;
@@ -200,9 +200,9 @@ public sealed partial class SettingsWindow
         public SyncMarketFields(string address, string code)
         {
             _address = new TextBox { Text = address, PlaceholderText = L("地址，例如 relay.example.com", "Address, e.g. relay.example.com") };
-            AutomationProperties.SetName(_address, L("集市的地址", "Market address"));
-            _code = new TextBox { Text = code, PlaceholderText = L("入场码", "Entry code"), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
-            AutomationProperties.SetName(_code, L("入场码", "Entry code"));
+            AutomationProperties.SetName(_address, L("服务器地址", "Server address"));
+            _code = new TextBox { Text = code, PlaceholderText = L("邀请码", "Invite code"), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
+            AutomationProperties.SetName(_code, L("邀请码", "Invite code"));
             Element = new Grid { ColumnSpacing = 8 };
             Element.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Element.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -237,7 +237,7 @@ public sealed partial class SettingsWindow
         {
             var address = _choice == MarketChoice.Official ? SyncMarket.OfficialAddress : SyncRelayAddress.Parse(_address.Text)?.Text;
             ShowSyncError(error, address is null
-                ? L("集市地址不对。请填 https 开头的地址，家里的服务器可以用 http。", "Invalid market address. Use an https address; http is only allowed on your own network.")
+                ? L("服务器地址不对，要以 https 开头。家里的服务器可以用 http。", "Invalid server address. Use an https address; http is only allowed on your own network.")
                 : null);
             return address is null ? null : (address, _code.Text.Trim());
         }

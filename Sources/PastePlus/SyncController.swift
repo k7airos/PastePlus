@@ -213,8 +213,8 @@ final class SyncController: ObservableObject {
             hud.show(
                 L("“\(name)”复制的内容太大，没有接收", "A copy on “\(name)” was too large to receive"),
                 detail: L(
-                    "两台电脑现在在集市碰面，一次最多带 \(limit >> 20) MB。连到同一个网络后再复制一次就行。",
-                    "Your computers are meeting at the market, which carries up to \(limit >> 20) MB per copy. Copy it again once both are on the same network."
+                    "不在同一 Wi-Fi 时，一次最多传 \(limit >> 20) MB。连同一个 Wi-Fi 后再复制一次。",
+                    "On different networks, one copy can be up to \(limit >> 20) MB. Copy it again once both computers are on the same network."
                 ),
                 symbol: "exclamationmark.triangle"
             )

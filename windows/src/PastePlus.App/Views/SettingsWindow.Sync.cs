@@ -219,7 +219,7 @@ public sealed partial class SettingsWindow
     {
         var code = new TextBox { PlaceholderText = "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
         AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
-        var address = new TextBox { PlaceholderText = L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)") };
+        var address = new TextBox { PlaceholderText = L("另一台的地址（同一 Wi-Fi 可以不填）", "Address of the other computer (optional on the same network)") };
         AutomationProperties.SetName(address, L("另一台的地址", "Address of the other computer"));
         var market = new SyncMarketFields("", "");
         market.Show(MarketChoice.None);
@@ -229,9 +229,9 @@ public sealed partial class SettingsWindow
         {
             MarketChoice.Official => SyncMarket.OfficialName,
             MarketChoice.Own => SyncMarket.OwnName,
-            _ => L("没有", "No"),
+            _ => L("同一 Wi-Fi", "Same Wi-Fi"),
         })], 0, index => market.Show(choice = choices[index]), width: SettingsLayout.StandardSlot);
-        AutomationProperties.SetName(picker, L("那台电脑加入的集市", "The market that computer joined"));
+        AutomationProperties.SetName(picker, L("连接方式", "Connect through"));
         void Join()
         {
             ShowSyncError(error, null);
@@ -257,8 +257,8 @@ public sealed partial class SettingsWindow
         market.Changed += Check;
         foreach (var input in new[] { code, address }.Concat(market.Inputs)) OnEnter(input, () => { if (join.IsEnabled) Join(); });
 
-        var note = SyncDetail(L("不在同一个网络时，两台要在同一个集市才能碰面。", "Away from the same network, both computers must be at the same market to meet."));
-        var question = Label(L("那台电脑加入了集市吗？", "Has that computer joined a market?"), 13, _palette.TextSecondary);
+        var note = SyncDetail(L("不在同一 Wi-Fi 时，选那台电脑正在用的服务器。", "On different networks, choose the server that computer uses."));
+        var question = Label(L("连接方式", "Connect through"), 13, _palette.TextSecondary);
         question.VerticalAlignment = VerticalAlignment.Center;
         return Group(
             L("用恢复码加入", "Join with a Recovery Code"),
@@ -413,7 +413,7 @@ public sealed partial class SettingsWindow
     {
         if (!IsSyncOn) return L("已关闭，不会连接任何设备", "Off. No devices are connected.");
         var status = _sync.Status;
-        if (!status.HasNetwork) return L("这台电脑没有网络，连上后会自动继续", "This computer is offline. Sync continues once it's back");
+        if (!status.HasNetwork) return L("这台电脑没有网络，联网后会自动继续", "This computer is offline. Sync continues once it's back");
         var online = status.Devices.Count(device => device.IsConnected);
         if (online > 0) return L($"已连接 {online} 台设备", online == 1 ? "1 device connected" : $"{online} devices connected");
         if (status.JoinWaits.Count > 0) return L($"等「{status.JoinWaits[0].Name}」同意后开始同步", $"Sync starts once “{status.JoinWaits[0].Name}” allows it");
@@ -653,31 +653,31 @@ public sealed partial class SettingsWindow
     private void BuildSyncExplanation(StackPanel page)
     {
         var network = Group(
-            L("电脑之间怎么碰面", "How Your Computers Meet"),
-            L("哪条路近就自动走哪条，不用你选。暂不支持用 iCloud 或网盘同步，也还没有手机版。", "The shortest way is chosen automatically. iCloud, cloud drives, and phones aren't supported yet."),
-            SyncFact(Icons.Wifi, L("就在身边 · 局域网", "Nearby · Local Network"),
-                L("连着同一个路由器，Wi-Fi 和网线都可以。自动找到对方，速度最快。", "On the same router, over Wi-Fi or cable. Computers find each other automatically, and it's the fastest.")),
-            SyncFact(Icons.Network, L("走专线 · Tailscale、ZeroTier 等", "Private Line · Tailscale, ZeroTier and Similar"),
-                L("一台在家、一台在公司也能直接连。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Connects directly between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")),
-            SyncFact(Icons.Market, L("去集市 · 中继服务器", "At the Market · Relay Server"),
-                L("前两条路都走不通时，到集市碰面，由它把内容递过去。什么都不用装，但速度和大小有限制。", "When neither works, they meet at the market, which hands content over. There's nothing to install, but speed and size are limited.")));
+            L("连接方式", "Ways to Connect"),
+            L("会自动选最合适的一种。暂不支持 iCloud、网盘和手机。", "The best one is chosen automatically. iCloud, cloud drives and phones aren't supported yet."),
+            SyncFact(Icons.Wifi, L("同一 Wi-Fi", "Same Wi-Fi"),
+                L("最快，会自动连上。插网线连同一个路由器也可以。", "Fastest, and connects on its own. A cable to the same router works too.")),
+            SyncFact(Icons.Network, L("Tailscale 等组网工具", "Tailscale and Similar Tools"),
+                L("已经在用的话，不在同一 Wi-Fi 也能连。第一次要输入对方的地址。", "If you already use one, it works across different networks. Enter the other computer's address the first time.")),
+            SyncFact(Icons.Market, SyncMarket.Choices,
+                L("不在同一 Wi-Fi 时用，不用装别的软件。速度和文件大小有限制。", "For different networks, with nothing else to install. Speed and file size are limited.")));
         var security = Group(
             L("安全与隐私", "Security & Privacy"), null,
-            SyncFact(Icons.Lock, L("出门前就锁好 · 端到端加密", "Locked Before It Leaves · End-to-End Encrypted"),
-                L("内容在你的电脑上加密，到你的另一台电脑上才解开。钥匙只在这些电脑上，集市和路上的任何人都没有。", "Content is encrypted on your computer and only opened on your other one. The keys stay on those computers. The market and everyone in between never have them.")),
-            SyncFact(Icons.Hidden, L("集市知道什么、不知道什么", "What the Market Knows"),
-                L("知道：入场码、网络地址、哪几台电脑是一起的、什么时候在线、传了多少。不知道：内容、文件名、电脑的名字。递完就忘，不留存内容。", "It knows your entry code, network address, which computers belong together, when they're online and how much they send. It doesn't know the content, file names or computer names, and it keeps no content.")),
-            SyncFact(Icons.Person, L("新电脑要你点头", "New Computers Need Your OK"),
-                L("就算恢复码被别人拿到，从集市来的新电脑也要在你已有的电脑上核对数字、点同意，才能加入。", "Even if someone gets your recovery code, a new computer coming through the market can't join until you compare the numbers and allow it on one you already have.")),
-            SyncFact(Icons.Code, L("代码公开，欢迎自己查", "Open Source. Check It Yourself"),
-                L("不用只听我们说。加密和集市的代码都公开，可以自己看，也可以交给懂的朋友或 AI 审一遍。我们没法证明服务器上跑的就是这份代码，所以钥匙从一开始就不给它。",
-                    "Don't just take our word for it. The encryption and market code is public, so read it yourself or have a friend or an AI review it. We can't prove which code a server runs, which is why it never gets the keys."),
-                (L("加密的代码", "Encryption Code"), SyncMarket.EncryptionSource), (L("集市的代码", "Market Code"), SyncMarket.MarketSource), (L("设计说明", "Design Notes"), SyncMarket.Design)),
-            SyncFact(Icons.Storage, L("还是不放心，就自己开一个", "Still Unsure? Run Your Own"),
-                L("集市的程序也公开，有一台服务器就能自己架，内容只经过你的机器。", "The market program is public too. With a server of your own, content only passes through your machine."),
-                (L("架设方法", "How to Set It Up"), SyncMarket.Hosting)),
-            SyncFact(Icons.Globe, L("不加入集市，就不经过服务器", "No Market, No Server"),
-                L("只在你的电脑之间直接传，也不用注册账号。用 Tailscale 时它可能用自己的服务器中转，那里同样只看得到加密后的内容。", "Content goes directly between your computers, with no account. Tailscale may relay through its own servers, which also only see encrypted content.")));
+            SyncFact(Icons.Lock, L("全程加密", "End-to-End Encrypted"),
+                L("只有你自己的电脑能解开，服务器也看不到内容（端到端加密）。", "Only your own computers can open your content. The server can't read it.")),
+            SyncFact(Icons.Hidden, L("服务器能看到什么", "What the Server Can See"),
+                L("能看到：邀请码、IP 地址、哪些电脑是一组、在线时间、传输大小。看不到：内容、文件名、电脑名。内容不会保存在服务器上。", "It sees your invite code, IP address, which computers belong together, when they're online and how much they send. It can't see content, file names or computer names, and it stores no content.")),
+            SyncFact(Icons.Person, L("新电脑要你同意", "New Computers Need Your OK"),
+                L("就算恢复码泄露，别人通过服务器加入时，也要你在已有的电脑上点同意。", "Even if your recovery code leaks, nobody can join through the server until you allow it on a computer you already have.")),
+            SyncFact(Icons.Code, L("代码公开，可以自己查", "Open Source. Check It Yourself"),
+                L("也可以让懂的朋友或 AI 帮忙看。就算服务器被人动过手脚，没有密钥也看不到内容。",
+                    "Or have a friend or an AI check it. Even a tampered server can't read your content, because it never has the keys."),
+                (L("加密代码", "Encryption Code"), SyncMarket.EncryptionSource), (L("服务器代码", "Server Code"), SyncMarket.MarketSource), (L("设计说明", "Design Notes"), SyncMarket.Design)),
+            SyncFact(Icons.Storage, L("可以用自己的服务器", "Use Your Own Server"),
+                L("不想经过别人的服务器，可以自己搭一个，程序免费。", "If you'd rather not use someone else's server, host your own for free."),
+                (L("搭建方法", "How to Set It Up"), SyncMarket.Hosting)),
+            SyncFact(Icons.Globe, L("不用服务器也能同步", "Works Without a Server"),
+                L("同一 Wi-Fi 下直接传，不经过服务器，也不用注册账号。Tailscale 有时会用它的服务器中转，同样看不到内容。", "On the same network, content goes straight between your computers, with no account. Tailscale may use its own servers, which can't read it either.")));
         RegisterSearchTarget("sync_network", network);
         RegisterSearchTarget("sync_security", security);
         page.Children.Add(network);

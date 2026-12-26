@@ -203,7 +203,7 @@ public sealed class SyncHudTests
     public void RelayLimitsAreExplained(SyncError error)
     {
         _hud.Update(Transfer(1, SyncTransferPhase.Failed, failure: error));
-        Assert.Contains(AppLocalization.L("集市", "the market"), Assert.Single(_hud.Messages).Detail);
+        Assert.Contains(AppLocalization.L("服务器", "the server's"), Assert.Single(_hud.Messages).Detail);
     }
 
     [Fact]

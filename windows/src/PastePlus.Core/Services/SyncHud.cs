@@ -173,8 +173,8 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     private static string Explain(SyncError? error) => error switch
     {
         SyncError.DiskFull => L("磁盘空间不够。", "Not enough disk space."),
-        SyncError.RelayLimit => L("超过了集市一次能带的大小。两台电脑连到同一个网络后再复制一次。", "It's larger than the market can carry. Copy it again once both computers are on the same network."),
-        SyncError.RelayQuota => L("集市的份额用完了。等份额恢复，或者让两台电脑连到同一个网络。", "Your share at the market is used up. Wait until it's renewed, or put both computers on the same network."),
+        SyncError.RelayLimit => L("超过了服务器的单次上限。连同一个 Wi-Fi 后再复制一次。", "It's over the server's size limit. Copy it again once both computers are on the same network."),
+        SyncError.RelayQuota => L("服务器流量用完了。等流量恢复，或者连同一个 Wi-Fi 再试。", "You've used up the server's data limit. Wait until it resets, or put both computers on the same network."),
         SyncError.SourceUnavailable => L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there."),
         SyncError.Malformed or SyncError.AuthenticationFailed or SyncError.TooLarge =>
             L("内容校验不通过，已丢弃。", "The content failed verification and was discarded."),

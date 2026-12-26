@@ -23,10 +23,10 @@ struct SyncRelayCard: View {
     var body: some View {
         let _ = theme.revision
         SettingsGroup(
-            title: L("集市 · 中继服务器", "Market · Relay Server"),
+            title: L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
             footer: L(
-                "两台电脑不在同一个网络时，到集市碰面。内容在你的电脑上加密后才出门，集市打不开；别人看不到你，也看不到你的内容。在一台电脑上加入，其他电脑会自动跟上。",
-                "When your computers aren't on the same network, they meet at the market. Content is encrypted before it leaves your computer, so the market can't open it, and nobody else can see you or your content. Join on one computer and the others follow."
+                "在一台电脑上加入，其他电脑会自动跟上。内容全程加密，服务器看不到。",
+                "Join on one computer and the others follow. Everything is encrypted, so the server can't read it."
             )
         ) {
             VStack(alignment: .leading, spacing: 0) {
@@ -36,14 +36,14 @@ struct SyncRelayCard: View {
                 } else {
                     if SyncMarket.officialAddress != nil {
                         option(
-                            .official, title: SyncMarket.officialName, detail: L("开箱即用。内测期间需要入场码", "Ready to use. An entry code is needed during the beta"),
+                            .official, title: SyncMarket.officialName, detail: L("加入就能用，内测期间需要邀请码", "Just join. The beta needs an invite code"),
                             action: L("加入…", "Join…"), isProminent: true
                         )
                         if draft.choice == .official { editor }
                         SettingsDivider()
                     }
                     option(
-                        .own, title: L("自己的集市", "Your Own Market"), detail: L("自己架一台中继服务器，内容只经过你的机器", "Run your own relay server, so content only passes through your machine"),
+                        .own, title: L("自己的服务器", "Your Own Server"), detail: L("有服务器的话，可以自己搭一个", "Host it yourself if you have a server"),
                         action: L("设置…", "Set Up…"), isProminent: false
                     )
                     if draft.choice == .own { editor }
@@ -81,7 +81,7 @@ struct SyncRelayCard: View {
                         Button(L("更改…", "Change…")) { edit(isOfficial ? .official : .own) }
                             .buttonStyle(CapsuleActionButtonStyle())
                     }
-                    Button(L("离开…", "Leave…"), action: onLeave)
+                    Button(L("停用…", "Turn Off…"), action: onLeave)
                         .buttonStyle(CapsuleActionButtonStyle())
                 }
                 .disabled(!isEnabled)
@@ -89,8 +89,8 @@ struct SyncRelayCard: View {
         }
         if isEnabled, status.state == .online {
             VStack(spacing: 6) {
-                if status.usage.dayLimit > 0 { share(L("今天的份额", "Today's share"), status.usage.day, of: status.usage.dayLimit) }
-                if status.usage.monthLimit > 0 { share(L("本月的份额", "This month's share"), status.usage.month, of: status.usage.monthLimit) }
+                if status.usage.dayLimit > 0 { share(L("今日流量", "Data today"), status.usage.day, of: status.usage.dayLimit) }
+                if status.usage.monthLimit > 0 { share(L("本月流量", "Data this month"), status.usage.month, of: status.usage.monthLimit) }
             }
             .padding(.leading, 66)
             .padding(.trailing, 16)
@@ -152,7 +152,7 @@ struct SyncRelayCard: View {
                 Spacer(minLength: 0)
                 Button(L("取消", "Cancel"), action: close)
                     .buttonStyle(CapsuleActionButtonStyle())
-                Button(isJoined ? L("保存", "Save") : L("加入", "Join"), action: save)
+                Button(isJoined || draft.choice == .own ? L("保存", "Save") : L("加入", "Join"), action: save)
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
                     .disabled(!draft.isComplete)
             }
@@ -182,7 +182,7 @@ struct SyncRelayCard: View {
 
     // MARK: - 现在怎么样
 
-    /// 换一个入场码才能解决。
+    /// 换一个邀请码才能解决。
     private var isRefused: Bool { status.state == .failed(.accessDenied) || status.state == .failed(.tooManyDevices) }
 
     private var light: SyncDeviceTile.Light {
@@ -200,28 +200,28 @@ struct SyncRelayCard: View {
     }
 
     private var explanation: String {
-        guard isEnabled else { return L("同步关着", "Sync is off") }
-        guard sync.status.hasNetwork else { return L("这台电脑没有网络，连上后会自动回来", "This computer is offline. It comes back on its own") }
+        guard isEnabled else { return L("同步已关闭", "Sync is off") }
+        guard sync.status.hasNetwork else { return L("这台电脑没有网络", "This computer is offline") }
         switch status.state {
-        case .off, .connecting: return L("正在进入…", "Entering…")
+        case .off, .connecting: return L("正在连接…", "Connecting…")
         case .online:
             switch status.exhaustion {
-            case .day: return L("今天的份额用完了。文字照常，图片和文件等明天，或者在同一个网络里传", "Today's share is used up. Text still syncs. Images and files wait for tomorrow or a shared network")
-            case .month: return L("本月的份额用完了。文字照常，图片和文件等下个月，或者在同一个网络里传", "This month's share is used up. Text still syncs. Images and files wait for next month or a shared network")
-            case .server: return L("集市这个月的流量快用完了，暂时只传文字", "The market is almost out of traffic this month, so only text gets through for now")
+            case .day: return L("今日流量已用完，图片和文件明天恢复，文字不受影响", "Today's data is used up. Images and files resume tomorrow. Text still syncs")
+            case .month: return L("本月流量已用完，图片和文件下个月恢复，文字不受影响", "This month's data is used up. Images and files resume next month. Text still syncs")
+            case .server: return L("服务器本月流量快用完了，暂时只传文字", "The server is almost out of data this month. Only text syncs for now")
             case nil: break
             }
             let count = sync.status.devices.count { $0.connection == .relay }
-            if count == 0 { return L("已经到了。直接连不上的设备会在这里碰面", "You're in. Devices meet here when they can't connect directly") }
-            return L("正在和 \(count) 台设备碰面", count == 1 ? "Meeting 1 device here" : "Meeting \(count) devices here")
+            if count == 0 { return L("已加入，需要时会自动使用", "Joined. Used automatically when needed") }
+            return L("\(count) 台设备正在使用", count == 1 ? "1 device is using it" : "\(count) devices are using it")
         case let .failed(problem):
             return switch problem {
-            case .unreachable: L("暂时进不去，正在重试。同一个网络里的设备不受影响", "Can't get in right now. Retrying. Devices on the same network aren't affected")
-            case .accessDenied: L("入场码不对，或者已经停用、到期", "The entry code is wrong, disabled or expired")
-            case .tooManyDevices: L("这个入场码同时在线的设备太多", "Too many devices are online with this entry code")
-            case .incompatible: L("地址和服务器登记的不一致，或者两边版本不同", "The address doesn't match the server's, or the versions differ")
-            case .busy: L("集市里人太多，稍后会自动再试", "The market is crowded. Trying again soon")
-            case .closed: L("集市这个月的流量用完了，下个月自动恢复。同一个网络里照常同步", "The market is out of traffic until next month. Syncing on the same network still works")
+            case .unreachable: L("连不上服务器，正在重试。同一 Wi-Fi 下不受影响", "Can't reach the server. Retrying. Devices on the same network aren't affected")
+            case .accessDenied: L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
+            case .tooManyDevices: L("这个邀请码在线的设备太多", "Too many devices are online with this invite code")
+            case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")
+            case .busy: L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon")
+            case .closed: L("服务器本月流量已用完，下个月恢复。同一 Wi-Fi 下不受影响", "The server is out of data until next month. Devices on the same network aren't affected")
             }
         }
     }
@@ -247,7 +247,7 @@ struct SyncMarketDraft: Equatable {
     }
 
     static var invalidAddress: String {
-        L("集市地址不对。请填 https 开头的地址，家里的服务器可以用 http。", "Invalid market address. Use an https address; http is only allowed on your own network.")
+        L("服务器地址不对，要以 https 开头。家里的服务器可以用 http。", "Invalid server address. Use an https address; http is only allowed on your own network.")
     }
 }
 
@@ -262,7 +262,7 @@ struct SyncMarketFields: View {
             }
             if draft.choice != .none {
                 PanelTextField(
-                    placeholder: L("入场码", "Entry code"), text: $draft.code, width: draft.choice == .own ? PanelDesign.slotStandardWidth : nil,
+                    placeholder: L("邀请码", "Invite code"), text: $draft.code, width: draft.choice == .own ? PanelDesign.slotStandardWidth : nil,
                     isMonospaced: true, onSubmit: onSubmit
                 )
             }

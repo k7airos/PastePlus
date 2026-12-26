@@ -201,8 +201,8 @@ public sealed class OutgoingDeliveries(Action<TimeSpan, Action>? schedule = null
         SyncError.SourceUnavailable => L("原文件已经不在了", "The original file is gone"),
         SyncError.TooLarge => L($"一次最多发 {SyncProtocol.MaximumFileItems} 个文件", $"Up to {SyncProtocol.MaximumFileItems:N0} files at once"),
         SyncError.DiskFull => L("那边磁盘空间不够", "Not enough disk space there"),
-        SyncError.RelayLimit => L("太大了，集市带不动", "Too large for the market"),
-        SyncError.RelayQuota => L("集市的份额用完了", "Your share at the market is used up"),
+        SyncError.RelayLimit => L("太大了，超过单次上限", "Over the size limit"),
+        SyncError.RelayQuota => L("流量用完了", "Data limit reached"),
         null => L("文件读不出来", "The file can't be read"),
         _ => L("传输中断了", "The transfer was interrupted"),
     };

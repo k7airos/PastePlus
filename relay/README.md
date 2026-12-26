@@ -2,7 +2,7 @@
 
 [English](#english)
 
-在 PastePlus 的界面里，它叫「集市」：两台电脑不在同一个网络时，到那里碰面。官方的叫「早早集市」，你自己架的叫「自己的集市」；下面说的「准入码」，界面上叫「入场码」。
+在 PastePlus 的界面里，你自己架的叫「自己的服务器」；下面说的「准入码」，界面上叫「邀请码」。
 
 两台电脑不在同一个网络、也没装 Tailscale 这类工具时，PastePlus 可以经过一台中继服务器同步。这里就是中继的全部代码，一个独立的 Go 程序，不需要数据库，你可以架在自己的服务器上。
 
@@ -23,9 +23,9 @@ docker compose up -d --build
 curl https://你的域名/healthz   # 看到 ok 就好了，第一次要等几秒申请证书
 ```
 
-然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 集市」，在「自己的集市」里填上域名和准入码。其他电脑会自动跟上。
+然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 不在同一 Wi-Fi 也能同步」，在「自己的服务器」里填上域名和准入码。其他电脑会自动跟上。
 
-新电脑不在身边的网络里时，在它上面选「加入已有的设备 → 改用恢复码」，填上恢复码，选「自己的集市」，再填地址和准入码，再到已有的电脑上核对 6 位数字并同意。
+新电脑不在身边的网络里时，在它上面选「加入已有的设备 → 改用恢复码」，填上恢复码，「连接方式」选「自己的服务器」，填地址和准入码，再到已有的电脑上核对 6 位数字并同意。
 
 > 服务器在中国大陆的，域名一般需要先备案，443 端口才能访问。
 
@@ -136,12 +136,12 @@ cp .env.example .env      # set your domain and an access code
 docker compose up -d --build
 ```
 
-Then open PastePlus → Settings → Sync → Market on one computer, choose Your Own Market, and enter the domain and access code. Your other computers follow automatically.
+Then open PastePlus → Settings → Sync → Sync Across Different Networks on one computer, choose Your Own Server, and enter the domain and access code. Your other computers follow automatically.
 
 To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. Quotas, speed, device count and expiry can be set per code. Changes apply within 10 seconds. The tables above list all limits and measured capacity.
 
 If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month.
 
-PastePlus calls a relay a "market" in its interface.
+In PastePlus, the access code is called an invite code.
 
 Avoid putting another reverse proxy in front: its memory isn't covered by the relay's limits.

@@ -311,11 +311,11 @@ internal sealed class SyncDeviceMap
     {
         switch (device.Connection)
         {
-            case SyncConnection.Lan: return L("已连接 · 就在身边，走局域网", "Connected · Nearby, on the local network");
-            case SyncConnection.Tailscale: return L("已连接 · 走专线，用的 Tailscale", "Connected · Private line, through Tailscale");
+            case SyncConnection.Lan: return L("已连接 · 同一 Wi-Fi", "Connected · Same network");
+            case SyncConnection.Tailscale: return L("已连接 · Tailscale", "Connected · Tailscale");
             case SyncConnection.Relay:
                 var name = SyncMarket.NameOf(market);
-                var place = L($"已连接 · 在「{name}」碰面", $"Connected · Meeting at “{name}”");
+                var place = L($"已连接 · {name}", $"Connected · {name}");
                 return device.Slowness is { } slowness ? $"{place}\n{SyncMarket.Explain(slowness)}" : place;
             case SyncConnection.Other: return L("已连接", "Connected");
             case SyncConnection.Connecting: return L("正在连接…", "Connecting…");
@@ -332,7 +332,7 @@ internal sealed class SyncDeviceMap
 
 internal enum SyncDeviceLight { On, Waiting, Off }
 
-/// <summary>连线中间的集市：这两台电脑在那里碰面。传得慢时变成警告色。</summary>
+/// <summary>连线中间的图标：这两台电脑经过服务器连接。传得慢时变成警告色。</summary>
 internal sealed class SyncMarketStop
 {
     private const double Side = 24;

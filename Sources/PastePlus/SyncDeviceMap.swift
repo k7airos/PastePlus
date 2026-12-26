@@ -215,11 +215,11 @@ struct SyncDeviceMap: View {
 
     static func describe(_ device: SyncDeviceStatus, market: SyncRelayStatus, now: Date) -> String {
         switch device.connection {
-        case .lan: return L("已连接 · 就在身边，走局域网", "Connected · Nearby, on the local network")
-        case .tailscale: return L("已连接 · 走专线，用的 Tailscale", "Connected · Private line, through Tailscale")
+        case .lan: return L("已连接 · 同一 Wi-Fi", "Connected · Same network")
+        case .tailscale: return L("已连接 · Tailscale", "Connected · Tailscale")
         case .relay:
             let name = SyncMarket.name(of: market)
-            let place = L("已连接 · 在“\(name)”碰面", "Connected · Meeting at “\(name)”")
+            let place = L("已连接 · \(name)", "Connected · \(name)")
             return device.slowness.map { "\(place)\n\(SyncMarket.explain($0))" } ?? place
         case .other: return L("已连接", "Connected")
         case .connecting: return L("正在连接…", "Connecting…")
@@ -243,7 +243,7 @@ private struct SyncTileBounds: PreferenceKey {
     }
 }
 
-/// 连线中间的集市：这两台电脑在那里碰面。传得慢时变成警告色。
+/// 连线中间的图标：这两台电脑经过服务器连接。传得慢时变成警告色。
 private struct SyncMarketStop: View {
     let isOfficial: Bool
     let isSlow: Bool

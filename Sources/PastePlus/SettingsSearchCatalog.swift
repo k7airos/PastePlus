@@ -379,10 +379,10 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "sync.relay",
                 section: .sync,
-                groupTitle: L("集市 · 中继服务器", "Market · Relay Server"),
-                title: L("加入集市", "Join a Market"),
-                summary: L("两台电脑不在同一个网络时，到集市碰面", "Where computers meet when they aren't on the same network"),
-                keywords: "market zaozao relay server self-host access entry code 早早集市 集市 入场码 份额 流量 中继 中转 服务器 自建 准入码 外网 异地 公司",
+                groupTitle: L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
+                title: SyncMarket.choices,
+                summary: L("通过服务器同步，全程加密", "Sync through a server, fully encrypted"),
+                keywords: "market zaozao relay server self-host access invite entry code quota data 早早集市 集市 邀请码 入场码 流量 中继 中转 服务器 自建 自己搭 准入码 外网 异地 公司 不在同一 wifi",
                 targetID: "sync_relay"
             ),
             SettingsSearchEntry(
@@ -406,9 +406,9 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "sync.network",
                 section: .sync,
-                groupTitle: L("电脑之间怎么碰面", "How Your Computers Meet"),
+                groupTitle: L("连接方式", "Ways to Connect"),
                 title: L("可以用哪些网络同步", "Networks You Can Sync Over"),
-                summary: L("局域网、Tailscale 等组网工具，或者集市", "The local network, Tailscale and similar, or the market"),
+                summary: L("同一 Wi-Fi、Tailscale，或者通过服务器", "Same Wi-Fi, Tailscale, or through a server"),
                 keywords: "network vpn wireguard 局域网 wifi tailscale zerotier 组网 异地 icloud 网盘 手机",
                 targetID: "sync_network"
             ),
@@ -417,7 +417,7 @@ enum SettingsSearchCatalog {
                 section: .sync,
                 groupTitle: L("安全与隐私", "Security & Privacy"),
                 title: L("谁能看到同步的内容", "Who Can See Synced Content"),
-                summary: L("端到端加密，集市也打不开，代码公开可查", "End-to-end encrypted, even from the market, with public source code"),
+                summary: L("全程加密，服务器看不到内容，代码公开", "End-to-end encrypted. The server can't read it, and the code is public"),
                 keywords: "security privacy encryption server open source audit github e2ee 源码 开源 审核 端到端 安全 隐私 加密 服务器 中转 账号",
                 targetID: "sync_security"
             ),
