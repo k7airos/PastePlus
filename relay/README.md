@@ -2,6 +2,8 @@
 
 [English](#english)
 
+在 PastePlus 的界面里，它叫「集市」：两台电脑不在同一个网络时，到那里碰面。官方的叫「早早集市」，你自己架的叫「自己的集市」；下面说的「准入码」，界面上叫「入场码」。
+
 两台电脑不在同一个网络、也没装 Tailscale 这类工具时，PastePlus 可以经过一台中继服务器同步。这里就是中继的全部代码，一个独立的 Go 程序，不需要数据库，你可以架在自己的服务器上。
 
 - **它看不到内容。** 加密在两台电脑之间完成（端到端加密），中继手里没有任何钥匙，只看到密文、大小和时间。
@@ -21,9 +23,9 @@ docker compose up -d --build
 curl https://你的域名/healthz   # 看到 ok 就好了，第一次要等几秒申请证书
 ```
 
-然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 中继服务器」，填上域名和准入码。其他电脑会自动跟上。
+然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 集市」，在「自己的集市」里填上域名和准入码。其他电脑会自动跟上。
 
-新电脑不在身边的网络里时，在它上面选「加入已有的设备 → 改用恢复码」，把恢复码、中继地址和准入码一起填上，再到已有的电脑上核对 6 位数字并同意。
+新电脑不在身边的网络里时，在它上面选「加入已有的设备 → 改用恢复码」，填上恢复码，选「自己的集市」，再填地址和准入码，再到已有的电脑上核对 6 位数字并同意。
 
 > 服务器在中国大陆的，域名一般需要先备案，443 端口才能访问。
 
@@ -33,14 +35,14 @@ curl https://你的域名/healthz   # 看到 ok 就好了，第一次要等几�
 
 ```bash
 # .env 里不填 RELAY_CODE，改填 RELAY_CODES=/data/codes.json
-docker compose run --rm relay code -file /data/codes.json -name zhang -daily-mb 500 -days 90
+docker compose run --rm relay code -file /data/codes.json -name zhang -daily-mb 200 -monthly-mb 3072 -days 90
 docker compose up -d
 ```
 
 准入码只显示一次，名单里只存它的哈希。名单改了以后 10 秒内生效，不用重启；停用或到期的会立刻断开。名单格式：
 
 ```json
-{ "codes": [ { "name": "zhang", "hash": "…", "dailyMB": 500, "rateKBps": 2048, "devices": 8, "expires": "2027-03-01", "disabled": false } ] }
+{ "codes": [ { "name": "zhang", "hash": "…", "dailyMB": 200, "monthlyMB": 3072, "rateKBps": 2048, "devices": 8, "expires": "2027-03-01", "disabled": false } ] }
 ```
 
 每个准入码每天、每月用了多少，记在 `/data/usage.json`。
@@ -52,6 +54,10 @@ docker compose up -d
 | 设置 | 默认 | 意思 |
 | --- | --- | --- |
 | `RELAY_DAILY_MB` | 1024 | 每个准入码每天的流量，用完后文字照常，大内容要等第二天。0 不限 |
+| `RELAY_MONTHLY_MB` | 0 | 每个准入码每个自然月的流量，用完后同上，等下个月。0 不限 |
+| `RELAY_SERVER_MONTHLY_GB` | 0 | **整台服务器**每个计费周期的流量，见下一节。0 不限 |
+| `RELAY_SERVER_MONTHLY_DAY` | 1 | 服务商每月几号重新计算流量，1 到 28 |
+| `RELAY_NAME` | 空 | 给它起的名字，设备上会显示 |
 | `RELAY_RATE_KBPS` | 2048 | 每个准入码传大内容的速度，单位 KB/s。0 不限 |
 | `RELAY_DEVICES` | 8 | 每个准入码同时在线的设备 |
 | `RELAY_AUTO_MB` | 10 | 超过这个大小先询问再传 |
@@ -60,6 +66,16 @@ docker compose up -d
 | `RELAY_MEMORY` | 256m | 容器的内存上限，能接多少设备由它决定 |
 
 中继看不懂内容，所以「单次最大多少」由 PastePlus 自己遵守；改过的客户端绕得开这一条，绕不开每日流量、速度和同时传几份。
+
+## 别用超每月流量
+
+云服务器多半按月给流量，用完就停机或者加钱。把 `RELAY_SERVER_MONTHLY_GB` 设成套餐的九成左右，中继会自己停在前面：
+
+- **按进出加起来算。** 转发 1 GB 文件，收进来 1 GB、发出去 1 GB，一共记 2 GB 多一点，加密、协议和网络包头的开销也算在内。只对发出去的流量收费的服务商，可以把数字翻倍。
+- **用到 95%**：对所有人停掉图片和文件，只传文字。
+- **用到 100%**：断开所有设备，界面上写明「下个月自动恢复」。设备大约每半小时才再来问一次，几乎不耗流量。
+- 用量记在 `/data/usage.json`，每分钟存一次，重启不会清零。
+- 它只数中继自己的流量。同一台服务器上还有别的程序时，要给它们留出余量。
 
 ## 内存和容量
 
@@ -120,8 +136,12 @@ cp .env.example .env      # set your domain and an access code
 docker compose up -d --build
 ```
 
-Then open PastePlus → Settings → Sync → Relay Server on one computer and enter the domain and access code. Your other computers follow automatically.
+Then open PastePlus → Settings → Sync → Market on one computer, choose Your Own Market, and enter the domain and access code. Your other computers follow automatically.
 
 To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. Quotas, speed, device count and expiry can be set per code. Changes apply within 10 seconds. The tables above list all limits and measured capacity.
+
+If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month.
+
+PastePlus calls a relay a "market" in its interface.
 
 Avoid putting another reverse proxy in front: its memory isn't covered by the relay's limits.

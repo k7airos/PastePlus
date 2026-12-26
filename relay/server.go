@@ -373,6 +373,13 @@ func (c *control) send(m message) {
 	}
 }
 
+// mention 说一句可有可无的话：对方忙不过来就算了，不为它断开。
+func (c *control) mention(m message) {
+	if len(c.out) < cap(c.out)/2 {
+		c.send(m)
+	}
+}
+
 func (c *control) close() {
 	c.once.Do(func() {
 		close(c.done)
@@ -500,6 +507,7 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 	go c.write(s.config.writeWait)
 
 	ws.SetReadDeadline(time.Now().Add(s.config.controlIdle))
+	var told quota
 	for {
 		var m message
 		if ws.ReadJSON(&m) != nil {
@@ -511,7 +519,12 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		}
 		switch m.Type {
 		case "ping":
-			c.send(message{Type: "pong", Quota: c.account.quota()})
+			answer := message{Type: "pong"}
+			// 心跳很频繁，份额没变就不带。
+			if quota := c.account.quota(); *quota != told {
+				answer.Quota, told = quota, *quota
+			}
+			c.send(answer)
 		case "open":
 			s.open(c, m)
 		}

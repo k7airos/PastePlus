@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -49,6 +50,8 @@ type session struct {
 	timer   *time.Timer
 	// 两边各是谁，用来告诉它们哪一头慢了。
 	seats [2]seatOwner
+	// 每一边一共发了多少。
+	carried [2]atomic.Int64
 
 	mu       sync.Mutex
 	arrived  [2]bool
@@ -210,7 +213,7 @@ func (s *session) pump(to, from *websocket.Conn, sender int, limit *bucket) {
 		from.SetReadDeadline(time.Now().Add(idle))
 		start := time.Now()
 		kind, reader, err := from.NextReader()
-		watch.reading += time.Since(start)
+		watch.read(time.Since(start))
 		if err != nil || kind != websocket.BinaryMessage {
 			return
 		}
@@ -224,19 +227,30 @@ func (s *session) pump(to, from *websocket.Conn, sender int, limit *bucket) {
 	}
 }
 
-// watch 盯着一个方向的快慢，结论变了才说。
+// watch 盯着一个方向的快慢。慢的时候每隔几秒说一次，快了再说一次。
 type watch struct {
 	pace
 	sender int
-	last   string
+	isSlow bool
+	// 上一次看时，另一个方向一共走了多少。
+	other int64
 }
 
 func (s *session) report(w *watch) {
-	verdict, isReady := w.verdict(time.Now())
-	if !s.isBulk || !isReady || verdict == w.last {
+	if !s.isBulk {
 		return
 	}
-	w.last = verdict
+	other := s.carried[1-w.sender].Load()
+	w.isMinor = other-w.other > w.bytes
+	verdict, isReady := w.verdict(time.Now())
+	if !isReady {
+		return
+	}
+	w.other = other
+	if verdict == "" && !w.isSlow {
+		return
+	}
+	w.isSlow = verdict != ""
 	for side, seat := range s.seats {
 		slow := verdict
 		if verdict == "sender" || verdict == "receiver" {
@@ -245,7 +259,7 @@ func (s *session) report(w *watch) {
 				slow = "self"
 			}
 		}
-		seat.control.send(message{Type: "pace", Space: seat.space, Device: seat.peer, Slow: &slow})
+		seat.control.mention(message{Type: "pace", Space: seat.space, Device: seat.peer, Slow: &slow})
 	}
 }
 
@@ -306,6 +320,7 @@ func (s *session) copy(to, from *websocket.Conn, reader io.Reader, buffer []byte
 		n, err := io.ReadFull(reader, buffer)
 		watch.reading += time.Since(start)
 		watch.bytes += int64(n)
+		s.carried[watch.sender].Add(int64(n))
 		if n > 0 {
 			if pause := s.charge(n, limit); pause > 0 {
 				watch.paused += pause
@@ -389,13 +404,13 @@ type countedConn struct {
 
 func (c *countedConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	c.server.meter.bytes.Add(int64(n))
+	c.server.meter.add(n)
 	return n, err
 }
 
 func (c *countedConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.server.meter.bytes.Add(int64(n))
+	c.server.meter.add(n)
 	return n, err
 }
 

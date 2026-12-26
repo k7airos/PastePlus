@@ -240,7 +240,7 @@ func (f *failures) blocked(key string) bool {
 	return entry != nil && entry.count >= maxFailures && time.Since(entry.since) < failureWindow
 }
 
-// meter 是整台服务器的流量表：网卡上实际进出多少就记多少，加密和协议的开销都算。
+// meter 是整台服务器的流量表，按网卡上进出的量来记，加密、协议和网络包头的开销都算。
 //
 // 云服务器多半按月给流量，有的进、出都算，用完就停机。所以要在它之前自己停下来。
 type meter struct {
@@ -266,6 +266,16 @@ func (m *meter) start(now time.Time) string {
 		first = first.AddDate(0, -1, 0)
 	}
 	return first.Format(time.DateOnly)
+}
+
+// add 记一次收或发。包头和对方的确认也要付钱：空闲设备的心跳里，它们比内容还多几倍。
+func (m *meter) add(n int) {
+	if n <= 0 {
+		return
+	}
+	const header, room = 66, 1448
+	packets := (n + room - 1) / room
+	m.bytes.Add(int64(n + (packets+(packets+1)/2)*header))
 }
 
 func (m *meter) restore(saved serverUsage) {
@@ -303,19 +313,30 @@ type pace struct {
 	started                  time.Time
 	reading, writing, paused time.Duration
 	bytes                    int64
+	// 这个方向只有零星的回话，内容在往另一个方向走。
+	isMinor bool
 }
 
 const (
 	paceWindow = 3 * time.Second
 	// 比这个快就不必说谁慢了。
 	paceFast = 1 << 20
-	// 等了这么久才来数据，多半是没有东西要传，不算慢。
-	paceIdle = 8 * time.Second
+	// 等了这么久才来数据，多半是刚才没有东西要传，不算慢。
+	paceIdle = 2 * time.Second
 )
+
+// read 记下等一条消息用了多久。
+func (p *pace) read(waited time.Duration) {
+	if waited > paceIdle {
+		*p = pace{}
+		return
+	}
+	p.reading += waited
+}
 
 // verdict 每隔 paceWindow 给一次结论：sender、receiver、limit，或空的表示都不慢。
 func (p *pace) verdict(now time.Time) (string, bool) {
-	if p.started.IsZero() || p.reading > paceIdle {
+	if p.started.IsZero() {
 		*p = pace{started: now}
 		return "", false
 	}
@@ -325,6 +346,7 @@ func (p *pace) verdict(now time.Time) (string, bool) {
 	}
 	result := ""
 	switch {
+	case p.isMinor:
 	case p.paused > passed*3/10:
 		result = "limit"
 	case float64(p.bytes)/passed.Seconds() >= paceFast:

@@ -598,6 +598,21 @@ func TestMeterFollowsTheBillingDay(t *testing.T) {
 	}
 }
 
+func TestMeterCountsPacketHeaders(t *testing.T) {
+	m := newMeter(0, 1, time.Now())
+	m.add(0)
+	m.add(-1)
+	m.add(40)
+	if m.bytes.Load() != 40+2*66 {
+		t.Fatal("a small message costs a packet and its acknowledgement", m.bytes.Load())
+	}
+	before := m.bytes.Load()
+	m.add(1 << 20)
+	if extra := m.bytes.Load() - before - 1<<20; extra < 1<<20*4/100 || extra > 1<<20*8/100 {
+		t.Fatal("large content has a few percent of overhead", extra)
+	}
+}
+
 // 整台服务器的流量用完时，先停大内容，再断开所有人，并且重启也不会忘。
 func TestServerMonthlyTraffic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.json")
@@ -609,7 +624,7 @@ func TestServerMonthlyTraffic(t *testing.T) {
 	before := b.server.meter.bytes.Load()
 	left.WriteMessage(websocket.BinaryMessage, make([]byte, 1<<20))
 	readAll(right, 1<<20)
-	if counted := b.server.meter.bytes.Load() - before; counted < 2<<20 || counted > 2<<20+64<<10 {
+	if counted := b.server.meter.bytes.Load() - before; counted < 2<<20 || counted > (2<<20)*115/100 {
 		t.Fatalf("in and out should both count: %d", counted)
 	}
 	b.server.meter.bytes.Store(960_000_000)
@@ -645,6 +660,7 @@ func TestSlowSideIsNamed(t *testing.T) {
 		t.Run(slow, func(t *testing.T) {
 			t.Parallel()
 			b := startRelay(t, func(c *config) {
+				c.controlIdle = 20 * time.Second
 				if slow == "limit" {
 					c.rateKBps = 200
 				}
@@ -671,10 +687,27 @@ func TestSlowSideIsNamed(t *testing.T) {
 					}
 				}
 			}()
+			// 收的一方一直在回话，量很小，不能因此说它慢。
+			go func() {
+				for time.Now().Before(stop) && right.WriteMessage(websocket.BinaryMessage, make([]byte, 64)) == nil {
+					time.Sleep(100 * time.Millisecond)
+				}
+			}()
+			go func() {
+				for {
+					if _, _, err := left.ReadMessage(); err != nil {
+						return
+					}
+				}
+			}()
 			first, second := one.expect("pace"), two.expect("pace")
 			want := map[string][2]string{"sender": {"self", "peer"}, "receiver": {"peer", "self"}, "limit": {"limit", "limit"}}[slow]
 			if *first.Slow != want[0] || *second.Slow != want[1] || first.Device != two.tag || second.Device != one.tag {
 				t.Fatal(*first.Slow, *second.Slow)
+			}
+			// 还慢着就一直说，设备才知道没有过时。
+			if again := one.expect("pace"); *again.Slow != want[0] {
+				t.Fatal(*again.Slow)
 			}
 		})
 	}
