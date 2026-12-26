@@ -291,13 +291,17 @@ func TestTrialAndRenewalOverTheWire(t *testing.T) {
 	if wrong := b.ask(message{Type: "redeem", Access: "wrong-code-000"}); wrong.Reason != "access" {
 		t.Fatalf("%+v", wrong)
 	}
-	// 到期时断开，说得出是到期。
+	// 到期时断开，说得出是到期。名单这时候写坏了也一样。
 	b.server.accounts.mu.Lock()
 	for _, plan := range b.server.accounts.plans {
 		plan.Until = time.Now().Unix() - 1
 	}
-	b.server.accounts.review(time.Now())
 	b.server.accounts.mu.Unlock()
+	os.WriteFile(codes, []byte("{"), 0o600)
+	os.Chtimes(codes, time.Now(), time.Now().Add(time.Minute))
+	if b.server.accounts.reload() == nil {
+		t.Fatal("a broken list was accepted")
+	}
 	b.server.expel()
 	if m := one.expect("denied"); m.Reason != "expired" {
 		t.Fatalf("%+v", m)

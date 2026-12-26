@@ -63,6 +63,15 @@ func (a *accounts) lookup(hash string) (string, codeEntry, bool) {
 	return "", codeEntry{}, false
 }
 
+// known 同上。名单里没有的话，先看看是不是刚加进去，不用等下一次定时重读。
+func (a *accounts) known(hash string) (string, codeEntry, bool) {
+	if hash, entry, exists := a.lookup(hash); exists {
+		return hash, entry, true
+	}
+	a.readList()
+	return a.lookup(hash)
+}
+
 // term 是一个准入码的期限，没有期限的是 nil。还没用过的，从现在开始计时。
 func (a *accounts) term(hash string, entry codeEntry, now time.Time) *term {
 	if entry.Days > 0 && a.plans[hash] == nil {
@@ -93,7 +102,7 @@ func (a *accounts) redeem(code, previous string, now time.Time) (*term, string) 
 	if a.config.open {
 		return nil, ""
 	}
-	hash, entry, exists := a.lookup(hashCode(code))
+	hash, entry, exists := a.known(hashCode(code))
 	if !exists {
 		return nil, "access"
 	}

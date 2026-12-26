@@ -275,33 +275,37 @@ func (a *accounts) named(name string) *account {
 
 // reload 读一遍名单。改坏了就继续用原来的，不能因为少写一个逗号把所有人赶下线。
 func (a *accounts) reload() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	err := a.readList()
+	// 名单没有、没改或者写坏了，也照样有人会到期。
+	a.review(time.Now())
+	return err
+}
+
+func (a *accounts) readList() error {
 	if a.config.codesFile == "" {
 		return nil
 	}
 	info, err := os.Stat(a.config.codesFile)
+	if err != nil || info.ModTime().Equal(a.modified) {
+		return err
+	}
+	file, err := readCodes(a.config.codesFile)
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !info.ModTime().Equal(a.modified) {
-		file, err := readCodes(a.config.codesFile)
-		if err != nil {
-			return err
-		}
-		if a.config.usageFile == "" && slices.ContainsFunc(file.Codes, func(entry codeEntry) bool { return entry.Days > 0 }) {
-			return fmt.Errorf("%s: codes with days need -usage, otherwise a restart would forget when they were first used", a.config.codesFile)
-		}
-		a.modified = info.ModTime()
-		a.byHash = map[string]codeEntry{}
-		if a.config.code != "" {
-			a.byHash[hashCode(a.config.code)] = codeEntry{Name: "shared"}
-		}
-		for _, entry := range file.Codes {
-			a.byHash[strings.ToLower(entry.Hash)] = entry
-		}
+	if a.config.usageFile == "" && slices.ContainsFunc(file.Codes, func(entry codeEntry) bool { return entry.Days > 0 }) {
+		return fmt.Errorf("%s: codes with days need -usage, otherwise a restart would forget when they were first used", a.config.codesFile)
 	}
-	a.review(time.Now())
+	a.modified = info.ModTime()
+	a.byHash = map[string]codeEntry{}
+	if a.config.code != "" {
+		a.byHash[hashCode(a.config.code)] = codeEntry{Name: "shared"}
+	}
+	for _, entry := range file.Codes {
+		a.byHash[strings.ToLower(entry.Hash)] = entry
+	}
 	return nil
 }
 
@@ -352,7 +356,7 @@ func (a *accounts) find(code, source string, now time.Time) (*account, *term, st
 		}
 		return a.named(name), nil, ""
 	}
-	hash, entry, exists := a.lookup(hashCode(code))
+	hash, entry, exists := a.known(hashCode(code))
 	if !exists {
 		return nil, nil, "access"
 	}

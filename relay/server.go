@@ -465,6 +465,13 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		}
 		ws.WriteJSON(last)
 		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, last.Reason), time.Now().Add(time.Second))
+		// 等对方听完、先断开。这边马上断的话，连接可能被重置，它一个字也听不到。
+		ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			if _, _, err := ws.NextReader(); err != nil {
+				return
+			}
+		}
 	}
 	deny := func(reason string) { finish(message{Type: "denied", Reason: reason}) }
 	if login.V != protocolVersion {
