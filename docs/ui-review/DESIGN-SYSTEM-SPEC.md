@@ -27,7 +27,7 @@
 | **`hitTargetMicro`** | **`≥ 24 × 24`** | **全仓最小独立点击热区硬底线**：搜索清空 `×`、横幅关闭 `✕`、AI 徽章停止 `✕`、设置 `?` 帮助钮、收藏夹气泡头小图标、步进器 `−/+`、长截图取消 `✕`、截图第二行滑块/胶囊/Win色板热区（mac 色板热区 `≥ 20×20`，中心距 `≥ 24`） |
 | **`controlHeightCompact`** | **`28`** | 双端 `44` 高面板顶栏全元素（搜索框、筛选胶囊、状态胶囊、收集胶囊、Ghost 图标 `28×28`）、托盘搜索行与图标、分段选择器外框（内滑块 `24`）、截图主工具栏（`28×28`）与第二行属性栏（`28`）、`PanelConfirmationDialog` 按钮（`minWidth: 68, height: 28`） |
 | **`controlHeightStandard`** | **`30`** | 设置表单右侧全部控件槽（`PanelTextField`、`PanelMenuPicker`、`HotKeyRecorder`、`SettingsNumericControl`、滑块行按钮）及拼图 `52` 高顶栏主按钮 |
-| **`controlHeightProminent`** | **`32`** | 设置侧栏置顶搜索框、侧栏导航项 `MinHeight`、页面主 CTA 按钮、晾衣架收起态胶囊外高 |
+| **`controlHeightProminent`** | **`32`** | 设置侧栏置顶搜索框、侧栏导航项 `MinHeight`、页面主 CTA 按钮、Windows 晾衣架收起态胶囊外高 |
 
 ---
 
@@ -143,7 +143,7 @@
 ### 6.1 主历史面板、晾衣架、托盘、收藏夹与同步
 - **标准历史 `44` 顶栏**：全元素统一 **`28`** 高；左区 `[回到最新 Ghost]`（统一 `arrow.left.to.line`）+ `SearchField(28, 宽 200–240, 短占位)` + 筛选胶囊（`spacing: 4`）；右区采用 **方案 B 精炼 8 钮 Ghost 化**：`[星标] [贴图] [收藏夹] [⋯ 更多(待办/二维码/文本处理)] | 1×16 | [多选] [删除] [设置] [关闭]`。
 - **历史卡片（`176×176`）**：正文 `13 Regular` + `lineSpacing: 2.5`（Win `LineHeight: 19`）；头部次要与底部元数据统一 **`10 Medium`**；macOS 文件卡片补齐 1–2 行 `11 Medium` 文件名；Windows 选中卡保持 `BgElevated` 不变暗；收藏夹顶部色带避让 2pt/1.5pt 选中边框与晾衣架中央物理挂件（晾衣架移至底沿或肩部避开中央 `44pt` 挂件区）。
-- **晾衣架**：收起态紧凑胶囊高 `32`（短占位不截断）；展开态启用 `28` 高 + Ghost 分组 + `maxWidth: viewportWidth - 32` 防 13" 屏溢出；修复多选对勾 `accentForeground`、空状态图标 `pointSize: 24`、检查器 `PanelChromeShape(role: .panel)`；自定义背景图 scrim 保底收紧为 **浅色 `0.94 - t*0.24`（默认 `0.83` / 下限 `0.70`）、暗色 `0.92 - t*0.26`（默认 `0.80` / 下限 `0.66`）**。
+- **晾衣架**：收起态：Windows 纯文字胶囊高 `32`；macOS 含搜索框，与展开态同高 `40`（短占位不截断）；展开态 `28` 高控件 + 上下各 `6` 内边距 + Ghost 分组 + `maxWidth: viewportWidth - 32` 防 13" 屏溢出；修复多选对勾 `accentForeground`、空状态图标 `pointSize: 24`、检查器 `PanelChromeShape(role: .panel)`；自定义背景图 scrim 保底收紧为 **浅色 `0.94 - t*0.24`（默认 `0.83` / 下限 `0.70`）、暗色 `0.92 - t*0.26`（默认 `0.80` / 下限 `0.66`）**。
 - **菜单栏下拉 / 托盘紧凑窗**：宽度双端 1:1 统一 **`360`**（`(360-16-8)/2 = 168` 整 8px 网格）；搜索行全元素 `28` 高对齐；「收藏」页上半区 2 列高 `56` 收藏夹瓷砖，下半区「全部收藏」**统一为单列高密双行等高卡（高 `64–72`、`13 Regular`、`BgElevated` 常态 + `BgHover` 悬停、颜色实块/右 `44×44` 缩略图、独立底栏 `[⌘1..9] [元数据] [● FolderDots]`）**；「图片」与「二维码」页双端统一 2 列纯净 `1:1`（`168×168`）缩略图格（Windows 废除塞 `HistoryCard`）；补全 Windows 缺失居中空状态与 3 处 `L(zh, en)`。
 - **收藏夹网格与同步**：`FolderGridPopover` 外圆角 `popoverCorner` > 瓷砖 `tileCorner`，顶栏 4 钮升至 `24×24` Ghost 热区，文字全 `≥ 10`；`IncomingCard` 彻底弃用 `textDim`（标题 `textSecondary`、时间/来源 `textMuted`、文件名 `textPrimary`）；`DeviceBar` 送达/失败用 `successForeground` / `dangerForeground`、`.tiles` 提示升至 `10pt`、`OutgoingBadge` 与 `SyncHUD` 接入 `PanelChromeShape` 且失败色双端统一 `danger`。
 

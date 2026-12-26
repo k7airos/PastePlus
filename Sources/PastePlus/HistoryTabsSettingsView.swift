@@ -167,7 +167,10 @@ struct HistoryTabsSettingsView: View {
                     }
                 }
                 .animation(reduceMotion ? nil : PanelDesign.quickAnimation, value: visible)
+                // 描边画在胶囊外沿，内外各补 1pt 抵消，避免被滚动区域裁掉。
+                .padding(1)
             }
+            .padding(-1)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
