@@ -1,0 +1,42 @@
+name: Windows debug control plane stress
+
+# 仅手动触发（workflow_dispatch）：使用 build.ps1 -DebugTools 构建自调试版与 pasteplus-debug-cli，
+# 在 windows-2025 runner 上执行全面板走查与高频并发竞态压测；完全隔离正式发版与签名链路。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug-stress:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PASTEPLUS_DISABLE_UPDATES: '1'
+      PASTEPLUS_WATCHDOG: '1'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build x64 DebugTools bundle and CLI
+        run: ./scripts/build.ps1 -Arch x64 -DebugTools
+      - name: Run Windows debug control plane stress test
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'debug-stress'
+          pwsh -NoProfile -STA -File scripts/ci/debug-stress.ps1 `
+            -Exe publish/win-x64-debug-tools/PastePlus.exe `
+            -Cli publish/win-x64-debug-tools/pasteplus-debug-cli.exe `
+            -Out $out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-debug-stress-${{ github.run_id }}
+          path: ${{ runner.temp }}/debug-stress/
+          if-no-files-found: warn
+          retention-days: 7
