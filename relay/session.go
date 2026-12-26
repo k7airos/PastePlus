@@ -33,6 +33,13 @@ type seat struct {
 	side    int
 }
 
+// seatOwner 是一边的控制连接，以及它怎么称呼另一边。
+type seatOwner struct {
+	control *control
+	space   int
+	peer    string
+}
+
 // session 把两台设备的连接接在一起，来什么字节就递过去什么字节，看不懂也不留。
 type session struct {
 	server  *server
@@ -40,6 +47,8 @@ type session struct {
 	isBulk  bool
 	tokens  [2]string
 	timer   *time.Timer
+	// 两边各是谁，用来告诉它们哪一头慢了。
+	seats [2]seatOwner
 
 	mu       sync.Mutex
 	arrived  [2]bool
@@ -183,8 +192,8 @@ func (s *session) join(ws *websocket.Conn, side int, release func()) {
 	}
 	s.settle()
 	limit := newBucket(mainRate, mainBurst)
-	go s.pump(conns[1], conns[0], limit)
-	go s.pump(conns[0], conns[1], limit)
+	go s.pump(conns[1], conns[0], 0, limit)
+	go s.pump(conns[0], conns[1], 1, limit)
 }
 
 var copyBuffers = sync.Pool{New: func() any { return new([copyBuffer]byte) }}
@@ -193,22 +202,50 @@ var copyBuffers = sync.Pool{New: func() any { return new([copyBuffer]byte) }}
 //
 // 收的一方慢了，写就会停住，于是不再读发的一方，它的系统缓冲满了自然就停。
 // 所以不管文件多大、两边速度差多少，这里都只占一块固定大小的缓冲。不要在这里加队列。
-func (s *session) pump(to, from *websocket.Conn, limit *bucket) {
+func (s *session) pump(to, from *websocket.Conn, sender int, limit *bucket) {
 	defer s.end(to, from)
+	watch := &watch{sender: sender}
 	idle, wait := s.server.config.sessionIdle, s.server.config.writeWait
 	for {
 		from.SetReadDeadline(time.Now().Add(idle))
+		start := time.Now()
 		kind, reader, err := from.NextReader()
+		watch.reading += time.Since(start)
 		if err != nil || kind != websocket.BinaryMessage {
 			return
 		}
 		// 有内容来了才借缓冲，空闲的连接不占。
 		buffer := copyBuffers.Get().(*[copyBuffer]byte)
-		err = s.copy(to, from, reader, buffer[:], limit, idle, wait)
+		err = s.copy(to, from, reader, buffer[:], limit, watch, idle, wait)
 		copyBuffers.Put(buffer)
 		if err != nil {
 			return
 		}
+	}
+}
+
+// watch 盯着一个方向的快慢，结论变了才说。
+type watch struct {
+	pace
+	sender int
+	last   string
+}
+
+func (s *session) report(w *watch) {
+	verdict, isReady := w.verdict(time.Now())
+	if !s.isBulk || !isReady || verdict == w.last {
+		return
+	}
+	w.last = verdict
+	for side, seat := range s.seats {
+		slow := verdict
+		if verdict == "sender" || verdict == "receiver" {
+			slow = "peer"
+			if (verdict == "sender") == (side == w.sender) {
+				slow = "self"
+			}
+		}
+		seat.control.send(message{Type: "pace", Space: seat.space, Device: seat.peer, Slow: &slow})
 	}
 }
 
@@ -262,23 +299,30 @@ func (s *session) drain(from *websocket.Conn) bool {
 	return false
 }
 
-func (s *session) copy(to, from *websocket.Conn, reader io.Reader, buffer []byte, limit *bucket, idle, wait time.Duration) error {
+func (s *session) copy(to, from *websocket.Conn, reader io.Reader, buffer []byte, limit *bucket, watch *watch, idle, wait time.Duration) error {
 	for {
+		start := time.Now()
 		// 凑满一块或到这条消息结尾再转，短消息不会被拆开。
 		n, err := io.ReadFull(reader, buffer)
+		watch.reading += time.Since(start)
+		watch.bytes += int64(n)
 		if n > 0 {
 			if pause := s.charge(n, limit); pause > 0 {
+				watch.paused += pause
 				select {
 				case <-time.After(pause):
 				case <-s.gone:
 					return net.ErrClosed
 				}
 			}
-			to.SetWriteDeadline(time.Now().Add(wait))
+			start = time.Now()
+			to.SetWriteDeadline(start.Add(wait))
 			// 一条长消息会拆成几条短的转出去。两端把它当成连续的字节流，不看消息的边界。
 			if err := to.WriteMessage(websocket.BinaryMessage, buffer[:n]); err != nil {
 				return err
 			}
+			watch.writing += time.Since(start)
+			s.report(watch)
 			from.SetReadDeadline(time.Now().Add(idle))
 		}
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
@@ -295,16 +339,19 @@ func (s *session) charge(n int, limit *bucket) time.Duration {
 	s.account.charge(n)
 	s.server.forwarded.Add(int64(n))
 	global := s.server.bandwidth.take(n)
-	isOver := s.account.overQuota()
+	spent := s.account.spent()
+	if spent == "" && s.isBulk && s.server.meter.isLow() {
+		spent = "closed"
+	}
 	if s.isBulk {
-		if isOver {
-			go s.close(closePolicy, "quota")
+		if spent != "" {
+			go s.close(closePolicy, spent)
 			return time.Second
 		}
 		return max(global, s.account.bulkRate.take(n))
 	}
 	// 小消息算进总带宽，但不为它等待，免得大文件把文字堵住。
-	if isOver {
+	if spent != "" {
 		limit.setRate(mainRateOverQuota, mainRateOverQuota*4)
 	}
 	return limit.take(n)
@@ -338,6 +385,18 @@ type countedConn struct {
 	net.Conn
 	server *server
 	once   sync.Once
+}
+
+func (c *countedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.server.meter.bytes.Add(int64(n))
+	return n, err
+}
+
+func (c *countedConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.server.meter.bytes.Add(int64(n))
+	return n, err
 }
 
 func (c *countedConn) Close() error {

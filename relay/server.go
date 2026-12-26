@@ -30,7 +30,11 @@ type config struct {
 	usageFile  string
 	trustProxy bool
 
-	dailyMB, rateKBps, devices int64
+	dailyMB, monthlyMB, rateKBps, devices int64
+	// 给这台中继起的名字，设备上会显示。
+	name string
+	// 整台服务器一个计费周期的流量，进出都算。
+	serverMonthlyGB, serverMonthlyDay int64
 	// 告诉客户端的上限：多大以内自动传，最大能传多大。中继看不懂内容，执行靠客户端，兜底靠每日额度。
 	autoMB, transferMB int64
 	bandwidthMbps      int64
@@ -42,7 +46,7 @@ type config struct {
 }
 
 func (c *config) defaults() accountLimits {
-	return accountLimits{daily: c.dailyMB << 20, rate: c.rateKBps << 10, devices: int(c.devices)}
+	return accountLimits{daily: c.dailyMB << 20, monthly: c.monthlyMB << 20, rate: c.rateKBps << 10, devices: int(c.devices)}
 }
 
 const (
@@ -74,6 +78,7 @@ type server struct {
 	config   *config
 	accounts *accounts
 	guard    *memoryGuard
+	meter    *meter
 	failures failures
 	perAddr  counters
 
@@ -93,13 +98,14 @@ type server struct {
 }
 
 func newServer(config *config) (*server, error) {
-	accounts, err := newAccounts(config)
+	meter := newMeter(config.serverMonthlyGB*1_000_000_000, int(config.serverMonthlyDay), time.Now())
+	accounts, err := newAccounts(config, meter)
 	if err != nil {
 		return nil, err
 	}
 	bytesPerSecond := config.bandwidthMbps * 1_000_000 / 8
 	s := &server{
-		config: config, accounts: accounts,
+		config: config, accounts: accounts, meter: meter,
 		bandwidth: newBucket(bytesPerSecond, bytesPerSecond/4),
 		maxConns:  max(64, config.memory*6/10/connCost),
 		maxBulks:  max(2, config.memory*3/10/bulkCost),
@@ -155,8 +161,8 @@ func (s *server) report() {
 	s.mu.Lock()
 	controls, sessions := len(s.controls), len(s.sessions)
 	s.mu.Unlock()
-	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB",
-		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20)
+	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB",
+		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9)
 }
 
 // shed 随机断开一半正在传的大内容，把内存让出来。客户端会续传，不会丢东西。
@@ -177,27 +183,32 @@ func (s *server) shed() {
 	log.Printf("memory is nearly full, closed %d bulk sessions", len(bulks))
 }
 
-// expel 断开准入码已经停用或到期的设备。
+// expel 断开准入码已经停用或到期的设备。整台服务器这个月的流量用完时，断开所有人。
 func (s *server) expel() {
+	reason := "access"
+	isClosed := s.meter.isEmpty()
+	if isClosed {
+		reason = "closed"
+	}
 	s.mu.Lock()
 	var controls []*control
 	for control := range s.controls {
-		if !control.account.isUsable() {
+		if isClosed || !control.account.isUsable() {
 			controls = append(controls, control)
 		}
 	}
 	var sessions []*session
 	for session := range s.sessions {
-		if !session.account.isUsable() {
+		if isClosed || !session.account.isUsable() {
 			sessions = append(sessions, session)
 		}
 	}
 	s.mu.Unlock()
 	for _, control := range controls {
-		control.deny("access")
+		control.deny(reason)
 	}
 	for _, session := range sessions {
-		session.close(closePolicy, "access")
+		session.close(closePolicy, reason)
 	}
 }
 
@@ -308,6 +319,20 @@ type message struct {
 	Spaces  []spaceClaim `json:"spaces,omitempty"`
 	Present []present    `json:"present,omitempty"`
 	Limits  *limits      `json:"limits,omitempty"`
+
+	// 这台中继的名字，由架它的人起。
+	Name  string `json:"name,omitempty"`
+	Quota *quota `json:"quota,omitempty"`
+	// 谁慢了：self 是收到这条消息的设备，peer 是另一台，limit 是限速，空的表示又快了。
+	Slow *string `json:"slow,omitempty"`
+}
+
+// quota 是这个准入码用了多少，单位是字节。上限为 0 表示不限。
+type quota struct {
+	Day        int64 `json:"day"`
+	DayLimit   int64 `json:"dayLimit"`
+	Month      int64 `json:"month"`
+	MonthLimit int64 `json:"monthLimit"`
 }
 
 type spaceClaim struct {
@@ -414,6 +439,10 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		deny("version")
 		return
 	}
+	if s.meter.isEmpty() {
+		deny("closed")
+		return
+	}
 	account, err := s.accounts.find(login.Access, source)
 	if err != nil {
 		s.failures.add(source)
@@ -482,7 +511,7 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		}
 		switch m.Type {
 		case "ping":
-			c.send(message{Type: "pong"})
+			c.send(message{Type: "pong", Quota: c.account.quota()})
 		case "open":
 			s.open(c, m)
 		}
@@ -524,7 +553,7 @@ func (s *server) enter(c *control) bool {
 		}
 	}
 	s.controls[c] = struct{}{}
-	ready := message{Type: "ready", Limits: &limits{Automatic: s.config.autoMB << 20, Transfer: s.config.transferMB << 20}}
+	ready := message{Type: "ready", Limits: &limits{Automatic: s.config.autoMB << 20, Transfer: s.config.transferMB << 20}, Name: s.config.name, Quota: c.account.quota()}
 	replaced := map[*control]bool{}
 	for index, space := range c.spaces {
 		members := s.spaces[space]
@@ -583,8 +612,11 @@ func (s *server) open(c *control, m message) {
 	case !c.account.isUsable():
 		refuse("access")
 		return
-	case isBulk && c.account.overQuota():
-		refuse("quota")
+	case isBulk && s.meter.isLow():
+		refuse("closed")
+		return
+	case isBulk && c.account.spent() != "":
+		refuse(c.account.spent())
 		return
 	case isBulk && s.guard.at(noBulk), s.guard.at(noConnections):
 		refuse("busy")
@@ -620,6 +652,7 @@ func (s *server) open(c *control, m message) {
 		refuse("offline")
 		return
 	}
+	session.seats = [2]seatOwner{{c, m.Space, m.Device}, {there.control, there.index, c.devices[m.Space]}}
 	session.timer = time.AfterFunc(s.config.pairWait, func() {
 		select {
 		case <-session.met:

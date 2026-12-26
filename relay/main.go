@@ -83,6 +83,10 @@ func serve(arguments []string) error {
 	text(flags, &c.usageFile, "usage", "", "file that keeps daily and monthly traffic per code")
 	toggle(flags, &c.trustProxy, "trust-proxy", "take the client address from X-Forwarded-For")
 	number(flags, &c.dailyMB, "daily-mb", 1024, "traffic per code per day, 0 for no limit")
+	number(flags, &c.monthlyMB, "monthly-mb", 0, "traffic per code per calendar month, 0 for no limit")
+	number(flags, &c.serverMonthlyGB, "server-monthly-gb", 0, "traffic of this whole server per billing month, in and out added together; it stops before going over, 0 for no limit")
+	number(flags, &c.serverMonthlyDay, "server-monthly-day", 1, "day of the month your provider resets the traffic, 1-28")
+	text(flags, &c.name, "name", "", "a name for this relay, shown in PastePlus")
 	number(flags, &c.rateKBps, "rate-kbps", 2048, "large-content speed per code in KB/s, 0 for no limit")
 	number(flags, &c.devices, "devices", 8, "devices online at the same time per code")
 	number(flags, &c.autoMB, "auto-mb", 10, "content above this size asks before it is sent through the relay")
@@ -112,6 +116,9 @@ func serve(arguments []string) error {
 	}
 	if c.host == "" {
 		log.Print("warning: -host is not set, so sign-ins are not tied to this server's name")
+	}
+	if c.serverMonthlyGB > 0 && c.usageFile == "" {
+		return errors.New("-server-monthly-gb needs -usage, otherwise a restart would forget what was used")
 	}
 	if certificates != "" && c.host == "" {
 		return errors.New("-auto-tls needs -host")
@@ -222,6 +229,7 @@ func addCode(arguments []string) error {
 	name := flags.String("name", "", "label for this code, for example beta-001")
 	days := flags.Int("days", 0, "valid for this many days, 0 for no end")
 	daily := flags.Int64("daily-mb", -1, "traffic per day, -1 for the server default")
+	monthly := flags.Int64("monthly-mb", -1, "traffic per month, -1 for the server default")
 	devices := flags.Int("devices", 0, "devices online at the same time, 0 for the server default")
 	flags.Parse(arguments)
 	if *name == "" {
@@ -243,6 +251,9 @@ func addCode(arguments []string) error {
 	}
 	if *daily >= 0 {
 		entry.DailyMB = daily
+	}
+	if *monthly >= 0 {
+		entry.MonthlyMB = monthly
 	}
 	file.Codes = append(file.Codes, entry)
 	if err := writeFile(*path, file); err != nil {

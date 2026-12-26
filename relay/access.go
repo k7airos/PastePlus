@@ -22,6 +22,8 @@ type codeEntry struct {
 	Hash string `json:"hash"`
 	// 每天最多转发多少 MB。不写用服务器的默认值，0 表示不限。
 	DailyMB *int64 `json:"dailyMB,omitempty"`
+	// 每个自然月最多转发多少 MB，写法同上。
+	MonthlyMB *int64 `json:"monthlyMB,omitempty"`
 	// 传大内容最快每秒多少 KB。不写用默认值，0 表示不限。
 	RateKBps *int64 `json:"rateKBps,omitempty"`
 	// 同时在线几台设备。
@@ -114,10 +116,12 @@ func writeFile(path string, value any) error {
 type account struct {
 	name string
 
-	mu      sync.Mutex
-	limits  accountLimits
-	usable  bool
-	used    int64
+	mu     sync.Mutex
+	limits accountLimits
+	usable bool
+	used   int64
+	// 这个月里，今天以前用掉的。
+	before  int64
 	devices int
 	mains   int
 	bulks   int
@@ -127,8 +131,8 @@ type account struct {
 }
 
 type accountLimits struct {
-	daily, rate int64
-	devices     int
+	daily, monthly, rate int64
+	devices              int
 }
 
 func (a *account) charge(n int) {
@@ -137,10 +141,24 @@ func (a *account) charge(n int) {
 	a.mu.Unlock()
 }
 
-func (a *account) overQuota() bool {
+// spent 是哪一份额度用完了：quota 是今天的，month 是这个月的，空的表示都还有。
+func (a *account) spent() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.limits.daily > 0 && a.used >= a.limits.daily
+	switch {
+	case a.limits.monthly > 0 && a.before+a.used >= a.limits.monthly:
+		return "month"
+	case a.limits.daily > 0 && a.used >= a.limits.daily:
+		return "quota"
+	}
+	return ""
+}
+
+// quota 给设备看，用来画出还剩多少。
+func (a *account) quota() *quota {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return &quota{Day: a.used, DayLimit: a.limits.daily, Month: a.before + a.used, MonthLimit: a.limits.monthly}
 }
 
 func (a *account) isUsable() bool {
@@ -167,6 +185,13 @@ type usage struct {
 	Day    string                      `json:"day"`
 	Today  map[string]int64            `json:"today"`
 	Months map[string]map[string]int64 `json:"months"`
+	// 整台服务器这个计费周期进出一共多少字节。
+	Server *serverUsage `json:"server,omitempty"`
+}
+
+type serverUsage struct {
+	Since string `json:"since"`
+	Bytes int64  `json:"bytes"`
 }
 
 var errAccess = errors.New("access")
@@ -176,6 +201,7 @@ const openAccounts = 50_000
 
 type accounts struct {
 	config *config
+	meter  *meter
 
 	mu       sync.Mutex
 	byName   map[string]*account
@@ -186,8 +212,8 @@ type accounts struct {
 	isDirty  bool
 }
 
-func newAccounts(config *config) (*accounts, error) {
-	a := &accounts{config: config, byName: map[string]*account{}, byHash: map[string]codeEntry{}, months: map[string]map[string]int64{}}
+func newAccounts(config *config, meter *meter) (*accounts, error) {
+	a := &accounts{config: config, meter: meter, byName: map[string]*account{}, byHash: map[string]codeEntry{}, months: map[string]map[string]int64{}}
 	a.day = time.Now().Format(time.DateOnly)
 	if config.usageFile != "" {
 		if data, err := os.ReadFile(config.usageFile); err == nil {
@@ -197,6 +223,13 @@ func newAccounts(config *config) (*accounts, error) {
 			}
 			if saved.Months != nil {
 				a.months = saved.Months
+			}
+			if saved.Server != nil {
+				meter.restore(*saved.Server)
+			}
+			// 停机时跨过了一天：那天的用量还没有并进当月。
+			if saved.Day != a.day && len(saved.Day) == len(time.DateOnly) {
+				a.archive(saved.Day, saved.Today)
 			}
 			if saved.Day == a.day {
 				for name, used := range saved.Today {
@@ -218,7 +251,7 @@ func (a *accounts) named(name string) *account {
 	if found := a.byName[name]; found != nil {
 		return found
 	}
-	created := &account{name: name, bulkRate: newBucket(0, 0)}
+	created := &account{name: name, bulkRate: newBucket(0, 0), before: a.months[a.day[:7]][name]}
 	created.apply(a.config.defaults(), true)
 	a.byName[name] = created
 	return created
@@ -266,6 +299,9 @@ func (a *accounts) limits(entry codeEntry) accountLimits {
 	if entry.DailyMB != nil {
 		limits.daily = *entry.DailyMB << 20
 	}
+	if entry.MonthlyMB != nil {
+		limits.monthly = *entry.MonthlyMB << 20
+	}
 	if entry.RateKBps != nil {
 		limits.rate = *entry.RateKBps << 10
 	}
@@ -295,39 +331,56 @@ func (a *accounts) find(code, source string) (*account, error) {
 	return found, nil
 }
 
+// archive 把一天的用量并进它所在的月份。
+func (a *accounts) archive(day string, used map[string]int64) {
+	if len(used) == 0 {
+		return
+	}
+	month := a.months[day[:7]]
+	if month == nil {
+		month = map[string]int64{}
+		a.months[day[:7]] = month
+	}
+	for name, bytes := range used {
+		month[name] += bytes
+	}
+}
+
 // settle 换日时清零，并把用量存盘。
 func (a *accounts) settle(now time.Time) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	today := now.Format(time.DateOnly)
 	if today != a.day {
-		month := a.months[a.day[:7]]
-		if month == nil {
-			month = map[string]int64{}
-			a.months[a.day[:7]] = month
-		}
+		finished := map[string]int64{}
 		for name, account := range a.byName {
 			account.mu.Lock()
-			used := account.used
+			if account.used > 0 && !a.config.open {
+				finished[name] = account.used
+			}
+			account.before += account.used
+			if today[:7] != a.day[:7] {
+				account.before = 0
+			}
 			account.used = 0
 			account.mu.Unlock()
-			if used > 0 && !a.config.open {
-				month[name] += used
-			}
 			if account.isIdle() {
 				delete(a.byName, name)
 			}
 		}
+		a.archive(a.day, finished)
 		a.day = today
 	}
-	// 开放模式按地址算额度，地址不落盘。
-	if a.config.usageFile == "" || a.config.open {
+	a.meter.roll(now)
+	if a.config.usageFile == "" {
 		return nil
 	}
-	saved := usage{Day: a.day, Today: map[string]int64{}, Months: a.months}
+	server := a.meter.usage()
+	saved := usage{Day: a.day, Today: map[string]int64{}, Months: a.months, Server: &server}
 	for name, account := range a.byName {
 		account.mu.Lock()
-		if account.used > 0 {
+		// 开放模式按地址算额度，地址不落盘。
+		if account.used > 0 && !a.config.open {
 			saved.Today[name] = account.used
 		}
 		account.mu.Unlock()

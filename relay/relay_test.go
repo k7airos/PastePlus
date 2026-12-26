@@ -432,20 +432,20 @@ func TestAccessList(t *testing.T) {
 	one.expect("ready")
 	account, _ := b.server.accounts.find(code, "")
 	account.charge(2 << 20)
-	if !account.overQuota() {
+	if account.spent() != "quota" {
 		t.Fatal("quota from the list is not used")
 	}
 	// 重启不会把用掉的额度还回来。
 	b.server.accounts.settle(time.Now())
-	again, err := newAccounts(b.server.config)
+	again, err := newAccounts(b.server.config, newMeter(0, 1, time.Now()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if found, _ := again.find(code, ""); !found.overQuota() {
+	if found, _ := again.find(code, ""); found.spent() != "quota" {
 		t.Fatal("usage was lost")
 	}
 	again.settle(time.Now().AddDate(0, 0, 1))
-	if found, _ := again.find(code, ""); found.overQuota() {
+	if found, _ := again.find(code, ""); found.spent() != "" {
 		t.Fatal("a new day should start from zero")
 	}
 	// 改坏了就继续用原来的。
@@ -549,5 +549,133 @@ func TestLeavingDoesNotOpenTheGate(t *testing.T) {
 		if account.used == 0 {
 			t.Fatal("traffic was not counted")
 		}
+	}
+}
+
+func TestMonthlyShare(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	today := time.Now()
+	c := &config{code: "test-code-0001", devices: 8, monthlyMB: 3, usageFile: path}
+	a, _ := newAccounts(c, newMeter(0, 1, today))
+	account, _ := a.find(c.code, "")
+	account.charge(2 << 20)
+	// 换了一天，用掉的还算在这个月里；换了一个月，从头开始。
+	first := time.Date(today.Year(), today.Month(), 1, 12, 0, 0, 0, time.Local)
+	a.day = first.Format(time.DateOnly)
+	a.settle(first.AddDate(0, 0, 1))
+	account, _ = a.find(c.code, "")
+	account.charge(1 << 20)
+	if account.spent() != "month" || account.quota().Month != 3<<20 || account.quota().Day != 1<<20 {
+		t.Fatal(account.spent(), *account.quota())
+	}
+	a.settle(first.AddDate(0, 1, 0))
+	account, _ = a.find(c.code, "")
+	if account.spent() != "" || account.quota().Month != 0 {
+		t.Fatal("a new month should start from zero", *account.quota())
+	}
+	if a.months[first.Format("2006-01")]["shared"] != 3<<20 {
+		t.Fatal(a.months)
+	}
+}
+
+func TestMeterFollowsTheBillingDay(t *testing.T) {
+	day := func(month time.Month, day int) time.Time { return time.Date(2027, month, day, 1, 0, 0, 0, time.Local) }
+	m := newMeter(1000, 15, day(3, 14))
+	if m.since != "2027-02-15" {
+		t.Fatal(m.since)
+	}
+	m.bytes.Store(960)
+	if !m.isLow() || m.isEmpty() {
+		t.Fatal("the last 5% is kept for text")
+	}
+	m.roll(day(3, 14))
+	if m.bytes.Load() != 960 {
+		t.Fatal("same period")
+	}
+	m.roll(day(3, 15))
+	if m.bytes.Load() != 0 || m.since != "2027-03-15" {
+		t.Fatal("new period")
+	}
+}
+
+// 整台服务器的流量用完时，先停大内容，再断开所有人，并且重启也不会忘。
+func TestServerMonthlyTraffic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	b := startRelay(t, func(c *config) { c.serverMonthlyGB, c.serverMonthlyDay, c.usageFile = 1, 1, path })
+	key := newKey()
+	one, _ := b.join(newTag(), key)
+	two, _ := b.join(newTag(), key)
+	left, right := b.connect(one, two, "bulk")
+	before := b.server.meter.bytes.Load()
+	left.WriteMessage(websocket.BinaryMessage, make([]byte, 1<<20))
+	readAll(right, 1<<20)
+	if counted := b.server.meter.bytes.Load() - before; counted < 2<<20 || counted > 2<<20+64<<10 {
+		t.Fatalf("in and out should both count: %d", counted)
+	}
+	b.server.meter.bytes.Store(960_000_000)
+	left.WriteMessage(websocket.BinaryMessage, make([]byte, 1<<20))
+	if _, err := readAll(right, 2<<20); err == nil {
+		t.Fatal("large content should stop")
+	}
+	one.ws.WriteJSON(message{Type: "open", ID: "1", Device: two.tag, Kind: "bulk"})
+	if m := one.expect("refused"); m.Reason != "closed" {
+		t.Fatal(m)
+	}
+	left, right = b.connect(one, two, "main")
+	left.WriteMessage(websocket.BinaryMessage, []byte("text"))
+	if got, _ := readAll(right, 4); string(got) != "text" {
+		t.Fatal("text should still get through")
+	}
+	b.server.meter.bytes.Store(1_000_000_000)
+	b.server.expel()
+	if m := one.expect("denied"); m.Reason != "closed" {
+		t.Fatal(m)
+	}
+	b.server.accounts.settle(time.Now())
+	again := newMeter(1_000_000_000, 1, time.Now())
+	newAccounts(b.server.config, again)
+	if !again.isEmpty() {
+		t.Fatal("a restart forgot the traffic")
+	}
+}
+
+// 哪一头慢，两边都要知道，而且说的是同一头。
+func TestSlowSideIsNamed(t *testing.T) {
+	for _, slow := range []string{"sender", "receiver", "limit"} {
+		t.Run(slow, func(t *testing.T) {
+			t.Parallel()
+			b := startRelay(t, func(c *config) {
+				if slow == "limit" {
+					c.rateKBps = 200
+				}
+			})
+			key := newKey()
+			one, _ := b.join(newTag(), key)
+			two, _ := b.join(newTag(), key)
+			left, right := b.connect(one, two, "bulk")
+			stop := time.Now().Add(8 * time.Second)
+			go func() {
+				for time.Now().Before(stop) && left.WriteMessage(websocket.BinaryMessage, make([]byte, 32<<10)) == nil {
+					if slow == "sender" {
+						time.Sleep(200 * time.Millisecond)
+					}
+				}
+			}()
+			go func() {
+				for time.Now().Before(stop) {
+					if _, _, err := right.ReadMessage(); err != nil {
+						return
+					}
+					if slow == "receiver" {
+						time.Sleep(100 * time.Millisecond)
+					}
+				}
+			}()
+			first, second := one.expect("pace"), two.expect("pace")
+			want := map[string][2]string{"sender": {"self", "peer"}, "receiver": {"peer", "self"}, "limit": {"limit", "limit"}}[slow]
+			if *first.Slow != want[0] || *second.Slow != want[1] || first.Device != two.tag || second.Device != one.tag {
+				t.Fatal(*first.Slow, *second.Slow)
+			}
+		})
 	}
 }

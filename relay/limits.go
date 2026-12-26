@@ -239,3 +239,100 @@ func (f *failures) blocked(key string) bool {
 	entry := f.m[key]
 	return entry != nil && entry.count >= maxFailures && time.Since(entry.since) < failureWindow
 }
+
+// meter 是整台服务器的流量表：网卡上实际进出多少就记多少，加密和协议的开销都算。
+//
+// 云服务器多半按月给流量，有的进、出都算，用完就停机。所以要在它之前自己停下来。
+type meter struct {
+	// 一个计费周期最多用多少，0 表示不限。
+	limit int64
+	// 每月几号重新开始算。
+	day int
+
+	bytes atomic.Int64
+	mu    sync.Mutex
+	since string
+}
+
+func newMeter(limit int64, day int, now time.Time) *meter {
+	m := &meter{limit: limit, day: min(max(day, 1), 28)}
+	m.since = m.start(now)
+	return m
+}
+
+func (m *meter) start(now time.Time) string {
+	first := time.Date(now.Year(), now.Month(), m.day, 0, 0, 0, 0, now.Location())
+	if now.Before(first) {
+		first = first.AddDate(0, -1, 0)
+	}
+	return first.Format(time.DateOnly)
+}
+
+func (m *meter) restore(saved serverUsage) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if saved.Since == m.since {
+		m.bytes.Store(saved.Bytes)
+	}
+}
+
+func (m *meter) roll(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if since := m.start(now); since != m.since {
+		m.since = since
+		m.bytes.Store(0)
+	}
+}
+
+func (m *meter) usage() serverUsage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return serverUsage{m.since, m.bytes.Load()}
+}
+
+// isLow 只剩最后 5%：留给文字，不再传大内容。
+func (m *meter) isLow() bool { return m.limit > 0 && m.bytes.Load() >= m.limit/100*95 }
+
+func (m *meter) isEmpty() bool { return m.limit > 0 && m.bytes.Load() >= m.limit }
+
+// pace 看一份大内容是被哪一头拖慢的，好告诉用户该怎么办。
+//
+// 等着读，是发的一方慢；写不出去，是收的一方慢；自己歇着，是限速。
+type pace struct {
+	started                  time.Time
+	reading, writing, paused time.Duration
+	bytes                    int64
+}
+
+const (
+	paceWindow = 3 * time.Second
+	// 比这个快就不必说谁慢了。
+	paceFast = 1 << 20
+	// 等了这么久才来数据，多半是没有东西要传，不算慢。
+	paceIdle = 8 * time.Second
+)
+
+// verdict 每隔 paceWindow 给一次结论：sender、receiver、limit，或空的表示都不慢。
+func (p *pace) verdict(now time.Time) (string, bool) {
+	if p.started.IsZero() || p.reading > paceIdle {
+		*p = pace{started: now}
+		return "", false
+	}
+	passed := now.Sub(p.started)
+	if passed < paceWindow {
+		return "", false
+	}
+	result := ""
+	switch {
+	case p.paused > passed*3/10:
+		result = "limit"
+	case float64(p.bytes)/passed.Seconds() >= paceFast:
+	case p.writing > passed/2:
+		result = "receiver"
+	case p.reading > passed/2:
+		result = "sender"
+	}
+	*p = pace{started: now}
+	return result, true
+}
