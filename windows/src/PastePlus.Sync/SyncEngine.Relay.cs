@@ -30,13 +30,52 @@ public sealed partial class SyncEngine
 
     // MARK: 设置
 
-    /// <summary>换一个中继，或者填空地址停用。其他设备会自动跟上。</summary>
-    public void SetRelay(string address, string code) => Queue.Post(() =>
+    /// <summary>换上一个中继之前先问过它：填错一个字就存下来的话，所有电脑会一起断开。</summary>
+    /// <returns>不能用的原因。能用时是 null，已经换好，其他设备会自动跟上。</returns>
+    public Task<SyncRelayState?> UseRelayAsync(string address, string code) => SignAsync(new SyncRelayMessage("redeem", Access: code), address);
+
+    /// <summary>开始免费试用。准入码由中继发，用户不用填。</summary>
+    public Task<SyncRelayState?> StartTrialAsync(string address) => SignAsync(new SyncRelayMessage("trial"), address);
+
+    private async Task<SyncRelayState?> SignAsync(SyncRelayMessage question, string address)
     {
-        if (!Vault.IsConfigured) return;
-        Adopt(new SyncRelaySettings(address, code, SyncClock.WallMillis));
+        if (SyncRelayAddress.Parse(address) is not { } server) return SyncRelayState.Unreachable;
+        // 续费时，原来那个没用完的天数接在后面。
+        var old = await Queue.InvokeAsync(() => Vault.Relay).ConfigureAwait(false);
+        if (old is not null && SyncRelayAddress.Parse(old.Address) == server) question = question with { Previous = old.Code };
+        var (answer, problem) = await SyncRelayErrand.RunAsync(question, server).ConfigureAwait(false);
+        if (answer is null) Log($"relay turned down {question.Type}: {problem}");
+        else await Queue.InvokeAsync(() => Use(new SyncRelaySettings(address, answer.Access ?? question.Access ?? "", SyncClock.WallMillis))).ConfigureAwait(false);
+        return problem;
+    }
+
+    private bool Use(SyncRelaySettings settings)
+    {
+        if (!Vault.IsConfigured) return false;
+        Adopt(settings);
         BroadcastInfo();
-    });
+        return true;
+    }
+
+    /// <summary>快到期和到期各提醒一次。每台电脑各提醒各的：不知道用户在哪一台前面。</summary>
+    private void RemindOfPlan()
+    {
+        if (_relay.Plan is not { } plan) return;
+        if (plan.IsTrial && Vault.State.HasTried != true)
+        {
+            Vault.State.HasTried = true;
+            SaveSoon();
+            EmitStatus();
+        }
+        var reminder = new SyncPlanReminder(plan.Until, plan.IsOver);
+        if (plan.End - DateTimeOffset.UtcNow >= TimeSpan.FromDays(3) || Vault.State.RemindedPlan == reminder) return;
+        Vault.State.RemindedPlan = reminder;
+        SaveSoon();
+        Emit(new SyncEvent.Notice(SyncNoticeKind.RelayPlan, Plan: plan));
+    }
+
+    /// <summary>换一个中继，不先问它；或者填空地址停用。其他设备会自动跟上。</summary>
+    public void SetRelay(string address, string code) => Queue.Post(() => Use(new SyncRelaySettings(address, code, SyncClock.WallMillis)));
 
     public Task<SyncRelaySettings?> RelaySettingsAsync() => Queue.InvokeAsync(() => Vault.Relay);
 
@@ -46,6 +85,7 @@ public sealed partial class SyncEngine
         Vault.Relay = settings;
         SaveNow();
         UpdateRelay();
+        ReviewInvite();
         EmitStatus();
     }
 
@@ -56,7 +96,12 @@ public sealed partial class SyncEngine
     private void ListenToRelay()
     {
         _relay.Log = Log;
-        _relay.OnChange = EmitStatus;
+        _relay.OnChange = () =>
+        {
+            RemindOfPlan();
+            EmitStatus();
+        };
+        _relay.OnGuest = AdmitGuest;
         _relay.OnPresent = DidAppear;
         _relay.OnCall = Accept;
         _relay.OnPace = (key, tag, slowness) =>
@@ -75,7 +120,8 @@ public sealed partial class SyncEngine
     }
 
     private SyncRelayStatus RelayStatus => new(
-        _relay.State, Vault.Relay?.Address ?? "", _relay.Name, _relay.Usage, _relay.State == SyncRelayState.Online ? _relay.Exhaustion : null);
+        _relay.State, Vault.Relay?.Address ?? "", _relay.Name, _relay.Usage, _relay.State == SyncRelayState.Online ? _relay.Exhaustion : null,
+        _relay.Plan, Vault.State.HasTried == true);
 
     // MARK: 接通
 

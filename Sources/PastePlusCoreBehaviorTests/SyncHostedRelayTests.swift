@@ -295,7 +295,7 @@ extension SyncRelayTests {
         expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": "wrong-code-0000"]).reason, "AccessDenied")
         await expectRelayed(mac, pc)
         try await shop.shorten(to: -5)
-        await pc.expect("知道到期了", within: 30) { $0.status?.relay == "Failed:Expired" && $0.notices.contains { $0.text == "RelayPlan" } }
+        await pc.expect("知道到期了", within: 30) { $0.status?.relay == "Expired" && $0.notices.contains { $0.text == "RelayPlan" } }
         let another = try shop.sell(days: 30)
         expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": another]).reason, nil)
         await pc.expect("续费以后恢复") { $0.status?.relay == "Online" }
@@ -341,6 +341,7 @@ extension SyncRelayTests {
         let code = pc.now.status!.invite!
         // 重启以后照样有效。
         pc.run("restart")
+        await pc.expect("退出") { $0.status?.invite == nil }
         await pc.expect("还在") { $0.status?.invite == code && $0.status?.relay == "Online" }
         mac.engine.join(with: SyncInvite(userInput: code, relay: nil)!)
         await mac.expect("加入") { $0.pairing == .finished(deviceName: "PC") }

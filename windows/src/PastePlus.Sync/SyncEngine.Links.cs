@@ -481,7 +481,7 @@ public sealed partial class SyncEngine
         }
         Log($"connected #{link.Number} {(link.IsInitiator ? "to" : "from")} {id} via {(link.IsRelayed ? "Relay" : Configuration.Kind(link.RemoteHost ?? ""))}");
         Vault.State.LastSeen[id] = SyncClock.WallMillis;
-        SendInfo(link);
+        SendInfo(link, isFirst: true);
         SaveSoon();
         EmitStatus();
         var distance = Distance(link);
@@ -510,6 +510,7 @@ public sealed partial class SyncEngine
             SaveSoon();
             EmitStatus();
             PauseDeliveries(id);
+            StopCatchingUp(id);
             // 编号较小的一方先拨，另一方稍等，减少同时拨通两条的情况。
             ScheduleDial(id, peer.SaidGoodbye ? RetryDelay(peer) : IsLower(Vault.Identity.Id, id) ? 0.1 : 0.6);
         }
@@ -618,8 +619,10 @@ public sealed partial class SyncEngine
 
     // MARK: 名单、改名与换钥匙
 
-    private void SendInfo(SyncLink link) => Send(
-        new SyncInfo([SelfRecord, .. Vault.State.Devices], Vault.State.Removed, _policy.Latest, _outgoing.LatestInfo(_policy), _preferences.Receives, Vault.Relay), link);
+    private void SendInfo(SyncLink link, bool isFirst = false) => Send(
+        new SyncInfo(
+            [SelfRecord, .. Vault.State.Devices], Vault.State.Removed, _policy.Latest, _outgoing.LatestInfo(_policy), _preferences.Receives, Vault.Relay,
+            isFirst && _preferences.Sends && _outgoing.Missed() is { Count: > 0 } missed ? missed : null), link);
 
     private void BroadcastInfo(string? except = null)
     {
@@ -641,7 +644,7 @@ public sealed partial class SyncEngine
             false => SyncDirectSupport.Off,
             null => SyncDirectSupport.Outdated,
         };
-        _approved.Remove(id);
+        if (_approved.Remove(id) && id == _inviteGuest) CloseInvite();
         var addresses = Record(id)?.Addresses ?? [];
         Merge(info.Devices, info.Removed, id);
         // 对方换了网络，也许已经到了同一个网络里。
@@ -657,13 +660,16 @@ public sealed partial class SyncEngine
         }
         EmitStatus();
         // 断线期间对方有新的复制，而且还不算久，就要过来。本机加入之前复制的不要：只同步新内容，不传以前的。
-        if (info.Latest is { Age: >= 0 } latest && _preferences.Receives && latest.Id.Device == id
-            && latest.Age <= CatchUpWindow * 1000 && latest.Age <= SyncClock.WallMillis - Vault.State.JoinedAt
-            && _policy.IsNews(latest.Id))
+        SyncTimestamp? newest = null;
+        if (info.Latest is { } latest && _preferences.Receives && latest.Id.Device == id && IsRecent(latest.Age, CatchUpWindow) && _policy.IsNews(latest.Id))
         {
+            newest = latest.Id;
             Send(new SyncWant(latest.Id), link);
         }
+        if (info.Recent is { } recent) CatchUp([.. recent.Where(copy => copy.Id != newest && copy.Id.Device == id && IsRecent(copy.Age, ContentLifetime))], id, link);
     }
+
+    private bool IsRecent(long age, double window) => age >= 0 && age <= window * 1000 && age <= SyncClock.WallMillis - Vault.State.JoinedAt;
 
     private void SendRekey(SyncLink link)
     {

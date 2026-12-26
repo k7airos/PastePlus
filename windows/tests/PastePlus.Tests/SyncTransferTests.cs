@@ -465,7 +465,7 @@ public class SyncTransferTests
         var copiedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 500;
         var early = Noise(700_000);
         var (print, first) = await b.CaptureAsync(early);
-        Assert.Equal(new SyncPublication(IsSent: true), first);
+        Assert.Equal((true, null), (first.IsSent, first.Origin));
         await c.SendAsync(new SyncClipMessage(new SyncClipEvent(
             new SyncTimestamp(copiedAt, 0, c.Identity.Id), print,
             [new SyncRepresentation("image/png", Blob: SyncBlobReference.Create(early.Image!.Data.Length))], new SyncClipSource("截图", "com.apple.screencaptureui")), []), key);

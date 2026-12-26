@@ -157,6 +157,8 @@ public sealed partial class SyncEngine
         if (_isWatched == isWatched) return;
         _isWatched = isWatched;
         if (!isWatched || !_isRunning) return;
+        // 也许刚在别处续了费，或者刚连上网。
+        if (_relay.State is not (SyncRelayState.Off or SyncRelayState.Connecting or SyncRelayState.Online)) _relay.Reconnect();
         foreach (var device in Vault.State.Devices.ToList())
         {
             var peer = Peer(device.Id);
@@ -194,8 +196,7 @@ public sealed partial class SyncEngine
         Vault.Forget();
         _policy = new SyncRelayPolicy(Vault.Identity.Id, Vault.State.Latest);
         _manualEndpoints.Clear();
-        _outgoing.Clear();
-        (_currentArrival, _lastLocal) = (null, null);
+        ForgetCopies();
         _issues.RemoveAll(issue => issue is not (SyncIssue.Removed or SyncIssue.OutdatedCode or SyncIssue.Declined));
         _approvals.Clear();
         _approved.Clear();
@@ -203,6 +204,15 @@ public sealed partial class SyncEngine
         _lastRelayedDial.Clear();
         SaveNow();
         EmitStatus();
+    }
+
+    /// <summary>换到另一组设备时，以前的复制不能带过去。</summary>
+    private void ForgetCopies()
+    {
+        _outgoing.Clear();
+        (_currentArrival, _lastLocal) = (null, null);
+        _missed.Clear();
+        _recalls.Clear();
     }
 
     private void RotateKey(string? removing)
@@ -381,7 +391,9 @@ public sealed partial class SyncEngine
         var status = new SyncStatus(
             Vault.IsConfigured, _isRunning, Vault.IsConfigured && Vault.State.Epoch == 0, Vault.Identity.Id, Vault.State.Name, colors[Vault.Identity.Id],
             [.. Vault.State.Devices.Select(Describe)], [.. _issues], _transport.Port, [.. _ownEndpoints.Select(endpoint => endpoint.Host)],
-            RelayStatus, [.. _approvals.Values.Select(item => item.Request).OrderBy(request => request.Id, StringComparer.Ordinal)], [.. _joinWaits.Values], _hasNetwork);
+            RelayStatus, [.. _approvals.Values.Select(item => item.Request).OrderBy(request => request.Id, StringComparer.Ordinal)], [.. _joinWaits.Values], _hasNetwork,
+            // 登记好了才给用户看，免得另一台输入时还找不到。
+            _inviteKey is null ? null : Vault.Invite);
         if (status.Equals(_lastStatus)) return;
         _lastStatus = status;
         Emit(new SyncEvent.StatusChanged(status));
@@ -426,6 +438,8 @@ public sealed partial class SyncEngine
         _transport.Start();
         ScheduleHousekeeping();
         UpdateRelay();
+        ReviewInvite();
+        RegisterInvite();
         DiscardUnfinishedFiles();
         CleanReceivedFiles();
         DialEveryone();
@@ -451,6 +465,7 @@ public sealed partial class SyncEngine
         foreach (var link in _links.Values.ToList()) link.CloseAfterSending();
         _transport.Stop();
         UpdateRelay();
+        (_inviteKey, _inviteGuest, _relay.Invite) = (null, null, null);
         _ownEndpoints = [];
         EmitStatus();
     }
@@ -494,6 +509,8 @@ public sealed partial class SyncEngine
         foreach (var link in _links.Values.Where(link => link.IsWaitingForApproval && now - link.LastReceived >= heartbeat).ToList()) link.Probe(timing.Probe);
         // 旧钥匙过期之后，不再守着它的空间。
         UpdateRelay();
+        RemindOfPlan();
+        ReviewInvite();
         // 一直没有数据进来时，也要让界面上的速度跟着降下来。
         foreach (var transfer in _transfers.Values.Where(item => item is { Status.Phase: SyncTransferPhase.Running, Draft.TransferSize: > 0 }))
         {

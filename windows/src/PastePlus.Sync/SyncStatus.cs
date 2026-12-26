@@ -74,6 +74,7 @@ public enum SyncIssue
 /// <param name="JoinRequests">想加入的新设备，要用户在这里同意或拒绝。</param>
 /// <param name="JoinWaits">本机正等着其他设备上的人同意。</param>
 /// <param name="HasNetwork">这台电脑连着网络。</param>
+/// <param name="Invite">给出去、还没有人用的连接码。</param>
 public sealed record SyncStatus(
     bool IsConfigured,
     bool IsRunning,
@@ -88,7 +89,8 @@ public sealed record SyncStatus(
     SyncRelayStatus Relay,
     IReadOnlyList<SyncJoinRequest> JoinRequests,
     IReadOnlyList<SyncJoinWait> JoinWaits,
-    bool HasNetwork = true)
+    bool HasNetwork = true,
+    SyncOpenInvite? Invite = null)
 {
     public static readonly SyncStatus Empty = new(false, false, false, "", "", 0, [], [], null, [], new(), [], []);
 
@@ -97,7 +99,7 @@ public sealed record SyncStatus(
         && (IsConfigured, IsRunning, IsLookingForDevices, DeviceId, DeviceName, DeviceColor, Port)
             == (other.IsConfigured, other.IsRunning, other.IsLookingForDevices, other.DeviceId, other.DeviceName, other.DeviceColor, other.Port)
         && Devices.SequenceEqual(other.Devices) && Issues.SequenceEqual(other.Issues) && Addresses.SequenceEqual(other.Addresses)
-        && Relay == other.Relay && HasNetwork == other.HasNetwork && JoinRequests.SequenceEqual(other.JoinRequests) && JoinWaits.SequenceEqual(other.JoinWaits);
+        && Relay == other.Relay && HasNetwork == other.HasNetwork && Invite == other.Invite && JoinRequests.SequenceEqual(other.JoinRequests) && JoinWaits.SequenceEqual(other.JoinWaits);
 
     public override int GetHashCode() => HashCode.Combine(DeviceId, IsConfigured, IsRunning, Devices.Count);
 }
@@ -112,6 +114,8 @@ public enum SyncNoticeKind
     PeerNeedsUpgrade,
     /// <summary>只能走中继，而这份内容太大，没有接收。</summary>
     TooLargeForRelay,
+    /// <summary>中继快到期了，或者刚到期。每个到期时间各说一次。</summary>
+    RelayPlan,
 }
 
 /// <summary>收到的内容的概要，用在提示和卡片里。</summary>
@@ -173,6 +177,8 @@ public enum SyncPairingFailure
     /// <summary>10 分钟内失败次数太多。</summary>
     TooManyAttempts,
     ConnectionLost,
+    /// <summary>中继上没有这个连接码：输错了、用过了、过期了，或者给出它的电脑没有联网。</summary>
+    UnknownInvite,
 }
 
 public abstract record SyncPairingState
@@ -198,7 +204,8 @@ public abstract record SyncEvent
 
     /// <summary>一次性的提示。</summary>
     /// <param name="Limit">中继允许的大小，只在 <see cref="SyncNoticeKind.TooLargeForRelay"/> 时有。</param>
-    public sealed record Notice(SyncNoticeKind Kind, string DeviceName = "", long Limit = 0) : SyncEvent;
+    /// <param name="Plan">只在 <see cref="SyncNoticeKind.RelayPlan"/> 时有。</param>
+    public sealed record Notice(SyncNoticeKind Kind, string DeviceName = "", long Limit = 0, SyncRelayPlan? Plan = null) : SyncEvent;
 
     public sealed record ClipReceived(SyncIncomingClip Clip) : SyncEvent;
 

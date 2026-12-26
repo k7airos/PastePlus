@@ -87,6 +87,25 @@ public class SyncVectorTests
     }
 
     [Fact]
+    public void ConnectionCodesAreReadTheSameWay()
+    {
+        foreach (var vector in All("invites"))
+        {
+            var invite = SyncInvite.Parse(Text(vector, "input"), "https://relay.example.com");
+            Assert.Equal((Text(vector, "input"), Optional(vector, "code"), Optional(vector, "relay")), (Text(vector, "input"), invite?.Code, invite?.Relay));
+            if (Optional(vector, "seed") is not { } seed) continue;
+            var key = invite!.MakeKey();
+            Assert.Equal((seed, Optional(vector, "id")), (Convert.ToHexStringLower(key.Seed), key.InviteId));
+        }
+        for (var round = 0; round < 200; round++)
+        {
+            var made = SyncInvite.Create("https://relay.example.com:8443");
+            Assert.Equal(made, SyncInvite.Parse(made.Text(official: null), relay: null));
+            Assert.Equal(made.Code, made.Text("relay.example.com:8443"));
+        }
+    }
+
+    [Fact]
     public void SpaceKeysAreDerivedTheSameWay()
     {
         foreach (var vector in All("spaceKeys"))

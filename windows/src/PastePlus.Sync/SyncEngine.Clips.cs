@@ -111,6 +111,9 @@ internal sealed class SyncTransfer(SyncClipEvent clip, SyncClipDraft draft, stri
     /// <summary>对方指定发来的编号，每一个都要回报结果。平时的同步是空的。</summary>
     public List<SyncTimestamp> Directs { get; } = [];
 
+    /// <summary>本机不在时错过、现在补进历史的，是什么时候复制的。</summary>
+    public DateTimeOffset? CopiedAt { get; init; }
+
     public SyncTransferStatus Status { get; set; } = new(
         clip.Id, origin, draft.Summary, Completed: 0, BytesPerSecond: null, SyncTransferPhase.Running, Failure: null, isRequested);
 
@@ -160,6 +163,11 @@ public sealed partial class SyncEngine
     private SyncLocalClip? _lastLocal;
     /// <summary>收到的复制一份一份来，不打乱先后。</summary>
     private Task _checking = Task.CompletedTask;
+    /// <summary>已经去要、还没到的那些错过的复制，以及它们是什么时候复制的。</summary>
+    private readonly Dictionary<SyncTimestamp, DateTimeOffset> _missed = [];
+    /// <summary>其他设备来补收的，一份传完再读下一份。</summary>
+    private readonly Queue<(SyncTimestamp Id, SyncLink Link)> _recalls = [];
+    private bool _isRecalling;
 
     // MARK: 发送
 
@@ -193,7 +201,7 @@ public sealed partial class SyncEngine
         var entry = Pack(clip, id);
         _outgoing.Add(entry);
         foreach (var link in MainLinks()) Send(new SyncClipMessage(entry.Event, entry.Body), link);
-        return new SyncPublication(IsSent: true, origin);
+        return new SyncPublication(IsSent: true, origin, id);
     }
 
     /// <summary>
@@ -204,7 +212,8 @@ public sealed partial class SyncEngine
         ?? (MainLinks().Exists(link => Distance(link) == SyncDistance.Overlay) ? 12 << 10
             : MainLinks().Exists(link => link.IsRelayed) ? 64 << 10 : SyncProtocol.InlineBudget);
 
-    private SyncOutgoingStore.Entry Pack(SyncLocalClip clip, SyncTimestamp id, bool isDirect = false)
+    /// <param name="taker">只给这一台。不指定就是现在连着的每一台。</param>
+    private SyncOutgoingStore.Entry Pack(SyncLocalClip clip, SyncTimestamp id, bool isDirect = false, string? taker = null)
     {
         var budget = InlineBudget;
         List<SyncRepresentation> representations = [];
@@ -235,7 +244,7 @@ public sealed partial class SyncEngine
         Add(SyncFormat.Native, content.Native);
         return new SyncOutgoingStore.Entry(
             new SyncClipEvent(id, clip.Fingerprint, representations, new SyncClipSource(clip.Application), isDirect ? true : null), body.ToArray(), SyncClock.Now, blobs,
-            takers: _peers.Values.Where(peer => peer.Main is not null).Select(peer => peer.Id));
+            takers: taker is not null ? [taker] : _peers.Values.Where(peer => peer.Main is not null).Select(peer => peer.Id));
 
         static byte[]? Utf8(string? text) => text is null ? null : Encoding.UTF8.GetBytes(text);
 
@@ -254,12 +263,64 @@ public sealed partial class SyncEngine
         }
     }
 
-    /// <summary>刚连上的设备来要最近的一次复制。只有最初复制的那台设备会回应，收到的内容从不转发。</summary>
+    /// <summary>刚连上的设备来要最近的一次复制，或者错过的。只有最初复制的那台设备会回应，收到的内容从不转发。</summary>
     private void Resend(SyncTimestamp id, SyncLink link)
     {
-        if (!_preferences.Sends || _outgoing.Find(id) is not { } entry) return;
-        if (link.PeerId is { } device) _outgoing.Resent(entry, device, SyncClock.Now);
+        if (!_preferences.Sends || link.PeerId is not { } device) return;
+        if (_policy.IsCurrent(id) && _outgoing.Find(id) is { } entry)
+        {
+            _outgoing.Resent(entry, device, SyncClock.Now);
+            Send(new SyncClipMessage(entry.Event, entry.Body), link);
+        }
+        else if (_outgoing.HasSent(id) && _recalls.Count < 4 * SyncOutgoingStore.MissedLimit)
+        {
+            // 早一些的从历史里读：用户后来删掉的，就不该再发出去。
+            _recalls.Enqueue((id, link));
+            RecallNext();
+        }
+    }
+
+    private void RecallNext()
+    {
+        if (_isRecalling || !_recalls.TryDequeue(out var recall)) return;
+        _isRecalling = true;
+        _ = Task.Run(async () =>
+        {
+            var clip = await Configuration.Recall(recall.Id).ConfigureAwait(false);
+            Queue.Post(() => Answer(recall.Id, clip, recall.Link));
+        });
+    }
+
+    private void Answer(SyncTimestamp id, SyncLocalClip? clip, SyncLink link)
+    {
+        if (clip is null || link.IsClosed || !_isRunning || !_preferences.Sends)
+        {
+            FinishRecall();
+            return;
+        }
+        var entry = Pack(clip, id, taker: link.PeerId);
         Send(new SyncClipMessage(entry.Event, entry.Body), link);
+        if (entry.Blobs.Count == 0)
+        {
+            FinishRecall();
+            return;
+        }
+        _outgoing.Recalled = entry;
+        AwaitRecall(entry);
+    }
+
+    /// <summary>等它取完。对方不来取的话，过几秒就换下一份。</summary>
+    private void AwaitRecall(SyncOutgoingStore.Entry entry) => Queue.PostDelayed(0.2, () =>
+    {
+        if (_outgoing.Recalled != entry) return;
+        if (entry.Takers.Count == 0 || SyncClock.Now - entry.UsedAt > 15) FinishRecall(); else AwaitRecall(entry);
+    });
+
+    private void FinishRecall()
+    {
+        _outgoing.Recalled = null;
+        _isRecalling = false;
+        RecallNext();
     }
 
     private void Serve(SyncFetch fetch, SyncLink link)
@@ -313,7 +374,14 @@ public sealed partial class SyncEngine
         if (!_preferences.Receives)
         {
             Log($"ignored a copy from {id}: receiving is off");
-            _policy.Observe(clip.Id);
+            // 以后打开了也不补。
+            _policy.Pass(clip.Id);
+            return;
+        }
+        if (_missed.Remove(clip.Id, out var copiedAt) && !_policy.HasSeen(clip.Id))
+        {
+            if (SyncClipDraft.Read(clip, message.Body) is not { } old || old.TransferSize > MissedLimits(id).Each) return;
+            Begin(new SyncTransfer(clip, old, id, OriginOf(clip), isRequested: false) { CopiedAt = copiedAt });
             return;
         }
         var decision = _policy.DecideRemote(clip.Id, clip.Fingerprint, SyncClock.Now);
@@ -356,6 +424,41 @@ public sealed partial class SyncEngine
             if (!_isRunning || Record(id) is null) return;
             if (isHere) Log($"already on the clipboard, copied again on {id}"); else Accept(clip, draft, id, isNewest: true);
         });
+    }
+
+    // MARK: 补收错过的
+
+    /// <summary>补收的只进历史，不急也不提示，所以比平时收得少：经过中继时别把一天的流量用在这上面。</summary>
+    private (long Each, long Total) MissedLimits(string id) => RelayLimits(id) is { } relay
+        ? (Math.Min(Math.Min(_preferences.AutomaticLimit, relay.Automatic), 2 << 20), 20 << 20) : (_preferences.AutomaticLimit, 200 << 20);
+
+    /// <summary>本机睡着、断网或者没开的时候，那台设备复制过这些。没见过的要过来，新的先要。</summary>
+    private void CatchUp(IReadOnlyList<SyncMissed> recent, string id, SyncLink link)
+    {
+        foreach (var old in _missed.Keys.Where(old => old.Device == id).ToList()) _missed.Remove(old);
+        var limits = MissedLimits(id);
+        var total = 0L;
+        foreach (var copy in recent.Take(SyncOutgoingStore.MissedLimit).Where(copy => !_policy.HasSeen(copy.Id) && !_transfers.ContainsKey(copy.Id)))
+        {
+            if (!_preferences.Receives)
+            {
+                _policy.Pass(copy.Id);
+                continue;
+            }
+            var size = Math.Max(copy.Size ?? 0, 0);
+            if (size > limits.Each || total + size > limits.Total) continue;
+            total += size;
+            _missed[copy.Id] = DateTimeOffset.UtcNow.AddMilliseconds(-copy.Age);
+            Send(new SyncWant(copy.Id), link);
+        }
+        if (_missed.Count > 0) Log($"asked {id} for {_missed.Count} missed copies");
+    }
+
+    /// <summary>没补完就断开了：下次连上时重新要，不用一直等着。</summary>
+    private void StopCatchingUp(string id)
+    {
+        foreach (var transfer in _transfers.Values.Where(item => item.PeerId == id && item.CopiedAt is not null).ToList()) Cancel(transfer);
+        if (_outgoing.Recalled?.Takers.Contains(id) == true) FinishRecall();
     }
 
     /// <param name="isNewest">是不是最近的一次复制。不是的话只进历史。</param>
@@ -543,7 +646,7 @@ public sealed partial class SyncEngine
     /// </summary>
     private bool IsQuickOverRelay(SyncTransfer transfer, SyncLink main)
     {
-        if (!main.IsRelayed || _relay.Exhaustion is not null || transfer.Draft.TransferSize > SyncProtocol.ChunkSize || SyncClock.Now - main.LastPicture <= 5) return false;
+        if (!main.IsRelayed || _relay.Exhaustion is not null || transfer.CopiedAt is not null || transfer.Draft.TransferSize > SyncProtocol.ChunkSize || SyncClock.Now - main.LastPicture <= 5) return false;
         main.LastPicture = SyncClock.Now;
         return true;
     }
@@ -693,9 +796,18 @@ public sealed partial class SyncEngine
         transfer.IsOver = true;
         transfer.Fallback?.Cancel();
         _transfers.Remove(transfer.Event.Id);
-        _policy.DidArrive(transfer.Event.Fingerprint, SyncClock.Now);
+        if (transfer.CopiedAt is null)
+        {
+            _policy.DidArrive(transfer.Event.Fingerprint, SyncClock.Now);
+        }
+        else
+        {
+            // 到手了才算见过：中途断开的话，下次连上还会再要。
+            _policy.Pass(transfer.Event.Id);
+            SaveSoon();
+        }
         Emit(new SyncEvent.ClipReceived(new SyncIncomingClip(
-            transfer.Event.Id, transfer.Event.Fingerprint, content, OriginOf(transfer.Event), transfer.IsRequested, transfer.Directs.Count > 0)));
+            transfer.Event.Id, transfer.Event.Fingerprint, content, OriginOf(transfer.Event), transfer.IsRequested, transfer.Directs.Count > 0, transfer.CopiedAt)));
         Conclude(transfer.Directs, transfer.PeerId, SyncDirectState.Done);
         if (transfer.Jobs.Count == 0) return;
         var isEarly = transfer.Job is not null;
@@ -781,6 +893,8 @@ public sealed partial class SyncEngine
         var speed = phase == SyncTransferPhase.Running ? transfer.Pace.BytesPerSecond(now) : null;
         transfer.Status = transfer.Status with { Phase = phase, Failure = failure, BytesPerSecond = speed };
         transfer.ReportedAt = now;
+        // 补收的不占位，也不显示进度。
+        if (transfer.CopiedAt is not null) return;
         Emit(new SyncEvent.TransferChanged(transfer.Status));
         if (phase != SyncTransferPhase.Running || (!isForced && now - transfer.ToldAt < 0.25)) return;
         transfer.ToldAt = now;

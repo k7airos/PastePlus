@@ -78,8 +78,9 @@ public sealed class SyncLocalClip
 
 /// <summary>把本机的一次复制交给引擎之后的结果。</summary>
 /// <param name="IsSent">是否作为新的复制发给了其他设备。</param>
+/// <param name="Id">发出去的编号。其他设备来补收时，<see cref="SyncConfiguration.Recall"/> 用的就是它。</param>
 /// <param name="Origin">其实是其他设备复制的，被别的工具搬到了本机，或者用户在本机又复制了一次。历史里应该写那台设备。</param>
-public sealed record SyncPublication(bool IsSent = false, SyncClipOrigin? Origin = null);
+public sealed record SyncPublication(bool IsSent = false, SyncClipOrigin? Origin = null, SyncTimestamp? Id = null);
 
 /// <summary>一份内容最初是在哪台设备、哪个应用里复制的。</summary>
 /// <param name="ApplicationId">应用的 Bundle ID，只有在 Mac 上复制的才有。</param>
@@ -88,8 +89,9 @@ public sealed record SyncClipOrigin(string DeviceId, string DeviceName, string? 
 /// <summary>从其他设备收到、已经完整的一次复制。</summary>
 /// <param name="WasRequested">由用户点了「接收」才传的大内容。</param>
 /// <param name="IsDirect">另一台设备上的人指定发到这里来的。</param>
+/// <param name="CopiedAt">本机不在时错过、现在补上的，是什么时候复制的。只进历史，不动剪贴板。</param>
 public sealed record SyncIncomingClip(
-    SyncTimestamp Id, string Fingerprint, SyncClipContent Content, SyncClipOrigin Origin, bool WasRequested, bool IsDirect = false);
+    SyncTimestamp Id, string Fingerprint, SyncClipContent Content, SyncClipOrigin Origin, bool WasRequested, bool IsDirect = false, DateTimeOffset? CopiedAt = null);
 
 public static class SyncClock
 {

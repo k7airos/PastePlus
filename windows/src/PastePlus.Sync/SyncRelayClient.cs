@@ -39,7 +39,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
     public sealed record Caller(SyncSpaceKey Key, string Tag, SyncLinkPurpose Purpose);
 
     private const double PingInterval = 25;
-    private const double Patience = 12;
+    internal const double Patience = 12;
     private static readonly double[] Delays = [1, 2, 5, 10, 30];
 
     private SyncRelayAddress? _address;
@@ -59,12 +59,29 @@ internal sealed class SyncRelayClient(SyncQueue queue)
     /// <summary>中继不再传大内容的原因。</summary>
     public SyncRelayExhaustion? Exhaustion { get; private set; }
 
+    /// <summary>用到什么时候。到期进不去以后也记着，好说清楚是哪天到的。</summary>
+    public SyncRelayPlan? Plan { get; private set; }
+
+    /// <summary>正等着拿连接码的新电脑来，这是连接码的代号。断线重连以后要重新登记。</summary>
+    public string? Invite
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            if (State == SyncRelayState.Online) Register();
+        }
+    }
+
     public Action? OnChange { get; set; }
     /// <summary>传给一台设备的大内容快不起来，或者又快了。</summary>
     public Action<SyncSpaceKey, string, SyncSlowness?>? OnPace { get; set; }
     /// <summary>有设备上线了。</summary>
     public Action<SyncSpaceKey, string>? OnPresent { get; set; }
     public Action<Caller, SyncRelayDial>? OnCall { get; set; }
+    /// <summary>拿着连接码的新电脑来了。</summary>
+    public Action<SyncRelayDial>? OnGuest { get; set; }
     public Action<string>? Log { get; set; }
 
     /// <summary>一条控制连接。收到的消息都投递到队列上。</summary>
@@ -90,7 +107,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         _address = next is null ? null : SyncRelayAddress.Parse(next.Address);
         _failures = 0;
         Drop();
-        (Name, Usage, Exhaustion) = ("", new SyncRelayUsage(), null);
+        (Name, Usage, Exhaustion, Plan) = ("", new SyncRelayUsage(), null, null);
         if (_address is null) Set(SyncRelayState.Off); else Connect();
     }
 
@@ -142,16 +159,8 @@ internal sealed class SyncRelayClient(SyncQueue queue)
             using var socket = await address.OpenAsync("/v1/control", token: null, connection.Closed.Token).ConfigureAwait(false);
             var sending = SendAsync(socket, connection);
             var buffer = new byte[64 << 10];
-            var count = 0;
-            while (true)
+            while (await ReceiveAsync(socket, buffer, connection.Closed.Token).ConfigureAwait(false) is { } message)
             {
-                if (count == buffer.Length) throw new SyncException(SyncError.TooLarge);
-                var got = await socket.ReceiveAsync(buffer.AsMemory(count), connection.Closed.Token).ConfigureAwait(false);
-                if (got.MessageType == WebSocketMessageType.Close) break;
-                count += got.Count;
-                if (!got.EndOfMessage) continue;
-                var message = SyncJson.Decode(buffer.AsSpan(0, count), SyncJson.Wire.SyncRelayMessage);
-                count = 0;
                 queue.Post(() =>
                 {
                     if (_connection != connection) return;
@@ -167,6 +176,19 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         {
             if (_connection == connection) Lose(SyncRelayState.Unreachable);
         });
+    }
+
+    /// <summary>收一条消息。对方断开时返回 null。</summary>
+    internal static async Task<SyncRelayMessage?> ReceiveAsync(WebSocket socket, byte[] buffer, CancellationToken cancellation)
+    {
+        for (var count = 0; count < buffer.Length;)
+        {
+            var got = await socket.ReceiveAsync(buffer.AsMemory(count), cancellation).ConfigureAwait(false);
+            if (got.MessageType == WebSocketMessageType.Close) return null;
+            count += got.Count;
+            if (got.EndOfMessage) return SyncJson.Decode(buffer.AsSpan(0, count), SyncJson.Wire.SyncRelayMessage);
+        }
+        throw new SyncException(SyncError.TooLarge);
     }
 
     private static async Task SendAsync(WebSocket socket, Connection connection)
@@ -196,6 +218,8 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         var delay = problem switch
         {
             SyncRelayState.AccessDenied or SyncRelayState.Incompatible or SyncRelayState.TooManyDevices => 120,
+            // 也许会在另一台电脑上续费。
+            SyncRelayState.Expired => 600,
             // 流量已经用完，来问的次数也要省着。
             SyncRelayState.Closed => 1800,
             _ => Delays[Math.Min(_failures, Delays.Length) - 1],
@@ -229,7 +253,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                 _failures = 0;
                 Limits = message.Limits ?? new SyncRelayLimits();
                 Name = SyncEngine.CleanName(message.Name ?? "");
-                Exhaustion = null;
+                (Exhaustion, Plan) = (null, message.Plan);
                 Learn(message.Quota);
                 _present = [.. setup.Keys.Select(_ => new HashSet<string>(StringComparer.Ordinal))];
                 foreach (var item in message.Present ?? [])
@@ -239,6 +263,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                 Log?.Invoke($"relay ready, {_present.Sum(tags => tags.Count)} others online");
                 KeepAlive(_connection!);
                 Set(SyncRelayState.Online);
+                if (Invite is not null) Register();
                 foreach (var (index, tags) in _present.Index().ToList())
                 {
                     foreach (var tag in tags.ToList()) OnPresent?.Invoke(setup.Keys[index], tag);
@@ -253,6 +278,8 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                 break;
             case "pong":
                 Learn(message.Quota);
+                // 另一台电脑续了费。
+                Learn(message.Plan);
                 break;
             case "pace" when Place(message) is { } place:
                 OnPace?.Invoke(setup.Keys[place.Space], place.Tag, message.Slow switch
@@ -284,23 +311,27 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                     _ => SyncRelayRefusal.Busy,
                 });
                 break;
+            case "incoming" when message.Kind == "pair":
+                if (message.Id == Invite && message.Token is { } pass) OnGuest?.Invoke(Session(address, pass));
+                break;
             case "incoming" when Place(message) is { } place && message.Token is { } ticket:
                 OnCall?.Invoke(new Caller(setup.Keys[place.Space], place.Tag, message.Kind == "bulk" ? SyncLinkPurpose.Bulk : SyncLinkPurpose.Main), Session(address, ticket));
                 break;
             case "denied":
                 Log?.Invoke($"relay denied: {message.Reason}");
-                Lose(message.Reason switch
-                {
-                    "access" => SyncRelayState.AccessDenied,
-                    "devices" => SyncRelayState.TooManyDevices,
-                    "version" or "signature" => SyncRelayState.Incompatible,
-                    "busy" => SyncRelayState.Busy,
-                    "closed" => SyncRelayState.Closed,
-                    // 被本机的另一条连接顶替，或者以后新增的原因。
-                    _ => null,
-                });
+                Learn(message.Plan);
+                Lose(message.Problem);
                 break;
         }
+    }
+
+    private void Register() => Send(new SyncRelayMessage("invite", Id: Invite ?? ""));
+
+    private void Learn(SyncRelayPlan? plan)
+    {
+        if (plan is null || plan == Plan) return;
+        Plan = plan;
+        OnChange?.Invoke();
     }
 
     private void Learn(SyncRelayUsage? usage)

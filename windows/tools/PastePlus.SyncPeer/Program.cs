@@ -14,6 +14,7 @@ if (args is ["--samples"])
 
 var console = new Lock();
 var secrets = new MemorySecrets();
+var history = new System.Collections.Concurrent.ConcurrentDictionary<SyncTimestamp, SyncLocalClip>();
 SyncConfiguration? configuration = null;
 SyncEngine? engine = null;
 SyncTestCable? line = null;
@@ -48,6 +49,7 @@ async Task RunAsync(JsonObject command)
                 Host = Text("name")!,
                 Preferences = new SyncPreferences(AutomaticLimit: command["limit"]!.GetValue<long>()),
                 Log = text => Send("log", new() { ["text"] = text }),
+                Recall = id => Task.FromResult(history.GetValueOrDefault(id)),
                 Port = 0,
                 IsLoopbackOnly = true,
                 SharesAddresses = command["sharesAddresses"]!.GetValue<bool>(),
@@ -69,6 +71,10 @@ async Task RunAsync(JsonObject command)
         case "create": engine!.CreateSpace(); break;
         case "join": engine!.JoinSpace(Text("code")!, Text("relay") is { } relay ? (relay, Text("access")!) : null); break;
         case "relay": engine!.SetRelay(Text("relay")!, Text("access")!); break;
+        case "use": Send("use", new() { ["reason"] = (await engine!.UseRelayAsync(Text("relay")!, Text("access")!))?.ToString() }); break;
+        case "trial": Send("trial", new() { ["reason"] = (await engine!.StartTrialAsync(Text("relay")!))?.ToString() }); break;
+        case "invite": engine!.CreateInvite(); break;
+        case "enter": engine!.JoinWith(SyncInvite.Parse(Text("code")!, relay: null)!); break;
         case "answer": engine!.AnswerJoinRequest(Text("id")!, command["approves"]!.GetValue<bool>()); break;
         case "code": Send("code", new() { ["text"] = await engine!.RecoveryCodeAsync() }); break;
         case "connect": engine!.Connect(Endpoint()); break;
@@ -108,7 +114,9 @@ async Task RunAsync(JsonObject command)
     async Task CopyAsync()
     {
         var clip = Prepare();
-        Send("copied", new() { ["fingerprint"] = clip.Fingerprint, ["isSent"] = (await engine!.PublishAsync(clip)).IsSent });
+        var publication = await engine!.PublishAsync(clip);
+        if (publication.Id is { } id) history[id] = clip;
+        Send("copied", new() { ["fingerprint"] = clip.Fingerprint, ["isSent"] = publication.IsSent });
     }
 
     SyncLocalClip Prepare()
@@ -144,6 +152,8 @@ async Task ReadAsync(SyncEngine from)
                 {
                     ["id"] = status.DeviceId, ["name"] = status.DeviceName, ["color"] = status.DeviceColor, ["isConfigured"] = status.IsConfigured, ["port"] = status.Port,
                     ["relay"] = status.Relay.State.ToString(), ["quota"] = status.Relay.Exhaustion?.ToString(),
+                    ["plan"] = status.Relay.Plan is { } plan ? new JsonObject { ["until"] = plan.Until, ["trial"] = plan.IsTrial } : null,
+                    ["invite"] = status.Invite?.Invite.Text(official: null),
                     ["requests"] = new JsonArray([.. status.JoinRequests.Select(item => new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["digits"] = item.Digits })]),
                     ["waits"] = new JsonArray([.. status.JoinWaits.Select(item => new JsonObject { ["name"] = item.Name, ["digits"] = item.Digits })]),
                     ["issues"] = new JsonArray([.. status.Issues.Select(issue => (JsonNode)issue.ToString())]),
@@ -158,6 +168,7 @@ async Task ReadAsync(SyncEngine from)
                 Send("clip", new()
                 {
                     ["id"] = clip.Id.ToString(), ["fingerprint"] = clip.Fingerprint, ["isCurrent"] = await from.IsCurrentAsync(clip.Id), ["isDirect"] = clip.IsDirect,
+                    ["copiedAt"] = clip.CopiedAt?.ToUnixTimeMilliseconds(),
                     ["name"] = clip.Origin.DeviceName, ["application"] = clip.Origin.Application, ["applicationID"] = clip.Origin.ApplicationId,
                     ["kind"] = clip.Content.Kind.ToString().ToLowerInvariant(), ["text"] = clip.Content.Text, ["url"] = clip.Content.Url,
                     ["html"] = Base64(clip.Content.Html), ["rtf"] = Base64(clip.Content.Rtf), ["native"] = Base64(clip.Content.Native),

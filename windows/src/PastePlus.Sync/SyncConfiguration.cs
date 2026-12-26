@@ -21,6 +21,9 @@ public sealed record SyncConfiguration
     /// <summary>接收之前问一声：剪贴板上是不是已经有这份内容了。参数是内容指纹。不能抛异常。</summary>
     public Func<string, Task<bool>> IsOnClipboard { get; init; } = _ => Task.FromResult(false);
 
+    /// <summary>有设备来补收本机以前的一次复制，从历史里重新读。已经删掉的返回 null，就不发了。不能抛异常。</summary>
+    public Func<SyncTimestamp, Task<SyncLocalClip?>> Recall { get; init; } = _ => Task.FromResult<SyncLocalClip?>(null);
+
     internal ushort Port { get; init; } = SyncProtocol.DefaultPort;
     internal SyncTiming Timing { get; init; } = new();
     /// <summary>只在测试里打开：全部走本机回环，不监听真实网卡，也不广播。</summary>

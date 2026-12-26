@@ -102,6 +102,12 @@ public enum SyncRelayState
     Busy,
     /// <summary>整台服务器这个月的流量用完了。</summary>
     Closed,
+    /// <summary>试用结束了，或者开通码到期了。</summary>
+    Expired,
+    /// <summary>试用已经用过，或者这台服务器不提供。只在要试用时有。</summary>
+    TrialUnavailable,
+    /// <summary>没有这个连接码。只在用连接码加入时有。</summary>
+    UnknownInvite,
 }
 
 /// <summary>哪一份流量用完了。文字照常，大内容要等它恢复或直连。</summary>
@@ -122,8 +128,22 @@ public sealed record SyncRelayUsage(long Day = 0, long DayLimit = 0, long Month 
 }
 
 /// <param name="Name">架它的人给它起的名字，可能没有。</param>
+/// <param name="Plan">用到什么时候。没有期限时是 null。</param>
+/// <param name="HasTried">这台电脑用过免费试用。</param>
 public sealed record SyncRelayStatus(
-    SyncRelayState State = SyncRelayState.Off, string Address = "", string Name = "", SyncRelayUsage? Usage = null, SyncRelayExhaustion? Exhaustion = null);
+    SyncRelayState State = SyncRelayState.Off, string Address = "", string Name = "", SyncRelayUsage? Usage = null, SyncRelayExhaustion? Exhaustion = null,
+    SyncRelayPlan? Plan = null, bool HasTried = false);
+
+/// <summary>准入码用到什么时候。</summary>
+/// <param name="Until">1970 年以来的秒数。</param>
+public sealed record SyncRelayPlan(long Until, [property: JsonPropertyName("trial")] bool IsTrial = false)
+{
+    [JsonIgnore]
+    public DateTimeOffset End => DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(Until, 0, DateTimeOffset.MaxValue.ToUnixTimeSeconds()));
+
+    [JsonIgnore]
+    public bool IsOver => End <= DateTimeOffset.UtcNow;
+}
 
 /// <summary>中继说的「多大以内」。中继看不懂内容，所以由两端自己遵守；不守规矩的，还有限速和每日流量兜底。</summary>
 /// <param name="Automatic">多大以内自动传。</param>
@@ -151,7 +171,26 @@ internal sealed record SyncRelayMessage(
     SyncRelayLimits? Limits = null,
     string? Name = null,
     SyncRelayUsage? Quota = null,
-    string? Slow = null);
+    string? Slow = null,
+    // 续费时，原来用的准入码。
+    string? Previous = null,
+    SyncRelayPlan? Plan = null)
+{
+    /// <summary>中继说的原因。被本机的另一条连接顶替，或者以后新增的原因，是 null。</summary>
+    [JsonIgnore]
+    public SyncRelayState? Problem => Reason switch
+    {
+        "access" => SyncRelayState.AccessDenied,
+        "devices" => SyncRelayState.TooManyDevices,
+        "version" or "signature" => SyncRelayState.Incompatible,
+        "busy" => SyncRelayState.Busy,
+        "closed" => SyncRelayState.Closed,
+        "expired" => SyncRelayState.Expired,
+        "trial" => SyncRelayState.TrialUnavailable,
+        "invite" => SyncRelayState.UnknownInvite,
+        _ => null,
+    };
+}
 
 /// <summary>登录中继用的签名钥匙。中继只见到公钥，从它推不出空间密钥，也认不出换钥匙前后是同一组设备。</summary>
 internal static class SyncRelayIdentity

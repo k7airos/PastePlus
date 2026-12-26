@@ -21,7 +21,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
         var color: Int?
         var issues, files: [String]?
         var devices: [Device]?
-        var size, completed, memory: Int64?
+        var size, completed, memory, copiedAt: Int64?
         var links, collections: Int?
     }
 
@@ -168,6 +168,7 @@ enum SyncInteropTests {
         ("removal", removalChangesTheKeyEverywhere),
         ("large content", largeContentWaitsForTheUser),
         ("delivery", deliveriesWorkBothWays),
+        ("missed copies", missedCopiesReachTheHistory),
     ]
 
     /// 走着组网工具的 Mac 和 PC 到了同一个网络里，两边都换成局域网，不来回换。
@@ -202,6 +203,42 @@ enum SyncInteropTests {
         try await mac.copy("我也到了")
         await pc.expect("收到") { $0.clips.last?.text == "我也到了" }
         return "\(String(format: "%.1f", elapsed)) s 换成局域网"
+    }
+
+    /// 一台关着的时候，另一台复制过好几次：最近的一次照常，其余的补进历史。
+    private static func missedCopiesReachTheHistory(_ program: String) async throws -> String {
+        let (mac, pc) = try await connected(program), source = try folder()
+        defer { mac.shutDown(); pc.shutDown(); try? FileManager.default.removeItem(at: source) }
+        mac.keepsHistory = true
+        let file = source.appendingPathComponent("报告.bin")
+        try write(2 << 20, to: file)
+
+        pc.run("stop")
+        await mac.expect("PC 离线") { $0.status.devices.first?.connection.isConnected == false }
+        try await mac.copy("Mac 第一条")
+        try await mac.copy(SyncClipContent(kind: .files, files: [file]))
+        let onMac = try await mac.copy("Mac 最后一条")
+        pc.run("start")
+        await pc.expect("最近的一条写进剪贴板") { $0.clipboard == onMac }
+        await pc.expect("其余的补进历史") { $0.clips.count { $0.copiedAt != nil } == 2 }
+        let onWindows = pc.now.clips.filter { $0.copiedAt != nil }
+        expectTrue(onWindows.contains { $0.text == "Mac 第一条" })
+        expectTrue(isSame(onWindows.compactMap(\.files?.first).first ?? "", file.path))
+        expectEqual(pc.now.clipboard, onMac)
+
+        mac.engine.stop()
+        await pc.expect("Mac 离线") { $0.status?.devices?.first?.isConnected == false }
+        _ = await pc.copy("PC 第一条")
+        _ = await pc.copy(["kind": "files", "files": [file.path]])
+        let last = await pc.copy("PC 最后一条")
+        mac.engine.start()
+        await mac.expect("最近的一条写进剪贴板") { $0.clipboard == last }
+        await mac.expect("其余的补进历史") { $0.received.count { $0.copiedAt != nil } == 2 }
+        let missed = mac.now.received.filter { $0.copiedAt != nil }
+        expectTrue(missed.contains { $0.content.text == "PC 第一条" })
+        expectTrue(isSame(missed.compactMap(\.content.files.first).first?.path ?? "", file.path))
+        expectEqual(mac.now.clipboard, last)
+        return "both ways"
     }
 
     private static func space(_ program: String, sharesAddresses: Bool = true, limit: Int64 = 1 << 30) async throws -> (SyncTestDevice, SyncWindowsPeer) {

@@ -162,6 +162,7 @@ internal sealed class SyncTestDevice : IDisposable
     private CancellationTokenSource _reading = new();
     private SyncMemorySecrets.Session? _session;
     private Snapshot _now = Snapshot.Empty;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<SyncTimestamp, SyncLocalClip> _history = [];
 
     public SyncTestDevice(
         SyncTestBench bench, string name, string directory, Func<SyncConfiguration, SyncConfiguration> adjust, SyncTestDevice? copyOf)
@@ -182,6 +183,7 @@ internal sealed class SyncTestDevice : IDisposable
             Port = 0,
             IsLoopbackOnly = true,
             IsOnClipboard = fingerprint => Task.FromResult(Now.Clipboard == fingerprint),
+            Recall = id => Task.FromResult(_history.GetValueOrDefault(id)),
             // 等回音的时间太短的话，构建机器一忙就会误判成断线。
             Timing = new SyncTiming { Heartbeat = 0.6, Probe = 2, Housekeeping = 0.1, Retry = [(double.PositiveInfinity, 0.15)], Reconnecting = 0.5 },
         });
@@ -294,6 +296,12 @@ internal sealed class SyncTestDevice : IDisposable
         return (ushort)((IPEndPoint)socket.LocalEndPoint!).Port;
     }
 
+    /// <summary>打开后像真实的应用一样记着自己复制过什么，别的设备来补收时拿得出来。</summary>
+    public bool KeepsHistory { get; set; }
+
+    /// <summary>用户从历史里删掉了这一条。</summary>
+    public void Forget(SyncTimestamp id) => _history.TryRemove(id, out _);
+
     /// <summary>剪贴板换上了一份没有交给引擎的内容，例如从历史粘贴。</summary>
     public void Put(string fingerprint) => Update(now => now with { Clipboard = fingerprint });
 
@@ -309,6 +317,7 @@ internal sealed class SyncTestDevice : IDisposable
         var clip = SyncLocalClip.Prepare(content, presence, SyncClock.Now + after, "测试应用", image => SyncFingerprint.Pixels(30, 20, image.Data))!;
         Put(clip.Fingerprint);
         var publication = await Engine.PublishAsync(clip);
+        if (KeepsHistory && publication.Id is { } id) _history[id] = clip;
         // 先后按毫秒比较。真实的人不可能在一毫秒内换一台电脑再复制一次。
         await Task.Delay(2);
         return (clip.Fingerprint, publication);
