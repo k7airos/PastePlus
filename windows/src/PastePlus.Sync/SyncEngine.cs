@@ -534,6 +534,15 @@ public sealed partial class SyncEngine
     }
 }
 
+/// <summary>两台设备之间的路，越往后越近。同时有几条时，两边都留最近的。</summary>
+internal enum SyncDistance
+{
+    Relay,
+    /// <summary>Tailscale 等组网工具。对方就在同一个网络里时，可以换成直接连。</summary>
+    Overlay,
+    Direct,
+}
+
 /// <summary>一台其他设备的连接状况。</summary>
 internal sealed class SyncPeer(string id)
 {
@@ -553,7 +562,10 @@ internal sealed class SyncPeer(string id)
     public bool SaidGoodbye { get; set; }
 
     /// <summary>没有连接，或者现有的连接问了还没有回音。走着中继的也一直找机会换成直连。</summary>
-    public bool NeedsDial => Main is not { IsAwaitingPong: false, IsRelayed: false };
+    public bool NeedsDial => IsLost || Main is { IsRelayed: true };
+
+    /// <summary>没有连接，或者现有的连接问了还没有回音。</summary>
+    public bool IsLost => Main is not { IsAwaitingPong: false };
 
     /// <summary>已经请中继接通传大内容的连接，还没有回音。</summary>
     public bool IsCallingBulk { get; set; }

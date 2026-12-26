@@ -31,6 +31,8 @@ public sealed record SyncConfiguration
     internal bool SharesAddresses { get; init; } = true;
     /// <summary>只在测试里指定：多大以内的内容随事件一起发。平时看线路决定。</summary>
     internal int? InlineBudget { get; init; }
+    /// <summary>只在测试里改：把某个本机地址当成组网工具的，用来检查换路。</summary>
+    internal Func<string, SyncNetworkKind> Kind { get; init; } = SyncAddress.Kind;
 }
 
 /// <summary>各种等待时间，单位都是秒。</summary>
@@ -45,7 +47,7 @@ internal sealed record SyncTiming
     public double DialStagger { get; init; } = 0.15;
     /// <summary>直连先试这么久，还没通就同时请中继接通。</summary>
     public double RelayDelay { get; init; } = 0.6;
-    /// <summary>走上中继以后，过多久再试一次直连。</summary>
+    /// <summary>走上中继或组网工具以后，过多久再找一次更近的路。</summary>
     public double DirectRetry { get; init; } = 10;
     public double Housekeeping { get; init; } = 5;
     /// <summary>断开不久的设备重试得勤一些，之后逐步放慢。</summary>

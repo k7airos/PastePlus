@@ -196,9 +196,9 @@ public sealed partial class SyncEngine
         return new SyncPublication(IsSent: true, origin);
     }
 
-    /// <summary>走组网工具时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。</summary>
+    /// <summary>走组网工具或中继时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。</summary>
     private int InlineBudget => Configuration.InlineBudget
-        ?? (MainLinks().Exists(link => link.IsRelayed || SyncAddress.Kind(link.RemoteHost ?? "") == SyncNetworkKind.Overlay) ? 12 << 10 : SyncProtocol.InlineBudget);
+        ?? (MainLinks().Exists(link => Distance(link) < SyncDistance.Direct) ? 12 << 10 : SyncProtocol.InlineBudget);
 
     private SyncOutgoingStore.Entry Pack(SyncLocalClip clip, SyncTimestamp id, bool isDirect = false)
     {

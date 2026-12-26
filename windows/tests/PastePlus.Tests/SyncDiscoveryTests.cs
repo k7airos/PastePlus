@@ -36,9 +36,11 @@ public class SyncDiscoveryTests
         }
 
         /// <param name="canHear">关掉以后只广播，发现不了别人。</param>
-        public SyncTestDevice Device(SyncTestBench bench, string name, bool canHear = true) =>
+        /// <param name="kind">把某个本机地址当成组网工具的。</param>
+        public SyncTestDevice Device(SyncTestBench bench, string name, bool canHear = true, Func<string, SyncNetworkKind>? kind = null) =>
             bench.Device(name, configuration => SyncTestBench.Isolated(configuration) with
             {
+                Kind = kind ?? SyncAddress.Kind,
                 Discovery = new Radio(this, canHear),
                 DiscoversOnLoopback = true,
             });
@@ -127,6 +129,50 @@ public class SyncDiscoveryTests
         await bench.ConnectedAsync(a, b);
         await b.RestartAsync();
         await bench.ConnectedAsync(a, b);
+    }
+
+    /// <summary>走着组网工具时，一发现对方就在同一个网络里，马上换成局域网，然后稳定下来。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FindingADeviceNearbyReplacesTheOverlay(bool bothHear)
+    {
+        using var bench = new SyncTestBench();
+        var air = new Air { IsSilent = true };
+        static SyncNetworkKind Kind(string host) => host == "::1" ? SyncNetworkKind.Overlay : SyncNetworkKind.Lan;
+        var (a, b) = (air.Device(bench, "甲", kind: Kind), air.Device(bench, "乙", bothHear, Kind));
+        await a.CreateSpaceAsync();
+        // 测试里引擎只接听 127.0.0.1，组网工具的这一头替它接。
+        using var overlay = new TcpListener(IPAddress.IPv6Loopback, 0);
+        overlay.Start();
+        _ = AcceptAsync();
+        b.Join(a, new SyncEndpoint("::1", (ushort)((IPEndPoint)overlay.LocalEndpoint).Port));
+        await bench.ConnectedAsync(a, b);
+        Assert.Equal(0, bench.Count("via Lan"));
+
+        air.IsSilent = false;
+        await bench.UntilAsync("两边都换成局域网", () => bench.Count("via Lan") >= 2);
+        await bench.SettledAsync(a, b);
+        var count = bench.Count("connected #");
+        await Task.Delay(1500);
+        Assert.Equal(count, bench.Count("connected #"));
+        await bench.ConnectedAsync(a, b);
+
+        async Task AcceptAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    var socket = await overlay.AcceptSocketAsync();
+                    a.Engine.Queue.Post(() => a.Engine.Accept(socket));
+                }
+            }
+            catch (Exception error) when (error is SocketException or ObjectDisposedException)
+            {
+                // 测试结束了。
+            }
+        }
     }
 
     [Fact]

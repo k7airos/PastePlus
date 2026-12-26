@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PastePlusSync
 
 /// Windows 版的同步核心，跑在单独的进程里，用逐行的 JSON 操控。见 windows/tools/PastePlus.SyncPeer。
@@ -45,7 +46,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
     private var snapshot = Snapshot()
 
     /// - Parameter program: 编译好的 `PastePlus.SyncPeer.dll`。
-    init(_ name: String, program: String, sharesAddresses: Bool = true, automaticLimit: Int64 = 1 << 30) throws {
+    init(_ name: String, program: String, sharesAddresses: Bool = true, automaticLimit: Int64 = 1 << 30, overlay: Bool = false) throws {
         self.name = name
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("pasteplus-sync-peer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -72,7 +73,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
             }
         }
         reader.start()
-        run("open", ["directory": directory.path, "name": name, "sharesAddresses": sharesAddresses, "limit": automaticLimit])
+        run("open", ["directory": directory.path, "name": name, "sharesAddresses": sharesAddresses, "limit": automaticLimit, "overlay": overlay])
     }
 
     private func handle(_ event: Event) {
@@ -160,11 +161,46 @@ enum SyncInteropTests {
         ("files", filesArriveIntact),
         ("interrupted transfer", transfersContinueAfterDisconnecting),
         ("dialing", simultaneousDialingSettles),
+        ("coming home", localNetworkReplacesTheOverlay),
         ("busy", busyDevicesConverge),
         ("removal", removalChangesTheKeyEverywhere),
         ("large content", largeContentWaitsForTheUser),
         ("delivery", deliveriesWorkBothWays),
     ]
+
+    /// 走着组网工具的 Mac 和 PC 到了同一个网络里，两边都换成局域网，不来回换。
+    private static func localNetworkReplacesTheOverlay(_ program: String) async throws -> String {
+        let isHome = OSAllocatedUnfairLock(initialState: false)
+        let mac = try SyncTestDevice("Mac") {
+            $0.kind = { host in host == "::1" || !isHome.withLock { $0 } ? .overlay : .lan }
+            $0.timing.directRetry = 0.3
+        }
+        let pc = try SyncWindowsPeer("PC", program: program, overlay: true)
+        defer { mac.shutDown(); pc.shutDown() }
+        await mac.createSpace()
+        await pc.expect("启动") { $0.status?.id != nil }
+        pc.run("join", ["code": mac.engine.recoveryCode!])
+        pc.run("connect", ["host": "::1", "port": Int(mac.endpoint.port)])
+        await expectConnected(mac, pc)
+        let log = SyncTestLog.current
+        expectFalse(log.contains("via lan") || log.contains("via Lan"), "不在同一个网络里，不换")
+        isHome.withLock { $0 = true }
+        mac.engine.refreshConnections()
+        pc.run("arrive")
+        let start = SyncClock.now
+        await waitUntil("两边都换成局域网") { log.contains("via lan") && log.contains("via Lan") }
+        let elapsed = SyncClock.now - start
+        try await Task.sleep(for: .seconds(1))
+        await expectConnected(mac, pc)
+        let count = log.count(of: "connected #")
+        try await Task.sleep(for: .seconds(1.5))
+        expectEqual(log.count(of: "connected #"), count, "换完就稳定下来")
+        let text = await pc.copy("到家了")
+        await mac.expect("收到") { $0.clipboard == text }
+        try await mac.copy("我也到了")
+        await pc.expect("收到") { $0.clips.last?.text == "我也到了" }
+        return "\(String(format: "%.1f", elapsed)) s 换成局域网"
+    }
 
     private static func space(_ program: String, sharesAddresses: Bool = true, limit: Int64 = 1 << 30) async throws -> (SyncTestDevice, SyncWindowsPeer) {
         let mac = try SyncTestDevice("Mac") {

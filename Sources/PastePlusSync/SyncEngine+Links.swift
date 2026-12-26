@@ -4,6 +4,8 @@ import Network
 /// 一次拨号：同时试几个地址，先通先用。
 final class SyncDialAttempt {
     fileprivate(set) var isOver = false
+    /// 现有的连接还好好的，只是想换一条更近的路。
+    fileprivate var isUpgrade = false
     fileprivate var pending: [DispatchWorkItem] = []
     fileprivate var links: [SyncLink] = []
     fileprivate var remaining: Int
@@ -71,23 +73,36 @@ extension SyncEngine {
     func dial(_ id: String, evenIfConnected: Bool = false) {
         guard isRunning, let record = record(id) else { return }
         let peer = peer(id)
-        guard peer.attempt == nil, peer.needsDial || evenIfConnected else { return }
-        let candidates = candidates(for: record, peer: peer)
-        // 已经有能用的连接时，再拨只是为了换成直连。
-        let relayKey = peer.main == nil || peer.main?.isAwaitingPong == true ? relay.key(for: id) : nil
+        if peer.isLost, peer.attempt?.isUpgrade == true {
+            // 想换路的时候原来的断了，要把所有的路都试一遍。
+            peer.attempt?.cancel()
+            peer.attempt = nil
+        }
+        let isOverlay = peer.main.map(distance) == .overlay
+        guard peer.attempt == nil, peer.needsDial || isOverlay || evenIfConnected else { return }
+        // 走着组网工具，而且还通着：只看看能不能换成局域网。
+        let staysNearby = isOverlay && !peer.isLost && !evenIfConnected
+        let candidates = staysNearby ? nearbyCandidates(for: record, peer: peer) : candidates(for: record, peer: peer)
+        if staysNearby, candidates.isEmpty { return }
+        // 已经有能用的连接时，再拨只是为了换成更近的。
+        let relayKey = peer.isLost ? relay.key(for: id) : nil
         guard !candidates.isEmpty || relayKey != nil else { return scheduleDial(id, after: retryDelay(for: peer)) }
-        peer.attempt = open(candidates, expecting: record.publicKey, purpose: .main, relayedBy: relayKey.map { (id, $0) }) { [weak self] link in
+        let attempt = open(candidates, expecting: record.publicKey, purpose: .main, relayedBy: relayKey.map { (id, $0) }) { [weak self] link in
             guard let self else { return }
             self.peers[id]?.attempt = nil
             if let link {
+                // 拨通的还是组网工具的路，换了也没有意义，还会没完没了地换。
+                if staysNearby, let main = self.peers[id]?.main, !main.isClosed, self.distance(of: link) <= self.distance(of: main) { return link.close() }
                 self.begin(link)
-            } else if self.peers[id]?.needsDial != false {
+            } else if let peer = self.peers[id], peer.needsDial || peer.main.map(self.distance) == .overlay && !peer.services.isEmpty {
                 self.scheduleDial(id, after: self.retryDelay(for: peer))
             }
         }
+        attempt.isUpgrade = !peer.isLost && !evenIfConnected
+        peer.attempt = attempt
     }
 
-    /// 顺序：上次连通的地址、自动发现的位置、局域网地址、组网工具地址。
+    /// 顺序：自动发现的位置、上次连通的地址、局域网地址、组网工具地址。刚发现的一定在同一个网络里，所以排在最前。
     private func candidates(for record: SyncDeviceRecord, peer: SyncPeer) -> [NWEndpoint] {
         var out: [NWEndpoint] = []
         func add(_ endpoint: SyncEndpoint) {
@@ -96,12 +111,18 @@ extension SyncEngine {
             else { return }
             out.append(candidate)
         }
-        if let known = vault.state.reachable[record.id] { add(known) }
         for service in peer.services.values where !out.contains(service) { out.append(service) }
+        if let known = vault.state.reachable[record.id] { add(known) }
         for host in SyncAddress.sorted(record.addresses.map(\.host)) {
             for endpoint in record.addresses where endpoint.host == host { add(endpoint) }
         }
         return Array(out.prefix(12))
+    }
+
+    /// 不经过组网工具就能到的地址。
+    private func nearbyCandidates(for record: SyncDeviceRecord, peer: SyncPeer) -> [NWEndpoint] {
+        let addresses = record.addresses.filter { !ownEndpoints.contains($0) && isNearby($0.host) }.compactMap(\.networkEndpoint)
+        return Array((Array(peer.services.values) + addresses).prefix(8))
     }
 
     func dialManualEndpoints() {
@@ -321,11 +342,11 @@ extension SyncEngine {
     /// 两边按同样的规则选择，不会各留一条：同一方拨的留新的，因为只有认为旧的断了才会重拨；
     /// 双方各拨一条，留设备编号较小一方拨的。旧连接还在等存活检查结果的，不算数。
     private func settleDuplicates(_ link: SyncLink, with id: String) {
-        guard let old = peer(id).main, old !== link, !old.isClosed, !old.isAwaitingPong, old.isRelayed != link.isRelayed || old.isInitiator != link.isInitiator else {
+        guard let old = peer(id).main, old !== link, !old.isClosed, !old.isAwaitingPong, distance(of: old) != distance(of: link) || old.isInitiator != link.isInitiator else {
             return register(link, for: id)
         }
-        // 一条直连、一条走中继时，总是留直连。
-        let newIsPreferred = old.isRelayed != link.isRelayed ? old.isRelayed : link.isInitiator == (vault.identity.id < id)
+        // 走的路不一样时，总是留近的。
+        let newIsPreferred = distance(of: old) != distance(of: link) ? distance(of: old) < distance(of: link) : link.isInitiator == (vault.identity.id < id)
         if newIsPreferred { return register(link, for: id) }
         if link.isInitiator { return link.close() }
         // 对方愿意重拨，说明旧连接在它那边可能已经断了。问一声再决定。
@@ -334,7 +355,10 @@ extension SyncEngine {
         old.probe(timeout: patience)
         queue.asyncAfter(deadline: .now() + patience + 0.05) { [weak self, weak link] in
             guard let self, let link, !link.isClosed, !link.isRegistered else { return }
-            if self.peers[id]?.main === old, !old.isClosed, old.lastReceived > askedAt {
+            if let main = self.peers[id]?.main, main !== old, !main.isClosed {
+                // 等的时候已经换了一条，例如刚换到局域网。要和现在这条重新比。
+                self.settleDuplicates(link, with: id)
+            } else if self.peers[id]?.main === old, !old.isClosed, old.lastReceived > askedAt {
                 self.reject(link, .duplicate)
             } else {
                 self.register(link, for: id)
@@ -362,17 +386,15 @@ extension SyncEngine {
             vault.state.reachable[id] = remote
             manualEndpoints.removeAll { $0 == remote || link.endpoint == $0.networkEndpoint }
         }
-        log("connected #\(link.number) \(link.isInitiator ? "to" : "from") \(id) via \(link.isRelayed ? "relay" : SyncAddress.kind(of: link.remoteHost ?? "").rawValue)")
+        log("connected #\(link.number) \(link.isInitiator ? "to" : "from") \(id) via \(link.isRelayed ? "relay" : configuration.kind(link.remoteHost ?? "").rawValue)")
         vault.state.lastSeen[id] = SyncClock.wallMillis
         sendInfo(on: link)
         saveSoon()
         emitStatus()
-        if link.isRelayed {
-            scheduleDial(id, after: configuration.timing.directRetry)
-        } else {
-            // 换成直连以后，正在走中继的大内容也跟着换过来。
-            for bulk in peer.bulk where bulk.isRelayed { bulk.close() }
-        }
+        let distance = distance(of: link)
+        if distance < .direct { scheduleDial(id, after: configuration.timing.directRetry) }
+        // 换成更近的路以后，正在传的大内容也跟着换过来。
+        for bulk in peer.bulk where self.distance(of: bulk) < distance { bulk.close() }
         resumeTransfers(from: id)
         resumeDeliveries(to: id, on: link)
     }
@@ -504,7 +526,10 @@ extension SyncEngine {
         if let clock = info.clock { policy.observe(clock) }
         peer(id).direct = info.receives.map { $0 ? .ready : .off } ?? .outdated
         approved.remove(id)
+        let addresses = record(id)?.addresses
         merge(devices: info.devices, removed: info.removed, from: id)
+        // 对方换了网络，也许已经到了同一个网络里。
+        if record(id)?.addresses != addresses { dial(id) }
         if let theirs = info.relay, theirs.changedAt > vault.relay?.changedAt ?? 0, theirs.isValid {
             adopt(relay: theirs)
             broadcastInfo(except: id)

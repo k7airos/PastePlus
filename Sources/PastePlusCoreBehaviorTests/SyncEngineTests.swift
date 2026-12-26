@@ -55,6 +55,9 @@ enum SyncEngineTests {
         ("slow line", slowLineIsNotMistakenForALostOne),
         ("busy line", busyLineIsNotMistakenForALostOne),
         ("simultaneous dialing", simultaneousDialingKeepsOneConnection),
+        ("coming home", localNetworkReplacesTheOverlay),
+        ("leaving home", overlayTakesOverWhenTheLocalNetworkIsLost),
+        ("coming home to an older version", olderVersionsSettleToo),
         ("occupied port", occupiedPortIsReplaced),
         ("removal", removedDeviceLosesAccess),
         ("removal while offline", offlineDevicesLearnAboutRemoval),
@@ -72,6 +75,120 @@ enum SyncEngineTests {
         ("refused delivery", deliveryNeedsAWillingDevice),
         ("merged delivery", deliveryJoinsTheRunningTransfer),
     ]
+
+    // MARK: - 换到更近的路
+
+    /// 把 `::1` 当成组网工具，`127.0.0.1` 当成局域网。还没有「回到家」时，两个都算组网工具的。
+    private static func traveller(_ name: String, isHome: OSAllocatedUnfairLock<Bool>, sharesAddresses: Bool = true) throws -> SyncTestDevice {
+        try SyncTestDevice(name) {
+            $0.sharesAddresses = sharesAddresses
+            $0.kind = { host in host == "::1" || !isHome.withLock { $0 } ? .overlay : .lan }
+            $0.timing.directRetry = 0.3
+        }
+    }
+
+    /// 走着组网工具的两台电脑到了同一个网络里：自动换成局域网，正在传的接着传，换完就不再变。
+    private static func localNetworkReplacesTheOverlay() async throws {
+        let isHome = OSAllocatedUnfairLock(initialState: false)
+        let (a, b) = (try traveller("甲", isHome: isHome), try traveller("乙", isHome: isHome))
+        let source = try temporaryFolder()
+        defer {
+            [a, b].forEach { $0.shutDown() }
+            try? FileManager.default.removeItem(at: source)
+        }
+        await a.createSpace()
+        let cable = try await SyncTestCable(to: SyncEndpoint(host: "::1", port: a.endpoint.port))
+        defer { cable.close() }
+        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
+        b.engine.connect(to: SyncEndpoint(host: "::1", port: cable.endpoint.port))
+        await expectConnected([a, b])
+        await expectSettled([a, b])
+        let log = SyncTestLog.current
+        expectFalse(log.contains("via lan"), "不在同一个网络里，不换")
+
+        cable.slowDown(to: 1 << 20)
+        let file = source.appendingPathComponent("路上开始传.bin")
+        let content = try write(12 << 20, to: file)
+        try await a.copy(SyncClipContent(kind: .files, files: [file]))
+        await b.expect("传了一部分") { $0.transfers.contains { $0.completed > 1 << 20 } }
+        isHome.withLock { $0 = true }
+        let start = SyncClock.now
+        for device in [a, b] { device.engine.refreshConnections() }
+        // 换路的同时一直在复制，最后一份不能丢。
+        var last = ""
+        for index in 0..<20 {
+            last = try await a.copy("换路时复制的第 \(index) 段")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        await b.expect("最后一份收到了") { $0.clipboard == last }
+        await waitUntil("换成局域网") { log.count(of: "via lan") >= 2 }
+        await b.expect("文件收全") { $0.received.contains { $0.content.files.count == 1 } }
+        expectTrue(SyncClock.now - start < 6, "剩下的走局域网，不受组网工具的速度限制")
+        expectEqual(try Data(contentsOf: b.now.received.first { $0.content.files.count == 1 }!.content.files[0]), content)
+
+        await expectConnected([a, b])
+        let count = log.count(of: "connected #")
+        try await Task.sleep(for: .seconds(1.5))
+        expectEqual(log.count(of: "connected #"), count, "换完就稳定下来，不来回换")
+    }
+
+    /// 有局域网时，对方从组网工具拨进来也不换过去；局域网断了，再用组网工具接上。
+    private static func overlayTakesOverWhenTheLocalNetworkIsLost() async throws {
+        // 两边都不说自己的地址，只有下面两条路。
+        let isHome = OSAllocatedUnfairLock(initialState: true)
+        let (a, b) = (try traveller("甲", isHome: isHome, sharesAddresses: false), try traveller("乙", isHome: isHome, sharesAddresses: false))
+        defer { [a, b].forEach { $0.shutDown() } }
+        let log = SyncTestLog.current
+        await a.createSpace()
+        let cable = try await SyncTestCable(to: a.endpoint)
+        defer { cable.close() }
+        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
+        b.engine.connect(to: cable.endpoint)
+        await expectConnected([a, b])
+        b.engine.connect(to: SyncEndpoint(host: "::1", port: a.endpoint.port))
+        try await Task.sleep(for: .seconds(1.5))
+        await expectConnected([a, b])
+        expectFalse(log.contains("via overlay"), "有局域网就不换成组网工具")
+        cable.cut()
+        b.engine.refreshConnections()
+        await waitUntil("改走组网工具") { log.count(of: "via overlay") >= 2 && a.isConnected(to: b) && b.isConnected(to: a) }
+        let text = try await a.copy("出门以后")
+        await b.expect("收到") { $0.clipboard == text }
+    }
+
+    /// 旧版分不出哪条路更近，只按「谁拨的」来选，有时不肯换。和它相连不能来回换，也不能断。
+    private static func olderVersionsSettleToo() async throws {
+        // 留哪条和两台设备的编号、谁先拨的都有关，编号是随机的，所以多试几对。
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<6 {
+                group.addTask {
+                    let log = SyncTestLog()
+                    try await SyncTestLog.$current.withValue(log) {
+                        let isHome = OSAllocatedUnfairLock(initialState: false)
+                        let new = try traveller("新版", isHome: isHome)
+                        let old = try SyncTestDevice("旧版") { $0.kind = { _ in .lan } }
+                        defer { [new, old].forEach { $0.shutDown() } }
+                        let (host, joiner) = index.isMultiple(of: 2) ? (new, old) : (old, new)
+                        await host.createSpace()
+                        try joiner.engine.joinSpace(recoveryCode: host.engine.recoveryCode!)
+                        joiner.engine.connect(to: SyncEndpoint(host: "::1", port: host.endpoint.port))
+                        await expectConnected([new, old])
+                        isHome.withLock { $0 = true }
+                        new.engine.refreshConnections()
+                        // 旧版最多花一秒决定留哪条，换不成的再试一次。
+                        try await Task.sleep(for: .seconds(3))
+                        await expectConnected([new, old])
+                        let count = log.count(of: "connected #")
+                        try await Task.sleep(for: .seconds(1.5))
+                        expectEqual(log.count(of: "connected #"), count, "不来回换")
+                        let text = try await old.copy("旧版复制的")
+                        await new.expect("收到") { $0.clipboard == text }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
 
     // MARK: - 指定发给一台设备
 

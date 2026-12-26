@@ -29,6 +29,8 @@ public final class SyncEngine: @unchecked Sendable {
         package var sharesAddresses = true
         /// 只在测试里指定：多大以内的内容随事件一起发。平时看线路决定。
         package var inlineBudget: Int?
+        /// 只在测试里改：把某个本机地址当成组网工具的，用来检查换路。
+        package var kind: @Sendable (String) -> SyncNetworkKind = { SyncAddress.kind(of: $0) }
 
         public init(directory: URL, secrets: SyncSecretStore, deviceName: String, host: String, preferences: SyncPreferences = .init()) {
             self.directory = directory
@@ -49,7 +51,7 @@ public final class SyncEngine: @unchecked Sendable {
         package var dialStagger: TimeInterval = 0.15
         /// 直连先试这么久，还没通就同时请中继接通。
         package var relayDelay: TimeInterval = 0.6
-        /// 走上中继以后，过多久再试一次直连。
+        /// 走上中继或组网工具以后，过多久再找一次更近的路。
         package var directRetry: TimeInterval = 10
         package var housekeeping: TimeInterval = 5
         /// 断开不久的设备重试得勤一些，之后逐步放慢。
@@ -575,6 +577,27 @@ enum L10n {
     static let unknownDevice = "PastePlus"
 }
 
+/// 两台设备之间的路，越往后越近。同时有几条时，两边都留最近的。
+enum SyncDistance: Int, Comparable {
+    case relay
+    /// Tailscale 等组网工具。对方就在同一个网络里时，可以换成直接连。
+    case overlay
+    case direct
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+extension SyncEngine {
+    func distance(of link: SyncLink) -> SyncDistance {
+        link.isRelayed ? .relay : link.remoteHost.map(configuration.kind) == .overlay ? .overlay : .direct
+    }
+
+    /// 对方就在同一个网络里，不经过组网工具也连得到。
+    func isNearby(_ host: String) -> Bool {
+        configuration.isLoopbackOnly ? configuration.kind(host) == .lan : SyncAddress.route(to: host) == .lan
+    }
+}
+
 /// 一台其他设备的连接状况。
 /// 和 `SyncLink` 一样，只在引擎的串行队列上使用。
 final class SyncPeer: @unchecked Sendable {
@@ -589,7 +612,9 @@ final class SyncPeer: @unchecked Sendable {
     /// 对方主动说了要停止同步，不用急着重连。
     var saidGoodbye = false
     /// 没有连接，或者现有的连接问了还没有回音。走着中继的也一直找机会换成直连。
-    var needsDial: Bool { main.map { $0.isAwaitingPong || $0.isRelayed } ?? true }
+    var needsDial: Bool { isLost || main?.isRelayed == true }
+    /// 没有连接，或者现有的连接问了还没有回音。
+    var isLost: Bool { main?.isAwaitingPong ?? true }
     /// 已经请中继接通传大内容的连接，还没有回音。
     var isCallingBulk = false
     /// 经过中继传大内容时，是哪一头慢。

@@ -7,6 +7,10 @@ namespace PastePlus.Sync;
 internal sealed class SyncDialAttempt(int remaining)
 {
     public bool IsOver { get; private set; }
+
+    /// <summary>现有的连接还好好的，只是想换一条更近的路。</summary>
+    public bool IsUpgrade { get; set; }
+
     public List<SyncDelayedAction> Pending { get; } = [];
     public List<SyncLink> Links { get; } = [];
     public int Remaining { get; set; } = remaining;
@@ -76,30 +80,64 @@ public sealed partial class SyncEngine
     {
         if (!_isRunning || Record(id) is not { } record) return;
         var peer = Peer(id);
-        if (peer.Attempt is not null || (!peer.NeedsDial && !evenIfConnected)) return;
-        var candidates = Candidates(record, peer);
-        // 已经有能用的连接时，再拨只是为了换成直连。
-        var relayKey = peer.Main is { IsAwaitingPong: false } ? null : _relay.KeyFor(id);
+        if (peer is { IsLost: true, Attempt.IsUpgrade: true })
+        {
+            // 想换路的时候原来的断了，要把所有的路都试一遍。
+            peer.Attempt.Cancel();
+            peer.Attempt = null;
+        }
+        var isOverlay = IsOverlay(peer);
+        if (peer.Attempt is not null || (!peer.NeedsDial && !isOverlay && !evenIfConnected)) return;
+        // 走着组网工具，而且还通着：只看看能不能换成局域网。
+        var staysNearby = isOverlay && !peer.IsLost && !evenIfConnected;
+        var candidates = staysNearby ? NearbyCandidates(record, peer) : Candidates(record, peer);
+        if (staysNearby && candidates.Count == 0) return;
+        // 已经有能用的连接时，再拨只是为了换成更近的。
+        var relayKey = peer.IsLost ? _relay.KeyFor(id) : null;
         if (candidates.Count == 0 && relayKey is null)
         {
             ScheduleDial(id, RetryDelay(peer));
             return;
         }
-        peer.Attempt = Open(candidates, record.PublicKey, SyncLinkPurpose.Main, link =>
+        var attempt = Open(candidates, record.PublicKey, SyncLinkPurpose.Main, link =>
         {
             var current = _peers.GetValueOrDefault(id);
             if (current is not null) current.Attempt = null;
-            if (link is not null) Begin(link);
-            else if (current is { NeedsDial: true }) ScheduleDial(id, RetryDelay(current));
+            if (link is null)
+            {
+                if (current is not null && (current.NeedsDial || (IsOverlay(current) && current.Services.Count > 0))) ScheduleDial(id, RetryDelay(current));
+            }
+            // 拨通的还是组网工具的路，换了也没有意义，还会没完没了地换。
+            else if (staysNearby && current?.Main is { IsClosed: false } main && Distance(link) <= Distance(main)) link.Close();
+            else Begin(link);
         }, relayKey is null ? null : (id, relayKey));
+        attempt.IsUpgrade = !peer.IsLost && !evenIfConnected;
+        peer.Attempt = attempt;
     }
 
-    /// <summary>顺序：上次连通的地址、自动发现的位置、局域网地址、组网工具地址。</summary>
+    private SyncDistance Distance(SyncLink link) => link.IsRelayed ? SyncDistance.Relay
+        : Configuration.Kind(link.RemoteHost ?? "") == SyncNetworkKind.Overlay ? SyncDistance.Overlay : SyncDistance.Direct;
+
+    private bool IsOverlay(SyncPeer peer) => peer.Main is { } main && Distance(main) == SyncDistance.Overlay;
+
+    /// <summary>对方就在同一个网络里，不经过组网工具也连得到。</summary>
+    private bool IsNearby(string host) =>
+        Configuration.IsLoopbackOnly ? Configuration.Kind(host) == SyncNetworkKind.Lan : SyncAddress.Route(host) == SyncConnection.Lan;
+
+    /// <summary>不经过组网工具就能到的地址。</summary>
+    private List<SyncEndpoint> NearbyCandidates(SyncDeviceRecord record, SyncPeer peer) =>
+    [
+        .. peer.Services.Values.SelectMany(endpoints => endpoints).Where(endpoint => Configuration.Kind(endpoint.Host) != SyncNetworkKind.Overlay)
+            .Concat(record.Addresses.Where(endpoint => IsNearby(endpoint.Host)))
+            .Where(endpoint => !_ownEndpoints.Contains(endpoint)).Distinct().Take(8),
+    ];
+
+    /// <summary>顺序：自动发现的位置、上次连通的地址、局域网地址、组网工具地址。刚发现的一定在同一个网络里，所以排在最前。</summary>
     private List<SyncEndpoint> Candidates(SyncDeviceRecord record, SyncPeer peer)
     {
         List<SyncEndpoint> found = [];
-        if (Vault.State.Reachable.TryGetValue(record.Id, out var known)) found.Add(known);
         foreach (var endpoints in peer.Services.Values) found.AddRange(endpoints);
+        if (Vault.State.Reachable.TryGetValue(record.Id, out var known)) found.Add(known);
         foreach (var host in SyncAddress.Sorted(record.Addresses.Select(endpoint => endpoint.Host).Distinct()))
         {
             found.AddRange(record.Addresses.Where(endpoint => endpoint.Host == host));
@@ -373,8 +411,8 @@ public sealed partial class SyncEngine
     private void SettleDuplicates(SyncLink link, string id)
     {
         if (Peer(id).Main is not { IsClosed: false, IsAwaitingPong: false } old || old == link
-            // 一条直连、一条走中继时，总是留直连。
-            || (old.IsRelayed != link.IsRelayed ? old.IsRelayed : old.IsInitiator == link.IsInitiator || link.IsInitiator == IsLower(Vault.Identity.Id, id)))
+            // 走的路不一样时，总是留近的。
+            || (Distance(old) != Distance(link) ? Distance(old) < Distance(link) : old.IsInitiator == link.IsInitiator || link.IsInitiator == IsLower(Vault.Identity.Id, id)))
         {
             Register(link, id);
             return;
@@ -390,8 +428,11 @@ public sealed partial class SyncEngine
         Queue.PostDelayed(patience + 0.05, () =>
         {
             if (link.IsClosed || link.IsRegistered) return;
+            var main = _peers.GetValueOrDefault(id)?.Main;
+            // 等的时候已经换了一条，例如刚换到局域网。要和现在这条重新比。
+            if (main != old && main is { IsClosed: false }) SettleDuplicates(link, id);
             // 问过之后只要收到任何数据，就不再等回音了。
-            if (_peers.GetValueOrDefault(id)?.Main == old && old is { IsClosed: false, IsAwaitingPong: false }) Reject(link, SyncRejection.Duplicate);
+            else if (main == old && old is { IsClosed: false, IsAwaitingPong: false }) Reject(link, SyncRejection.Duplicate);
             else Register(link, id);
         });
     }
@@ -419,20 +460,15 @@ public sealed partial class SyncEngine
             if (link.RemoteEndpoint is { } remote) Vault.State.Reachable[id] = remote;
             _manualEndpoints.RemoveAll(endpoint => endpoint == link.Endpoint || endpoint == link.RemoteEndpoint);
         }
-        Log($"connected #{link.Number} {(link.IsInitiator ? "to" : "from")} {id} via {(link.IsRelayed ? "Relay" : SyncAddress.Kind(link.RemoteHost ?? ""))}");
+        Log($"connected #{link.Number} {(link.IsInitiator ? "to" : "from")} {id} via {(link.IsRelayed ? "Relay" : Configuration.Kind(link.RemoteHost ?? ""))}");
         Vault.State.LastSeen[id] = SyncClock.WallMillis;
         SendInfo(link);
         SaveSoon();
         EmitStatus();
-        if (link.IsRelayed)
-        {
-            ScheduleDial(id, Configuration.Timing.DirectRetry);
-        }
-        else
-        {
-            // 换成直连以后，正在走中继的大内容也跟着换过来。
-            foreach (var bulk in peer.Bulk.Where(bulk => bulk.IsRelayed).ToList()) bulk.Close();
-        }
+        var distance = Distance(link);
+        if (distance < SyncDistance.Direct) ScheduleDial(id, Configuration.Timing.DirectRetry);
+        // 换成更近的路以后，正在传的大内容也跟着换过来。
+        foreach (var bulk in peer.Bulk.Where(bulk => Distance(bulk) < distance).ToList()) bulk.Close();
         ResumeTransfers(id);
         ResumeDeliveries(peer, link);
     }
@@ -587,7 +623,10 @@ public sealed partial class SyncEngine
             null => SyncDirectSupport.Outdated,
         };
         _approved.Remove(id);
+        var addresses = Record(id)?.Addresses ?? [];
         Merge(info.Devices, info.Removed, id);
+        // 对方换了网络，也许已经到了同一个网络里。
+        if (Record(id) is { } record && !record.Addresses.SequenceEqual(addresses)) Dial(id);
         if (info.Relay is { IsValid: true } theirs && theirs.ChangedAt > (Vault.Relay?.ChangedAt ?? 0))
         {
             Adopt(theirs);

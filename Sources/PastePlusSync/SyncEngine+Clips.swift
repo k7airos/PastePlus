@@ -221,7 +221,7 @@ extension SyncEngine {
     /// 走组网工具或中继时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。
     private var inlineBudget: Int {
         if let budget = configuration.inlineBudget { return budget }
-        let isRemote = peers.values.contains { peer in peer.main.map { $0.isRelayed || $0.remoteHost.map(SyncAddress.kind(of:)) == .overlay } == true }
+        let isRemote = peers.values.contains { peer in peer.main.map { distance(of: $0) < .direct } == true }
         return isRemote ? 12 << 10 : SyncProtocol.inlineBudget
     }
 

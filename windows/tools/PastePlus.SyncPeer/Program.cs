@@ -17,6 +17,7 @@ var secrets = new MemorySecrets();
 SyncConfiguration? configuration = null;
 SyncEngine? engine = null;
 SyncTestCable? line = null;
+var isHome = false;
 
 while (Console.ReadLine() is { } input)
 {
@@ -50,6 +51,9 @@ async Task RunAsync(JsonObject command)
                 Port = 0,
                 IsLoopbackOnly = true,
                 SharesAddresses = command["sharesAddresses"]!.GetValue<bool>(),
+                // 检查换路时，把 ::1 当成组网工具，127.0.0.1 当成局域网；还没有「回到家」时两个都算组网工具。
+                Kind = host => command["overlay"]?.GetValue<bool>() != true ? SyncAddress.Kind(host)
+                    : host == "::1" || !isHome ? SyncNetworkKind.Overlay : SyncNetworkKind.Lan,
                 Timing = new SyncTiming { Heartbeat = 0.6, Probe = 2, Housekeeping = 0.1, DirectRetry = 0.3, Retry = [(double.PositiveInfinity, 0.15)] },
             };
             engine = Open(configuration);
@@ -68,6 +72,10 @@ async Task RunAsync(JsonObject command)
         case "answer": engine!.AnswerJoinRequest(Text("id")!, command["approves"]!.GetValue<bool>()); break;
         case "code": Send("code", new() { ["text"] = await engine!.RecoveryCodeAsync() }); break;
         case "connect": engine!.Connect(Endpoint()); break;
+        case "arrive":
+            isHome = true;
+            engine!.RefreshConnections();
+            break;
         case "refresh": engine!.RefreshConnections(); break;
         case "line":
             // 和对方中间隔一条线路，之后拨回答里的端口。用 speed 限速，单位是字节每秒，不给出就不限。
