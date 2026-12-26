@@ -18,8 +18,7 @@ struct SyncSettingsView: View {
     @State private var pairingAddress = ""
     @State private var recoveryCode = ""
     @State private var recoveryAddress = ""
-    @State private var relayAddress = ""
-    @State private var relayCode = ""
+    @State private var market = SyncMarketDraft(choice: .none)
     @State private var usesRecoveryCode = false
     @State private var inputError: String?
     @State private var showsRecoveryCode = false
@@ -38,7 +37,9 @@ struct SyncSettingsView: View {
             if sync.status.isConfigured {
                 overview
                 devices
-                SyncRelayCard(isEnabled: isEnabled, isHighlighted: highlightedTargetID == "sync_relay", language: appState.settings.language)
+                SyncRelayCard(
+                    isEnabled: isEnabled, isHighlighted: highlightedTargetID == "sync_relay", language: appState.settings.language, onLeave: confirmLeavingMarket
+                )
                 clipboardOptions
                 recovery
                 leaving
@@ -192,16 +193,26 @@ struct SyncSettingsView: View {
                             placeholder: L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)"),
                             text: $recoveryAddress
                         )
-                        SyncRelayFields(address: $relayAddress, code: $relayCode)
                         HStack(spacing: 8) {
-                            Text(L("那台电脑设置了中继服务器的话，在这里填同样的。没有就空着。", "If that computer uses a relay server, enter the same one here. Otherwise leave it empty."))
+                            Text(L("那台电脑加入了集市吗？", "Has that computer joined a market?"))
+                                .font(PanelDesign.bodyFont)
+                                .foregroundStyle(PanelDesign.textSecondary)
+                            Spacer(minLength: 8)
+                            PanelSelectionMenuPicker(
+                                selection: $market.choice, options: marketOptions, slotWidth: .standard,
+                                accessibilityLabel: L("那台电脑加入的集市", "The market that computer joined")
+                            )
+                        }
+                        SyncMarketFields(draft: $market)
+                        HStack(spacing: 8) {
+                            Text(L("不在同一个网络时，两台要在同一个集市才能碰面。", "Away from the same network, both computers must be at the same market to meet."))
                                 .font(PanelDesign.captionFont)
                                 .foregroundStyle(PanelDesign.textMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             Button(L("加入", "Join"), action: joinWithRecoveryCode)
                                 .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
-                                .disabled(recoveryCode.isEmpty)
+                                .disabled(recoveryCode.isEmpty || (market.choice != .none && !market.isComplete))
                         }
                     }
                     .padding(16)
@@ -232,21 +243,27 @@ struct SyncSettingsView: View {
             endpoint = parsed
         }
         var relay: (address: String, code: String)?
-        if !relayAddress.trimmingCharacters(in: .whitespaces).isEmpty {
-            guard let parsed = SyncRelayAddress(userInput: relayAddress) else {
-                inputError = SyncRelayCard.invalidAddress
+        if market.choice != .none {
+            guard let chosen = market.settings else {
+                inputError = SyncMarketDraft.invalidAddress
                 return
             }
-            relay = (parsed.text, relayCode.trimmingCharacters(in: .whitespacesAndNewlines))
+            relay = chosen
         }
         do {
             try sync.joinSpace(recoveryCode: recoveryCode, address: endpoint, relay: relay)
-            (recoveryCode, relayCode) = ("", "")
+            (recoveryCode, market) = ("", SyncMarketDraft(choice: .none))
         } catch SyncSpaceKey.CodeError.wrongLength {
             inputError = L("恢复码应该有 32 个字符，请检查有没有漏掉。", "A recovery code has 32 characters. Check if some are missing.")
         } catch {
             inputError = L("恢复码不对，请逐字核对。", "This recovery code isn't valid. Check it character by character.")
         }
+    }
+
+    private var marketOptions: [PanelSelectionMenuPicker<SyncMarketDraft.Choice>.Option] {
+        var options = [PanelSelectionMenuPicker<SyncMarketDraft.Choice>.Option(value: .none, title: L("没有", "No"))]
+        if SyncMarket.officialAddress != nil { options.append(.init(value: .official, title: SyncMarket.officialName)) }
+        return options + [.init(value: .own, title: L("自己的集市", "Your Own Market"))]
     }
 
     private func parse(_ text: String) -> SyncEndpoint? {
@@ -464,6 +481,7 @@ struct SyncSettingsView: View {
 
     private var summary: String {
         guard isEnabled else { return L("已关闭，不会连接任何设备", "Off. No devices are connected.") }
+        guard sync.status.hasNetwork else { return L("这台电脑没有网络，连上后会自动继续", "This computer is offline. Sync continues once it's back") }
         let online = sync.status.devices.filter(\.connection.isConnected).count
         if online > 0 { return L("已连接 \(online) 台设备", online == 1 ? "1 device connected" : "\(online) devices connected") }
         if let wait = sync.status.joinWaits.first { return L("等“\(wait.name)”同意后开始同步", "Sync starts once “\(wait.name)” allows it") }
@@ -528,6 +546,16 @@ struct SyncSettingsView: View {
               "It won't receive anything new, and the recovery code will change. Content already synced to it can't be taken back."),
             action: L("移除", "Remove")
         ) { sync.remove(device: id) }
+    }
+
+    private func confirmLeavingMarket() {
+        let name = SyncMarket.name(of: sync.status.relay)
+        ask(
+            L("离开“\(name)”？", "Leave “\(name)”?"),
+            L("你的所有设备都会一起离开。之后只有在同一个网络里，或者用 Tailscale 等工具时才能同步。",
+              "All your devices leave together. After that, they only sync on the same network or through tools like Tailscale."),
+            action: L("离开", "Leave")
+        ) { sync.setRelay(address: "", code: "") }
     }
 
     private var clipboardOptions: some View {
@@ -638,65 +666,100 @@ struct SyncSettingsView: View {
     @ViewBuilder
     private var explanation: some View {
         SettingsGroup(
-            title: L("支持的连接方式", "Supported Connections"),
+            title: L("电脑之间怎么碰面", "How Your Computers Meet"),
             footer: L(
-                "暂不支持用 iCloud 或网盘同步，也还没有手机版。",
-                "iCloud, cloud drives, and phones aren't supported yet."
+                "哪条路近就自动走哪条，不用你选。暂不支持用 iCloud 或网盘同步，也还没有手机版。",
+                "The shortest way is chosen automatically. iCloud, cloud drives, and phones aren't supported yet."
             )
         ) {
             fact(
-                "wifi", L("同一个局域网", "Same Local Network"),
-                L("连着同一个路由器就行，Wi-Fi 和网线都可以。自动找到对方，速度最快。", "Wi-Fi or cable, on the same router. Computers find each other automatically, and it's the fastest.")
+                "wifi", L("就在身边 · 局域网", "Nearby · Local Network"),
+                L("连着同一个路由器，Wi-Fi 和网线都可以。自动找到对方，速度最快。", "On the same router, over Wi-Fi or cable. Computers find each other automatically, and it's the fastest.")
             )
             SettingsDivider()
             fact(
-                "point.3.connected.trianglepath.dotted", L("Tailscale、ZeroTier 等组网工具", "Tailscale, ZeroTier and Similar"),
-                L("一台在家、一台在公司也能同步。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Works between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")
+                "point.3.connected.trianglepath.dotted", L("走专线 · Tailscale、ZeroTier 等", "Private Line · Tailscale, ZeroTier and Similar"),
+                L("一台在家、一台在公司也能直接连。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Connects directly between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")
             )
             SettingsDivider()
             fact(
-                "server.rack", L("自己的中继服务器", "Your Own Relay Server"),
-                L("两台电脑连不上彼此时，由你自己架的服务器转发。单次最多 100 MB，由服务器决定；更大的请直接连。", "Your own server passes content along when your computers can't reach each other. The server sets the size limit, usually 100 MB per copy.")
+                "storefront", L("去集市 · 中继服务器", "At the Market · Relay Server"),
+                L("前两条路都走不通时，到集市碰面，由它把内容递过去。什么都不用装，但速度和大小有限制。", "When neither works, they meet at the market, which hands content over. There's nothing to install, but speed and size are limited.")
             )
         }
         .id("sync_network")
         SettingsGroup(title: L("安全与隐私", "Security & Privacy")) {
             fact(
-                "arrow.left.and.right", L("默认只在你的电脑之间传", "Directly Between Your Computers"),
-                L("没有设置中继服务器时，内容不经过任何服务器，也不用注册账号。设置了的话，直接连不上时才经过它，它不保存内容。", "Without a relay server, content never passes through any server, and no account is needed. With one, it's only used when a direct connection fails, and it stores nothing.")
+                "lock", L("出门前就锁好 · 端到端加密", "Locked Before It Leaves · End-to-End Encrypted"),
+                L("内容在你的电脑上加密，到你的另一台电脑上才解开。钥匙只在这些电脑上，集市和路上的任何人都没有。", "Content is encrypted on your computer and only opened on your other one. The keys stay on those computers. The market and everyone in between never have them.")
             )
             SettingsDivider()
             fact(
-                "lock", L("端到端加密", "End-to-End Encrypted"),
-                L("只有加入同步的电脑能解开，密钥只保存在这些电脑上，中继服务器也看不到内容。", "Only computers you've added can read it. The keys stay on those computers, so a relay server can't read it either.")
+                "eye.slash", L("集市知道什么、不知道什么", "What the Market Knows"),
+                L("知道：入场码、网络地址、哪几台电脑是一起的、什么时候在线、传了多少。不知道：内容、文件名、电脑的名字。递完就忘，不留存内容。", "It knows your entry code, network address, which computers belong together, when they're online and how much they send. It doesn't know the content, file names or computer names, and it keeps no content.")
             )
             SettingsDivider()
             fact(
-                "globe", L("用 Tailscale 时可能经过它的服务器", "Tailscale May Use Its Own Servers"),
-                L("两台电脑没法直接连上时，Tailscale 会用自己的服务器中转。经过那里的是加密后的内容，它看不到。", "If your computers can't reach each other directly, Tailscale relays through its servers. What passes through is already encrypted, so it can't be read there.")
+                "person.badge.shield.checkmark", L("新电脑要你点头", "New Computers Need Your OK"),
+                L("就算恢复码被别人拿到，从集市来的新电脑也要在你已有的电脑上核对数字、点同意，才能加入。", "Even if someone gets your recovery code, a new computer coming through the market can't join until you compare the numbers and allow it on one you already have.")
+            )
+            SettingsDivider()
+            fact(
+                "chevron.left.forwardslash.chevron.right", L("代码公开，欢迎自己查", "Open Source. Check It Yourself"),
+                L(
+                    "不用只听我们说。加密和集市的代码都公开，可以自己看，也可以交给懂的朋友或 AI 审一遍。我们没法证明服务器上跑的就是这份代码，所以钥匙从一开始就不给它。",
+                    "Don't just take our word for it. The encryption and market code is public, so read it yourself or have a friend or an AI review it. We can't prove which code a server runs, which is why it never gets the keys."
+                ),
+                links: [
+                    (L("加密的代码", "Encryption Code"), SyncMarket.Source.encryption), (L("集市的代码", "Market Code"), SyncMarket.Source.market),
+                    (L("设计说明", "Design Notes"), SyncMarket.Source.design)
+                ]
+            )
+            SettingsDivider()
+            fact(
+                "server.rack", L("还是不放心，就自己开一个", "Still Unsure? Run Your Own"),
+                L("集市的程序也公开，有一台服务器就能自己架，内容只经过你的机器。", "The market program is public too. With a server of your own, content only passes through your machine."),
+                links: [(L("架设方法", "How to Set It Up"), SyncMarket.Source.hosting)]
+            )
+            SettingsDivider()
+            fact(
+                "globe", L("不加入集市，就不经过服务器", "No Market, No Server"),
+                L("只在你的电脑之间直接传，也不用注册账号。用 Tailscale 时它可能用自己的服务器中转，那里同样只看得到加密后的内容。", "Content goes directly between your computers, with no account. Tailscale may relay through its own servers, which also only see encrypted content.")
             )
         }
         .id("sync_security")
     }
 
-    private func fact(_ symbol: String, _ title: String, _ detail: String) -> some View {
+    private func fact(_ symbol: String, _ title: String, _ detail: String, links: [(title: String, url: URL)] = []) -> some View {
         HStack(alignment: .top, spacing: 12) {
             AppIcon(systemName: symbol, size: .lg, style: .subtleContainer, foregroundColor: PanelDesign.textSecondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(PanelDesign.bodyFont.weight(.medium))
-                    .foregroundStyle(PanelDesign.textPrimary)
-                Text(detail)
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textMuted)
-                    .lineSpacing(1.5)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(PanelDesign.bodyFont.weight(.medium))
+                        .foregroundStyle(PanelDesign.textPrimary)
+                    Text(detail)
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                        .lineSpacing(1.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                if !links.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(links, id: \.url) { link in
+                            Button { NSWorkspace.shared.open(link.url) } label: { Label(link.title, appSymbol: "arrow.up.right", pointSize: 10) }
+                                .buttonStyle(CapsuleActionButtonStyle())
+                                .help(link.url.absoluteString)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .accessibilityElement(children: .combine)
     }
 
     private func copyRecoveryCode() {

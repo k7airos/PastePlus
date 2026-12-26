@@ -170,8 +170,8 @@ final class OutgoingDeliveries: ObservableObject {
         case .sourceUnavailable: L("原文件已经不在了", "The original file is gone")
         case .tooLarge: L("一次最多发 2000 个文件", "Up to 2,000 files at once")
         case .diskFull: L("那边磁盘空间不够", "Not enough disk space there")
-        case .relayLimit: L("太大了，中继服务器不收", "Too large for the relay server")
-        case .relayQuota: L("中继今天的流量用完了", "The relay's traffic for today is used up")
+        case .relayLimit: L("太大了，集市带不动", "Too large for the market")
+        case .relayQuota: L("集市的份额用完了", "Your share at the market is used up")
         case nil: L("文件读不出来", "The file can't be read")
         default: L("传输中断了", "The transfer was interrupted")
         }

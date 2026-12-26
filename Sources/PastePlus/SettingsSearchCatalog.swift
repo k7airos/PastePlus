@@ -379,10 +379,10 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "sync.relay",
                 section: .sync,
-                groupTitle: L("中继服务器", "Relay Server"),
-                title: L("设置中继服务器", "Set Up a Relay Server"),
-                summary: L("两台电脑连不上彼此时，由你自己的服务器转发", "Your own server passes content along when computers can't connect directly"),
-                keywords: "relay server self-host access code 中继 中转 服务器 自建 准入码 外网 异地 公司",
+                groupTitle: L("集市 · 中继服务器", "Market · Relay Server"),
+                title: L("加入集市", "Join a Market"),
+                summary: L("两台电脑不在同一个网络时，到集市碰面", "Where computers meet when they aren't on the same network"),
+                keywords: "market zaozao relay server self-host access entry code 早早集市 集市 入场码 份额 流量 中继 中转 服务器 自建 准入码 外网 异地 公司",
                 targetID: "sync_relay"
             ),
             SettingsSearchEntry(
@@ -406,9 +406,9 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "sync.network",
                 section: .sync,
-                groupTitle: L("支持的连接方式", "Supported Connections"),
+                groupTitle: L("电脑之间怎么碰面", "How Your Computers Meet"),
                 title: L("可以用哪些网络同步", "Networks You Can Sync Over"),
-                summary: L("同一个局域网、Tailscale 等组网工具，或自己的中继服务器", "The same local network, Tailscale and similar, or your own relay server"),
+                summary: L("局域网、Tailscale 等组网工具，或者集市", "The local network, Tailscale and similar, or the market"),
                 keywords: "network vpn wireguard 局域网 wifi tailscale zerotier 组网 异地 icloud 网盘 手机",
                 targetID: "sync_network"
             ),
@@ -416,9 +416,9 @@ enum SettingsSearchCatalog {
                 id: "sync.security",
                 section: .sync,
                 groupTitle: L("安全与隐私", "Security & Privacy"),
-                title: L("同步的内容会经过哪里", "Where Synced Content Goes"),
-                summary: L("端到端加密，默认在电脑之间直接传送", "End-to-end encrypted, directly between your computers by default"),
-                keywords: "security privacy encryption server 安全 隐私 加密 服务器 中转 账号",
+                title: L("谁能看到同步的内容", "Who Can See Synced Content"),
+                summary: L("端到端加密，集市也打不开，代码公开可查", "End-to-end encrypted, even from the market, with public source code"),
+                keywords: "security privacy encryption server open source audit github e2ee 源码 开源 审核 端到端 安全 隐私 加密 服务器 中转 账号",
                 targetID: "sync_security"
             ),
 

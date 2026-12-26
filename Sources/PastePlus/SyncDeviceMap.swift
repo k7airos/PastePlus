@@ -67,6 +67,11 @@ struct SyncDeviceMap: View {
                                     color: color(pulse.content.isOutgoing ? status.deviceColor : device.color)
                                 ) { finish(pulse) }
                             }
+                            if isEnabled, device.connection == .relay {
+                                SyncMarketStop(isOfficial: SyncMarket.isOfficial(status.relay.address), isSlow: device.slowness != nil)
+                                    .position(curve.point(at: 0.5))
+                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
+                            }
                         }
                     }
                     if status.devices.isEmpty, let tile = tiles[Self.vacancy].map({ proxy[$0] }) {
@@ -105,7 +110,7 @@ struct SyncDeviceMap: View {
         device(status.deviceID, name: status.deviceName, color: status.deviceColor, onRemove: nil) { isLit in
             VStack(spacing: 8) {
                 SyncDeviceTile(
-                    platform: .mac, color: color(status.deviceColor), light: isEnabled ? .on : .off,
+                    platform: .mac, color: color(status.deviceColor), light: isEnabled && status.hasNetwork ? .on : .off,
                     size: 44, arrivals: arrivals[status.deviceID] ?? 0
                 )
                 .scaleEffect(isLit && !reduceMotion ? 1.06 : 1)
@@ -116,7 +121,7 @@ struct SyncDeviceMap: View {
                         .truncationMode(.middle)
                         .overlay(alignment: .trailing) { chevron(isLit).offset(x: 13) }
                         .padding(.horizontal, 13)
-                    Text(L("这台电脑", "This computer"))
+                    Text(status.hasNetwork ? L("这台电脑", "This computer") : L("没有网络", "No network"))
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
                         .lineLimit(1)
@@ -141,7 +146,7 @@ struct SyncDeviceMap: View {
                     }
                     // 「刚刚还连着」「5 分钟前」会随时间变化。
                     TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Text(isEnabled ? Self.describe(device, now: context.date) : L("没有连接", "Not connected"))
+                        Text(isEnabled ? Self.describe(device, market: status.relay, now: context.date) : L("没有连接", "Not connected"))
                             .contentTransition(.opacity)
                     }
                     .font(PanelDesign.captionFont)
@@ -208,11 +213,14 @@ struct SyncDeviceMap: View {
         .frame(minHeight: 44)
     }
 
-    static func describe(_ device: SyncDeviceStatus, now: Date) -> String {
+    static func describe(_ device: SyncDeviceStatus, market: SyncRelayStatus, now: Date) -> String {
         switch device.connection {
-        case .lan: return L("已连接 · 局域网", "Connected · Local network")
-        case .tailscale: return L("已连接 · 通过 Tailscale", "Connected · Through Tailscale")
-        case .relay: return L("已连接 · 经过中继服务器", "Connected · Through the relay server")
+        case .lan: return L("已连接 · 就在身边，走局域网", "Connected · Nearby, on the local network")
+        case .tailscale: return L("已连接 · 走专线，用的 Tailscale", "Connected · Private line, through Tailscale")
+        case .relay:
+            let name = SyncMarket.name(of: market)
+            let place = L("已连接 · 在“\(name)”碰面", "Connected · Meeting at “\(name)”")
+            return device.slowness.map { "\(place)\n\(SyncMarket.explain($0))" } ?? place
         case .other: return L("已连接", "Connected")
         case .connecting: return L("正在连接…", "Connecting…")
         case .stopped: return L("那边关了同步，或者退出了 PastePlus", "Sync is off there, or PastePlus isn't running")
@@ -232,6 +240,21 @@ private struct SyncTileBounds: PreferenceKey {
 
     static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
         value.merge(nextValue()) { $1 }
+    }
+}
+
+/// 连线中间的集市：这两台电脑在那里碰面。传得慢时变成警告色。
+private struct SyncMarketStop: View {
+    let isOfficial: Bool
+    let isSlow: Bool
+
+    var body: some View {
+        let tint = isSlow ? PanelDesign.warning : PanelDesign.textSecondary
+        Image(appSymbol: isOfficial ? "storefront" : "server.rack", pointSize: 11)
+            .foregroundStyle(tint)
+            .frame(width: 24, height: 24)
+            .background(Circle().fill(PanelDesign.settingsGroup))
+            .overlay(Circle().strokeBorder(tint.opacity(0.45), lineWidth: 1.2))
     }
 }
 

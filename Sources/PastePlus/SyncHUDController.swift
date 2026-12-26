@@ -173,8 +173,8 @@ final class SyncHUDController: ObservableObject {
     private static func explain(_ error: SyncError) -> String {
         switch error {
         case .diskFull: L("磁盘空间不够。", "Not enough disk space.")
-        case .relayLimit: L("超过了中继服务器允许的大小。两台电脑直接连上后再复制一次。", "It's larger than the relay server allows. Copy it again once the computers connect directly.")
-        case .relayQuota: L("中继服务器今天的流量用完了。明天再试，或者让两台电脑直接连上。", "The relay server's traffic for today is used up. Try tomorrow, or connect the computers directly.")
+        case .relayLimit: L("超过了集市一次能带的大小。两台电脑连到同一个网络后再复制一次。", "It's larger than the market can carry. Copy it again once both computers are on the same network.")
+        case .relayQuota: L("集市的份额用完了。等份额恢复，或者让两台电脑连到同一个网络。", "Your share at the market is used up. Wait until it's renewed, or put both computers on the same network.")
         case .sourceUnavailable: L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there.")
         case .malformed, .authenticationFailed, .tooLarge: L("内容校验不通过，已丢弃。", "The content failed verification and was discarded.")
         default: L("连接中断。", "The connection was lost.")
@@ -339,7 +339,7 @@ private struct SyncHUDView: View {
         var text = "\(transfer.summary.label)\n\(transfer.amount)"
         guard let outlook = transfer.outlook else { return text }
         if transfer.phase == .running, let speed = transfer.bytesPerSecond { text += " · \(SyncClipSummary.format(speed))/s" }
-        return "\(text)\n\(outlook)"
+        return [text, outlook, slowness(of: transfer.origin.deviceID)].compactMap(\.self).joined(separator: "\n")
     }
 
     private func closeButton(_ label: String, action: @escaping () -> Void) -> some View {
@@ -379,7 +379,7 @@ private struct SyncHUDCard<Actions: View>: View {
                     Text(detail)
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
-                        .lineLimit(4)
+                        .lineLimit(5)
                         .truncationMode(.middle)
                 }
             }
@@ -434,6 +434,8 @@ private struct SyncHUDOutgoingCard: View {
         switch delivery.phase {
         case let .failed(reason): delivery.count > 1 ? reason : "\(delivery.label)\n\(reason)"
         case .waiting: "\(delivery.label)\n\(L("对方上线后继续", "Resumes when it's back online"))"
+        case .sending:
+            [[delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "), slowness(of: delivery.deviceID)].compactMap(\.self).joined(separator: "\n")
         default: [delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · ")
         }
     }
@@ -497,6 +499,11 @@ private struct SyncHUDCardSurface: ViewModifier {
                 PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.accent)
             )
     }
+}
+
+/// 经过集市传得慢时，说说慢在哪里。
+@MainActor private func slowness(of device: String) -> String? {
+    SyncController.shared.status.devices.first { $0.id == device }?.slowness.map(SyncMarket.brief)
 }
 
 extension SyncClipSummary {

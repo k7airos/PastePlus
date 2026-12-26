@@ -61,7 +61,7 @@ extension ControlPlaneRouter {
             // 代替点按，把设置页切到某个样子，用来截图。
             NotificationCenter.default.post(name: .debugSyncPage, object: nil, userInfo: [
                 "joins": params["joins"]?.boolValue ?? false, "showsRecoveryCode": params["showsRecoveryCode"]?.boolValue ?? false,
-                "editsRelay": params["editsRelay"]?.boolValue ?? false, "usesRecoveryCode": params["usesRecoveryCode"]?.boolValue ?? false,
+                "market": params["market"]?.stringValue as Any, "usesRecoveryCode": params["usesRecoveryCode"]?.boolValue ?? false,
                 "edits": params["edits"]?.stringValue as Any, "name": params["name"]?.stringValue ?? ""
             ])
         case "sync.remove":
