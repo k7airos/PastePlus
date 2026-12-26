@@ -864,7 +864,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         {
             IncludeBeta = _settings.Current.ReceiveBetaUpdates,
         };
-        var manager = new UpdateManager(source, null, null);
+        var manager = new PackageUpdateManager(source);
         var updates = new UpdateService(manager, source)
         {
             AutomaticChecks = _settings.Current.AutoCheckUpdates,

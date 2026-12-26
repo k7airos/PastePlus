@@ -12,6 +12,10 @@
     <ProjectReference Include="..\PastePlus.Core\PastePlus.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="PastePlus.Tests" />
+    <InternalsVisibleTo Include="PastePlus.FeedSigner" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="PastePlus.Core.Localization.AppLocalization" Static="true" />
   </ItemGroup>
 </Project>

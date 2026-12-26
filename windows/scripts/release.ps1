@@ -69,22 +69,27 @@ $markdown = $html -replace '(?s)<h3>(.*?)</h3>', "`n### `$1`n" -replace '(?s)<li
 $notesFile = Join-Path $env:TEMP "pasteplus-$version-notes.md"
 Set-Content $notesFile $markdown.Trim() -Encoding UTF8
 
-# 4. 先下载服务器上的最新版本，vpk 才能生成增量包
+# 4. 从空目录开始：主索引里只放这一版的完整包
+if (Test-Path $releases) { Remove-Item $releases -Recurse -Force }
 New-Item $releases -ItemType Directory -Force | Out-Null
-vpk download http --url $feedUrl --channel $channel --outputDir $releases
-if ($LASTEXITCODE -ne 0) { Write-Warning '没有下载到上一个版本（首次发布时正常），本次只生成全量包。' }
 
 # 5. 打包；配置了代码签名证书时用 signtool 签名安装程序和主程序
 $packArgs = @(
     'pack', '--packId', 'PastePlus', '--packVersion', $version, '--packTitle', 'PastePlus',
     '--packDir', $publish, '--mainExe', 'PastePlus.exe', '--icon', (Join-Path $root 'src\PastePlus.App\Assets\PastePlus.ico'),
-    '--releaseNotes', $notesFile, '--outputDir', $releases, '--runtime', "win-$Arch", '--channel', $channel
+    '--releaseNotes', $notesFile, '--outputDir', $releases, '--runtime', "win-$Arch", '--channel', $channel,
+    '--delta', 'None' # 小包单独生成，见 make-deltas.ps1
 )
 if ($env:PASTEPLUS_SIGN_PARAMS) { $packArgs += @('--signParams', $env:PASTEPLUS_SIGN_PARAMS) }
 Invoke-Checked { vpk @packArgs } 'vpk 打包'
 
+# 从已发布的旧版本升级用的小包；已发布的只有 x64
+$deltaFeed = Join-Path $releases "releases.$channel.deltas.json"
+if ($Arch -eq 'x64') { Invoke-Checked { pwsh -NoProfile -File (Join-Path $PSScriptRoot 'make-deltas.ps1') -Releases $releases -Channel $channel -Version $version } '生成小包' }
+
 # 6. 给更新索引签名
 $feed = Join-Path $releases "releases.$channel.json"
+if (Test-Path $deltaFeed) { Invoke-Checked { dotnet run --project (Join-Path $root 'tools\PastePlus.FeedSigner') -- sign $keyFile $deltaFeed } '小包索引签名' }
 Invoke-Checked { dotnet run --project (Join-Path $root 'tools\PastePlus.FeedSigner') -- sign $keyFile $feed } '索引签名'
 Invoke-Checked { dotnet run --project (Join-Path $root 'tools\PastePlus.FeedSigner') -- verify $feed } '索引验签'
 
