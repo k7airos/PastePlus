@@ -9,6 +9,7 @@ final class SyncTestRelay: @unchecked Sendable {
     private let program: String
     private let options: [String]
     private var process = Process()
+    private var input = Pipe()
 
     /// 设备实际拨的端口。放了录音的线路在前面时，不是中继自己的。
     var front: UInt16?
@@ -21,9 +22,11 @@ final class SyncTestRelay: @unchecked Sendable {
     }
 
     func start() async throws {
-        process = Process()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = ["-listen", "127.0.0.1:\(port)", "-code", Self.code, "-memory-mb", "256"] + options
+        (process, input) = (Process(), Pipe())
+        // 测试没通过时会当场退出，来不及关中继。隔着一层 shell，这头一断它就把中继关掉，不会留在后台。
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", #""$0" "$@" & read _; kill $!; wait"#, program, "-listen", "127.0.0.1:\(port)", "-code", Self.code, "-memory-mb", "256"] + options
+        process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
@@ -35,7 +38,7 @@ final class SyncTestRelay: @unchecked Sendable {
     }
 
     func stop() {
-        process.terminate()
+        try? input.fileHandleForWriting.close()
         process.waitUntilExit()
     }
 }
