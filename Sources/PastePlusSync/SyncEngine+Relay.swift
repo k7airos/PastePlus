@@ -24,7 +24,60 @@ public struct SyncJoinWait: Sendable, Equatable {
 extension SyncEngine {
     // MARK: - 设置
 
-    /// 换一个中继，或者填空地址停用。其他设备会自动跟上。
+    /// 换上一个中继之前先问过它：填错一个字就存下来的话，所有电脑会一起断开。
+    /// - Returns: 不能用的原因。能用时已经换好，其他设备会自动跟上。
+    public func useRelay(address: String, code: String) async -> SyncRelayStatus.Problem? {
+        var question = SyncRelayMessage(type: "redeem")
+        question.access = code
+        return await sign(question, at: address)
+    }
+
+    /// 开始免费试用。准入码由中继发，用户不用填。
+    public func startTrial(at address: String) async -> SyncRelayStatus.Problem? {
+        await sign(SyncRelayMessage(type: "trial"), at: address)
+    }
+
+    private func sign(_ question: SyncRelayMessage, at address: String) async -> SyncRelayStatus.Problem? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard let server = SyncRelayAddress(userInput: address) else { return continuation.resume(returning: .unreachable) }
+                var question = question
+                // 续费时，原来那个没用完的天数接在后面。
+                if let old = vault.relay, SyncRelayAddress(userInput: old.address) == server { question.previous = old.code }
+                SyncRelayErrand.run(question, at: server, on: queue) { [weak self] result in
+                    guard let self else { return continuation.resume(returning: .unreachable) }
+                    switch result {
+                    case let .failure(problem):
+                        self.log("relay turned down \(question.type): \(problem)")
+                        continuation.resume(returning: problem)
+                    case let .success(answer):
+                        if self.vault.isConfigured {
+                            self.adopt(relay: .init(address: address, code: answer.access ?? question.access ?? "", changedAt: SyncClock.wallMillis))
+                            self.broadcastInfo()
+                        }
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 快到期和到期各提醒一次。每台电脑各提醒各的：不知道用户在哪一台前面。
+    func remindOfPlan() {
+        guard let plan = relay.plan else { return }
+        if plan.isTrial, vault.state.hasTried != true {
+            vault.state.hasTried = true
+            saveSoon()
+            emitStatus()
+        }
+        let reminder = SyncPlanReminder(until: plan.until, isOver: plan.isOver)
+        guard plan.end.timeIntervalSinceNow < 3 * 24 * 3600, vault.state.remindedPlan != reminder else { return }
+        vault.state.remindedPlan = reminder
+        saveSoon()
+        emitter.yield(.notice(.relayPlan(plan)))
+    }
+
+    /// 换一个中继，不先问它；或者填空地址停用。其他设备会自动跟上。
     public func setRelay(address: String, code: String) {
         queue.async {
             guard self.vault.isConfigured else { return }
@@ -40,6 +93,7 @@ extension SyncEngine {
         vault.relay = settings
         saveNow()
         updateRelay()
+        reviewInvite()
         emitStatus()
     }
 
@@ -51,7 +105,11 @@ extension SyncEngine {
 
     func listenToRelay() {
         relay.log = { [weak self] in self?.log($0) }
-        relay.onChange = { [weak self] in self?.emitStatus() }
+        relay.onChange = { [weak self] in
+            self?.remindOfPlan()
+            self?.emitStatus()
+        }
+        relay.onGuest = { [weak self] in self?.admitGuest($0) }
         relay.onPresent = { [weak self] key, tag in self?.didAppear(tag, in: key) }
         relay.onPace = { [weak self] key, tag, slowness in
             guard let self, let device = self.vault.state.devices.first(where: { key.relayTag(of: $0.id) == tag }) else { return }
@@ -67,6 +125,8 @@ extension SyncEngine {
         status.name = relay.name
         status.usage = relay.usage
         if relay.state == .online { status.exhaustion = relay.exhaustion }
+        status.plan = relay.plan
+        status.hasTried = vault.state.hasTried == true
         return status
     }
 

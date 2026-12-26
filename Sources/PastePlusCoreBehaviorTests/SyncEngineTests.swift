@@ -49,6 +49,7 @@ enum SyncEngineTests {
         ("copied back", copiesDoNotComeBack),
         ("other tools", otherToolsDoNotChangeTheOrigin),
         ("catch up", missedCopyArrivesAfterReconnecting),
+        ("missed copies", missedCopiesReachTheHistory),
         ("late joiner", newDeviceGetsOnlyNewCopies),
         ("half-open connection", silentConnectionIsReplaced),
         ("quiet connection", quietConnectionIsReplacedBeforeGivingUp),
@@ -1453,7 +1454,7 @@ enum SyncEngineTests {
         await expectConnected([a, b])
         try await Task.sleep(for: .milliseconds(100))
         expectEqual(b.now.clipboard, newest)
-        expectEqual(b.now.received.count, 1, "较旧的内容不该再送过来")
+        expectEqual(b.now.received.count { $0.copiedAt == nil }, 1, "较旧的只补进历史")
 
         // 重新连接很多次，同一条也只送一次。
         for _ in 0..<5 {
@@ -1461,6 +1462,83 @@ enum SyncEngineTests {
             await expectConnected([a, b])
         }
         expectEqual(a.now.received.count, 1)
+    }
+
+    /// 断开期间那台复制过好几次：最近的一次照常写进剪贴板，其余的只补进历史。
+    private static func missedCopiesReachTheHistory() async throws {
+        let a = try SyncTestDevice("甲") { $0.sharesAddresses = false }
+        let b = try SyncTestDevice("乙") { $0.sharesAddresses = false }
+        let source = try temporaryFolder()
+        defer {
+            [a, b].forEach { $0.shutDown() }
+            try? FileManager.default.removeItem(at: source)
+        }
+        a.keepsHistory = true
+        await a.createSpace()
+        let cable = try await SyncTestCable(to: a.endpoint)
+        defer { cable.close() }
+        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
+        b.engine.connect(to: cable.endpoint)
+        await expectConnected([a, b])
+        let seen = try await a.copy("断开之前的")
+        await b.expect("收到") { $0.clipboard == seen }
+
+        func missed() -> [SyncIncomingClip] { b.now.received.filter { $0.copiedAt != nil }.sorted { $0.copiedAt! < $1.copiedAt! } }
+        cable.cut()
+        await a.expect("发现乙离线") { $0.status.devices.first?.connection.isConnected == false }
+        let start = Date()
+        let picture = noise(900, 700), file = source.appendingPathComponent("报告.bin")
+        let bytes = try write(3 << 20, to: file)
+        try await a.copy("第一条")
+        try await a.copy(picture)
+        let deleted = try await a.capture(SyncClipContent(kind: .text, text: "后来从历史里删掉的")).publication.id!
+        a.forget(deleted)
+        try await a.copy(SyncClipContent(kind: .files, files: [file]))
+        let last = try await a.copy("最后一条")
+        // 图片传到一半又断了一次：下次连上接着补。
+        cable.restore()
+        cable.snap(after: [500_000])
+        await b.expect("最近的一条写进剪贴板") { $0.clipboard == last }
+        await waitUntil("其余的补进历史", within: 30) { missed().count == 3 }
+        expectEqual(cable.snapsLeft, 0, "确实断过")
+        expectEqual(missed().map(\.content.kind), [.text, .image, .files], "记得各是什么时候复制的")
+        expectEqual(text(missed()[0]), "第一条")
+        expectEqual(missed()[1].content.image, picture.image)
+        expectEqual(try Data(contentsOf: missed()[2].content.files[0]), bytes)
+        expectTrue(missed().allSatisfy { $0.copiedAt! > start.addingTimeInterval(-1) && $0.copiedAt! < Date() })
+        expectEqual(missed()[0].origin.deviceName, "甲")
+        expectEqual(b.now.clipboard, last, "不动剪贴板")
+        expectTrue(b.now.transfers.isEmpty, "不显示进度")
+
+        // 断开期间两边都复制过：乙的较新，甲的只进历史。
+        cable.cut()
+        await b.expect("发现甲离线") { $0.status.devices.first?.connection.isConnected == false }
+        try await a.copy("甲先复制")
+        try await Task.sleep(for: .milliseconds(5))
+        let newest = try await b.copy("乙后复制")
+        cable.restore()
+        await waitUntil("甲的也进历史") { missed().last.flatMap(text) == "甲先复制" }
+        expectEqual(b.now.clipboard, newest)
+
+        // 关着接收时错过的，以后打开也不补。
+        b.engine.update(preferences: SyncPreferences(receives: false))
+        cable.cut()
+        await a.expect("发现乙离线") { $0.status.devices.first?.connection.isConnected == false }
+        try await a.copy("乙不想收的")
+        cable.restore()
+        await expectConnected([a, b])
+        try await a.copy("乙也不想收这条")
+        await waitUntil("乙看到了，但是没有接收") { SyncTestLog.current.contains("receiving is off") }
+        b.engine.update(preferences: SyncPreferences())
+        // 重新连接、重启，都不会再送一遍。
+        let count = b.now.received.count
+        for _ in 0..<3 {
+            cable.snap()
+            await expectConnected([a, b])
+        }
+        let after = try await a.copy("之后的照常")
+        await b.expect("收到") { $0.clipboard == after }
+        expectEqual(b.now.received.count, count + 1)
     }
 
     /// 只同步新内容：加入之前复制的，一条也不传给新设备。

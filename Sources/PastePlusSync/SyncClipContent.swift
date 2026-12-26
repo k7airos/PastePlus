@@ -87,6 +87,8 @@ public struct SyncLocalClip: Sendable {
 public struct SyncPublication: Sendable, Equatable {
     /// 是否作为新的复制发给了其他设备。
     public var isSent = false
+    /// 发出去的编号。其他设备来补收时，`Configuration.recall` 用的就是它。
+    public var id: SyncTimestamp?
     /// 其实是其他设备复制的，被别的工具搬到了本机，或者用户在本机又复制了一次。历史里应该写那台设备。
     public var origin: SyncClipOrigin?
 }
@@ -126,4 +128,6 @@ public struct SyncIncomingClip: Sendable {
     public let wasRequested: Bool
     /// 另一台设备上的人指定发到这里来的。
     public let isDirect: Bool
+    /// 本机不在时错过、现在补上的，是什么时候复制的。只进历史，不动剪贴板。
+    public var copiedAt: Date?
 }

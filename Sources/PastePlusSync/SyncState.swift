@@ -21,6 +21,8 @@ struct SyncSecrets: Codable {
     var retired: [Retired] = []
     /// 准入码等于花钱的凭据，和钥匙放在一起。
     var relay: SyncRelaySettings?
+    /// 拿到连接码就能加入，所以也放在这里。
+    var invite: SyncOpenInvite?
 }
 
 /// 不含密钥的本机状态：名单、去重记录和上次可用的地址。
@@ -43,11 +45,20 @@ struct SyncState: Codable {
     /// 每台设备上次连通的地址，下次先试它。
     var reachable: [String: SyncEndpoint] = [:]
     var lastSeen: [String: Int64] = [:]
+    /// 用过中继的免费试用。退出同步也记着，不再提供第二次。
+    var hasTried: Bool?
+    /// 提醒过哪一个到期时间：快到时一次，到期时一次。
+    var remindedPlan: SyncPlanReminder?
 
     /// 本机的名字和颜色改了。
     mutating func describeItself(as own: SyncDeviceRecord) {
         (name, renamedAt, color, coloredAt) = (own.name, own.renamedAt, own.color, own.coloredAt)
     }
+}
+
+struct SyncPlanReminder: Codable, Equatable {
+    var until: Int64
+    var isOver: Bool
 }
 
 /// 读写本机状态。只在引擎的队列上使用。
@@ -63,6 +74,7 @@ final class SyncVault {
     private(set) var retired: [(key: SyncSpaceKey, retiredAt: Int64)] = []
     var state: SyncState
     var relay: SyncRelaySettings? { didSet { if relay != oldValue { hasUnsavedSecrets = true } } }
+    var invite: SyncOpenInvite? { didSet { if invite != oldValue { hasUnsavedSecrets = true } } }
     /// 身份或钥匙变了，还没有存进钥匙串。
     private var hasUnsavedSecrets = false
 
@@ -78,6 +90,7 @@ final class SyncVault {
             SyncSpaceKey(seed: item.seed).map { ($0, item.retiredAt) }
         }.filter { now - $0.retiredAt < Self.retiredKeyLifetime }
         relay = stored?.relay
+        invite = stored?.invite
         if let stored, let known = SyncDeviceIdentity(id: stored.deviceID, privateKey: stored.privateKey), state.host == host {
             identity = known
         } else {
@@ -110,12 +123,20 @@ final class SyncVault {
 
     /// 退出同步：忘掉钥匙和名单，换一个新身份，以后重新加入时就是一台新设备。
     func forget() {
-        space = nil
-        retired = []
+        abandonSpace()
         relay = nil
         identity = SyncDeviceIdentity()
         // 颜色也忘掉：下次加入的可能是另一组设备，要重新分一种没人用的。
-        state = SyncState(name: state.name, renamedAt: state.renamedAt, host: state.host, latest: state.latest)
+        state = SyncState(
+            name: state.name, renamedAt: state.renamedAt, host: state.host, latest: state.latest, hasTried: state.hasTried, remindedPlan: state.remindedPlan
+        )
+    }
+
+    /// 自己先建了一个空间，还没有别的电脑，现在要加入另一个：原来的不要了。
+    func abandonSpace() {
+        space = nil
+        retired = []
+        invite = nil
         hasUnsavedSecrets = true
     }
 
@@ -129,7 +150,7 @@ final class SyncVault {
         if hasUnsavedSecrets {
             let secrets = SyncSecrets(
                 deviceID: identity.id, privateKey: identity.privateKey.rawRepresentation, seed: space?.seed,
-                retired: retired.map { .init(seed: $0.key.seed, retiredAt: $0.retiredAt) }, relay: relay
+                retired: retired.map { .init(seed: $0.key.seed, retiredAt: $0.retiredAt) }, relay: relay, invite: invite
             )
             try secretStore.write(JSONEncoder().encode(secrets))
             hasUnsavedSecrets = false

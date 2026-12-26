@@ -158,6 +158,14 @@ package struct SyncRelayPolicy: Sendable {
         share(id, fingerprint, now)
     }
 
+    /// 见过了，但不当成现在的内容：只补进历史，或者这时不接收。
+    package mutating func pass(_ id: SyncTimestamp) {
+        remember(id)
+        observe(id)
+    }
+
+    package func hasSeen(_ id: SyncTimestamp) -> Bool { seenEvents.contains(id) }
+
     /// 得知其他设备见过的时刻。即使不接收它的内容也要跟上，否则时钟较慢的一方后复制的会被当成旧的。
     package mutating func observe(_ id: SyncTimestamp) { latest = max(latest ?? id, id) }
 

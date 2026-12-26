@@ -59,7 +59,7 @@ public struct SyncRelaySettings: Codable, Equatable, Sendable {
 }
 
 public struct SyncRelayStatus: Sendable, Equatable {
-    public enum Problem: Sendable, Equatable {
+    public enum Problem: Error, Sendable, Equatable {
         /// 连不上服务器，会一直重试。
         case unreachable
         /// 准入码不对、已停用或已到期。
@@ -72,6 +72,27 @@ public struct SyncRelayStatus: Sendable, Equatable {
         case busy
         /// 整台服务器这个月的流量用完了。
         case closed
+        /// 试用结束了，或者开通码到期了。
+        case expired
+        /// 试用已经用过，或者这台服务器不提供。
+        case trialUnavailable
+        /// 没有这个连接码。
+        case unknownInvite
+
+        /// 中继说的原因。被本机的另一条连接顶替，或者以后新增的原因，是 nil。
+        init?(reason: String?) {
+            switch reason {
+            case "access": self = .accessDenied
+            case "devices": self = .tooManyDevices
+            case "version", "signature": self = .incompatible
+            case "busy": self = .busy
+            case "closed": self = .closed
+            case "expired": self = .expired
+            case "trial": self = .trialUnavailable
+            case "invite": self = .unknownInvite
+            default: return nil
+            }
+        }
     }
 
     /// 哪一份流量用完了。文字照常，大内容要等它恢复或直连。
@@ -104,8 +125,25 @@ public struct SyncRelayStatus: Sendable, Equatable {
     public var name = ""
     public var usage = Usage()
     public var exhaustion: Exhaustion?
+    /// 用到什么时候。没有期限时是 nil。
+    public var plan: SyncRelayPlan?
+    /// 这台电脑用过免费试用。
+    public var hasTried = false
 
     public init() {}
+}
+
+/// 准入码用到什么时候。
+public struct SyncRelayPlan: Codable, Equatable, Sendable {
+    /// 1970 年以来的秒数。
+    package var until: Int64
+    private var trial: Bool?
+
+    package init(until: Int64, isTrial: Bool = false) { (self.until, trial) = (until, isTrial ? true : nil) }
+
+    public var end: Date { Date(timeIntervalSince1970: TimeInterval(until)) }
+    public var isTrial: Bool { trial == true }
+    public var isOver: Bool { end <= Date() }
 }
 
 /// 中继说的「多大以内」。中继看不懂内容，所以由两端自己遵守；不守规矩的，还有限速和每日流量兜底。
@@ -149,6 +187,9 @@ package struct SyncRelayMessage: Codable, Sendable {
     var name: String?
     var quota: SyncRelayStatus.Usage?
     var slow: String?
+    /// 续费时，原来用的准入码。
+    var previous: String?
+    var plan: SyncRelayPlan?
 
     init(type: String) { self.type = type }
 }

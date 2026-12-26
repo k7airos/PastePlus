@@ -95,6 +95,12 @@ struct SyncClipDraft {
     }
 }
 
+/// 有设备来补收的一份。
+struct SyncRecall {
+    let id: SyncTimestamp
+    weak var link: SyncLink?
+}
+
 struct SyncPendingOffer {
     let event: SyncClipEvent
     let draft: SyncClipDraft
@@ -132,6 +138,8 @@ final class SyncTransfer: @unchecked Sendable {
     var status: SyncTransferStatus
     /// 对方指定发来的编号，每一个都要回报结果。平时的同步是空的。
     var directs: [SyncTimestamp] = []
+    /// 本机不在时错过、现在补进历史的，是什么时候复制的。
+    var copiedAt: Date?
     /// 开始等待对方上线的时间。
     var waitingSince: TimeInterval?
 
@@ -209,7 +217,7 @@ extension SyncEngine {
         let entry = entry(for: clip, id: id)
         outgoing.add(entry)
         for peer in peers.values { if let link = peer.main { send(.clip(entry.event, body: entry.body), on: link) } }
-        return .init(isSent: true, origin: origin)
+        return .init(isSent: true, id: id, origin: origin)
     }
 
     func origin(of event: SyncClipEvent) -> SyncClipOrigin {
@@ -272,11 +280,49 @@ extension SyncEngine {
         )
     }
 
-    /// 刚连上的设备来要最近的一次复制。只有最初复制的那台设备会回应，收到的内容从不转发。
+    /// 刚连上的设备来要最近的一次复制，或者错过的。只有最初复制的那台设备会回应，收到的内容从不转发。
     func resend(_ id: SyncTimestamp, on link: SyncLink) {
-        guard preferences.sends, let entry = outgoing.entry(id) else { return }
-        if let device = link.peerID { outgoing.resent(id, to: device, now: SyncClock.now) }
-        send(.clip(entry.event, body: entry.body), on: link)
+        guard preferences.sends, let device = link.peerID else { return }
+        if policy.isCurrent(id), let entry = outgoing.entry(id) {
+            outgoing.resent(id, to: device, now: SyncClock.now)
+            send(.clip(entry.event, body: entry.body), on: link)
+        } else if outgoing.hasSent(id), recalls.count < 4 * SyncOutgoingStore.missedLimit {
+            // 早一些的从历史里读：用户后来删掉的，就不该再发出去。
+            recalls.append(.init(id: id, link: link))
+            recallNext()
+        }
+    }
+
+    private func recallNext() {
+        guard !isRecalling, !recalls.isEmpty else { return }
+        let recall = recalls.removeFirst()
+        isRecalling = true
+        Task { [self] in
+            let clip = await configuration.recall(recall.id)
+            queue.async { [self] in
+                guard let clip, let link = recall.link, let device = link.peerID, !link.isClosed, isRunning, preferences.sends else { return finishRecall() }
+                var entry = entry(for: clip, id: recall.id)
+                entry.takers = [device]
+                send(.clip(entry.event, body: entry.body), on: link)
+                guard !entry.blobs.isEmpty else { return finishRecall() }
+                outgoing.recalled = entry
+                awaitRecall(recall.id)
+            }
+        }
+    }
+
+    /// 等它取完。对方不来取的话，过几秒就换下一份。
+    private func awaitRecall(_ id: SyncTimestamp) {
+        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, let entry = self.outgoing.recalled, entry.event.id == id else { return }
+            if entry.takers.isEmpty || SyncClock.now - entry.usedAt > 15 { self.finishRecall() } else { self.awaitRecall(id) }
+        }
+    }
+
+    private func finishRecall() {
+        outgoing.recalled = nil
+        isRecalling = false
+        recallNext()
     }
 
     func serve(_ fetch: SyncFetch, on link: SyncLink) {
@@ -312,7 +358,14 @@ extension SyncEngine {
         if event.direct == true { return receiveDirect(event, body: body, from: id, on: link) }
         guard preferences.receives else {
             log("ignored a copy from \(id): receiving is off")
-            return policy.observe(event.id)
+            // 以后打开了也不补。
+            return policy.pass(event.id)
+        }
+        if let copiedAt = missed.removeValue(forKey: event.id), !policy.hasSeen(event.id) {
+            guard let draft = SyncClipDraft(event, body: body, platform: .mac), draft.transferSize <= missedLimits(for: id).each else { return }
+            let transfer = SyncTransfer(event: event, draft: draft, peerID: id, origin: origin(of: event), isRequested: false)
+            transfer.copiedAt = copiedAt
+            return begin(transfer)
         }
         let decision = policy.decideRemote(id: event.id, fingerprint: event.fingerprint, now: SyncClock.now)
         guard decision != .duplicate else { return }
@@ -348,6 +401,39 @@ extension SyncEngine {
                 isHere ? log("already on the clipboard, copied again on \(id)") : accept(event, draft, from: id, isNewest: true)
             }
         }
+    }
+
+    // MARK: - 补收错过的
+
+    /// 补收的只进历史，不急也不提示，所以比平时收得少：经过中继时别把一天的流量用在这上面。
+    private func missedLimits(for id: String) -> (each: Int64, total: Int64) {
+        guard let relay = relayLimits(for: id) else { return (preferences.automaticLimit, 200 << 20) }
+        return (min(preferences.automaticLimit, relay.automatic, 2 << 20), 20 << 20)
+    }
+
+    /// 本机睡着、断网或者没开的时候，那台设备复制过这些。没见过的要过来，新的先要。
+    func catchUp(_ recent: [SyncInfo.Missed], from id: String, on link: SyncLink) {
+        missed = missed.filter { $0.key.device != id }
+        let limits = missedLimits(for: id)
+        var total: Int64 = 0
+        for copy in recent.prefix(SyncOutgoingStore.missedLimit) where !policy.hasSeen(copy.id) && transfers[copy.id] == nil {
+            guard preferences.receives else {
+                policy.pass(copy.id)
+                continue
+            }
+            let size = max(copy.size ?? 0, 0)
+            guard size <= limits.each, total + size <= limits.total else { continue }
+            total += size
+            missed[copy.id] = Date(timeIntervalSinceNow: -Double(copy.age) / 1000)
+            send(.want(copy.id), on: link)
+        }
+        if !missed.isEmpty { log("asked \(id) for \(missed.count) missed copies") }
+    }
+
+    /// 没补完就断开了：下次连上时重新要，不用一直等着。
+    func stopCatchingUp(with id: String) {
+        for transfer in Array(transfers.values) where transfer.peerID == id && transfer.copiedAt != nil { cancel(transfer) }
+        if outgoing.recalled?.takers.contains(id) == true { finishRecall() }
     }
 
     /// - Parameter isNewest: 是不是最近的一次复制。不是的话只进历史。
@@ -490,7 +576,7 @@ extension SyncEngine {
     /// 经过中继时，另开一条连接要来回好几趟，得等两三秒。一张小截图借传消息的连接传，一眨眼就到。
     /// 中继给这条连接限了速，连着借的话会把文字堵住，所以隔几秒才借一次。流量用完后更慢，不能再借。
     private func isQuickOverRelay(_ transfer: SyncTransfer, _ main: SyncLink) -> Bool {
-        guard main.isRelayed, relay.exhaustion == nil, transfer.draft.transferSize <= SyncProtocol.chunkSize,
+        guard main.isRelayed, relay.exhaustion == nil, transfer.copiedAt == nil, transfer.draft.transferSize <= SyncProtocol.chunkSize,
               SyncClock.now - main.lastPicture > 5
         else { return false }
         main.lastPicture = SyncClock.now
@@ -657,10 +743,16 @@ extension SyncEngine {
         transfer.isOver = true
         transfer.fallback?.cancel()
         transfers[transfer.event.id] = nil
-        policy.didArrive(transfer.event.fingerprint, now: SyncClock.now)
+        if transfer.copiedAt == nil {
+            policy.didArrive(transfer.event.fingerprint, now: SyncClock.now)
+        } else {
+            // 到手了才算见过：中途断开的话，下次连上还会再要。
+            policy.pass(transfer.event.id)
+            saveSoon()
+        }
         emitter.yield(.clip(SyncIncomingClip(
             id: transfer.event.id, fingerprint: transfer.event.fingerprint, content: content,
-            origin: origin(of: transfer.event), wasRequested: transfer.isRequested, isDirect: !transfer.directs.isEmpty
+            origin: origin(of: transfer.event), wasRequested: transfer.isRequested, isDirect: !transfer.directs.isEmpty, copiedAt: transfer.copiedAt
         )))
         conclude(transfer, .done)
         guard !transfer.jobs.isEmpty else { return }
@@ -717,6 +809,8 @@ extension SyncEngine {
         transfer.status.phase = phase
         transfer.status.bytesPerSecond = phase == .running ? transfer.pace.bytesPerSecond(at: now) : nil
         transfer.reportedAt = now
+        // 补收的不占位，也不显示进度。
+        guard transfer.copiedAt == nil else { return }
         emitter.yield(.transfer(transfer.status))
         guard phase == .running, isForced || now - transfer.toldAt >= 0.25 else { return }
         transfer.toldAt = now

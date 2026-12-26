@@ -397,7 +397,7 @@ extension SyncEngine {
         }
         log("connected #\(link.number) \(link.isInitiator ? "to" : "from") \(id) via \(link.isRelayed ? "relay" : configuration.kind(link.remoteHost ?? "").rawValue)")
         vault.state.lastSeen[id] = SyncClock.wallMillis
-        sendInfo(on: link)
+        sendInfo(on: link, isFirst: true)
         saveSoon()
         emitStatus()
         let distance = distance(of: link)
@@ -425,6 +425,7 @@ extension SyncEngine {
             saveSoon()
             emitStatus()
             pauseDeliveries(to: id)
+            stopCatchingUp(with: id)
             // 编号较小的一方先拨，另一方稍等，减少同时拨通两条的情况。
             scheduleDial(id, after: peer.saidGoodbye ? retryDelay(for: peer) : vault.identity.id < id ? 0.1 : 0.6)
         } else if link.isInitiator, link.purpose == .main, peer.main == nil, peer.attempt == nil, isRunning {
@@ -517,10 +518,10 @@ extension SyncEngine {
 
     // MARK: - 名单、改名与换钥匙
 
-    func sendInfo(on link: SyncLink) {
+    func sendInfo(on link: SyncLink, isFirst: Bool = false) {
         send(.info(SyncInfo(
             devices: [selfRecord] + vault.state.devices, removed: vault.state.removed, clock: policy.latest, latest: outgoing.latestInfo(policy),
-            receives: preferences.receives, relay: vault.relay
+            receives: preferences.receives, relay: vault.relay, recent: isFirst && preferences.sends && !outgoing.missed.isEmpty ? outgoing.missed : nil
         )), on: link)
     }
 
@@ -534,7 +535,7 @@ extension SyncEngine {
         }
         if let clock = info.clock { policy.observe(clock) }
         peer(id).direct = info.receives.map { $0 ? .ready : .off } ?? .outdated
-        approved.remove(id)
+        if approved.remove(id) != nil, id == inviteGuest { closeInvite() }
         let addresses = record(id)?.addresses
         merge(devices: info.devices, removed: info.removed, from: id)
         // 对方换了网络，也许已经到了同一个网络里。
@@ -548,11 +549,16 @@ extension SyncEngine {
         }
         emitStatus()
         // 断线期间对方有新的复制，而且还不算久，就要过来。本机加入之前复制的不要：只同步新内容，不传以前的。
-        if let latest = info.latest, preferences.receives, latest.id.device == id,
-           latest.age >= 0, Double(latest.age) <= Self.catchUpWindow * 1000,
-           latest.age <= SyncClock.wallMillis - vault.state.joinedAt, policy.isNews(latest.id) {
+        var newest: SyncTimestamp?
+        if let latest = info.latest, preferences.receives, latest.id.device == id, isRecent(latest.age, Self.catchUpWindow), policy.isNews(latest.id) {
+            newest = latest.id
             send(.want(latest.id), on: link)
         }
+        if let recent = info.recent { catchUp(recent.filter { $0.id != newest && $0.id.device == id && isRecent($0.age, Self.contentLifetime) }, from: id, on: link) }
+    }
+
+    private func isRecent(_ age: Int64, _ window: TimeInterval) -> Bool {
+        age >= 0 && Double(age) <= window * 1000 && age <= SyncClock.wallMillis - vault.state.joinedAt
     }
 
     func sendRekey(on link: SyncLink) {

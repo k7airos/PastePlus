@@ -79,6 +79,9 @@ final class SyncTestDevice: @unchecked Sendable {
     private(set) var engine: SyncEngine
     /// 假剪贴板。直接改它，相当于换上了一份没有交给引擎的内容，例如从历史粘贴。
     let clipboard = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// 打开后像真实的应用一样记着自己复制过什么，别的设备来补收时拿得出来。
+    var keepsHistory = false
+    private let history = OSAllocatedUnfairLock<[SyncTimestamp: SyncLocalClip]>(initialState: [:])
     private let lock = NSLock()
     private var snapshot = Snapshot()
     private var reader: Task<Void, Never>?
@@ -104,6 +107,7 @@ final class SyncTestDevice: @unchecked Sendable {
         let log = SyncTestLog.current
         configuration.log = { log.add("\(name)  \($0)") }
         configuration.isOnClipboard = { [clipboard] fingerprint in clipboard.withLock { $0 == fingerprint } }
+        configuration.recall = { [history] id in history.withLock { $0[id] } }
         configure(&configuration)
         self.configuration = configuration
         engine = try SyncEngine(configuration: configuration)
@@ -222,10 +226,14 @@ final class SyncTestDevice: @unchecked Sendable {
         )!
         clipboard.withLock { $0 = clip.fingerprint }
         let publication = await engine.publish(clip)
+        if keepsHistory, let id = publication.id { history.withLock { $0[id] = clip } }
         // 先后按毫秒比较。真实的人不可能在一毫秒内换一台电脑再复制一次。
         try await Task.sleep(for: .milliseconds(2))
         return (clip.fingerprint, publication)
     }
+
+    /// 用户从历史里删掉了这一条。
+    func forget(_ id: SyncTimestamp) { history.withLock { $0[id] = nil } }
 
     @discardableResult
     func copy(_ text: String, presence: SyncPresence = .acting) async throws -> String {

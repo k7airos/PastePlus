@@ -53,8 +53,8 @@ enum SyncRelayTests {
                     return "\(name) (\(String(format: "%.1f", SyncClock.now - start)) s)"
                 }
             }
-            for (name, test) in tests { add(name) { try await test(relay) } }
-            if let windows { for (name, test) in windowsTests { add(name) { try await test(relay, windows) } } }
+            for (name, test) in tests + hostedTests { add(name) { try await test(relay) } }
+            if let windows { for (name, test) in windowsTests + hostedWindowsTests { add(name) { try await test(relay, windows) } } }
             for try await line in group { print(line) }
         }
         print("Sync relay checks passed")
@@ -492,7 +492,7 @@ enum SyncRelayTests {
         pc.run("join", ["code": mac.engine.recoveryCode!, "relay": relay.address, "access": SyncTestRelay.code])
     }
 
-    private static func expectRelayed(_ mac: SyncTestDevice, _ pc: SyncWindowsPeer, line: Int = #line) async {
+    static func expectRelayed(_ mac: SyncTestDevice, _ pc: SyncWindowsPeer, line: Int = #line) async {
         await waitUntil("\(mac.name) 与 \(pc.name) 经过中继连上", line: line) {
             mac.status.devices.first { $0.id == pc.id }?.connection == .relay && pc.now.status?.devices?.first { $0.id == mac.status.deviceID }?.route == "Relay"
         }

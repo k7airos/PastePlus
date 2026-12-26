@@ -6,13 +6,15 @@ import PastePlusSync
 final class SyncWindowsPeer: @unchecked Sendable {
     struct Device: Decodable { let id, name, platform, direct, route: String; let slowness: String?; let color: Int; let isConnected: Bool }
     struct Joining: Decodable { let id: String?; let name, digits: String }
+    struct Plan: Decodable { let until: Int64; let trial: Bool }
 
     /// 各种事件共用一个类型，没有的字段就是空的。
     struct Event: Decodable {
         let event: String
         var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason, relay: String?
         var requests, waits: [Joining]?
-        var quota: String?
+        var quota, invite: String?
+        var plan: Plan?
         var html, rtf, native, image: Data?
         var isConfigured, isCurrent, isSent, isDirect: Bool?
         var port: UInt16?

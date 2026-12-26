@@ -20,6 +20,8 @@ public final class SyncEngine: @unchecked Sendable {
         public var filesToKeep: @Sendable () async -> [URL]? = { [] }
         /// 接收之前问一声：剪贴板上是不是已经有这份内容了。参数是内容指纹。
         public var isOnClipboard: @Sendable (String) async -> Bool = { _ in false }
+        /// 有设备来补收本机以前的一次复制，从历史里重新读。已经删掉的返回 nil，就不发了。
+        public var recall: @Sendable (SyncTimestamp) async -> SyncLocalClip? = { _ in nil }
 
         package var port: UInt16 = SyncProtocol.defaultPort
         package var timing = Timing()
@@ -109,6 +111,11 @@ public final class SyncEngine: @unchecked Sendable {
     var lastLocal: SyncLocalClip?
     /// 收到的复制一份一份来，不打乱先后。
     var checking: Task<Void, Never>?
+    /// 已经去要、还没到的那些错过的复制，以及它们是什么时候复制的。
+    var missed: [SyncTimestamp: Date] = [:]
+    /// 其他设备来补收的，一份传完再读下一份。
+    var recalls: [SyncRecall] = []
+    var isRecalling = false
     lazy var transport = SyncTransport(engine: self)
     let relay: SyncRelayClient
     /// 这台电脑现在有没有网络。
@@ -121,6 +128,10 @@ public final class SyncEngine: @unchecked Sendable {
     var declinedUntil: TimeInterval = -.infinity
     /// 本机正等着别的设备同意，按连接编号记。
     var joinWaits: [Int: SyncJoinWait] = [:]
+    /// 由连接码推导的临时钥匙，正等着新电脑来时才有。
+    var inviteKey: SyncSpaceKey?
+    /// 用了这个连接码的电脑。
+    var inviteGuest: String?
 
     private var nextLinkNumber = 0
     private var housekeeping: DispatchSourceTimer?
@@ -241,6 +252,8 @@ public final class SyncEngine: @unchecked Sendable {
             guard self.isWatched != isWatched else { return }
             self.isWatched = isWatched
             guard isWatched, self.isRunning else { return }
+            // 也许刚在别处续了费，或者刚连上网。
+            if case .failed = self.relay.state { self.relay.reconnect() }
             for device in self.vault.state.devices {
                 let peer = self.peer(device.id)
                 if let main = peer.main { self.probe(main, of: peer) } else { self.dial(device.id) }
@@ -280,12 +293,17 @@ public final class SyncEngine: @unchecked Sendable {
         vault.forget()
         policy = SyncRelayPolicy(device: vault.identity.id, latest: vault.state.latest)
         manualEndpoints = []
-        outgoing = SyncOutgoingStore()
-        (currentArrival, lastLocal) = (nil, nil)
+        forgetCopies()
         issues.removeAll { ![.removed, .outdatedCode, .declined].contains($0) }
         (approvals, approved, joinWaits, lastRelayedDial) = ([:], [], [:], [:])
         saveNow()
         emitStatus()
+    }
+
+    /// 换到另一组设备时，以前的复制不能带过去。
+    func forgetCopies() {
+        outgoing = SyncOutgoingStore()
+        (currentArrival, lastLocal, missed, recalls) = (nil, nil, [:], [])
     }
 
     func rotateKey(removing removedID: String?) {
@@ -454,6 +472,8 @@ public final class SyncEngine: @unchecked Sendable {
         status.hasNetwork = hasNetwork
         status.joinRequests = approvals.values.map(\.request).sorted { $0.id < $1.id }
         status.joinWaits = joinWaits.sorted { $0.key < $1.key }.map(\.value)
+        // 登记好了才给用户看，免得另一台输入时还找不到。
+        status.invite = inviteKey == nil ? nil : vault.invite
         guard status != lastStatus else { return }
         lastStatus = status
         emitter.yield(.status(status))
@@ -489,6 +509,8 @@ public final class SyncEngine: @unchecked Sendable {
         timer.resume()
         housekeeping = timer
         updateRelay()
+        reviewInvite()
+        registerInvite()
         discardUnfinishedFiles()
         cleanReceivedFiles()
         dialEveryone()
@@ -512,6 +534,7 @@ public final class SyncEngine: @unchecked Sendable {
         for link in Array(links.values) where !link.isClosed { link.closeAfterSending() }
         transport.stop()
         updateRelay()
+        (inviteKey, inviteGuest, relay.invite) = (nil, nil, nil)
         emitStatus()
     }
 
@@ -542,6 +565,8 @@ public final class SyncEngine: @unchecked Sendable {
         for link in links.values where link.isWaitingForApproval && now - link.lastReceived >= heartbeat { link.probe(timeout: configuration.timing.probe) }
         // 旧钥匙过期之后，不再守着它的空间。
         updateRelay()
+        remindOfPlan()
+        reviewInvite()
         // 一直没有数据进来时，也要让界面上的速度跟着降下来。
         for transfer in transfers.values where transfer.status.phase == .running && transfer.draft.transferSize > 0 { report(transfer, .running) }
         // 用恢复码加入后还没找到任何设备：附近有的话隔一会儿再试一次。

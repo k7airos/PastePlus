@@ -90,8 +90,19 @@
       },
       "index" : 1,
       "plain" : "30313233343536373839",
-      "sealed" : "mgJ5ZkLo+AG8tV5DQO7iFXoVwoZkxY2MLS5Qbe/Nfa51z8XI7RQ=",
+      "sealed" : "NQWXntmdZS6O5a627eENhrurD1zZTlSYBuxXUEiWBAQ7hFAR7bg=",
       "writer" : "swift"
+    },
+    {
+      "blob" : {
+        "id" : "00112233445566ff",
+        "key" : "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=",
+        "size" : 262154
+      },
+      "index" : 1,
+      "plain" : "39383736353433323130",
+      "sealed" : "gzWu/X1DdtKHMnwO152kgHvb1ozWx2aFYVDUVyL0Xntpgf+cfKw=",
+      "writer" : "csharp"
     }
   ],
   "endpoints" : [
@@ -173,7 +184,7 @@
       },
       "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
       "meta" : "{\"type\":\"test\"}",
-      "sealed" : "UFBFMQAAAFp7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAwIiwidG8iOiIqIiwidiI6MX2TblMOjn8/aYA0Yu0STifMNbAfQGMHFWkIkGujddoP71ihwJYcJ352dTPbCbDXLEBbdiggucTdCAxG9SBYYj64YiFK9pYAH2eW2ViSfc5UUTX/aL/gBl92Y6nh9EFGLXZUrea8IqWzrNRehX3+hypFpBti4WQK0dqqP+Qqbg7Q7D00pMtZRooreMDVg2koWQzCE6aITbF2mdoNdOHkCx8g1aYdu9N5vPIHZhsf/BqlBJJKCbk3V469uBAzcJlvQ05Ojv3KVKhYdk1cTz+OpgU/8QIXqg7LD/aQZ+GRLRU95hbveKbnYWFi/+/rVJe5F5DDoGUdtKUuukNniMtKILzMv8e+3ZGYa7Za+HVMmrorwPE3ep5kn0GegqwdNA==",
+      "sealed" : "UFBFMQAAAFp7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAwIiwidG8iOiIqIiwidiI6MX3maNSV90nxodJ3okF5j4J7ntaEmT+gyalYj3pFS9Xr++lmfpo0M20l6XM1jGXclyaQKqMvf0rqt2lDyPjfV45PpD8IUyoMPc/O6UeD3UluUxWJZBDxi+YbdtDlZoZ5dHsaGRVlzb7/uBN6LxkPGFw/4WwM4duph7RNmSU4+/AlM4ViT8sAaMdeixZJsJsT3QstoDKwAu7SLRoOU4ldfS5t4tlZ5dSIZBJd6Rv0CnReVGicMyd3rI/4hj6p0YlKyS/fgRyY3/EEy8jykEwthDzxgj+c/HwzAd1ltaKlWGKEKuDHL+IP7/Bpor2xBPmASoCjlghd6TyeOdzwD86sZ0FwRYF92r4mVBAEOID5N0VItT/aavllaMLEoFn4bA==",
       "writer" : "swift"
     },
     {
@@ -187,7 +198,7 @@
       },
       "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
       "meta" : "{\"type\":\"test\"}",
-      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAxIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX1Xo+jWx1YhEEy7SmxrDz6VEXEo///COAukR/fyuLsm+ilyD+/ygyAUGNXDzu6uurOc/odHm5gk8zHubH0JbHr0DbGtWNdate09eGR6Abbya2WE+fwelfhvlfMFGCGGjeZEw4b7WO02Tq7TSu5Fs8S/cEOc0eH/zIhauTCCBBxk2YEEMHlGZiZvNjFJxSROfZ5ZblyGqcdhYrbg+4ya51itrWDtK2SE/SQElKSddoUfDx+llM/nqqWgt5fTESSQ25PHC1Rj5ijS44LJJkgXo42q5u+oEtHjecSw+mY5AkHCu5ye6LVJWOoZKClUwJU2/PTAKDA+GLMka84Nd59PamQyUCrpOIS4P3jrJ3fqzXJef+7zKc574APr7a8SUw==",
+      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAxIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX2/RU+HZflvgedd3rpTUwei+sTjXvvft5G5h6Xo0uRV94eNqNcfOp7l1DxmBI2CZvJGFJV5QIG/AHmN3uKkLSw6M9BP07DSGJdr/hM0OSgUOANnBB+BHvltavWWcjfkiJso6BaRjifJgu5Pp49pQgi7enLDOKnbIJ/qFCIO7Y2xDQhsDjPCmoClcRr/w2empxhyxhDdm0OJFQ03rW6qSzix3+iFB2aRVPtZDh6+qOO2xkYBhn/eb7kg9AsgYNXS2lhDhXFNpdOYWmtmXTRNx3rx85BPW4C9mZ3UXRcurFFMF2OnsWAfmz3gOwFuzFzRFTPvFZ4QGsCJ21iIsB9OMs0xxF6/0c+EZjegSjkICSR/ouJ9aE7ZWCUfvcsE+Q==",
       "writer" : "swift"
     },
     {
@@ -201,8 +212,50 @@
       },
       "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
       "meta" : "{\"type\":\"test\"}",
-      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAyIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX0/nQyjFPAByj0iOMytVknhJnqu9gpUMLh5pKQblvsktaILsLStStjFXG4di2l/p6Q5VCh0SnsxFaYWxa9dd/W3duC6nNn8f8WxlgjbqdIH0qrBZJYPNkYDaUvfyaZx/SzRP/hQBqJ9+8MpC3icG3ffGflVfDYGo+K2Vy7Gorrk0OPGY5bZ0gAy6Ewr+1tpR6o2YpGjpw2qFTL7rQaTwt1zW5tYBuWngbnXk0Xzk7rPlwrPpimo3/KYevBBwV0U2OjMrhgaehqBJxrQCLzZrfaFd6QA2BizsaQ5Cfc2LIjARQK9jrIJwE9CN38t1iaadgt7tPdGYectWdhQ5OvN5JAm2i96W3Uj7mO+MosLS4eN6ciV4iWX4nPNJ14PuQ==",
+      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAyIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX2MtTyTwPezJN+IY/7X9kzaWC91kmsUQq8cxm9wJcSRx4yPEyiu79hTR+tA/aiITQ4OfYNIZLAW/EiIafNb29cExeycrf++qu9tmOpH3uzrZ45BpCt/ZItwOxzGbcjzdjjEgihFySPvJGMAKYJiPbagh7ay8egXTGYaHPonoeYMICccaDI64bSbSdfjE0kbwIGilfqlMuzf3EiOOxd+6jc9BtADuaieOWc+NagVU+LBsdUXRlewt/Dzm2wsLISrxzXVEZMtx2LtvLEZiN2+Yh0AJawRgAP4iuxLwCqPV34SrPNGNDJH/B+TeWvqa34L67O61wNEuaPBTglhi6JrBB18kNf0Qid/PMlbHcbgY6lnhWSSLiOPmiRRIOD3lg==",
       "writer" : "swift"
+    },
+    {
+      "body" : "",
+      "header" : {
+        "from" : "1122334455667788",
+        "k" : "a5be69bd822e8eef",
+        "mid" : "1000000000000000",
+        "to" : "*",
+        "v" : 1
+      },
+      "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
+      "meta" : "{\"type\":\"test\"}",
+      "sealed" : "UFBFMQAAAFp7InYiOjEsImsiOiJhNWJlNjliZDgyMmU4ZWVmIiwiZnJvbSI6IjExMjIzMzQ0NTU2Njc3ODgiLCJ0byI6IioiLCJtaWQiOiIxMDAwMDAwMDAwMDAwMDAwIn3aBoAE+GS5qKvESXHpnoa6AJSzqXPr69GKNhfSczkH5ieKwJ78nhyTn0tUBOjfbP1PSsL7PJVdQxJ4m3nhwkM2nYaVmBNXehQFzOYjxBwkzO9W82ZPzDIP39205afrDmSlMh0KolgDU9iJmLv9FkfURY5nSFywR3zR/7RTN9SjXuk1/+/8Wq9LDRfd/0wTdPprRuLb7IrjHRgzwbKTE8n9Q4Ud3/zD/LegNBJp5ztCu9CZ9sWfIbvP+lSolvWGufHUx8XAlLYUHBFZVFMil++X7+2FxaQXmyaYRiJaR9XLmQfMjVaRHSJ1WXK0h3BPhRDmilHcIZRl8WUA72UcGOtWyCh9tuc4I2g37mAIZJ429xkhp81Y7r1VcCaQ5Q==",
+      "writer" : "csharp"
+    },
+    {
+      "body" : "你好，world",
+      "header" : {
+        "from" : "1122334455667788",
+        "k" : "a5be69bd822e8eef",
+        "mid" : "1000000000000001",
+        "to" : "a1b2c3d4e5f60718",
+        "v" : 1
+      },
+      "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
+      "meta" : "{\"type\":\"test\"}",
+      "sealed" : "UFBFMQAAAGl7InYiOjEsImsiOiJhNWJlNjliZDgyMmU4ZWVmIiwiZnJvbSI6IjExMjIzMzQ0NTU2Njc3ODgiLCJ0byI6ImExYjJjM2Q0ZTVmNjA3MTgiLCJtaWQiOiIxMDAwMDAwMDAwMDAwMDAxIn2oIC/kFhNKTDMrGBR5eNMyifdtqbF+K4u6YFQEN42/RbMpPEVtk0ZW92gKwRby70FlZql3calVf6Ag/JZbbiOmFf9qaCzupR3UZaCdaJjXK4IJYJTSxECNf6M+F/kMELuw7jnnW6qeZ4Y+PnuOJDywoLBw9e01Lw7nTqu2EkDvE6QwXseITDWen8mCXD+o4THtIw8cLicMSLtdVFlV31hHowRDA9RfHZHariLdOZ3aJGbY7f6UN5Xs6kiM8z2xJqd59o8oTMnz7lhY9EgfJNHSFnDjQJ1Vm3quLoGp45PIzguhPj3Z7MWt+i3dj5JNqJao73puy6GmcLVxizFi1+aSC3PoHO3j6PE4Np6SzKeUMsT0XBhhzVLnO5K0zw==",
+      "writer" : "csharp"
+    },
+    {
+      "body" : "<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n<p style=\"color:#333\">rich 富文本</p>\n",
+      "header" : {
+        "from" : "1122334455667788",
+        "k" : "a5be69bd822e8eef",
+        "mid" : "1000000000000002",
+        "to" : "a1b2c3d4e5f60718",
+        "v" : 1
+      },
+      "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
+      "meta" : "{\"type\":\"test\"}",
+      "sealed" : "UFBFMQAAAGl7InYiOjEsImsiOiJhNWJlNjliZDgyMmU4ZWVmIiwiZnJvbSI6IjExMjIzMzQ0NTU2Njc3ODgiLCJ0byI6ImExYjJjM2Q0ZTVmNjA3MTgiLCJtaWQiOiIxMDAwMDAwMDAwMDAwMDAyIn3/o2o2rfKpSWBioaNN/bdN4Nk0IPQAwaqTUARGJiYCiCTfDPMZrSJ1xb38iabGldlrcD3qm+6zhUesbyVbAww/7gfoTDn1FXAQBxQIR+2vhvVJCS+qkUTGX0O1NlcP8dl99GBRkRtwDbt5j27JcSBG+3W8iPu8t2azEDQq2c5aF686L27zsSMzlL4Rd69PYQQkzWVAKz/u2Mbo83MbqX92COagpryVk/+dZRWHGo72qr4oU/CS5XigVDrS4rrddHY9VYzTYkKBqmBPpbA8Nk2/2GmQRBEDTuVeRV462jgCYHgAbIG37o/qUrKtwaXE4oiWZEDzW0jEWd/c+kuuABGQBecWdvdU4SrnvpwEBF0MGxQQb4vV4wbkBwnZKw==",
+      "writer" : "csharp"
     }
   ],
   "fileFingerprints" : [
@@ -443,6 +496,71 @@
       ]
     }
   ],
+  "invites" : [
+    {
+      "code" : "K7M2P-9QXRT",
+      "id" : "adcb77749944122fb685963758faf408",
+      "input" : "K7M2P-9QXRT",
+      "relay" : "https://relay.example.com",
+      "seed" : "889f63faa709cb08950fdfb74370eccb2129f8"
+    },
+    {
+      "code" : "00000-0000Z",
+      "id" : "f1a1049838ad94b17bbc35e6c21a51f7",
+      "input" : "00000-0000Z@relay.example.net:8443",
+      "relay" : "https://relay.example.net:8443",
+      "seed" : "987e9068eb13b93c4f088625795d69d95cdd44"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : " k7m2p 9qxrt ",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : "K7M2P9QXRT",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "code" : "0011M-N2345",
+      "input" : "O0ILM-N2345",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : "K7M2P-9QXRT@",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "input" : "K7M2P-9QXRT@a b"
+    },
+    {
+      "input" : "K7M2P-9QXR"
+    },
+    {
+      "input" : "K7M2P-9QXRTT"
+    },
+    {
+      "input" : "KMMMP-QQXRT"
+    },
+    {
+      "input" : "192.168.1.5"
+    },
+    {
+      "input" : "kairos-mac1"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : "K7M2P–9QXRT",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "input" : ""
+    },
+    {
+      "input" : "你好"
+    }
+  ],
   "messages" : [
     "{\"device\":\"a1b2c3d4e5f60718\",\"epoch\":3,\"instance\":\"ab\",\"keyID\":\"0011223344556677\",\"purpose\":\"bulk\",\"type\":\"hello\"}",
     "{\"clock\":\"1766500000123-0000-a1b2c3d4e5f60718\",\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5},{\"addedAt\":2,\"addrs\":[],\"addrsAt\":0,\"id\":\"ffeeddccbbaa0099\",\"name\":\"\\\"手机\\\" \\\\ /\",\"os\":\"ios\",\"pub\":\"+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s=\",\"renamedAt\":6}],\"latest\":{\"age\":1500,\"id\":\"1766500000123-0000-a1b2c3d4e5f60718\"},\"removed\":[\"ffffffffffffffff\"],\"type\":\"info\"}",
@@ -457,7 +575,8 @@
     "{\"device\":\"a1b2c3d4e5f60718\",\"epoch\":0,\"instance\":\"ab\",\"keyID\":\"0011223344556677\",\"name\":\"新电脑\",\"os\":\"win\",\"purpose\":\"main\",\"type\":\"hello\"}",
     "{\"devices\":[],\"receives\":true,\"relay\":{\"at\":7,\"code\":\"pp-1\",\"url\":\"https://relay.example.com\"},\"removed\":[],\"type\":\"info\"}",
     "{\"name\":\"书房的 Mac\",\"type\":\"wait\"}",
-    "{\"reason\":\"declined\",\"type\":\"bye\"}"
+    "{\"reason\":\"declined\",\"type\":\"bye\"}",
+    "{\"devices\":[],\"receives\":true,\"recent\":[{\"age\":90000,\"id\":\"1766500000123-0000-a1b2c3d4e5f60718\",\"size\":1024},{\"age\":95000,\"id\":\"1766500000123-0000-a1b2c3d4e5f60718\"}],\"removed\":[],\"type\":\"info\"}"
   ],
   "noise" : [
     {
@@ -564,7 +683,8 @@
     "{\"device\":{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5},\"step\":\"confirm\"}",
     "{\"space\":{\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5}],\"epoch\":2,\"removed\":[\"ffffffffffffffff\"],\"seed\":\"BAQEBAQEBAQEBAQEBAQEBAQEBA==\"},\"step\":\"welcome\"}",
     "{\"step\":\"done\"}",
-    "{\"step\":\"cancel\"}"
+    "{\"step\":\"cancel\"}",
+    "{\"relay\":{\"at\":7,\"code\":\"pp-1\",\"url\":\"https://relay.example.com\"},\"space\":{\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5}],\"epoch\":2,\"removed\":[],\"seed\":\"BAQEBAQEBAQEBAQEBAQEBAQEBA==\"},\"step\":\"welcome\"}"
   ],
   "pixelFingerprints" : [
     {
@@ -4703,7 +4823,7 @@
       "nonce" : "0606060606060606060606060606060606060606060606060606060606060606",
       "publicKey" : "d2b963b59d5fa7ba64b7bbdae7d21c626d6ef7d4bfa9821d11b23e9454a6c4d7",
       "seed" : "00000000000000000000000000000000000000",
-      "signature" : "1452797dc0fd76814eef339f0b01db2800c681e5117c5482f465e97ef2bd32a85ec5ace29be1badf7f46022a22523edf53c2952148863c1042e8eee19de14e03",
+      "signature" : "a8576b486dbb04164b8ec8d557a74e40413c1224f2cdc20e144cd75cd5cf69a60b805ca1acad0a3b006e0c9419acfcb57a607f31706f22af02e67921c0502b04",
       "tag" : "051c8e0a314e4a8c7d4cc3dd400c189f",
       "transcript" : "0808080808080808080808080808080808080808080808080808080808080808"
     },
@@ -4714,7 +4834,7 @@
       "nonce" : "0606060606060606060606060606060606060606060606060606060606060606",
       "publicKey" : "6b3d48dd9b88cd5bbb56a038bea62aa30e08c37cf7f83b7e2f6cc29489bc3f51",
       "seed" : "fffffffffffffffffffffffffffffffffffffc",
-      "signature" : "25ac608df03dea107fbd357c3e7553cbbf21cf3ba94a0d235d4fa49d74f79c38f1a9b6d60e7614c41b8bd73b4513b000378716d228b644c0ade132b5705dfd0f",
+      "signature" : "3e9fc1c788ac98adb3c5007d0d83de05c9c689f6b0021b5ca7a39519c30c0bd0199824ff3dc68174828973aa958103a550d271cce98dcc1fe41d999c04cd1006",
       "tag" : "2309b3953457c8e7da88573dfedb918d",
       "transcript" : "0808080808080808080808080808080808080808080808080808080808080808"
     },
@@ -4725,7 +4845,7 @@
       "nonce" : "0606060606060606060606060606060606060606060606060606060606060606",
       "publicKey" : "156abdfbd179c7d070c47e360e28fb21d490b4fc0238fd572ddcc0e2ec7d722c",
       "seed" : "0123456789abcdeffedcba98765432100f1e2c",
-      "signature" : "414448b4d2e9e1f1ed333b2f1bdf03c9ab1240b9eac88f08e1f44c8f9a1d8c794c6162096a9da2ca6254e01ccbabaf6f4e402f6d5c2db2b8ab95e453c7f7370e",
+      "signature" : "8c9b3be1bb1eaafd51722f188d288093bc8dbec5924cd86f0eda57223bbf11a789f9191cfc66c92d34af5e5e0867b9df25df70fc00cb1e777ba637f7a7b6a80e",
       "tag" : "89e9c16a4f4feb4cf45c5d62837fa066",
       "transcript" : "0808080808080808080808080808080808080808080808080808080808080808"
     }

@@ -137,6 +137,19 @@ package struct SyncInfo: Codable, Equatable, Sendable {
         }
     }
 
+    /// 对方不在时本机复制的一份内容。
+    package struct Missed: Codable, Equatable, Sendable {
+        package var id: SyncTimestamp
+        /// 同上，多少毫秒以前复制的。
+        package var age: Int64
+        /// 要另外传的字节数。很小的随事件一起到，没有这一项。
+        package var size: Int64?
+
+        package init(id: SyncTimestamp, age: Int64, size: Int64? = nil) {
+            (self.id, self.age, self.size) = (id, age, size)
+        }
+    }
+
     package var devices: [SyncDeviceRecord]
     package var removed: [String]
     /// 见过的最大时刻。两台电脑的时钟可能差几小时，对齐之后，后复制的才总是排在后面。
@@ -147,11 +160,15 @@ package struct SyncInfo: Codable, Equatable, Sendable {
     package var receives: Bool?
     /// 中继的地址和准入码，整个空间共用。
     package var relay: SyncRelaySettings?
+    /// 本机一天内的复制，新的在前。只在刚连上时带上，对方挑没见过的来要，补进历史。
+    package var recent: [Missed]?
 
     package init(
-        devices: [SyncDeviceRecord], removed: [String], clock: SyncTimestamp?, latest: Latest?, receives: Bool? = nil, relay: SyncRelaySettings? = nil
+        devices: [SyncDeviceRecord], removed: [String], clock: SyncTimestamp?, latest: Latest?, receives: Bool? = nil, relay: SyncRelaySettings? = nil,
+        recent: [Missed]? = nil
     ) {
         self.relay = relay
+        self.recent = recent
         self.devices = devices
         self.removed = removed
         self.clock = clock

@@ -35,7 +35,7 @@ final class SyncRelayClient: @unchecked Sendable {
     }
 
     private static let pingInterval: TimeInterval = 25
-    private static let patience: TimeInterval = 12
+    static let patience: TimeInterval = 12
 
     private let queue: DispatchQueue
     private(set) var setup: Setup?
@@ -46,6 +46,10 @@ final class SyncRelayClient: @unchecked Sendable {
     private(set) var usage = SyncRelayStatus.Usage() { didSet { if usage != oldValue { onChange?() } } }
     /// 中继不再传大内容的原因。
     private(set) var exhaustion: SyncRelayStatus.Exhaustion? { didSet { if exhaustion != oldValue { onChange?() } } }
+    /// 用到什么时候。到期进不去以后也记着，好说清楚是哪天到的。
+    private(set) var plan: SyncRelayPlan? { didSet { if plan != oldValue { onChange?() } } }
+    /// 正等着拿连接码的新电脑来，这是连接码的代号。断线重连以后要重新登记。
+    var invite: String? { didSet { if invite != oldValue, state == .online { register() } } }
 
     var onChange: (() -> Void)?
     /// 传给一台设备的大内容快不起来，或者又快了。
@@ -54,6 +58,8 @@ final class SyncRelayClient: @unchecked Sendable {
     var onPresent: ((SyncSpaceKey, String) -> Void)?
     /// 另一台设备请中继接通本机。
     var onCall: ((Caller, NWConnection) -> Void)?
+    /// 拿着连接码的新电脑来了。
+    var onGuest: ((NWConnection) -> Void)?
     var log: ((String) -> Void)?
 
     private var address: SyncRelayAddress?
@@ -80,7 +86,7 @@ final class SyncRelayClient: @unchecked Sendable {
         address = new.flatMap { SyncRelayAddress(userInput: $0.address) }
         failures = 0
         drop()
-        (name, usage, exhaustion) = ("", .init(), nil)
+        (name, usage, exhaustion, plan) = ("", .init(), nil, nil)
         if address == nil { state = .off } else { connect() }
     }
 
@@ -132,6 +138,8 @@ final class SyncRelayClient: @unchecked Sendable {
         failures += 1
         let delay: TimeInterval = switch problem {
         case .accessDenied, .incompatible, .tooManyDevices: 120
+        // 也许会在另一台电脑上续费。
+        case .expired: 600
         // 流量已经用完，来问的次数也要省着。
         case .closed: 1800
         default: [1, 2, 5, 10, 30][min(failures, 5) - 1]
@@ -170,7 +178,11 @@ final class SyncRelayClient: @unchecked Sendable {
     }
 
     private func send(_ message: SyncRelayMessage) {
-        guard let connection, let data = try? SyncJSON.encode(message) else { return }
+        if let connection { Self.send(message, on: connection) }
+    }
+
+    static func send(_ message: SyncRelayMessage, on connection: NWConnection) {
+        guard let data = try? SyncJSON.encode(message) else { return }
         let context = NWConnection.ContentContext(identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
         connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
     }
@@ -194,12 +206,14 @@ final class SyncRelayClient: @unchecked Sendable {
             limits = message.limits ?? .init()
             name = SyncEngine.cleanName(message.name ?? "")
             exhaustion = nil
+            plan = message.plan
             learn(message.quota)
             present = setup.keys.map { _ in [] }
             for item in message.present ?? [] where present.indices.contains(item.space) { present[item.space].insert(item.device) }
             log?("relay ready, \(present.reduce(0) { $0 + $1.count }) others online")
             keepAlive()
             state = .online
+            if invite != nil { register() }
             for (key, tags) in zip(setup.keys, present) { for tag in tags { onPresent?(key, tag) } }
         case "join":
             guard let (space, tag) = place(message) else { return }
@@ -210,6 +224,8 @@ final class SyncRelayClient: @unchecked Sendable {
             present[space].remove(tag)
         case "pong":
             learn(message.quota)
+            // 另一台电脑续了费。
+            if let plan = message.plan { self.plan = plan }
         case "pace":
             guard let (space, tag) = place(message) else { return }
             onPace?(setup.keys[space], tag, message.slow.flatMap(SyncSlowness.init))
@@ -223,6 +239,9 @@ final class SyncRelayClient: @unchecked Sendable {
             let reason = message.reason.flatMap(Refusal.init) ?? .busy
             if let reason = reason.exhaustion { exhaustion = reason }
             message.id.flatMap { requests.removeValue(forKey: $0) }?(.failure(.init(reason: reason)))
+        case "incoming" where message.kind == "pair":
+            guard message.id == invite, let token = message.token, let connection = Self.open(address, "/v1/session", token: token) else { return }
+            onGuest?(connection)
         case "incoming":
             guard let (space, tag) = place(message), let token = message.token,
                   let connection = Self.open(address, "/v1/session", token: token)
@@ -230,18 +249,16 @@ final class SyncRelayClient: @unchecked Sendable {
             onCall?(Caller(key: setup.keys[space], tag: tag, purpose: message.kind == "bulk" ? .bulk : .main), connection)
         case "denied":
             log?("relay denied: \(message.reason ?? "?")")
-            let problem: SyncRelayStatus.Problem? = switch message.reason {
-            case "access": .accessDenied
-            case "devices": .tooManyDevices
-            case "version", "signature": .incompatible
-            case "busy": .busy
-            case "closed": .closed
-            // 被本机的另一条连接顶替，或者以后新增的原因。
-            default: nil
-            }
-            lose(problem)
+            if let plan = message.plan { self.plan = plan }
+            lose(.init(reason: message.reason))
         default: break
         }
+    }
+
+    private func register() {
+        var message = SyncRelayMessage(type: "invite")
+        message.id = invite ?? ""
+        send(message)
     }
 
     private func learn(_ usage: SyncRelayStatus.Usage?) {

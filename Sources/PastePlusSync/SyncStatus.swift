@@ -108,6 +108,8 @@ public struct SyncStatus: Sendable, Equatable {
     public var joinRequests: [SyncJoinRequest] = []
     /// 本机正等着其他设备上的人同意。
     public var joinWaits: [SyncJoinWait] = []
+    /// 给出去、还没有人用的连接码。
+    public var invite: SyncOpenInvite?
 
     public init() {}
 }
@@ -122,6 +124,8 @@ public enum SyncNotice: Sendable, Equatable {
     case peerNeedsUpgrade(name: String)
     /// 只能走中继，而这份内容太大，没有接收。
     case tooLargeForRelay(name: String, limit: Int64)
+    /// 中继快到期了，或者刚到期。每个到期时间各说一次。
+    case relayPlan(SyncRelayPlan)
 }
 
 public struct SyncClipSummary: Sendable, Equatable {
@@ -208,6 +212,8 @@ public enum SyncPairingFailure: Sendable, Equatable {
     /// 10 分钟内失败次数太多。
     case tooManyAttempts
     case connectionLost
+    /// 中继上没有这个连接码：输错了、用过了、过期了，或者给出它的电脑没有联网。
+    case unknownInvite
 }
 
 public enum SyncPairingState: Sendable, Equatable {
