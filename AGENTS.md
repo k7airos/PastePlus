@@ -21,6 +21,7 @@ This is a dual-platform native desktop repository for **PastePlus**:
   - `windows/src/PastePlus.App/` — WinUI 3 interface.
   - `windows/tests/PastePlus.Tests/` — xUnit test suite.
   - Windows-specific agent rules live in `windows/AGENTS.md`, UI design spec in `windows/DESIGN.md`, and build instructions in `windows/README.md`.
+- **Relay server (Go):** `relay/` — standalone service that joins two devices that can't reach each other; it only passes ciphertext. Its memory use must never depend on content size: no queues, fixed buffers, everything counted in `limits.go`. Deployment guide in `relay/README.md`.
 - Treat `.build/`, `dist/`, `windows/**/bin/`, and `windows/**/obj/` as generated output (gitignored).
 
 **Naming:** Package / targets / on-disk executable are `PastePlus` / `PastePlusCore`. Official macOS Bundle ID is `local.pasteplus` (forks must change this per `TRADEMARK.md`). User data lives in `~/Library/Application Support/PastePlus/` on macOS and `%LOCALAPPDATA%\PastePlusData\` (or user-selected path) on Windows.
@@ -44,6 +45,7 @@ This is a dual-platform native desktop repository for **PastePlus**:
 ### Cross-device sync
 
 - `Scripts/test-sync-interop.sh`: build both sync engines and connect them to each other on this Mac (needs the .NET SDK). Run it after changing the protocol on either side; both sides must change together.
+- `Scripts/test-relay.sh`: test the relay and sync both engines through a real one (needs Go). Run it after changing `relay/` or anything relay-related in either engine.
 - Design, rules, and wire format: `docs/superpowers/specs/2026-12-23-cross-device-sync-design.md`.
 
 ### Self-debug tools (debug builds only)
