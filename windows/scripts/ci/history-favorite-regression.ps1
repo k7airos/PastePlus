@@ -432,4 +432,20 @@ catch {
 }
 finally {
     if ($null -ne $script:app -and -not $script:app.HasExited) { Stop-Process -Id $script:app.Id -Force }
+    $db = Join-Path $Data 'database.sqlite3'
+    if (Test-Path $db) {
+        try {
+            Start-Sleep -Milliseconds 300
+            python -I -c @"
+import json, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1])
+row = db.execute('SELECT payload FROM settings WHERE id = 1').fetchone()
+if row:
+    data = json.loads(row[0])
+    data['lastHistoryTab'] = 'all'
+    db.execute('INSERT OR REPLACE INTO settings(id, payload, updated_at) VALUES(1, ?, ?)', (json.dumps(data).encode(), time.time()))
+    db.commit()
+"@ $db
+        } catch { }
+    }
 }

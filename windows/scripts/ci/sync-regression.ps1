@@ -692,6 +692,7 @@ try {
         $video = Join-Path $work "$name.mp4"
         Stop-App
         Set-Setting 'historyPanelStyle' $style
+        Set-Setting 'lastHistoryTab' 'all'
         # 托盘列表这一遍看「减弱动态效果」的样子
         [SyncInput]::Animate($style -ne 'cursor')
         [void](Wait-Until '另一台发现断开' { -not (Test-Connected) })
@@ -892,5 +893,5 @@ finally {
     Stop-App
     Remove-Item (Join-Path $Data 'Sync') -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path (Join-Path $Data 'database.sqlite3')) { Set-Setting 'language' 'system'; Set-Setting 'quickActions' '[]' }
+    if (Test-Path (Join-Path $Data 'database.sqlite3')) { Set-Setting 'language' 'system'; Set-Setting 'quickActions' '[]'; Set-Setting 'lastHistoryTab' 'all' }
 }

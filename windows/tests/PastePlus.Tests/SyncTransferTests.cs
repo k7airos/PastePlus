@@ -197,6 +197,7 @@ public class SyncTransferTests
 
         await StartAsync("只断传输.bin");
         cable.SnapNewest();
+        cable.SlowDown(null);
         await b.Until("接着传完", now => now.Received.Count == 1, within: 30);
         Assert.Equal(connections, bench.Count("乙  connected #"));
 
@@ -206,11 +207,14 @@ public class SyncTransferTests
         await Task.Delay(50);
         cable.Cut();
         await b.Until("显示正在等待", now => now.Transfers[^1].Phase == SyncTransferPhase.Waiting);
+        cable.SlowDown(null);
         cable.Restore();
         await b.Until("回来后传完", now => now.Received.Count == 2, within: 30);
 
         async Task StartAsync(string name)
         {
+            // 先限速避免 200 MB 稀疏文件在高速回环上于观测到 Running 前直接传完，断线/恢复后再解除限速。
+            cable.SlowDown(8 * (int)Megabyte);
             await a.CopyFilesAsync(Sparse(bench, name, 200 * Megabyte));
             await b.Until($"开始传{name}", now => now.Transfers.LastOrDefault() is { Phase: SyncTransferPhase.Running, Completed: > 0 });
         }
@@ -278,11 +282,13 @@ public class SyncTransferTests
     public async Task NewerCopyDoesNotStopTheTransfer()
     {
         using var bench = new SyncTestBench();
-        var devices = await bench.SpaceAsync(["甲", "乙"], configuration => configuration with { Preferences = new SyncPreferences(AutomaticLimit: 8L << 30) });
-        var (a, b) = (devices[0], devices[1]);
+        var (a, b, cable) = await bench.CabledPairAsync(configuration => configuration with { Preferences = new SyncPreferences(AutomaticLimit: 8L << 30) });
+        await bench.SettledAsync(a, b);
+        var devices = new[] { a, b };
         // 甲复制了视频，还没传完就截了一张图；或者乙自己又复制了别的。
         foreach (var other in devices)
         {
+            cable.SlowDown(8 * (int)Megabyte);
             var movie = await a.CopyFilesAsync(Sparse(bench, $"视频 {other.Name}.mp4", 300 * Megabyte));
             await b.Until("开始传", now => now.Transfers.LastOrDefault() is { Phase: SyncTransferPhase.Running, Completed: > 0 });
             // 传大文件的同时，小内容照样马上能到。
@@ -290,18 +296,21 @@ public class SyncTransferTests
             var newest = await other.CopyAsync($"{other.Name}在传输途中的新复制");
             await (other == a ? b : a).ReceivedAsync(newest);
             Assert.InRange(SyncClock.Now - start, 0, 1);
+            cable.SlowDown(null);
             await b.Until("视频照样传完", now => now.Received.Any(clip => clip.Fingerprint == movie), within: 30);
             Assert.Equal(newest, b.Now.Clipboard);
         }
 
         // 用户点了「接收」的也一样。
         b.Engine.Update(new SyncPreferences(AutomaticLimit: 0));
+        cable.SlowDown(8 * (int)Megabyte);
         await a.CopyFilesAsync(Sparse(bench, "用户要的.bin", 300 * Megabyte));
         await b.Until("出现卡片", now => now.Offers.Count == 1);
         b.Engine.AcceptOffer(b.Now.Offers[0].Id);
         await b.Until("开始传", now => now.Transfers[^1] is { IsRequested: true, Completed: > 0 });
         var last = await a.CopyAsync("最后的新复制");
         await b.ReceivedAsync(last);
+        cable.SlowDown(null);
         await b.Until("文件传完", now => now.Received.Any(clip => clip.WasRequested), within: 30);
         Assert.Equal(last, b.Now.Clipboard);
         Assert.DoesNotContain(b.Now.Transfers, item => item.Phase == SyncTransferPhase.Cancelled);
@@ -366,6 +375,7 @@ public class SyncTransferTests
             Timing = configuration.Timing with { TransferPatience = removesPeer ? 60 : 0.5 },
         });
         await bench.SettledAsync(a, b);
+        cable.SlowDown(8 * (int)Megabyte);
         await a.CopyFilesAsync(Sparse(bench, "半途而废.bin", 300 * Megabyte));
         await b.Until("开始传", now => now.Transfers.LastOrDefault() is { Phase: SyncTransferPhase.Running, Completed: > 0 });
         cable.Cut();
