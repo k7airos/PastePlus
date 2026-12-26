@@ -45,6 +45,9 @@ public sealed class UpdateService : IDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _checking = new(1, 1);
     private volatile UpdateInfo? _pending;
+    // 已交给 Update.exe 安装的包不能再换、再删。
+    private readonly Lock _applyGate = new();
+    private bool _applying;
     private readonly bool _detailedProgress;
 
     private volatile string? _downloading;
@@ -209,9 +212,13 @@ public sealed class UpdateService : IDisposable
             // 状态保持“等待重启”：补的过程中用户重启，装的仍是已下载好的那一版。
             _manager.Pending = pending.TargetFullRelease;
             await _manager.DownloadUpdatesAsync(update, null, _shutdown.Token);
-            _pending = update;
-            _manager.Pending = null;
-            _manager.Discard(pending.TargetFullRelease);
+            lock (_applyGate)
+            {
+                if (_applying) return;
+                _pending = update;
+                _manager.Pending = null;
+                _manager.Discard(pending.TargetFullRelease);
+            }
             var version = update.TargetFullRelease.Version.ToString();
             Log.Info($"等待安装的 {pending.TargetFullRelease.Version} 已换成 {version}");
             SetState(new UpdateState(UpdateStatus.ReadyToRestart, version, update.TargetFullRelease.NotesMarkdown));
@@ -238,7 +245,7 @@ public sealed class UpdateService : IDisposable
     /// </summary>
     public bool RestartToApply(bool automatic = false)
     {
-        var pending = _pending;
+        var pending = TakePendingForInstall();
         if (pending is null) return false;
         Log.Info($"安装新版本 {pending.TargetFullRelease.Version}（{(automatic ? "空闲时自动" : "用户确认")}）");
         _manager.WaitExitThenApplyUpdates(
@@ -252,8 +259,18 @@ public sealed class UpdateService : IDisposable
     /// <summary>程序退出前调用：有已下载的更新就在退出后静默应用，不自动重启。</summary>
     public void ApplyOnExitIfReady()
     {
-        var pending = _pending;
+        var pending = TakePendingForInstall();
         if (pending is not null) _manager.WaitExitThenApplyUpdates(pending.TargetFullRelease, silent: true, restart: false);
+    }
+
+    /// <summary>取出要安装的版本；从这时起不再换成更新的版本。</summary>
+    internal UpdateInfo? TakePendingForInstall()
+    {
+        lock (_applyGate)
+        {
+            if (_pending is not null) _applying = true;
+            return _pending;
+        }
     }
 
     private void SetState(UpdateState state)

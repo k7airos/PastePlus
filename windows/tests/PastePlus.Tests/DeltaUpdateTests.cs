@@ -175,6 +175,21 @@ public sealed class DeltaUpdateTests : IDisposable
         Assert.Null(manager.Pending);
     }
 
+    [Fact]
+    public async Task WaitingVersionIsNotReplacedOnceInstallationHasStarted()
+    {
+        var manager = new FakeManager(Source(new FeedFiles(_keys.PrivateKey)), Locator()) { Next = Update("0.2.0", delta: false) };
+        using var service = new UpdateService(manager);
+        await service.CheckAndDownloadAsync();
+
+        manager.Next = Update("0.3.0", delta: true);
+        Assert.Equal("0.2.0", service.TakePendingForInstall()?.TargetFullRelease.Version.ToString());
+        await service.ReplacePendingAsync();
+        Assert.Empty(manager.Discarded);
+        Assert.Equal("0.2.0", service.State.Version);
+        Assert.Equal("0.2.0", service.TakePendingForInstall()?.TargetFullRelease.Version.ToString());
+    }
+
     private SignedFeedSource Source(FeedFiles files) => new(BaseUrl, _keys.PublicKey, files);
 
     private TestVelopackLocator Locator() => new("PastePlus", "0.1.0", _packages, null, _packages, null);
