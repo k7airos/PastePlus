@@ -390,6 +390,24 @@ public sealed class ScrollingCaptureTests
         Assert.Equal(expected, actual);
     }
 
+    [Fact]
+    public void ComposeAndDisposeReleaseStripsAndStopAccepting()
+    {
+        var page = PageOf("article");
+        var stitched = Stitch("article", Extras.Footer, [100, 200, 300]).Session;
+        Assert.Equal(page.Ideal(100, 300, Extras.Footer), stitched.Compose(out var height));
+        Assert.Equal(LongPage.View + 200, height);
+        // 条带已经放掉：不再接画面，也没有第二份成品。
+        Assert.Equal(ScrollingStep.Waiting, stitched.Accept(page.Frame(400, Extras.Footer)));
+        Assert.Empty(stitched.Compose(out height));
+        Assert.Equal(0, height);
+
+        var cancelled = Stitch("article", Extras.Footer, [100, 200]).Session;
+        cancelled.Dispose();
+        cancelled.Dispose();
+        Assert.Equal(ScrollingStep.Waiting, cancelled.Accept(page.Frame(300, Extras.Footer)));
+    }
+
     private static (ScrollingStep[] Steps, ScrollingCaptureSession Session) Stitch(string kind, Extras extras, int[] tops, int maximumHeight = ScrollingCapturePolicy.MaxOutputHeight)
     {
         var session = new ScrollingCaptureSession(LongPage.Width, LongPage.View, maximumHeight);

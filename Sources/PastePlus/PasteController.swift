@@ -390,6 +390,7 @@ private final class PasteTrace {
         parts.append(contentsOf: marks)
         parts.append("mainQueue=\(mainQueueLag.map(Self.milliseconds) ?? "-")")
         parts.append("total=\(Self.milliseconds(total))")
+        parts.append(ProcessMemory.logNote())
         let message = parts.joined(separator: " ")
         if result == "pasted" {
             DiagnosticLogger.info(.paste, message)

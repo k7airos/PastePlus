@@ -146,17 +146,24 @@ public final class ScrollingCaptureAccumulator {
         }
     }
 
+    /// 拼成一整张，只能调用一次：每段拷进结果后立刻释放，条带和成品不会同时占两份内存。
     public func compose() -> ScrollingCaptureStitchResult? {
+        if let footer { parts.append(footer) }
+        footer = nil
+        reachedLimit = true
         guard !parts.isEmpty else { return nil }
-        let pieces = parts + (footer.map { [$0] } ?? [])
-        var rgba = [UInt8]()
-        rgba.reserveCapacity(estimatedHeight * width * 4)
-        for piece in pieces { rgba.append(contentsOf: piece.rgba) }
-        return ScrollingCaptureStitchResult(
-            image: ScrollingCapturePixelBuffer(width: width, height: rgba.count / (width * 4), rgba: rgba),
-            truncated: truncated,
-            stripCountUsed: stripCount
-        )
+        let rows = parts.reduce(0) { $0 + $1.height }
+        parts.reverse()
+        let image = ScrollingCapturePixelBuffer(width: width, height: rows) { target in
+            var offset = 0
+            while let piece = parts.popLast() {
+                piece.pixels.withUnsafeBytes {
+                    UnsafeMutableRawBufferPointer(rebasing: target[offset...]).copyMemory(from: $0)
+                    offset += $0.count
+                }
+            }
+        }
+        return ScrollingCaptureStitchResult(image: image, truncated: truncated, stripCountUsed: stripCount)
     }
 
     /// A narrow thumbnail of everything stitched so far, sampled straight from the strips.
@@ -166,22 +173,27 @@ public final class ScrollingCaptureAccumulator {
         guard total > 0 else { return nil }
         let outputWidth = min(width, targetWidth)
         let outputHeight = max(1, total * outputWidth / width)
-        var rgba = [UInt8]()
-        rgba.reserveCapacity(outputWidth * outputHeight * 4)
-        var index = 0
-        var top = 0
-        for row in 0..<outputHeight {
-            let source = row * total / outputHeight
-            while source >= top + pieces[index].height {
-                top += pieces[index].height
-                index += 1
-            }
-            let line = (source - top) * width * 4
-            for column in 0..<outputWidth {
-                let pixel = line + column * width / outputWidth * 4
-                rgba.append(contentsOf: pieces[index].rgba[pixel..<(pixel + 4)])
+        return ScrollingCapturePixelBuffer(width: outputWidth, height: outputHeight) { target in
+            var index = 0
+            var top = 0
+            for row in 0..<outputHeight {
+                let source = row * total / outputHeight
+                while source >= top + pieces[index].height {
+                    top += pieces[index].height
+                    index += 1
+                }
+                let line = (source - top) * width * 4
+                pieces[index].pixels.withUnsafeBytes { bytes in
+                    for column in 0..<outputWidth {
+                        let pixel = line + column * width / outputWidth * 4
+                        target.storeBytes(
+                            of: bytes.loadUnaligned(fromByteOffset: pixel, as: UInt32.self),
+                            toByteOffset: (row * outputWidth + column) * 4,
+                            as: UInt32.self
+                        )
+                    }
+                }
             }
         }
-        return ScrollingCapturePixelBuffer(width: outputWidth, height: outputHeight, rgba: rgba)
     }
 }

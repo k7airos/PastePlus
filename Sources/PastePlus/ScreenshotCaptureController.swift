@@ -1505,7 +1505,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 let renderPinStyle = pinStyle
                 let pinResult: PinRenderResult? = await Task.detached(priority: .userInitiated) {
                     autoreleasepool {
-                        guard let baseImage = Self.cropImage(snapshot: snapshot),
+                        guard let baseImage = Self.pinBaseImage(snapshot: snapshot),
                               let data = ScreenshotRenderer.renderCropped(
                                   cropped: baseImage,
                                   selection: snapshot.selection,
@@ -1526,6 +1526,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 let displaySize = NSSize(width: selection.width, height: selection.height)
                 guard ScreenshotPinBoard.shared.canPin(
                     image: image,
+                    baseImage: pinResult.baseImage,
                     displaySize: displaySize,
                     anchorCenter: anchor,
                     preferredScreen: targetScreen
@@ -1786,7 +1787,7 @@ final class ScreenshotCaptureController: ObservableObject {
         imageRenderTask = Task { @MainActor [weak self] in
             let work = Task.detached(priority: .userInitiated) { () -> PinRenderResult? in
                 autoreleasepool {
-                    guard let baseImage = Self.cropImage(snapshot: snapshot),
+                    guard let baseImage = Self.pinBaseImage(snapshot: snapshot),
                           let data = ScreenshotRenderer.renderCropped(
                               cropped: baseImage,
                               selection: snapshot.selection,
@@ -1824,6 +1825,7 @@ final class ScreenshotCaptureController: ObservableObject {
                 })
             guard ScreenshotPinBoard.shared.canPin(
                 image: image,
+                baseImage: pinResult.baseImage,
                 displaySize: displaySize,
                 anchorCenter: anchor,
                 preferredScreen: screen
@@ -5174,6 +5176,11 @@ final class ScreenshotCaptureController: ObservableObject {
                 self.imageWithDisplayColorSpace(rawImage, for: $0)
             } ?? rawImage
             let truncated = result.truncated || triggeredByLimit
+            DiagnosticLogger.info(
+                .screenshot,
+                "long capture stitched size=\(cgImage.width)x\(cgImage.height) strips=\(result.stripCountUsed) "
+                    + ProcessMemory.logNote()
+            )
             self.applyLongImageResult(cgImage, truncated: truncated)
             SoundFeedbackManager.shared.play(.screenshotComplete)
         }
@@ -7409,6 +7416,15 @@ final class ScreenshotCaptureController: ObservableObject {
         )
     }
 
+    /// 贴图会一直留着这张底图供再次编辑，所以只拷走选区，不拖着整屏画面。
+    private nonisolated static func pinBaseImage(snapshot: ScreenshotRenderSnapshot) -> CGImage? {
+        guard let cropped = cropImage(snapshot: snapshot) else { return nil }
+        let sources = snapshot.displaySources.isEmpty ? [snapshot.source] : snapshot.displaySources.map(\.cgImage)
+        // 选区就是整张原图（长截图、整屏贴图）时没有多余的部分，不必再拷。
+        if sources.contains(where: { $0.width == cropped.width && $0.height == cropped.height }) { return cropped }
+        return cropped.detachedCopy()
+    }
+
     private nonisolated static func renderPNGData(snapshot: ScreenshotRenderSnapshot) -> Data? {
         renderData(snapshot: snapshot, format: .png)
     }
@@ -8924,7 +8940,7 @@ final class ScreenshotCaptureController: ObservableObject {
         var message = "session end via=\(caller) phase=\(phase) annotations=\(annotations.count)"
         message += " pin=\(isEditingPin) longImage=\(isLongImageSession)"
         message += " durationMs=\(durationMs.map(String.init) ?? "?")"
-        message += " footprintMB=\(ProcessMemory.footprintMB().map(String.init) ?? "?")"
+        message += " " + ProcessMemory.logNote()
         DiagnosticLogger.info(.screenshot, message)
     }
 
