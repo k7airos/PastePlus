@@ -6,17 +6,17 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 // codeEntry 是名单里的一个准入码。只存哈希，名单泄露了也还原不出准入码。
-// 以后收费时，由收费系统改写这份名单：开通就加一条，到期就改日期。
+// 要卖的先成批生成，放到店里去；第一次使用才开始计时，之后的事中继自己记着（见 plans.go），不用再改名单。
 type codeEntry struct {
 	Name string `json:"name"`
 	Hash string `json:"hash"`
@@ -28,7 +28,9 @@ type codeEntry struct {
 	RateKBps *int64 `json:"rateKBps,omitempty"`
 	// 同时在线几台设备。
 	Devices int `json:"devices,omitempty"`
-	// 到期日，例如 2027-03-01，当天仍可用。
+	// 从第一次使用起，有效多少天。
+	Days int `json:"days,omitempty"`
+	// 固定的到期日，例如 2027-03-01，当天仍可用。和 days 二选一。
 	Expires  string `json:"expires,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
 }
@@ -51,17 +53,6 @@ func newCode() string {
 	return text[:5] + "-" + text[5:10] + "-" + text[10:15] + "-" + text[15:]
 }
 
-func (e codeEntry) usable(now time.Time) bool {
-	if e.Disabled {
-		return false
-	}
-	if e.Expires == "" {
-		return true
-	}
-	last, err := time.ParseInLocation(time.DateOnly, e.Expires, time.Local)
-	return err == nil && now.Before(last.AddDate(0, 0, 1))
-}
-
 func readCodes(path string) (codeFile, error) {
 	var file codeFile
 	data, err := os.ReadFile(path)
@@ -79,6 +70,9 @@ func readCodes(path string) (codeFile, error) {
 		if entry.Expires != "" {
 			if _, err := time.Parse(time.DateOnly, entry.Expires); err != nil {
 				return file, fmt.Errorf("%s: %q: %w", path, entry.Name, err)
+			}
+			if entry.Days > 0 {
+				return file, fmt.Errorf("%s: %q has both days and expires", path, entry.Name)
 			}
 		}
 		seen[entry.Name] = true
@@ -115,11 +109,16 @@ func writeFile(path string, value any) error {
 // account 是一份额度：一个准入码，或开放模式下的一个来源地址。额度跟着它走，换空间密钥也重置不了。
 type account struct {
 	name string
+	// 现在用的是哪个准入码。开放模式和重启后还没有人登录过的没有。由 accounts.mu 保护。
+	hash string
 
 	mu     sync.Mutex
 	limits accountLimits
-	usable bool
-	used   int64
+	// 用到什么时候。没有期限的是 nil。
+	term *term
+	// 不能再用的原因：access 是停用了，expired 是到期了。空的表示能用。
+	refusal string
+	used    int64
 	// 这个月里，今天以前用掉的。
 	before  int64
 	devices int
@@ -161,15 +160,21 @@ func (a *account) quota() *quota {
 	return &quota{Day: a.used, DayLimit: a.limits.daily, Month: a.before + a.used, MonthLimit: a.limits.monthly}
 }
 
-func (a *account) isUsable() bool {
+func (a *account) refused() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.usable
+	return a.refusal
 }
 
-func (a *account) apply(limits accountLimits, usable bool) {
+func (a *account) plan() *term {
 	a.mu.Lock()
-	a.limits, a.usable = limits, usable
+	defer a.mu.Unlock()
+	return a.term
+}
+
+func (a *account) apply(limits accountLimits, term *term, refusal string) {
+	a.mu.Lock()
+	a.limits, a.term, a.refusal = limits, term, refusal
 	a.mu.Unlock()
 	a.bulkRate.setRate(limits.rate, max(limits.rate, 256<<10))
 }
@@ -187,14 +192,14 @@ type usage struct {
 	Months map[string]map[string]int64 `json:"months"`
 	// 整台服务器这个计费周期进出一共多少字节。
 	Server *serverUsage `json:"server,omitempty"`
+	// 每个准入码用到什么时候，按哈希记。
+	Plans map[string]*plan `json:"plans,omitempty"`
 }
 
 type serverUsage struct {
 	Since string `json:"since"`
 	Bytes int64  `json:"bytes"`
 }
-
-var errAccess = errors.New("access")
 
 // openAccounts 是开放模式下最多同时记多少个来源，免得有人换着地址把内存撑大。
 const openAccounts = 50_000
@@ -209,11 +214,18 @@ type accounts struct {
 	modified time.Time
 	day      string
 	months   map[string]map[string]int64
-	isDirty  bool
+	plans    map[string]*plan
+	// 刚有人开通，要马上存盘。
+	isUrgent bool
+	// 今天各个来源开了几次试用。
+	trialSources map[string]int
 }
 
 func newAccounts(config *config, meter *meter) (*accounts, error) {
-	a := &accounts{config: config, meter: meter, byName: map[string]*account{}, byHash: map[string]codeEntry{}, months: map[string]map[string]int64{}}
+	a := &accounts{
+		config: config, meter: meter, byName: map[string]*account{}, byHash: map[string]codeEntry{}, months: map[string]map[string]int64{},
+		plans: map[string]*plan{}, trialSources: map[string]int{},
+	}
 	a.day = time.Now().Format(time.DateOnly)
 	if config.usageFile != "" {
 		if data, err := os.ReadFile(config.usageFile); err == nil {
@@ -226,6 +238,9 @@ func newAccounts(config *config, meter *meter) (*accounts, error) {
 			}
 			if saved.Server != nil {
 				meter.restore(*saved.Server)
+			}
+			if saved.Plans != nil {
+				a.plans = saved.Plans
 			}
 			// 停机时跨过了一天：那天的用量还没有并进当月。
 			if saved.Day != a.day && len(saved.Day) == len(time.DateOnly) {
@@ -240,6 +255,7 @@ func newAccounts(config *config, meter *meter) (*accounts, error) {
 			return nil, err
 		}
 	}
+	a.mergeTrials()
 	if config.code != "" {
 		a.byHash[hashCode(config.code)] = codeEntry{Name: "shared"}
 	}
@@ -252,7 +268,7 @@ func (a *accounts) named(name string) *account {
 		return found
 	}
 	created := &account{name: name, bulkRate: newBucket(0, 0), before: a.months[a.day[:7]][name]}
-	created.apply(a.config.defaults(), true)
+	created.apply(a.config.defaults(), nil, "")
 	a.byName[name] = created
 	return created
 }
@@ -273,6 +289,9 @@ func (a *accounts) reload() error {
 		if err != nil {
 			return err
 		}
+		if a.config.usageFile == "" && slices.ContainsFunc(file.Codes, func(entry codeEntry) bool { return entry.Days > 0 }) {
+			return fmt.Errorf("%s: codes with days need -usage, otherwise a restart would forget when they were first used", a.config.codesFile)
+		}
 		a.modified = info.ModTime()
 		a.byHash = map[string]codeEntry{}
 		if a.config.code != "" {
@@ -282,16 +301,27 @@ func (a *accounts) reload() error {
 			a.byHash[strings.ToLower(entry.Hash)] = entry
 		}
 	}
-	// 到期不需要改名单，所以每次都重新看一遍。
-	current := map[string]codeEntry{}
-	for _, entry := range a.byHash {
-		current[entry.Name] = entry
-	}
-	for name, account := range a.byName {
-		entry, exists := current[name]
-		account.apply(a.limits(entry), exists && entry.usable(time.Now()))
-	}
+	a.review(time.Now())
 	return nil
+}
+
+// review 重新看一遍正在用的准入码：停用了、到期了，或者改了上限。
+func (a *accounts) review(now time.Time) {
+	for _, account := range a.byName {
+		if account.hash == "" {
+			continue
+		}
+		hash, entry, exists := a.lookup(account.hash)
+		if !exists {
+			account.apply(a.config.defaults(), nil, "access")
+			continue
+		}
+		term, refusal := a.term(hash, entry, now), ""
+		if term.isOver(now) {
+			refusal = "expired"
+		}
+		account.apply(a.limits(entry), term, refusal)
+	}
 }
 
 func (a *accounts) limits(entry codeEntry) accountLimits {
@@ -311,24 +341,32 @@ func (a *accounts) limits(entry codeEntry) accountLimits {
 	return limits
 }
 
-// find 认出准入码。开放模式下不看准入码，按来源地址算额度。
-func (a *accounts) find(code, source string) (*account, error) {
+// find 认出准入码，不能用时说明原因。开放模式下不看准入码，按来源地址算额度。
+func (a *accounts) find(code, source string, now time.Time) (*account, *term, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.config.open {
 		name := "ip:" + source
 		if a.byName[name] == nil && len(a.byName) >= openAccounts {
-			return nil, errAccess
+			return nil, nil, "access"
 		}
-		return a.named(name), nil
+		return a.named(name), nil, ""
 	}
-	entry, exists := a.byHash[hashCode(code)]
-	if !exists || !entry.usable(time.Now()) {
-		return nil, errAccess
+	hash, entry, exists := a.lookup(hashCode(code))
+	if !exists {
+		return nil, nil, "access"
+	}
+	term := a.term(hash, entry, now)
+	if term.isOver(now) {
+		return nil, term, "expired"
+	}
+	if problem := a.saveIfUrgent(); problem != "" {
+		return nil, nil, problem
 	}
 	found := a.named(entry.Name)
-	found.apply(a.limits(entry), true)
-	return found, nil
+	found.hash = hash
+	found.apply(a.limits(entry), term, "")
+	return found, term, ""
 }
 
 // archive 把一天的用量并进它所在的月份。
@@ -370,13 +408,20 @@ func (a *accounts) settle(now time.Time) error {
 		}
 		a.archive(a.day, finished)
 		a.day = today
+		a.mergeTrials()
+		a.forget(now)
 	}
 	a.meter.roll(now)
+	return a.save()
+}
+
+// save 把用量和期限存盘，调用前要持有锁。
+func (a *accounts) save() error {
 	if a.config.usageFile == "" {
 		return nil
 	}
 	server := a.meter.usage()
-	saved := usage{Day: a.day, Today: map[string]int64{}, Months: a.months, Server: &server}
+	saved := usage{Day: a.day, Today: map[string]int64{}, Months: a.months, Server: &server, Plans: a.plans}
 	for name, account := range a.byName {
 		account.mu.Lock()
 		// 开放模式按地址算额度，地址不落盘。

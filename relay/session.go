@@ -46,8 +46,10 @@ type session struct {
 	server  *server
 	account *account
 	isBulk  bool
-	tokens  [2]string
-	timer   *time.Timer
+	// 新电脑拿着连接码来加入。
+	isPairing bool
+	tokens    [2]string
+	timer     *time.Timer
 	// 两边各是谁，用来告诉它们哪一头慢了。
 	seats [2]seatOwner
 	// 每一边一共发了多少。
@@ -194,6 +196,9 @@ func (s *session) join(ws *websocket.Conn, side int, release func()) {
 		return
 	}
 	s.settle()
+	if s.isPairing {
+		time.AfterFunc(pairingTime, func() { s.close(closePolicy, "timeout") })
+	}
 	limit := newBucket(mainRate, mainBurst)
 	go s.pump(conns[1], conns[0], 0, limit)
 	go s.pump(conns[0], conns[1], 1, limit)
@@ -364,6 +369,10 @@ func (s *session) charge(n int, limit *bucket) time.Duration {
 			return time.Second
 		}
 		return max(global, s.account.bulkRate.take(n))
+	}
+	if s.isPairing && s.carried[0].Load()+s.carried[1].Load() > pairingBytes {
+		go s.close(closePolicy, "limit")
+		return time.Second
 	}
 	// 小消息算进总带宽，但不为它等待，免得大文件把文字堵住。
 	if spent != "" {

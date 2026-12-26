@@ -430,7 +430,7 @@ func TestAccessList(t *testing.T) {
 	key := newKey()
 	one := b.login(code, b.host, newTag(), key)
 	one.expect("ready")
-	account, _ := b.server.accounts.find(code, "")
+	account, _, _ := b.server.accounts.find(code, "", time.Now())
 	account.charge(2 << 20)
 	if account.spent() != "quota" {
 		t.Fatal("quota from the list is not used")
@@ -441,17 +441,17 @@ func TestAccessList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if found, _ := again.find(code, ""); found.spent() != "quota" {
+	if found, _, _ := again.find(code, "", time.Now()); found.spent() != "quota" {
 		t.Fatal("usage was lost")
 	}
 	again.settle(time.Now().AddDate(0, 0, 1))
-	if found, _ := again.find(code, ""); found.spent() != "" {
+	if found, _, _ := again.find(code, "", time.Now()); found.spent() != "" {
 		t.Fatal("a new day should start from zero")
 	}
 	// 改坏了就继续用原来的。
 	os.WriteFile(path, []byte("{oops"), 0o644)
 	os.Chtimes(path, time.Now(), time.Now().Add(time.Minute))
-	if b.server.accounts.reload() == nil || !account.isUsable() {
+	if b.server.accounts.reload() == nil || account.refused() != "" {
 		t.Fatal("a broken list should change nothing")
 	}
 	// 停用后立刻断开。
@@ -467,14 +467,6 @@ func TestAccessList(t *testing.T) {
 	}
 	if m := b.login(code, b.host, newTag(), key).expect("denied"); m.Reason != "access" {
 		t.Fatal(m)
-	}
-}
-
-func TestExpiry(t *testing.T) {
-	day := time.Date(2027, 3, 1, 23, 0, 0, 0, time.Local)
-	entry := codeEntry{Expires: "2027-03-01"}
-	if !entry.usable(day) || entry.usable(day.Add(2*time.Hour)) {
-		t.Fatal("the last day should still count, the next should not")
 	}
 }
 
@@ -557,19 +549,19 @@ func TestMonthlyShare(t *testing.T) {
 	today := time.Now()
 	c := &config{code: "test-code-0001", devices: 8, monthlyMB: 3, usageFile: path}
 	a, _ := newAccounts(c, newMeter(0, 1, today))
-	account, _ := a.find(c.code, "")
+	account, _, _ := a.find(c.code, "", time.Now())
 	account.charge(2 << 20)
 	// 换了一天，用掉的还算在这个月里；换了一个月，从头开始。
 	first := time.Date(today.Year(), today.Month(), 1, 12, 0, 0, 0, time.Local)
 	a.day = first.Format(time.DateOnly)
 	a.settle(first.AddDate(0, 0, 1))
-	account, _ = a.find(c.code, "")
+	account, _, _ = a.find(c.code, "", time.Now())
 	account.charge(1 << 20)
 	if account.spent() != "month" || account.quota().Month != 3<<20 || account.quota().Day != 1<<20 {
 		t.Fatal(account.spent(), *account.quota())
 	}
 	a.settle(first.AddDate(0, 1, 0))
-	account, _ = a.find(c.code, "")
+	account, _, _ = a.find(c.code, "", time.Now())
 	if account.spent() != "" || account.quota().Month != 0 {
 		t.Fatal("a new month should start from zero", *account.quota())
 	}

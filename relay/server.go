@@ -31,6 +31,8 @@ type config struct {
 	trustProxy bool
 
 	dailyMB, monthlyMB, rateKBps, devices int64
+	// 免费试用几天，0 表示不提供；一天最多开多少份。
+	trialDays, trialsPerDay int64
 	// 给这台中继起的名字，设备上会显示。
 	name string
 	// 整台服务器一个计费周期的流量，进出都算。
@@ -63,6 +65,10 @@ const (
 	pendingPerAccount  = 16
 	devicesPerSpace    = 32
 	controlQueueLength = 128
+
+	// 用连接码加入时，两台电脑只交换几 KB，几秒就完。多留一些，但不能拿来传别的。
+	pairingBytes = 256 << 10
+	pairingTime  = time.Minute
 )
 
 type spaceKey [32]byte
@@ -94,7 +100,9 @@ type server struct {
 	pending  map[string]*seat
 	sessions map[*session]struct{}
 	controls map[*control]struct{}
-	closing  bool
+	// 正等着新电脑来的，按连接码算出来的代号找。中继不知道连接码本身，所以加入时说了什么也看不懂。
+	invites map[string]*control
+	closing bool
 }
 
 func newServer(config *config) (*server, error) {
@@ -110,7 +118,7 @@ func newServer(config *config) (*server, error) {
 		maxConns:  max(64, config.memory*6/10/connCost),
 		maxBulks:  max(2, config.memory*3/10/bulkCost),
 		spaces:    map[spaceKey]map[string]member{}, pending: map[string]*seat{},
-		sessions: map[*session]struct{}{}, controls: map[*control]struct{}{},
+		sessions: map[*session]struct{}{}, controls: map[*control]struct{}{}, invites: map[string]*control{},
 	}
 	s.guard = &memoryGuard{limit: config.memory, usage: func() int64 {
 		return memoryInUse(s.conns.Load()*2*2*smallSocketBuffer + s.bulks.Load()*2*2*2*bulkSocketBuffer)
@@ -161,8 +169,9 @@ func (s *server) report() {
 	s.mu.Lock()
 	controls, sessions := len(s.controls), len(s.sessions)
 	s.mu.Unlock()
-	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB",
-		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9)
+	trials, paid := s.accounts.count(time.Now())
+	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB trials=%d plans=%d",
+		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9, trials, paid)
 }
 
 // shed 随机断开一半正在传的大内容，把内存让出来。客户端会续传，不会丢东西。
@@ -185,29 +194,30 @@ func (s *server) shed() {
 
 // expel 断开准入码已经停用或到期的设备。整台服务器这个月的流量用完时，断开所有人。
 func (s *server) expel() {
-	reason := "access"
 	isClosed := s.meter.isEmpty()
-	if isClosed {
-		reason = "closed"
+	refusal := func(account *account) string {
+		if isClosed {
+			return "closed"
+		}
+		return account.refused()
 	}
 	s.mu.Lock()
-	var controls []*control
+	controls, sessions := map[*control]string{}, map[*session]string{}
 	for control := range s.controls {
-		if isClosed || !control.account.isUsable() {
-			controls = append(controls, control)
+		if reason := refusal(control.account); reason != "" {
+			controls[control] = reason
 		}
 	}
-	var sessions []*session
 	for session := range s.sessions {
-		if isClosed || !session.account.isUsable() {
-			sessions = append(sessions, session)
+		if reason := refusal(session.account); reason != "" {
+			sessions[session] = reason
 		}
 	}
 	s.mu.Unlock()
-	for _, control := range controls {
+	for control, reason := range controls {
 		control.deny(reason)
 	}
-	for _, session := range sessions {
+	for session, reason := range sessions {
 		session.close(closePolicy, reason)
 	}
 }
@@ -315,6 +325,9 @@ type message struct {
 	Kind   string `json:"kind,omitempty"`
 	Token  string `json:"token,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// 续费时，原来用的准入码。
+	Previous string `json:"previous,omitempty"`
+	Plan     *term  `json:"plan,omitempty"`
 
 	Spaces  []spaceClaim `json:"spaces,omitempty"`
 	Present []present    `json:"present,omitempty"`
@@ -361,6 +374,8 @@ type control struct {
 	done    chan struct{}
 	once    sync.Once
 	rate    *bucket
+	// 它登记的连接码的代号。由 server.mu 保护。
+	invite string
 }
 
 // send 不等待：对方来不及收控制消息，说明连接已经不行了，断开让它重连。
@@ -438,11 +453,21 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 	if ws.ReadJSON(&login) != nil {
 		return
 	}
-	deny := func(reason string) {
-		ws.WriteJSON(message{Type: "denied", Reason: reason})
-		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(closePolicy, reason), time.Now().Add(time.Second))
+	// 说完这一句就断开。
+	finish := func(last message) {
+		code := websocket.CloseNormalClosure
+		if last.Reason != "" {
+			code = closePolicy
+		}
+		// 猜错太多次的，先不让它再猜。
+		if last.Reason == "access" || last.Reason == "invite" || last.Reason == "signature" {
+			s.failures.add(source)
+		}
+		ws.WriteJSON(last)
+		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, last.Reason), time.Now().Add(time.Second))
 	}
-	if login.Type != "auth" || login.V != protocolVersion || len(login.Spaces) == 0 || len(login.Spaces) > maxSpaces {
+	deny := func(reason string) { finish(message{Type: "denied", Reason: reason}) }
+	if login.V != protocolVersion {
 		deny("version")
 		return
 	}
@@ -450,10 +475,27 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		deny("closed")
 		return
 	}
-	account, err := s.accounts.find(login.Access, source)
-	if err != nil {
-		s.failures.add(source)
-		deny("access")
+	switch login.Type {
+	case "trial":
+		code, term, refusal := s.accounts.trial(source, time.Now())
+		finish(result(message{Type: "redeemed", Access: code, Plan: term}, refusal))
+		return
+	case "redeem":
+		term, refusal := s.accounts.redeem(login.Access, login.Previous, time.Now())
+		finish(result(message{Type: "redeemed", Plan: term}, refusal))
+		return
+	case "meet":
+		token, refusal := s.meet(login.ID)
+		finish(result(message{Type: "session", Token: token}, refusal))
+		return
+	}
+	if login.Type != "auth" || len(login.Spaces) == 0 || len(login.Spaces) > maxSpaces {
+		deny("version")
+		return
+	}
+	account, term, refusal := s.accounts.find(login.Access, source, time.Now())
+	if refusal != "" {
+		finish(message{Type: "denied", Reason: refusal, Plan: term})
 		return
 	}
 	c := &control{ws: ws, account: account, out: make(chan message, controlQueueLength), done: make(chan struct{}), rate: newBucket(10, 60)}
@@ -463,7 +505,6 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		signature, err2 := hex.DecodeString(claim.Signature)
 		if err1 != nil || err2 != nil || len(key) != ed25519.PublicKeySize || !isTag(claim.Device) ||
 			!ed25519.Verify(key, signedText(host, nonce, claim.Device), signature) {
-			s.failures.add(source)
 			deny("signature")
 			return
 		}
@@ -508,6 +549,7 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 
 	ws.SetReadDeadline(time.Now().Add(s.config.controlIdle))
 	var told quota
+	toldPlan := term
 	for {
 		var m message
 		if ws.ReadJSON(&m) != nil {
@@ -524,11 +566,24 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 			if quota := c.account.quota(); *quota != told {
 				answer.Quota, told = quota, *quota
 			}
+			// 另一台电脑续了费。
+			if plan := c.account.plan(); plan != nil && (toldPlan == nil || *plan != *toldPlan) {
+				answer.Plan, toldPlan = plan, plan
+			}
 			c.send(answer)
 		case "open":
 			s.open(c, m)
+		case "invite":
+			s.invite(c, m.ID)
 		}
 	}
+}
+
+func result(answer message, refusal string) message {
+	if refusal != "" {
+		return message{Type: "denied", Reason: refusal, Plan: answer.Plan}
+	}
+	return answer
 }
 
 func (c *control) write(wait time.Duration) {
@@ -566,7 +621,7 @@ func (s *server) enter(c *control) bool {
 		}
 	}
 	s.controls[c] = struct{}{}
-	ready := message{Type: "ready", Limits: &limits{Automatic: s.config.autoMB << 20, Transfer: s.config.transferMB << 20}, Name: s.config.name, Quota: c.account.quota()}
+	ready := message{Type: "ready", Limits: &limits{Automatic: s.config.autoMB << 20, Transfer: s.config.transferMB << 20}, Name: s.config.name, Quota: c.account.quota(), Plan: c.account.plan()}
 	replaced := map[*control]bool{}
 	for index, space := range c.spaces {
 		members := s.spaces[space]
@@ -598,6 +653,7 @@ func (s *server) leave(c *control) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.controls, c)
+	s.withdraw(c)
 	for index, space := range c.spaces {
 		members := s.spaces[space]
 		if members[c.devices[index]].control != c {
@@ -621,21 +677,33 @@ func (s *server) open(c *control, m message) {
 		c.close()
 		return
 	}
-	switch {
-	case !c.account.isUsable():
-		refuse("access")
-		return
-	case isBulk && s.meter.isLow():
-		refuse("closed")
-		return
-	case isBulk && c.account.spent() != "":
-		refuse(c.account.spent())
-		return
-	case isBulk && s.guard.at(noBulk), s.guard.at(noConnections):
-		refuse("busy")
+	session := &session{isBulk: isBulk}
+	tokens, refusal := s.arrange(session, c.account, func() ([2]seatOwner, bool) {
+		there, exists := s.spaces[c.spaces[m.Space]][m.Device]
+		return [2]seatOwner{{c, m.Space, m.Device}, {there.control, there.index, c.devices[m.Space]}}, exists && there.control != c
+	})
+	if refusal != "" {
+		refuse(refusal)
 		return
 	}
-	account := c.account
+	c.send(message{Type: "session", ID: m.ID, Token: tokens[0]})
+	there := session.seats[1]
+	there.control.send(message{Type: "incoming", Space: there.space, Device: there.peer, Kind: m.Kind, Token: tokens[1]})
+}
+
+// arrange 备好一次接通：占一个名额，给两边各备一张入场券。find 在锁里调用，说出两边是谁，另一边不在时返回 false。
+func (s *server) arrange(session *session, account *account, find func() ([2]seatOwner, bool)) (tokens [2]string, refusal string) {
+	isBulk := session.isBulk
+	switch {
+	case account.refused() != "":
+		return tokens, "access"
+	case isBulk && s.meter.isLow():
+		return tokens, "closed"
+	case isBulk && account.spent() != "":
+		return tokens, account.spent()
+	case isBulk && s.guard.at(noBulk), s.guard.at(noConnections):
+		return tokens, "busy"
+	}
 	account.mu.Lock()
 	isFull := account.pending >= pendingPerAccount || (isBulk && account.bulks >= bulksPerAccount) || (!isBulk && account.mains >= mainsPerAccount)
 	if !isFull {
@@ -648,24 +716,21 @@ func (s *server) open(c *control, m message) {
 	}
 	account.mu.Unlock()
 	if isFull {
-		refuse("busy")
-		return
+		return tokens, "busy"
 	}
-	session := &session{server: s, account: account, isBulk: isBulk, met: make(chan struct{}), gone: make(chan struct{})}
+	session.server, session.account, session.met, session.gone = s, account, make(chan struct{}), make(chan struct{})
 	if isBulk && s.bulks.Add(1) > s.maxBulks {
 		session.release()
-		refuse("busy")
-		return
+		return tokens, "busy"
 	}
 	s.mu.Lock()
-	there, exists := s.spaces[c.spaces[m.Space]][m.Device]
-	if !exists || there.control == c || s.closing {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	seats, exists := find()
+	if !exists || s.closing {
 		session.release()
-		refuse("offline")
-		return
+		return tokens, "offline"
 	}
-	session.seats = [2]seatOwner{{c, m.Space, m.Device}, {there.control, there.index, c.devices[m.Space]}}
+	session.seats = seats
 	session.timer = time.AfterFunc(s.config.pairWait, func() {
 		select {
 		case <-session.met:
@@ -674,7 +739,6 @@ func (s *server) open(c *control, m message) {
 		}
 	})
 	s.sessions[session] = struct{}{}
-	var tokens [2]string
 	for side := range tokens {
 		raw := make([]byte, 24)
 		rand.Read(raw)
@@ -682,7 +746,55 @@ func (s *server) open(c *control, m message) {
 		session.tokens[side] = tokens[side]
 		s.pending[tokens[side]] = &seat{session, side}
 	}
+	return tokens, ""
+}
+
+// invite 登记一个连接码：拿着它的新电脑来了，就和这台接通。每台只记一个，断开就作废。空的表示不等了。
+func (s *server) invite(c *control, id string) {
+	if id != "" && !isTag(id) {
+		c.close()
+		return
+	}
+	s.mu.Lock()
+	s.withdraw(c)
+	// 断线重连时，旧的那条可能还没被发现已经断了。
+	old := s.invites[id]
+	isFree := old == nil || old.account == c.account
+	if id != "" && isFree {
+		if old != nil {
+			old.invite = ""
+		}
+		s.invites[id], c.invite = c, id
+	}
 	s.mu.Unlock()
-	c.send(message{Type: "session", ID: m.ID, Token: tokens[0]})
-	there.control.send(message{Type: "incoming", Space: there.index, Device: c.devices[m.Space], Kind: m.Kind, Token: tokens[1]})
+	answer := message{Type: "invited", ID: id}
+	if !isFree {
+		answer.Reason = "taken"
+	}
+	c.send(answer)
+}
+
+func (s *server) withdraw(c *control) {
+	if c.invite != "" {
+		delete(s.invites, c.invite)
+		c.invite = ""
+	}
+}
+
+// meet 让拿着连接码的新电脑和登记它的那台接通。新电脑还没有准入码，流量算在那台头上。
+func (s *server) meet(id string) (token, refusal string) {
+	s.mu.Lock()
+	host := s.invites[id]
+	s.mu.Unlock()
+	if host == nil {
+		return "", "invite"
+	}
+	tokens, refusal := s.arrange(&session{isPairing: true}, host.account, func() ([2]seatOwner, bool) {
+		return [2]seatOwner{{}, {control: host}}, s.invites[id] == host
+	})
+	if refusal != "" {
+		return "", refusal
+	}
+	host.send(message{Type: "incoming", ID: id, Kind: "pair", Token: tokens[1]})
+	return tokens[0], ""
 }

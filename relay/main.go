@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,7 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	if len(os.Args) > 1 && os.Args[1] == "code" {
-		if err := addCode(os.Args[2:]); err != nil {
+		if err := addCodes(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -89,6 +90,8 @@ func serve(arguments []string) error {
 	text(flags, &c.name, "name", "", "a name for this relay, shown in PastePlus")
 	number(flags, &c.rateKBps, "rate-kbps", 2048, "large-content speed per code in KB/s, 0 for no limit")
 	number(flags, &c.devices, "devices", 8, "devices online at the same time per code")
+	number(flags, &c.trialDays, "trial-days", 0, "offer a free trial of this many days without a code, 0 for none")
+	number(flags, &c.trialsPerDay, "trials-per-day", 200, "most free trials started per day")
 	number(flags, &c.autoMB, "auto-mb", 10, "content above this size asks before it is sent through the relay")
 	number(flags, &c.transferMB, "transfer-mb", 100, "largest single copy clients may send through the relay")
 	number(flags, &c.bandwidthMbps, "bandwidth-mbps", 0, "total large-content speed of this server, 0 for no limit")
@@ -119,6 +122,9 @@ func serve(arguments []string) error {
 	}
 	if c.serverMonthlyGB > 0 && c.usageFile == "" {
 		return errors.New("-server-monthly-gb needs -usage, otherwise a restart would forget what was used")
+	}
+	if c.trialDays > 0 && (c.open || c.usageFile == "") {
+		return errors.New("-trial-days needs -usage, otherwise a restart would forget the trials, and does nothing with -open")
 	}
 	if certificates != "" && c.host == "" {
 		return errors.New("-auto-tls needs -host")
@@ -222,43 +228,67 @@ func (l *certificateLoader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) 
 	return l.loaded, nil
 }
 
-// addCode 生成一个准入码，写进名单。准入码只在这里显示一次。
-func addCode(arguments []string) error {
+// addCodes 生成准入码，写进名单。准入码只在这里显示一次：一行一个，可以直接贴到店铺的自动发货里。
+func addCodes(arguments []string) error {
 	flags := flag.NewFlagSet("pasteplus-relay code", flag.ExitOnError)
 	path := flags.String("file", "codes.json", "access list to add to")
-	name := flags.String("name", "", "label for this code, for example beta-001")
-	days := flags.Int("days", 0, "valid for this many days, 0 for no end")
+	name := flags.String("name", "", "label, for example zhang; with -count a number is added")
+	count := flags.Int("count", 1, "how many codes to create")
+	days := flags.Int("days", 0, "valid for this many days, counted from the first use, 0 for no end")
+	until := flags.String("until", "", "or valid through this date, for example 2027-03-01")
 	daily := flags.Int64("daily-mb", -1, "traffic per day, -1 for the server default")
 	monthly := flags.Int64("monthly-mb", -1, "traffic per month, -1 for the server default")
 	devices := flags.Int("devices", 0, "devices online at the same time, 0 for the server default")
+	disable := flags.String("disable", "", "turn off this code instead of adding any, for example after a refund")
 	flags.Parse(arguments)
-	if *name == "" {
-		return errors.New("-name is required")
-	}
 	file, err := readCodes(*path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && (*disable != "" || !errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
-	for _, entry := range file.Codes {
-		if entry.Name == *name {
-			return fmt.Errorf("%q is already in %s", *name, *path)
+	if *disable != "" {
+		index := slices.IndexFunc(file.Codes, func(entry codeEntry) bool { return strings.EqualFold(entry.Hash, hashCode(*disable)) })
+		if index < 0 {
+			return fmt.Errorf("this code is not in %s", *path)
 		}
+		file.Codes[index].Disabled = true
+		fmt.Fprintf(os.Stderr, "%q is off. A running relay picks it up within 10 seconds.\n", file.Codes[index].Name)
+		return writeFile(*path, file)
 	}
-	code := newCode()
-	entry := codeEntry{Name: *name, Hash: hashCode(code), Devices: *devices}
-	if *days > 0 {
-		entry.Expires = time.Now().AddDate(0, 0, *days).Format(time.DateOnly)
+	if *name == "" || *count < 1 || (*days > 0 && *until != "") {
+		return errors.New("-name is required, -count must be at least 1, and only one of -days and -until can be used")
 	}
-	if *daily >= 0 {
-		entry.DailyMB = daily
+	if _, err := time.Parse(time.DateOnly, *until); *until != "" && err != nil {
+		return err
 	}
-	if *monthly >= 0 {
-		entry.MonthlyMB = monthly
+	taken := map[string]bool{}
+	for _, entry := range file.Codes {
+		taken[entry.Name] = true
 	}
-	file.Codes = append(file.Codes, entry)
+	var codes []string
+	for number := 1; len(codes) < *count; number++ {
+		label := *name
+		if *count > 1 {
+			// 同一个名字可以分几批加，接着往下编号。
+			if label = fmt.Sprintf("%s-%03d", *name, number); taken[label] {
+				continue
+			}
+		} else if taken[label] {
+			return fmt.Errorf("%q is already in %s", label, *path)
+		}
+		code := newCode()
+		entry := codeEntry{Name: label, Hash: hashCode(code), Devices: *devices, Days: *days, Expires: *until}
+		if *daily >= 0 {
+			entry.DailyMB = daily
+		}
+		if *monthly >= 0 {
+			entry.MonthlyMB = monthly
+		}
+		file.Codes, codes = append(file.Codes, entry), append(codes, code)
+	}
 	if err := writeFile(*path, file); err != nil {
 		return err
 	}
-	fmt.Printf("%s\nThe code is shown only once. A running relay picks it up within 10 seconds.\n", code)
+	fmt.Println(strings.Join(codes, "\n"))
+	fmt.Fprintf(os.Stderr, "Added %d to %s. Codes are shown only once. A running relay picks them up within 10 seconds.\n", len(codes), *path)
 	return nil
 }
