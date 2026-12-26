@@ -54,11 +54,11 @@ extension SyncEngine {
         emitStatus()
     }
 
-    func scheduleDial(_ id: String, after delay: TimeInterval) {
+    func scheduleDial(_ id: String, after delay: TimeInterval, evenIfConnected: Bool = false) {
         guard isRunning else { return }
         let peer = peer(id)
         peer.retry?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.dial(id) }
+        let work = DispatchWorkItem { [weak self] in self?.dial(id, evenIfConnected: evenIfConnected) }
         peer.retry = work
         queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
@@ -73,19 +73,21 @@ extension SyncEngine {
     func dial(_ id: String, evenIfConnected: Bool = false) {
         guard isRunning, let record = record(id) else { return }
         let peer = peer(id)
-        if peer.isLost, peer.attempt?.isUpgrade == true {
+        // 刚唤醒、刚换网络时，原来的连接多半已经不通，不等它的回音。
+        let isLost = isLost(peer) || evenIfConnected && peer.main?.isAwaitingPong == true
+        if isLost, peer.attempt?.isUpgrade == true {
             // 想换路的时候原来的断了，要把所有的路都试一遍。
             peer.attempt?.cancel()
             peer.attempt = nil
         }
-        let isOverlay = peer.main.map(distance) == .overlay
-        guard peer.attempt == nil, peer.needsDial || isOverlay || evenIfConnected else { return }
+        let distance = peer.main.map(distance)
+        guard peer.attempt == nil, isLost || distance != .direct || evenIfConnected else { return }
         // 走着组网工具，而且还通着：只看看能不能换成局域网。
-        let staysNearby = isOverlay && !peer.isLost && !evenIfConnected
+        let staysNearby = distance == .overlay && !isLost && !evenIfConnected
         let candidates = staysNearby ? nearbyCandidates(for: record, peer: peer) : candidates(for: record, peer: peer)
         if staysNearby, candidates.isEmpty { return }
         // 已经有能用的连接时，再拨只是为了换成更近的。
-        let relayKey = peer.isLost ? relay.key(for: id) : nil
+        let relayKey = isLost ? relay.key(for: id) : nil
         guard !candidates.isEmpty || relayKey != nil else { return scheduleDial(id, after: retryDelay(for: peer)) }
         let attempt = open(candidates, expecting: record.publicKey, purpose: .main, relayedBy: relayKey.map { (id, $0) }) { [weak self] link in
             guard let self else { return }
@@ -94,11 +96,13 @@ extension SyncEngine {
                 // 拨通的还是组网工具的路，换了也没有意义，还会没完没了地换。
                 if staysNearby, let main = self.peers[id]?.main, !main.isClosed, self.distance(of: link) <= self.distance(of: main) { return link.close() }
                 self.begin(link)
-            } else if let peer = self.peers[id], peer.needsDial || peer.main.map(self.distance) == .overlay && !peer.services.isEmpty {
-                self.scheduleDial(id, after: self.retryDelay(for: peer))
+            } else if let peer = self.peers[id] {
+                // 没有连上，或者走着中继，就接着找。走组网工具的，附近能看到它才再试。
+                let distance = peer.main.map(self.distance)
+                if self.isLost(peer) || distance == .relay || distance == .overlay && !peer.services.isEmpty { self.scheduleDial(id, after: self.retryDelay(for: peer)) }
             }
         }
-        attempt.isUpgrade = !peer.isLost && !evenIfConnected
+        attempt.isUpgrade = !isLost
         peer.attempt = attempt
     }
 
@@ -269,6 +273,11 @@ extension SyncEngine {
         link.onPartial = { [weak self] link, received, total in self?.receivePartial(received, of: total, on: link) }
         link.onClose = { [weak self] link, reason in self?.didClose(link, reason) }
         if link.isInitiator { sendHello(on: link) }
+        // 已经用同一把钥匙连着这台设备了，专门传大内容的这条不会被拒绝。不等它回话就开始要，省一个来回。
+        if link.isInitiator, link.isRelayed, link.purpose == .bulk, let id = link.peerID, let main = peers[id]?.main,
+           case let .link(key) = link.mode, key == vault.space, main.remoteHello?.keyID == key.keyID {
+            attachBulk(link, to: id)
+        }
         queue.asyncAfter(deadline: .now() + configuration.timing.handshake) { [weak link] in
             guard let link, !link.isRegistered, !link.isWaitingForApproval else { return }
             link.close(.timedOut)

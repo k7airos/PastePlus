@@ -37,6 +37,10 @@ struct PastePlusCoreBehaviorTests {
             try await SyncRelayTests.runAll(relay: CommandLine.arguments[index + 1], windows: windows)
             return
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--sync-relay-speed"), CommandLine.arguments.count > index + 1 {
+            try await SyncRelayTests.measure(address: CommandLine.arguments[index + 1], code: CommandLine.arguments.dropFirst(index + 2).first ?? SyncTestRelay.code)
+            return
+        }
         if CommandLine.arguments.contains("--sync-discovery") { return try await SyncEngineTests.devicesFindEachOtherOnTheLocalNetwork() }
         try await SyncBehaviorTests.runAll()
         if CommandLine.arguments.contains("--sync") { return }

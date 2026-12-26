@@ -588,6 +588,11 @@ enum SyncDistance: Int, Comparable {
 }
 
 extension SyncEngine {
+    /// 没有连接，或者现有的连接问了好一会儿还没有回音。
+    ///
+    /// 刚问出去的不算：隔着大洋，一个来回就要小半秒。把这小半秒当成断线，会拨一条新的把好好的连接换掉，正在传的也跟着断。
+    func isLost(_ peer: SyncPeer) -> Bool { peer.main?.hasBeenSilent(for: configuration.timing.doubt) ?? true }
+
     func distance(of link: SyncLink) -> SyncDistance {
         link.isRelayed ? .relay : link.remoteHost.map(configuration.kind) == .overlay ? .overlay : .direct
     }
@@ -611,10 +616,6 @@ final class SyncPeer: @unchecked Sendable {
     var lostAt = SyncClock.now
     /// 对方主动说了要停止同步，不用急着重连。
     var saidGoodbye = false
-    /// 没有连接，或者现有的连接问了还没有回音。走着中继的也一直找机会换成直连。
-    var needsDial: Bool { isLost || main?.isRelayed == true }
-    /// 没有连接，或者现有的连接问了还没有回音。
-    var isLost: Bool { main?.isAwaitingPong ?? true }
     /// 已经请中继接通传大内容的连接，还没有回音。
     var isCallingBulk = false
     /// 经过中继传大内容时，是哪一头慢。

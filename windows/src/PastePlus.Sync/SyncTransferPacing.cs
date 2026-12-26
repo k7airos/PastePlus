@@ -6,14 +6,15 @@ namespace PastePlus.Sync;
 /// 同时要几块看线路快慢：从要到收到不到 2 秒就多要一块，超过 4 秒就少要一块。
 /// 一次要得太多，后来的复制就得排在几兆旧内容后面，慢线路上一等就是几分钟。
 /// </summary>
-internal sealed class SyncFetchQueue
+/// <param name="window">一开始就要几块。经过中继时一个来回要小半秒，一块一块地试太慢。</param>
+internal sealed class SyncFetchQueue(int window = 1)
 {
     private const int Widest = 16;
 
     private readonly List<(string Blob, long Index, double AskedAt)> _pending = [];
 
     /// <summary>最多同时要几块。</summary>
-    public int Window { get; private set; } = 1;
+    public int Window { get; private set; } = window;
 
     public int Count => _pending.Count;
 

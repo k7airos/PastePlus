@@ -218,11 +218,12 @@ extension SyncEngine {
         )
     }
 
-    /// 走组网工具或中继时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。
+    /// 走组网工具时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。
+    /// 中继快得多，但一个来回要小半秒：带着格式的文字随事件一起发，省掉再来要的那一趟。
     private var inlineBudget: Int {
         if let budget = configuration.inlineBudget { return budget }
-        let isRemote = peers.values.contains { peer in peer.main.map { distance(of: $0) < .direct } == true }
-        return isRemote ? 12 << 10 : SyncProtocol.inlineBudget
+        let distances = peers.values.compactMap { $0.main.map(distance) }
+        return distances.contains(.overlay) ? 12 << 10 : distances.contains(.relay) ? 64 << 10 : SyncProtocol.inlineBudget
     }
 
     func entry(for clip: SyncLocalClip, id: SyncTimestamp, isDirect: Bool = false) -> SyncOutgoingStore.Entry {
@@ -469,7 +470,7 @@ extension SyncEngine {
         if !main.isRelayed || transfer.isSmall { transfer.waitingSince = nil }
         report(transfer, .running)
         // 不大的直接走传消息的连接，不用等另一条连上，也不用排在大文件后面。
-        if transfer.isSmall, bulk.map(isBusy) ?? true { return use(main, for: transfer) }
+        if bulk.map(isBusy) ?? true, transfer.isSmall || isQuickOverRelay(transfer, main) { return use(main, for: transfer) }
         if let bulk { return use(bulk, for: transfer) }
         // 经过中继时两边都能请它接通，由要内容的一方来。
         if main.isInitiator || main.isRelayed { openBulk(to: transfer.peerID) } else { send(.dial, on: main) }
@@ -484,6 +485,16 @@ extension SyncEngine {
         }
         transfer.fallback = work
         queue.asyncAfter(deadline: .now() + configuration.timing.bulkPatience, execute: work)
+    }
+
+    /// 经过中继时，另开一条连接要来回好几趟，得等两三秒。一张小截图借传消息的连接传，一眨眼就到。
+    /// 中继给这条连接限了速，连着借的话会把文字堵住，所以隔几秒才借一次。流量用完后更慢，不能再借。
+    private func isQuickOverRelay(_ transfer: SyncTransfer, _ main: SyncLink) -> Bool {
+        guard main.isRelayed, relay.exhaustion == nil, transfer.draft.transferSize <= SyncProtocol.chunkSize,
+              SyncClock.now - main.lastPicture > 5
+        else { return false }
+        main.lastPicture = SyncClock.now
+        return true
     }
 
     func openBulk(to id: String) {
@@ -506,6 +517,7 @@ extension SyncEngine {
     }
 
     func attachBulk(_ link: SyncLink, to id: String) {
+        guard !link.isRegistered else { return }
         guard let peer = peers[id], peer.main != nil, peer.bulk.count < 4 else { return link.close() }
         link.isRegistered = true
         peer.bulk.append(link)

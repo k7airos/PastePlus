@@ -20,9 +20,10 @@ import (
 // 这样每份正在传的大内容最多占 bulkCost，再按总预算限制同时传几份。万一估错了，memoryGuard 按真实占用刹车。
 const (
 	copyBuffer = 32 << 10
-	// 设给系统的值，Linux 实际按两倍计。大内容用大一点的，远距离线路才跑得满 2 MB/s。
+	// 设给系统的值，Linux 实际按两倍计。一个来回里最多有这么多数据在路上，所以距离越远，它越决定快慢：
+	// 来回 0.18 秒时，128 KB 传 3 MB 要 4.6 秒，208 KB 要 2 秒多。再大也没用，Linux 默认最多给 208 KB。
 	smallSocketBuffer = 32 << 10
-	bulkSocketBuffer  = 128 << 10
+	bulkSocketBuffer  = 208 << 10
 	// 一份大内容的最坏情况：两条连接，收发各一份系统缓冲，再加上自己的缓冲和加密状态。
 	bulkCost = 2*(2*2*bulkSocketBuffer) + 2*copyBuffer + 128<<10
 	// 一条平时连接大约占多少。带 TLS 的压测是 44 KB，留一些余量。

@@ -68,6 +68,8 @@ final class SyncLink: @unchecked Sendable {
     var isWaitingForApproval = false
     /// 在这条连接上要过的内容。
     var fetches = SyncFetchQueue()
+    /// 上一次借传消息的连接传截图的时间。
+    var lastPicture = -TimeInterval.infinity
 
     var onOpen: ((SyncLink) -> Void)?
     var onFrame: ((SyncLink, Frame) -> Void)?
@@ -121,6 +123,7 @@ final class SyncLink: @unchecked Sendable {
         endpoint = nil
         isRelayed = true
         incomingModes = isInitiator ? nil : { [.link(key)] }
+        fetches = SyncFetchQueue(window: 4)
     }
 
     static func parameters(tls: NWProtocolTLS.Options? = nil) -> NWParameters {

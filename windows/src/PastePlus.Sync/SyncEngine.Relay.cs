@@ -51,7 +51,7 @@ public sealed partial class SyncEngine
 
     /// <summary>钥匙、身份、设置和开关，任何一样变了都要重新登录。没有变化时什么也不做。</summary>
     private void UpdateRelay() => _relay.Update(_isRunning && Vault is { IsConfigured: true, Relay: { Address.Length: > 0 } settings }
-        ? new SyncRelayClient.Setup(settings, Vault.UsableKeys, Vault.Identity.Id) : null);
+        ? new SyncRelayClient.Setup(settings.Address, settings.Code, Vault.UsableKeys, Vault.Identity.Id) : null);
 
     private void ListenToRelay()
     {
@@ -90,11 +90,13 @@ public sealed partial class SyncEngine
         }
         var peer = Peer(device.Id);
         peer.SaidGoodbye = false;
+        // 服务器那边刚断过一次的话，正等着开的传输连接也作废了，马上再开。
+        if (peer.Main is { IsRelayed: true }) ResumeTransfers(device.Id);
         if (peer.Main is { IsAwaitingPong: false }) return;
         // 正在拨的都是直连地址，不等它们一个个超时。
         peer.Attempt?.Cancel();
         peer.Attempt = null;
-        ScheduleDial(device.Id, IsLower(Vault.Identity.Id, device.Id) ? 0 : 0.6);
+        ScheduleDial(device.Id, IsLower(Vault.Identity.Id, device.Id) ? 0 : 0.6, evenIfConnected: true);
     }
 
     /// <summary>刚用恢复码加入，还没有被哪台设备认下：隔一会儿再问一遍在线的设备。</summary>

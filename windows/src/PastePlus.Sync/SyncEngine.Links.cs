@@ -60,13 +60,20 @@ public sealed partial class SyncEngine
         EmitStatus();
     }
 
-    private void ScheduleDial(string id, double delay)
+    private void ScheduleDial(string id, double delay, bool evenIfConnected = false)
     {
         if (!_isRunning) return;
         var peer = Peer(id);
         peer.Retry?.Cancel();
-        peer.Retry = Queue.PostDelayed(delay, () => Dial(id));
+        peer.Retry = Queue.PostDelayed(delay, () => Dial(id, evenIfConnected));
     }
+
+    /// <summary>
+    /// 没有连接，或者现有的连接问了好一会儿还没有回音。
+    ///
+    /// 刚问出去的不算：隔着大洋，一个来回就要小半秒。把这小半秒当成断线，会拨一条新的把好好的连接换掉，正在传的也跟着断。
+    /// </summary>
+    private bool IsLost(SyncPeer peer) => peer.Main is not { } main || main.HasBeenSilent(Configuration.Timing.Doubt);
 
     private double RetryDelay(SyncPeer peer)
     {
@@ -80,20 +87,22 @@ public sealed partial class SyncEngine
     {
         if (!_isRunning || Record(id) is not { } record) return;
         var peer = Peer(id);
-        if (peer is { IsLost: true, Attempt.IsUpgrade: true })
+        // 刚唤醒、刚换网络时，原来的连接多半已经不通，不等它的回音。
+        var isLost = IsLost(peer) || (evenIfConnected && peer.Main is { IsAwaitingPong: true });
+        if (isLost && peer.Attempt is { IsUpgrade: true })
         {
             // 想换路的时候原来的断了，要把所有的路都试一遍。
             peer.Attempt.Cancel();
             peer.Attempt = null;
         }
-        var isOverlay = IsOverlay(peer);
-        if (peer.Attempt is not null || (!peer.NeedsDial && !isOverlay && !evenIfConnected)) return;
+        SyncDistance? distance = peer.Main is { } open ? Distance(open) : null;
+        if (peer.Attempt is not null || (!isLost && distance == SyncDistance.Direct && !evenIfConnected)) return;
         // 走着组网工具，而且还通着：只看看能不能换成局域网。
-        var staysNearby = isOverlay && !peer.IsLost && !evenIfConnected;
+        var staysNearby = distance == SyncDistance.Overlay && !isLost && !evenIfConnected;
         var candidates = staysNearby ? NearbyCandidates(record, peer) : Candidates(record, peer);
         if (staysNearby && candidates.Count == 0) return;
         // 已经有能用的连接时，再拨只是为了换成更近的。
-        var relayKey = peer.IsLost ? _relay.KeyFor(id) : null;
+        var relayKey = isLost ? _relay.KeyFor(id) : null;
         if (candidates.Count == 0 && relayKey is null)
         {
             ScheduleDial(id, RetryDelay(peer));
@@ -105,13 +114,17 @@ public sealed partial class SyncEngine
             if (current is not null) current.Attempt = null;
             if (link is null)
             {
-                if (current is not null && (current.NeedsDial || (IsOverlay(current) && current.Services.Count > 0))) ScheduleDial(id, RetryDelay(current));
+                // 没有连上，或者走着中继，就接着找。走组网工具的，附近能看到它才再试。
+                if (current is not null && (IsLost(current) || current.Main is { IsRelayed: true } || (IsOverlay(current) && current.Services.Count > 0)))
+                {
+                    ScheduleDial(id, RetryDelay(current));
+                }
             }
             // 拨通的还是组网工具的路，换了也没有意义，还会没完没了地换。
             else if (staysNearby && current?.Main is { IsClosed: false } main && Distance(link) <= Distance(main)) link.Close();
             else Begin(link);
         }, relayKey is null ? null : (id, relayKey));
-        attempt.IsUpgrade = !peer.IsLost && !evenIfConnected;
+        attempt.IsUpgrade = !isLost;
         peer.Attempt = attempt;
     }
 
@@ -317,6 +330,12 @@ public sealed partial class SyncEngine
         link.OnPartial = ReceivePartial;
         link.OnClose = DidClose;
         if (link.IsInitiator) SendHello(link);
+        // 已经用同一把钥匙连着这台设备了，专门传大内容的这条不会被拒绝。不等它回话就开始要，省一个来回。
+        if (link is { IsInitiator: true, IsRelayed: true, Purpose: SyncLinkPurpose.Bulk, PeerId: { } id, Mode.Key: { } key } && key.Equals(Vault.Space)
+            && _peers.GetValueOrDefault(id)?.Main?.RemoteHello?.KeyID == key.KeyId)
+        {
+            AttachBulk(link, id);
+        }
         Queue.PostDelayed(Configuration.Timing.Handshake, () =>
         {
             if (link is { IsRegistered: false, IsWaitingForApproval: false }) link.Close(SyncError.TimedOut);

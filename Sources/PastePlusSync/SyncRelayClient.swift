@@ -6,8 +6,10 @@ import Network
 ///
 /// 只在引擎的队列上使用。
 final class SyncRelayClient: @unchecked Sendable {
+    /// 只放登录要用的：设置修改的时间变了，不值得断开重来。
     struct Setup: Equatable {
-        var settings: SyncRelaySettings
+        var address: String
+        var code: String
         /// 现在的空间密钥在前，后面是还没过期的旧钥匙：离线很久的设备拿着旧钥匙回来，也要找得到它。
         var keys: [SyncSpaceKey]
         var device: String
@@ -75,7 +77,7 @@ final class SyncRelayClient: @unchecked Sendable {
     func update(_ new: Setup?) {
         guard new != setup else { return }
         setup = new
-        address = new.flatMap { SyncRelayAddress(userInput: $0.settings.address) }
+        address = new.flatMap { SyncRelayAddress(userInput: $0.address) }
         failures = 0
         drop()
         (name, usage, exhaustion) = ("", .init(), nil)
@@ -180,7 +182,7 @@ final class SyncRelayClient: @unchecked Sendable {
             guard let nonce = message.nonce.flatMap(Data.init(syncHex:)), nonce.count >= 16 else { return lose(.incompatible) }
             var login = SyncRelayMessage(type: "auth")
             login.v = 1
-            login.access = setup.settings.code
+            login.access = setup.code
             login.spaces = setup.keys.compactMap { key in
                 let tag = key.relayTag(of: setup.device), signer = key.relayKey
                 guard let signature = try? signer.signature(for: SyncSpaceKey.relayChallenge(host: address.host, nonce: nonce, tag: tag)) else { return nil }

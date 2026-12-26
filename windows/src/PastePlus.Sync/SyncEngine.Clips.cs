@@ -196,9 +196,13 @@ public sealed partial class SyncEngine
         return new SyncPublication(IsSent: true, origin);
     }
 
-    /// <summary>走组网工具或中继时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。</summary>
+    /// <summary>
+    /// 走组网工具时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。
+    /// 中继快得多，但一个来回要小半秒：带着格式的文字随事件一起发，省掉再来要的那一趟。
+    /// </summary>
     private int InlineBudget => Configuration.InlineBudget
-        ?? (MainLinks().Exists(link => Distance(link) < SyncDistance.Direct) ? 12 << 10 : SyncProtocol.InlineBudget);
+        ?? (MainLinks().Exists(link => Distance(link) == SyncDistance.Overlay) ? 12 << 10
+            : MainLinks().Exists(link => link.IsRelayed) ? 64 << 10 : SyncProtocol.InlineBudget);
 
     private SyncOutgoingStore.Entry Pack(SyncLocalClip clip, SyncTimestamp id, bool isDirect = false)
     {
@@ -505,7 +509,7 @@ public sealed partial class SyncEngine
         if (!main.IsRelayed || transfer.IsSmall) transfer.WaitingSince = null;
         Report(transfer, SyncTransferPhase.Running);
         // 不大的直接走传消息的连接，不用等另一条连上，也不用排在大文件后面。
-        if (transfer.IsSmall && (bulk is null || IsBusy(bulk)))
+        if ((bulk is null || IsBusy(bulk)) && (transfer.IsSmall || IsQuickOverRelay(transfer, main)))
         {
             Use(main, transfer);
             return;
@@ -533,6 +537,17 @@ public sealed partial class SyncEngine
         });
     }
 
+    /// <summary>
+    /// 经过中继时，另开一条连接要来回好几趟，得等两三秒。一张小截图借传消息的连接传，一眨眼就到。
+    /// 中继给这条连接限了速，连着借的话会把文字堵住，所以隔几秒才借一次。流量用完后更慢，不能再借。
+    /// </summary>
+    private bool IsQuickOverRelay(SyncTransfer transfer, SyncLink main)
+    {
+        if (!main.IsRelayed || _relay.Exhaustion is not null || transfer.Draft.TransferSize > SyncProtocol.ChunkSize || SyncClock.Now - main.LastPicture <= 5) return false;
+        main.LastPicture = SyncClock.Now;
+        return true;
+    }
+
     private void OpenBulk(string id)
     {
         if (_peers.GetValueOrDefault(id)?.Main?.IsRelayed == true)
@@ -550,6 +565,7 @@ public sealed partial class SyncEngine
 
     private void AttachBulk(SyncLink link, string id)
     {
+        if (link.IsRegistered) return;
         if (_peers.GetValueOrDefault(id) is not { Main: not null, Bulk.Count: < 4 } peer)
         {
             link.Close();

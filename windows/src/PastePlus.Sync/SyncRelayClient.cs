@@ -26,11 +26,13 @@ internal delegate Task<WebSocket> SyncRelayDial(CancellationToken cancellation);
 /// </summary>
 internal sealed class SyncRelayClient(SyncQueue queue)
 {
+    /// <summary>只放登录要用的：设置修改的时间变了，不值得断开重来。</summary>
     /// <param name="Keys">现在的空间密钥在前，后面是还没过期的旧钥匙：离线很久的设备拿着旧钥匙回来，也要找得到它。</param>
-    public sealed record Setup(SyncRelaySettings Settings, IReadOnlyList<SyncSpaceKey> Keys, string Device)
+    public sealed record Setup(string Address, string Code, IReadOnlyList<SyncSpaceKey> Keys, string Device)
     {
-        public bool Equals(Setup? other) => other is not null && Settings == other.Settings && Device == other.Device && Keys.SequenceEqual(other.Keys);
-        public override int GetHashCode() => HashCode.Combine(Settings, Device);
+        public bool Equals(Setup? other) =>
+            other is not null && Address == other.Address && Code == other.Code && Device == other.Device && Keys.SequenceEqual(other.Keys);
+        public override int GetHashCode() => HashCode.Combine(Address, Code, Device);
     }
 
     /// <summary>另一台设备请中继接通本机。</summary>
@@ -85,7 +87,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
     {
         if (Equals(next, Current)) return;
         Current = next;
-        _address = next is null ? null : SyncRelayAddress.Parse(next.Settings.Address);
+        _address = next is null ? null : SyncRelayAddress.Parse(next.Address);
         _failures = 0;
         Drop();
         (Name, Usage, Exhaustion) = ("", new SyncRelayUsage(), null);
@@ -220,7 +222,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                     Lose(SyncRelayState.Incompatible);
                     return;
                 }
-                Send(new SyncRelayMessage("auth", V: 1, Access: setup.Settings.Code,
+                Send(new SyncRelayMessage("auth", V: 1, Access: setup.Code,
                     Spaces: [.. setup.Keys.Select(key => SyncRelayIdentity.Claim(key, setup.Device, address.Host, nonce))]));
                 break;
             case "ready":

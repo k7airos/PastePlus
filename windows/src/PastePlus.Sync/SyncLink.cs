@@ -82,6 +82,7 @@ internal sealed class SyncLink
     public SyncLink(int number, SyncRelayDial dial, SyncSpaceKey key, bool isInitiator, SyncDeviceIdentity identity, SyncQueue queue)
     {
         (Number, _dial, _identity, _queue, IsInitiator) = (number, dial, identity, queue, isInitiator);
+        Fetches = new SyncFetchQueue(window: 4);
         if (isInitiator) Mode = new SyncLinkMode(key); else _incomingModes = () => [new SyncLinkMode(key)];
     }
 
@@ -125,6 +126,8 @@ internal sealed class SyncLink
 
     /// <summary>在这条连接上要过的内容。</summary>
     public SyncFetchQueue Fetches { get; } = new();
+    /// <summary>上一次借传消息的连接传截图的时间。</summary>
+    public double LastPicture { get; set; } = double.NegativeInfinity;
 
     public Action<SyncLink>? OnOpen { get; set; }
     public Action<SyncLink, SyncFrame>? OnFrame { get; set; }

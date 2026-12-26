@@ -46,7 +46,7 @@ extension SyncEngine {
     /// 钥匙、身份、设置和开关，任何一样变了都要重新登录。没有变化时什么也不做。
     func updateRelay() {
         guard isRunning, vault.isConfigured, let settings = vault.relay, !settings.address.isEmpty else { return relay.update(nil) }
-        relay.update(.init(settings: settings, keys: vault.usableKeys, device: vault.identity.id))
+        relay.update(.init(address: settings.address, code: settings.code, keys: vault.usableKeys, device: vault.identity.id))
     }
 
     func listenToRelay() {
@@ -96,11 +96,13 @@ extension SyncEngine {
         }
         let peer = peer(device.id)
         peer.saidGoodbye = false
-        guard peer.needsDial, peer.main == nil || peer.main?.isAwaitingPong == true else { return }
+        // 服务器那边刚断过一次的话，正等着开的传输连接也作废了，马上再开。
+        if peer.main?.isRelayed == true { resumeTransfers(from: device.id) }
+        guard peer.main == nil || peer.main?.isAwaitingPong == true else { return }
         // 正在拨的都是直连地址，不等它们一个个超时。
         peer.attempt?.cancel()
         peer.attempt = nil
-        scheduleDial(device.id, after: vault.identity.id < device.id ? 0 : 0.6)
+        scheduleDial(device.id, after: vault.identity.id < device.id ? 0 : 0.6, evenIfConnected: true)
     }
 
     /// 刚用恢复码加入，还没有被哪台设备认下：隔一会儿再问一遍在线的设备。

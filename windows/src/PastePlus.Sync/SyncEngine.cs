@@ -561,12 +561,6 @@ internal sealed class SyncPeer(string id)
     /// <summary>对方主动说了要停止同步，不用急着重连。</summary>
     public bool SaidGoodbye { get; set; }
 
-    /// <summary>没有连接，或者现有的连接问了还没有回音。走着中继的也一直找机会换成直连。</summary>
-    public bool NeedsDial => IsLost || Main is { IsRelayed: true };
-
-    /// <summary>没有连接，或者现有的连接问了还没有回音。</summary>
-    public bool IsLost => Main is not { IsAwaitingPong: false };
-
     /// <summary>已经请中继接通传大内容的连接，还没有回音。</summary>
     public bool IsCallingBulk { get; set; }
 

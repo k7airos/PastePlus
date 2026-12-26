@@ -13,7 +13,11 @@ final class SyncTestLog: @unchecked Sendable {
     func add(_ line: String) {
         let time = String(format: "%7.3f ", SyncClock.now - start)
         lock.withLock { lines.append(time + line) }
+        if Self.isLive { FileHandle.standardError.write(Data((time + line + "\n").utf8)) }
     }
+
+    /// 边跑边打印，查时间花在哪一步时用。
+    private static let isLive = CommandLine.arguments.contains("--verbose")
 
     func contains(_ text: String) -> Bool { count(of: text) > 0 }
     func count(of text: String) -> Int { lock.withLock { lines.count { $0.contains(text) } } }
@@ -264,6 +268,7 @@ final class SyncTestCable: @unchecked Sendable {
     private var isFrozen = false
     private var frozen: [NWConnection] = []
     private var bytesPerSecond: Int?
+    private var latency: TimeInterval?
     private(set) var carried = 0
     private var snapPoints: [Int] = []
     private var tape: Data?
@@ -325,6 +330,9 @@ final class SyncTestCable: @unchecked Sendable {
         }
     }
 
+    /// 每个方向都晚这么久才到，像隔着一片海。只对之后拨通的连接有效。
+    func delay(by seconds: TimeInterval) { queue.sync { latency = seconds } }
+
     /// 连接都还在，但什么也传不过去。
     func freeze() { queue.sync { isFrozen = true } }
 
@@ -349,8 +357,30 @@ final class SyncTestCable: @unchecked Sendable {
         pairs.append((incoming, outgoing))
         incoming.start(queue: queue)
         outgoing.start(queue: queue)
-        pump(incoming, outgoing)
-        pump(outgoing, incoming)
+        if let latency {
+            carry(incoming, outgoing, latency, Queued())
+            carry(outgoing, incoming, latency, Queued())
+        } else {
+            pump(incoming, outgoing)
+            pump(outgoing, incoming)
+        }
+    }
+
+    /// 还在路上的数据，先来的先到。nil 表示对方不再发了。
+    private final class Queued: @unchecked Sendable { var data: [Data?] = [] }
+
+    private func carry(_ from: NWConnection, _ to: NWConnection, _ latency: TimeInterval, _ line: Queued) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 256 << 10) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            let isOver = isComplete || error != nil
+            for item in [data.flatMap { $0.isEmpty ? nil : $0 }.map { $0 as Data? }, isOver ? .some(nil) : nil].compactMap(\.self) {
+                line.data.append(item)
+                self.queue.asyncAfter(deadline: .now() + latency) {
+                    if let data = line.data.removeFirst() { to.send(content: data, completion: .contentProcessed { _ in }) } else { to.cancel() }
+                }
+            }
+            if isOver { from.cancel() } else { self.carry(from, to, latency, line) }
+        }
     }
 
     private func pump(_ from: NWConnection, _ to: NWConnection) {

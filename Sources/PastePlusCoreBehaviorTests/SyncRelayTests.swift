@@ -73,6 +73,7 @@ enum SyncRelayTests {
         ("removal while offline", offlineDevicesLearnTheNewKey),
         ("settings", everyDeviceFollowsTheSettings),
         ("restart", devicesReturnAfterTheRelayRestarts),
+        ("far away", distanceDoesNotBreakConnections),
         ("three devices", threeDevicesShareOneRelay),
     ]
 
@@ -84,6 +85,47 @@ enum SyncRelayTests {
         ("windows direct", windowsPrefersDirectConnections),
         ("windows key change", windowsLearnsTheNewKey),
     ]
+
+    /// 量一量经过某台中继要等多久：文字、一张截图、一个文件。每种大小先冷后热：冷的要另开一条传大内容的连接。
+    static func measure(address: String, code: String) async throws {
+        try await SyncTestLog.$current.withValue(SyncTestLog()) {
+            func device(_ name: String) throws -> SyncTestDevice {
+                try SyncTestDevice(name) {
+                    $0.sharesAddresses = false
+                    $0.preferences.automaticLimit = 1 << 30
+                    ($0.timing.heartbeat, $0.timing.probe, $0.timing.housekeeping) = (20, 15, 0.2)
+                    $0.timing.bulkIdle = 2
+                }
+            }
+            let a = try device("甲"), b = try device("乙"), folder = try folder()
+            defer { [a, b].forEach { $0.shutDown() }; try? FileManager.default.removeItem(at: folder) }
+            await a.createSpace()
+            a.engine.setRelay(address: address, code: code)
+            await a.expect("登录中继") { $0.status.relay.state == .online }
+            try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!, relay: (address, code))
+            b.engine.start()
+            await a.expect("问要不要同意") { !$0.status.joinRequests.isEmpty }
+            a.engine.answerJoinRequest(a.status.joinRequests[0].id, approves: true)
+            await expectRelayed(a, b)
+            func time(_ content: SyncClipContent) async throws -> String {
+                let start = SyncClock.now
+                let copied = try await a.copy(content)
+                await b.expect("收到", within: 90) { $0.clipboard == copied }
+                return String(format: "%.2f", SyncClock.now - start)
+            }
+            var texts: [String] = []
+            for index in 0..<3 { texts.append(try await time(.init(kind: .text, text: "第 \(index) 段文字"))) }
+            print("text \(texts.joined(separator: " "))")
+            let sizes = CommandLine.arguments.firstIndex(of: "--kb").map { CommandLine.arguments[$0 + 1].split(separator: ",").compactMap { Int($0) } }
+            for kilobytes in sizes ?? [100, 250, 1000, 3000, 9000] {
+                try await Task.sleep(for: .seconds(3))
+                var times: [String] = []
+                // 名字和大小都一样的文件，会被当成别的工具搬来的同一份。
+                for index in 0..<3 { times.append(try await time(.init(kind: .files, files: [try file(kilobytes << 10 + index, in: folder)]))) }
+                print("\(kilobytes) KB  cold \(times[0])  warm \(times[1]) \(times[2])")
+            }
+        }
+    }
 
     /// 互相不知道地址的设备，只能靠中继找到对方。
     static func device(_ name: String, automaticLimit: Int64 = 1 << 30) throws -> SyncTestDevice {
@@ -403,6 +445,26 @@ enum SyncRelayTests {
         await expectRelayed(a, b, within: 30)
         let text = try await a.copy("重启以后")
         await b.expect("收到") { $0.clipboard == text }
+    }
+
+    /// 中继很远，一个来回要小半秒。回音慢不等于断线：登录一次、连上一次就一直用，正在传的也不会断。
+    private static func distanceDoesNotBreakConnections(_ program: String) async throws {
+        let relay = try await SyncTestRelay(program)
+        let cable = try await SyncTestCable(to: SyncEndpoint(host: "127.0.0.1", port: relay.port))
+        cable.delay(by: 0.09)
+        relay.front = cable.endpoint.port
+        let source = try folder()
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); cable.close(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        let log = SyncTestLog.current, connected = log.count(of: "connected #")
+        // 心跳每 0.6 秒一次，这几秒里有好几次正在等回音。
+        for index in 0..<4 {
+            let copied = try await a.copy(SyncClipContent(kind: .files, files: [try file(1 << 20 + index, in: source)]))
+            await b.expect("收到") { $0.clipboard == copied }
+            try await Task.sleep(for: .seconds(0.7))
+        }
+        expectEqual(log.count(of: "connected #"), connected, "一直是同一条连接")
+        expectEqual(log.count(of: "relay ready"), 2, "加入时收到同样的设置，不用重新登录")
     }
 
     private static func threeDevicesShareOneRelay(_ program: String) async throws {
