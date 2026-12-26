@@ -10,7 +10,9 @@ final class SyncTestRelay: @unchecked Sendable {
     private let options: [String]
     private var process = Process()
 
-    var address: String { "http://127.0.0.1:\(port)" }
+    /// 设备实际拨的端口。放了录音的线路在前面时，不是中继自己的。
+    var front: UInt16?
+    var address: String { "http://127.0.0.1:\(front ?? port)" }
     var settings: (address: String, code: String) { (address, Self.code) }
 
     init(_ program: String, _ options: [String] = []) async throws {
@@ -61,6 +63,7 @@ enum SyncRelayTests {
     private static let tests: [(String, @Sendable (String) async throws -> Void)] = [
         ("joining", joiningNeedsApproval),
         ("declined", declinedDeviceGetsNothing),
+        ("secrecy", relaySeesNoContent),
         ("content", contentArrivesIntactWithinTheLimits),
         ("quota", quotaStopsOnlyLargeContent),
         ("direct", directConnectionReplacesTheRelay),
@@ -185,6 +188,37 @@ enum SyncRelayTests {
     }
 
     // MARK: - 内容
+
+    /// 设备发出去的一切，中继都原样递给了另一台。录下它递出来的全部字节，里面找不到任何原文。
+    private static func relaySeesNoContent(_ program: String) async throws {
+        let relay = try await SyncTestRelay(program, ["-rate-kbps", "0"])
+        let cable = try await SyncTestCable(to: SyncEndpoint(host: "127.0.0.1", port: relay.port))
+        cable.record()
+        relay.front = cable.endpoint.port
+        let source = try folder()
+        // 名字长一点：只有几个字节的话，在一兆密文里会偶然撞上。
+        let a = try await host("书房里的那台电脑", relay), b = try device("随身带的那台电脑")
+        try await join(b, to: a, relay)
+        defer { a.shutDown(); b.shutDown(); cable.close(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+
+        let secret = "只有自己的设备看得到 \(UUID().uuidString)"
+        let text = try await a.copy(secret)
+        await b.expect("文字") { $0.clipboard == text }
+        let file = try file(1 << 20, in: source)
+        try await b.copy(SyncClipContent(kind: .files, files: [file]))
+        await a.expect("文件") { $0.received.last?.content.files.count == 1 }
+
+        let tape = cable.recording, content = try Data(contentsOf: file)
+        expectTrue(tape.count > content.count, "文件确实经过了这条线路")
+        expectTrue(tape.range(of: Data("\"incoming\"".utf8)) != nil, "中继自己说的话录得到，说明录的是解开 TLS 之后的样子")
+        let recoveryCode = a.engine.recoveryCode!
+        for word in [secret, file.lastPathComponent, "测试应用", "com.example.test", a.name, b.name, recoveryCode, a.status.deviceID, b.status.deviceID] {
+            expectTrue(tape.range(of: Data(word.utf8)) == nil, "中继看到了 \(word)")
+        }
+        for start in stride(from: 0, to: content.count - 16, by: 128 << 10) {
+            expectTrue(tape.range(of: content[start..<start + 16]) == nil, "中继看到了文件内容")
+        }
+    }
 
     private static func contentArrivesIntactWithinTheLimits(_ program: String) async throws {
         let relay = try await SyncTestRelay(program, ["-auto-mb", "2", "-transfer-mb", "6", "-rate-kbps", "20000"])

@@ -266,6 +266,7 @@ final class SyncTestCable: @unchecked Sendable {
     private var bytesPerSecond: Int?
     private(set) var carried = 0
     private var snapPoints: [Int] = []
+    private var tape: Data?
 
     init(to target: SyncEndpoint) async throws {
         self.target = target
@@ -280,6 +281,10 @@ final class SyncTestCable: @unchecked Sendable {
 
     var endpoint: SyncEndpoint { SyncEndpoint(host: "127.0.0.1", port: listener.port!.rawValue) }
     var bytesCarried: Int { queue.sync { carried } }
+
+    /// 从现在起录下另一头发回来的全部字节。
+    func record() { queue.sync { tape = Data() } }
+    var recording: Data { queue.sync { tape ?? Data() } }
 
     /// 断开现有连接，也不接受新的。
     func cut() {
@@ -355,6 +360,7 @@ final class SyncTestCable: @unchecked Sendable {
             if self.isFrozen || self.frozen.contains(where: { $0 === from }) { return }
             if let data, !data.isEmpty {
                 self.carried += data.count
+                if self.tape != nil, self.pairs.contains(where: { $0.1 === from }) { self.tape?.append(data) }
                 if let point = self.snapPoints.first, self.carried >= point {
                     self.snapPoints.removeFirst()
                     for (a, b) in self.pairs { a.forceCancel(); b.forceCancel() }
