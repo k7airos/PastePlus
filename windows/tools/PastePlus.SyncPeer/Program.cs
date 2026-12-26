@@ -135,14 +135,14 @@ async Task ReadAsync(SyncEngine from)
                 Send("status", new()
                 {
                     ["id"] = status.DeviceId, ["name"] = status.DeviceName, ["color"] = status.DeviceColor, ["isConfigured"] = status.IsConfigured, ["port"] = status.Port,
-                    ["relay"] = status.Relay.State.ToString(), ["quota"] = status.Relay.IsQuotaUsedUp,
+                    ["relay"] = status.Relay.State.ToString(), ["quota"] = status.Relay.Exhaustion?.ToString(),
                     ["requests"] = new JsonArray([.. status.JoinRequests.Select(item => new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["digits"] = item.Digits })]),
                     ["waits"] = new JsonArray([.. status.JoinWaits.Select(item => new JsonObject { ["name"] = item.Name, ["digits"] = item.Digits })]),
                     ["issues"] = new JsonArray([.. status.Issues.Select(issue => (JsonNode)issue.ToString())]),
                     ["devices"] = new JsonArray([.. status.Devices.Select(device => new JsonObject
                     {
                         ["id"] = device.Id, ["name"] = device.Name, ["platform"] = device.Platform.ToString(),
-                        ["color"] = device.Color, ["isConnected"] = device.IsConnected, ["route"] = device.Connection.ToString(), ["direct"] = device.Direct.ToString(),
+                        ["color"] = device.Color, ["isConnected"] = device.IsConnected, ["route"] = device.Connection.ToString(), ["direct"] = device.Direct.ToString(), ["slowness"] = device.Slowness?.ToString(),
                     })]),
                 });
                 break;

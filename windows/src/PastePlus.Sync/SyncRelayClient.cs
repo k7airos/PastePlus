@@ -11,6 +11,8 @@ internal enum SyncRelayRefusal
     Offline,
     Busy,
     Quota,
+    Month,
+    Closed,
     Access,
     Unreachable,
 }
@@ -50,7 +52,14 @@ internal sealed class SyncRelayClient(SyncQueue queue)
     public SyncRelayLimits Limits { get; private set; } = new();
     public SyncRelayState State { get; private set; }
 
+    public string Name { get; private set; } = "";
+    public SyncRelayUsage Usage { get; private set; } = new();
+    /// <summary>中继不再传大内容的原因。</summary>
+    public SyncRelayExhaustion? Exhaustion { get; private set; }
+
     public Action? OnChange { get; set; }
+    /// <summary>传给一台设备的大内容快不起来，或者又快了。</summary>
+    public Action<SyncSpaceKey, string, SyncSlowness?>? OnPace { get; set; }
     /// <summary>有设备上线了。</summary>
     public Action<SyncSpaceKey, string>? OnPresent { get; set; }
     public Action<Caller, SyncRelayDial>? OnCall { get; set; }
@@ -79,6 +88,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         _address = next is null ? null : SyncRelayAddress.Parse(next.Settings.Address);
         _failures = 0;
         Drop();
+        (Name, Usage, Exhaustion) = ("", new SyncRelayUsage(), null);
         if (_address is null) Set(SyncRelayState.Off); else Connect();
     }
 
@@ -181,8 +191,13 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         if (_connection is null) return;
         Drop();
         _failures++;
-        var delay = problem is SyncRelayState.AccessDenied or SyncRelayState.Incompatible or SyncRelayState.TooManyDevices
-            ? 120 : Delays[Math.Min(_failures, Delays.Length) - 1];
+        var delay = problem switch
+        {
+            SyncRelayState.AccessDenied or SyncRelayState.Incompatible or SyncRelayState.TooManyDevices => 120,
+            // 流量已经用完，来问的次数也要省着。
+            SyncRelayState.Closed => 1800,
+            _ => Delays[Math.Min(_failures, Delays.Length) - 1],
+        };
         // 偶尔断一下不用说，连着几次都不行才算有问题。
         if (problem is { } reason && (reason != SyncRelayState.Unreachable || _failures >= 3)) Set(reason);
         else if (State == SyncRelayState.Online) Set(SyncRelayState.Connecting);
@@ -211,6 +226,9 @@ internal sealed class SyncRelayClient(SyncQueue queue)
             case "ready":
                 _failures = 0;
                 Limits = message.Limits ?? new SyncRelayLimits();
+                Name = SyncEngine.CleanName(message.Name ?? "");
+                Exhaustion = null;
+                Learn(message.Quota);
                 _present = [.. setup.Keys.Select(_ => new HashSet<string>(StringComparer.Ordinal))];
                 foreach (var item in message.Present ?? [])
                 {
@@ -231,14 +249,35 @@ internal sealed class SyncRelayClient(SyncQueue queue)
             case "leave" when Place(message) is { } place:
                 _present[place.Space].Remove(place.Tag);
                 break;
+            case "pong":
+                Learn(message.Quota);
+                break;
+            case "pace" when Place(message) is { } place:
+                OnPace?.Invoke(setup.Keys[place.Space], place.Tag, message.Slow switch
+                {
+                    "self" => SyncSlowness.Here,
+                    "peer" => SyncSlowness.There,
+                    "limit" => SyncSlowness.Limit,
+                    _ => null,
+                });
+                break;
             case "session" when message.Id is { } id && _requests.Remove(id, out var reply):
                 if (message.Token is { } token) reply(Session(address, token), null); else reply(null, SyncRelayRefusal.Unreachable);
                 break;
             case "refused" when message.Id is { } id && _requests.Remove(id, out var reply):
+                Exhaust(message.Reason switch
+                {
+                    "quota" => SyncRelayExhaustion.Day,
+                    "month" => SyncRelayExhaustion.Month,
+                    "closed" => SyncRelayExhaustion.Server,
+                    _ => Exhaustion,
+                });
                 reply(null, message.Reason switch
                 {
                     "offline" => SyncRelayRefusal.Offline,
                     "quota" => SyncRelayRefusal.Quota,
+                    "month" => SyncRelayRefusal.Month,
+                    "closed" => SyncRelayRefusal.Closed,
                     "access" => SyncRelayRefusal.Access,
                     _ => SyncRelayRefusal.Busy,
                 });
@@ -254,12 +293,32 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                     "devices" => SyncRelayState.TooManyDevices,
                     "version" or "signature" => SyncRelayState.Incompatible,
                     "busy" => SyncRelayState.Busy,
+                    "closed" => SyncRelayState.Closed,
                     // 被本机的另一条连接顶替，或者以后新增的原因。
                     _ => null,
                 });
                 break;
         }
     }
+
+    private void Learn(SyncRelayUsage? usage)
+    {
+        if (usage is null) return;
+        var isNew = usage != Usage;
+        Usage = usage;
+        // 服务器那一份看不出来，等下一次能传大内容时才算恢复。
+        if (Exhaustion != SyncRelayExhaustion.Server || usage.Exhaustion is not null) Exhaustion = usage.Exhaustion;
+        if (isNew) OnChange?.Invoke();
+    }
+
+    private void Exhaust(SyncRelayExhaustion? exhaustion)
+    {
+        if (Exhaustion == exhaustion) return;
+        Exhaustion = exhaustion;
+        OnChange?.Invoke();
+    }
+
+    public void DidOpenBulk() => Exhaust(null);
 
     private static byte[]? Nonce(string? text)
     {

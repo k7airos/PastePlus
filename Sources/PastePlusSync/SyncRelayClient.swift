@@ -14,7 +14,16 @@ final class SyncRelayClient: @unchecked Sendable {
     }
 
     enum Refusal: String {
-        case offline, busy, quota, access, unreachable
+        case offline, busy, quota, month, closed, access, unreachable
+
+        var exhaustion: SyncRelayStatus.Exhaustion? {
+            switch self {
+            case .quota: .day
+            case .month: .month
+            case .closed: .server
+            case .offline, .busy, .access, .unreachable: nil
+            }
+        }
     }
 
     struct Caller {
@@ -31,7 +40,14 @@ final class SyncRelayClient: @unchecked Sendable {
     private(set) var limits = SyncRelayLimits()
     private(set) var state = SyncRelayStatus.State.off { didSet { if state != oldValue { onChange?() } } }
 
+    private(set) var name = ""
+    private(set) var usage = SyncRelayStatus.Usage() { didSet { if usage != oldValue { onChange?() } } }
+    /// 中继不再传大内容的原因。
+    private(set) var exhaustion: SyncRelayStatus.Exhaustion? { didSet { if exhaustion != oldValue { onChange?() } } }
+
     var onChange: (() -> Void)?
+    /// 传给一台设备的大内容快不起来，或者又快了。
+    var onPace: ((SyncSpaceKey, String, SyncSlowness?) -> Void)?
     /// 有设备上线了。第一个参数是它所在空间的钥匙。
     var onPresent: ((SyncSpaceKey, String) -> Void)?
     /// 另一台设备请中继接通本机。
@@ -62,6 +78,7 @@ final class SyncRelayClient: @unchecked Sendable {
         address = new.flatMap { SyncRelayAddress(userInput: $0.settings.address) }
         failures = 0
         drop()
+        (name, usage, exhaustion) = ("", .init(), nil)
         if address == nil { state = .off } else { connect() }
     }
 
@@ -113,6 +130,8 @@ final class SyncRelayClient: @unchecked Sendable {
         failures += 1
         let delay: TimeInterval = switch problem {
         case .accessDenied, .incompatible, .tooManyDevices: 120
+        // 流量已经用完，来问的次数也要省着。
+        case .closed: 1800
         default: [1, 2, 5, 10, 30][min(failures, 5) - 1]
         }
         // 偶尔断一下不用说，连着几次都不行才算有问题。
@@ -171,6 +190,9 @@ final class SyncRelayClient: @unchecked Sendable {
         case "ready":
             failures = 0
             limits = message.limits ?? .init()
+            name = SyncEngine.cleanName(message.name ?? "")
+            exhaustion = nil
+            learn(message.quota)
             present = setup.keys.map { _ in [] }
             for item in message.present ?? [] where present.indices.contains(item.space) { present[item.space].insert(item.device) }
             log?("relay ready, \(present.reduce(0) { $0 + $1.count }) others online")
@@ -184,6 +206,11 @@ final class SyncRelayClient: @unchecked Sendable {
         case "leave":
             guard let (space, tag) = place(message) else { return }
             present[space].remove(tag)
+        case "pong":
+            learn(message.quota)
+        case "pace":
+            guard let (space, tag) = place(message) else { return }
+            onPace?(setup.keys[space], tag, message.slow.flatMap(SyncSlowness.init))
         case "session":
             guard let reply = message.id.flatMap({ requests.removeValue(forKey: $0) }) else { return }
             guard let token = message.token, let connection = Self.open(address, "/v1/session", token: token) else {
@@ -192,6 +219,7 @@ final class SyncRelayClient: @unchecked Sendable {
             reply(.success(connection))
         case "refused":
             let reason = message.reason.flatMap(Refusal.init) ?? .busy
+            if let reason = reason.exhaustion { exhaustion = reason }
             message.id.flatMap { requests.removeValue(forKey: $0) }?(.failure(.init(reason: reason)))
         case "incoming":
             guard let (space, tag) = place(message), let token = message.token,
@@ -205,6 +233,7 @@ final class SyncRelayClient: @unchecked Sendable {
             case "devices": .tooManyDevices
             case "version", "signature": .incompatible
             case "busy": .busy
+            case "closed": .closed
             // 被本机的另一条连接顶替，或者以后新增的原因。
             default: nil
             }
@@ -212,6 +241,15 @@ final class SyncRelayClient: @unchecked Sendable {
         default: break
         }
     }
+
+    private func learn(_ usage: SyncRelayStatus.Usage?) {
+        guard let usage else { return }
+        self.usage = usage
+        // 服务器那一份看不出来，等下一次能传大内容时才算恢复。
+        if exhaustion != .server || usage.exhaustion != nil { exhaustion = usage.exhaustion }
+    }
+
+    func didOpenBulk() { exhaustion = nil }
 
     private func place(_ message: SyncRelayMessage) -> (Int, String)? {
         guard let space = message.space, present.indices.contains(space), let tag = message.device else { return nil }

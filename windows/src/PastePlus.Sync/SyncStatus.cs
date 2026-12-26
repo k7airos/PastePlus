@@ -32,10 +32,22 @@ public enum SyncDirectSupport
     Outdated,
 }
 
+/// <summary>经过中继传大内容时，是谁让它慢下来的。</summary>
+public enum SyncSlowness
+{
+    /// <summary>这台电脑的网络。</summary>
+    Here,
+    /// <summary>另一台的网络。</summary>
+    There,
+    /// <summary>中继给每个人限了速。</summary>
+    Limit,
+}
+
 /// <param name="Color">颜色的编号。没有选过的，是自动分到的那一种。</param>
+/// <param name="Slowness">正在传的内容快不起来的原因，不慢时没有。</param>
 public sealed record SyncDeviceStatus(
     string Id, string Name, int Color, SyncPlatform Platform, SyncConnection Connection, DateTimeOffset? LastSeen,
-    SyncDirectSupport Direct = SyncDirectSupport.Unknown)
+    SyncDirectSupport Direct = SyncDirectSupport.Unknown, SyncSlowness? Slowness = null)
 {
     /// <summary>现在就能指定发给它。</summary>
     public bool TakesDeliveries => IsConnected && Direct == SyncDirectSupport.Ready;
@@ -61,6 +73,7 @@ public enum SyncIssue
 /// <param name="Addresses">其他设备手动添加本机时可以输入的地址。</param>
 /// <param name="JoinRequests">想加入的新设备，要用户在这里同意或拒绝。</param>
 /// <param name="JoinWaits">本机正等着其他设备上的人同意。</param>
+/// <param name="HasNetwork">这台电脑连着网络。</param>
 public sealed record SyncStatus(
     bool IsConfigured,
     bool IsRunning,
@@ -74,7 +87,8 @@ public sealed record SyncStatus(
     IReadOnlyList<string> Addresses,
     SyncRelayStatus Relay,
     IReadOnlyList<SyncJoinRequest> JoinRequests,
-    IReadOnlyList<SyncJoinWait> JoinWaits)
+    IReadOnlyList<SyncJoinWait> JoinWaits,
+    bool HasNetwork = true)
 {
     public static readonly SyncStatus Empty = new(false, false, false, "", "", 0, [], [], null, [], new(), [], []);
 
@@ -83,7 +97,7 @@ public sealed record SyncStatus(
         && (IsConfigured, IsRunning, IsLookingForDevices, DeviceId, DeviceName, DeviceColor, Port)
             == (other.IsConfigured, other.IsRunning, other.IsLookingForDevices, other.DeviceId, other.DeviceName, other.DeviceColor, other.Port)
         && Devices.SequenceEqual(other.Devices) && Issues.SequenceEqual(other.Issues) && Addresses.SequenceEqual(other.Addresses)
-        && Relay == other.Relay && JoinRequests.SequenceEqual(other.JoinRequests) && JoinWaits.SequenceEqual(other.JoinWaits);
+        && Relay == other.Relay && HasNetwork == other.HasNetwork && JoinRequests.SequenceEqual(other.JoinRequests) && JoinWaits.SequenceEqual(other.JoinWaits);
 
     public override int GetHashCode() => HashCode.Combine(DeviceId, IsConfigured, IsRunning, Devices.Count);
 }

@@ -15,6 +15,16 @@ public struct SyncPreferences: Sendable, Equatable {
     }
 }
 
+/// 经过中继传大内容时，是谁让它慢下来的。
+public enum SyncSlowness: String, Sendable, Equatable {
+    /// 这台电脑的网络。
+    case here = "self"
+    /// 另一台的网络。
+    case there = "peer"
+    /// 中继给每个人限了速。
+    case limit
+}
+
 public struct SyncDeviceStatus: Sendable, Equatable, Identifiable {
     public enum Connection: Sendable, Equatable {
         case offline
@@ -56,6 +66,8 @@ public struct SyncDeviceStatus: Sendable, Equatable, Identifiable {
     public var connection: Connection
     public var lastSeen: Date?
     public var direct = Direct.unknown
+    /// 正在传的内容快不起来的原因，不慢时没有。
+    public var slowness: SyncSlowness?
 
     /// 现在就能发给它。
     public var takesDeliveries: Bool { connection.isConnected && direct == .ready }
@@ -90,6 +102,8 @@ public struct SyncStatus: Sendable, Equatable {
     /// 其他设备手动添加本机时可以输入的地址。
     public var addresses: [String] = []
     public var relay = SyncRelayStatus()
+    /// 这台电脑连着网络。
+    public var hasNetwork = true
     /// 想加入的新设备，要用户在这里同意或拒绝。
     public var joinRequests: [SyncJoinRequest] = []
     /// 本机正等着其他设备上的人同意。

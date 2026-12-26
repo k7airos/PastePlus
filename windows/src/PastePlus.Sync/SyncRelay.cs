@@ -100,10 +100,30 @@ public enum SyncRelayState
     Incompatible,
     /// <summary>服务器正忙。</summary>
     Busy,
+    /// <summary>整台服务器这个月的流量用完了。</summary>
+    Closed,
 }
 
-/// <param name="IsQuotaUsedUp">今天的流量用完了：文字照常，大内容要等明天或直连。</param>
-public sealed record SyncRelayStatus(SyncRelayState State = SyncRelayState.Off, string Address = "", bool IsQuotaUsedUp = false);
+/// <summary>哪一份流量用完了。文字照常，大内容要等它恢复或直连。</summary>
+public enum SyncRelayExhaustion
+{
+    Day,
+    Month,
+    /// <summary>整台服务器快到上限了，对谁都只传文字。</summary>
+    Server,
+}
+
+/// <summary>这个准入码用了多少字节。上限为 0 表示不限。</summary>
+public sealed record SyncRelayUsage(long Day = 0, long DayLimit = 0, long Month = 0, long MonthLimit = 0)
+{
+    [JsonIgnore]
+    internal SyncRelayExhaustion? Exhaustion =>
+        MonthLimit > 0 && Month >= MonthLimit ? SyncRelayExhaustion.Month : DayLimit > 0 && Day >= DayLimit ? SyncRelayExhaustion.Day : null;
+}
+
+/// <param name="Name">架它的人给它起的名字，可能没有。</param>
+public sealed record SyncRelayStatus(
+    SyncRelayState State = SyncRelayState.Off, string Address = "", string Name = "", SyncRelayUsage? Usage = null, SyncRelayExhaustion? Exhaustion = null);
 
 /// <summary>中继说的「多大以内」。中继看不懂内容，所以由两端自己遵守；不守规矩的，还有限速和每日流量兜底。</summary>
 /// <param name="Automatic">多大以内自动传。</param>
@@ -128,7 +148,10 @@ internal sealed record SyncRelayMessage(
     string? Reason = null,
     IReadOnlyList<SyncRelayClaim>? Spaces = null,
     IReadOnlyList<SyncRelayPresence>? Present = null,
-    SyncRelayLimits? Limits = null);
+    SyncRelayLimits? Limits = null,
+    string? Name = null,
+    SyncRelayUsage? Quota = null,
+    string? Slow = null);
 
 /// <summary>登录中继用的签名钥匙。中继只见到公钥，从它推不出空间密钥，也认不出换钥匙前后是同一组设备。</summary>
 internal static class SyncRelayIdentity

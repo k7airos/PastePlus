@@ -109,8 +109,8 @@ public final class SyncEngine: @unchecked Sendable {
     var checking: Task<Void, Never>?
     lazy var transport = SyncTransport(engine: self)
     let relay: SyncRelayClient
-    /// 哪一天听说中继的流量用完了，过了这天就不算数。
-    var relayQuotaDay: Date?
+    /// 这台电脑现在有没有网络。
+    var hasNetwork = true
     var lastRelayedDial: [String: TimeInterval] = [:]
     /// 想加入、正等着用户同意的设备。
     var approvals: [String: SyncApproval] = [:]
@@ -444,10 +444,12 @@ public final class SyncEngine: @unchecked Sendable {
                 id: record.id, name: record.name, color: colors[record.id] ?? 0, platform: record.platform,
                 connection: connection(to: record.id),
                 lastSeen: vault.state.lastSeen[record.id].map { Date(timeIntervalSince1970: Double($0) / 1000) },
-                direct: peers[record.id]?.direct ?? .unknown
+                direct: peers[record.id]?.direct ?? .unknown,
+                slowness: peers[record.id].flatMap { $0.main?.isRelayed == true ? $0.slowness : nil }
             )
         }
         status.relay = relayStatus
+        status.hasNetwork = hasNetwork
         status.joinRequests = approvals.values.map(\.request).sorted { $0.id < $1.id }
         status.joinWaits = joinWaits.sorted { $0.key < $1.key }.map(\.value)
         guard status != lastStatus else { return }
@@ -590,6 +592,9 @@ final class SyncPeer: @unchecked Sendable {
     var needsDial: Bool { main.map { $0.isAwaitingPong || $0.isRelayed } ?? true }
     /// 已经请中继接通传大内容的连接，还没有回音。
     var isCallingBulk = false
+    /// 经过中继传大内容时，是哪一头慢。
+    var slowness: SyncSlowness?
+    var slownessTimer: DispatchWorkItem?
     var direct = SyncDeviceStatus.Direct.unknown
     /// 它断开的时候取消的，等连上再告诉它。
     var cancelled: [SyncTimestamp] = []

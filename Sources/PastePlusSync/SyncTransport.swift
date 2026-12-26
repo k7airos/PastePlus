@@ -246,6 +246,7 @@ final class SyncTransport: @unchecked Sendable {
 extension SyncEngine {
     func networkDidChange(isUp: Bool) {
         guard isRunning else { return }
+        hasNetwork = isUp || configuration.isLoopbackOnly
         if refreshOwnEndpoints(), isUp { reconnect() }
         else if isUp, relay.state != .online { relay.reconnect() }
         emitStatus()

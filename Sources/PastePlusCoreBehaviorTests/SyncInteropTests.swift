@@ -3,7 +3,7 @@ import PastePlusSync
 
 /// Windows 版的同步核心，跑在单独的进程里，用逐行的 JSON 操控。见 windows/tools/PastePlus.SyncPeer。
 final class SyncWindowsPeer: @unchecked Sendable {
-    struct Device: Decodable { let id, name, platform, direct, route: String; let color: Int; let isConnected: Bool }
+    struct Device: Decodable { let id, name, platform, direct, route: String; let slowness: String?; let color: Int; let isConnected: Bool }
     struct Joining: Decodable { let id: String?; let name, digits: String }
 
     /// 各种事件共用一个类型，没有的字段就是空的。
@@ -11,7 +11,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
         let event: String
         var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason, relay: String?
         var requests, waits: [Joining]?
-        var quota: Bool?
+        var quota: String?
         var html, rtf, native, image: Data?
         var isConfigured, isCurrent, isSent, isDirect: Bool?
         var port: UInt16?

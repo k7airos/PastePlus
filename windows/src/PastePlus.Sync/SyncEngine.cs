@@ -227,9 +227,13 @@ public sealed partial class SyncEngine
         Vault.Identity.Id, Vault.State.Name, Vault.State.RenamedAt, SyncPlatform.Windows,
         Vault.Identity.PublicKey, Vault.State.JoinedAt, _ownEndpoints, _ownEndpointsAt, Vault.State.Color, Vault.State.ColoredAt);
 
+    /// <summary>这台电脑现在有没有网络。</summary>
+    private bool _hasNetwork = true;
+
     internal void NetworkDidChange()
     {
         if (!_isRunning) return;
+        _hasNetwork = Configuration.IsLoopbackOnly || System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable();
         if (RefreshOwnEndpoints() && _ownEndpoints.Count > 0) Reconnect();
         else if (_relay.State != SyncRelayState.Online) _relay.Reconnect();
         EmitStatus();
@@ -377,7 +381,7 @@ public sealed partial class SyncEngine
         var status = new SyncStatus(
             Vault.IsConfigured, _isRunning, Vault.IsConfigured && Vault.State.Epoch == 0, Vault.Identity.Id, Vault.State.Name, colors[Vault.Identity.Id],
             [.. Vault.State.Devices.Select(Describe)], [.. _issues], _transport.Port, [.. _ownEndpoints.Select(endpoint => endpoint.Host)],
-            RelayStatus, [.. _approvals.Values.Select(item => item.Request).OrderBy(request => request.Id, StringComparer.Ordinal)], [.. _joinWaits.Values]);
+            RelayStatus, [.. _approvals.Values.Select(item => item.Request).OrderBy(request => request.Id, StringComparer.Ordinal)], [.. _joinWaits.Values], _hasNetwork);
         if (status.Equals(_lastStatus)) return;
         _lastStatus = status;
         Emit(new SyncEvent.StatusChanged(status));
@@ -385,7 +389,8 @@ public sealed partial class SyncEngine
         SyncDeviceStatus Describe(SyncDeviceRecord record) => new(
             record.Id, record.Name, colors[record.Id], record.Platform, ConnectionTo(record.Id),
             Vault.State.LastSeen.TryGetValue(record.Id, out var seen) ? DateTimeOffset.FromUnixTimeMilliseconds(seen) : null,
-            _peers.GetValueOrDefault(record.Id)?.Direct ?? SyncDirectSupport.Unknown);
+            _peers.GetValueOrDefault(record.Id)?.Direct ?? SyncDirectSupport.Unknown,
+            _peers.GetValueOrDefault(record.Id) is { Main.IsRelayed: true } peer ? peer.Slowness : null);
     }
 
     internal void Set(SyncIssue issue, bool isActive)
@@ -552,6 +557,11 @@ internal sealed class SyncPeer(string id)
 
     /// <summary>已经请中继接通传大内容的连接，还没有回音。</summary>
     public bool IsCallingBulk { get; set; }
+
+    /// <summary>经过中继传大内容时，是哪一头慢。</summary>
+    public SyncSlowness? Slowness { get; set; }
+
+    public SyncDelayedAction? SlownessTimer { get; set; }
 
     public SyncDirectSupport Direct { get; set; }
 

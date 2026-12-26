@@ -66,6 +66,8 @@ enum SyncRelayTests {
         ("secrecy", relaySeesNoContent),
         ("content", contentArrivesIntactWithinTheLimits),
         ("quota", quotaStopsOnlyLargeContent),
+        ("server quota", serverQuotaIsExplained),
+        ("slowness", slownessIsExplainedWhileItLasts),
         ("direct", directConnectionReplacesTheRelay),
         ("fallback", relayTakesOverWhenDirectIsLost),
         ("removal while offline", offlineDevicesLearnTheNewKey),
@@ -78,6 +80,7 @@ enum SyncRelayTests {
         ("windows joins", windowsJoinsThroughTheRelay),
         ("windows approves", windowsApprovesNewDevices),
         ("windows content", windowsContentArrivesIntact),
+        ("windows slowness", windowsExplainsSlowTransfers),
         ("windows direct", windowsPrefersDirectConnections),
         ("windows key change", windowsLearnsTheNewKey),
     ]
@@ -262,9 +265,50 @@ enum SyncRelayTests {
         defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
         let token = try a.deliver(SyncClipContent(kind: .files, files: [try file(5 << 20, in: source)]), to: b)
         await a.expect("额度用完") { $0.deliveries.contains { $0.id == token && $0.phase == .failed(.relayQuota) } }
-        await waitUntil("有一边显示额度用完") { a.status.relay.isQuotaUsedUp || b.status.relay.isQuotaUsedUp }
+        await waitUntil("有一边显示额度用完") { a.status.relay.exhaustion == .day || b.status.relay.exhaustion == .day }
         let text = try await a.copy("文字照常")
         await b.expect("文字照常") { $0.clipboard == text }
+    }
+
+    /// 整台服务器这个月的流量：快用完时只传文字，用完后谁也进不来，都要说得出原因。
+    private static func serverQuotaIsExplained(_ program: String) async throws {
+        let source = try folder()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let usage = source.appendingPathComponent("usage.json")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = calendar.dateComponents([.year, .month], from: Date())
+        func spend(_ bytes: Int) throws {
+            try Data(#"{"day":"","today":{},"months":{},"server":{"since":"\#(String(format: "%04d-%02d-01", now.year!, now.month!))","bytes":\#(bytes)}}"#.utf8).write(to: usage)
+        }
+        try spend(970_000_000)
+        let relay = try await SyncTestRelay(program, ["-server-monthly-gb", "1", "-usage", usage.path, "-name", "家里的集市", "-monthly-mb", "500"])
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); relay.stop() }
+        expectEqual(a.status.relay.name, "家里的集市")
+        expectEqual(a.status.relay.usage.monthLimit, 500 << 20)
+        let token = try a.deliver(SyncClipContent(kind: .files, files: [try file(5 << 20, in: source)]), to: b)
+        await a.expect("大内容不传") { $0.deliveries.contains { $0.id == token && $0.phase == .failed(.relayQuota) } }
+        await waitUntil("知道是服务器的流量") { a.status.relay.exhaustion == .server || b.status.relay.exhaustion == .server }
+        let text = try await a.copy("文字照常")
+        await b.expect("文字照常") { $0.clipboard == text }
+        relay.stop()
+        try spend(1_000_000_000)
+        try await relay.start()
+        await a.expect("进不去，说得出原因") { $0.status.relay.state == .failed(.closed) }
+    }
+
+    /// 中继说慢在哪里，两边都听得到，传完就不再说。哪一台慢由中继判断，见 relay_test.go。
+    private static func slownessIsExplainedWhileItLasts(_ program: String) async throws {
+        let relay = try await SyncTestRelay(program, ["-rate-kbps", "600"])
+        let source = try folder()
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        func slowness(_ a: SyncTestDevice, _ b: SyncTestDevice) -> SyncSlowness? { a.status.devices.first { $0.id == b.status.deviceID }?.slowness }
+        try await a.copy(SyncClipContent(kind: .files, files: [try file(8 << 20, in: source)]))
+        await waitUntil("两边都知道是限速") { slowness(a, b) == .limit && slowness(b, a) == .limit }
+        await b.expect("收全", within: 30) { $0.received.last?.content.files.count == 1 }
+        await waitUntil("传完不再说慢") { slowness(a, b) == nil && slowness(b, a) == nil }
     }
 
     // MARK: - 直连优先
@@ -474,6 +518,19 @@ enum SyncRelayTests {
         let token = UUID().uuidString.lowercased()
         pc.run("deliver", ["kind": "files", "files": [large.path], "to": mac.status.deviceID, "token": token])
         await pc.expect("指定发送也不行") { $0.deliveries.contains { $0.id == token && $0.reason == "RelayLimit" } }
+    }
+
+    private static func windowsExplainsSlowTransfers(_ program: String, _ windows: String) async throws {
+        let relay = try await SyncTestRelay(program, ["-rate-kbps", "600", "-daily-mb", "7"])
+        let source = try folder()
+        let (mac, pc) = try await pairWithWindows(relay, windows)
+        defer { mac.shutDown(); pc.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        try await mac.copy(SyncClipContent(kind: .files, files: [try file(6 << 20, in: source)]))
+        await waitUntil("两边都知道是限速") { mac.status.devices.first?.slowness == .limit && pc.now.status?.devices?.first?.slowness == "Limit" }
+        await pc.expect("收全", within: 30) { $0.clips.last?.files?.count == 1 }
+        await waitUntil("传完不再说慢") { mac.status.devices.first?.slowness == nil && pc.now.status?.devices?.first?.slowness == nil }
+        await pc.copy(["kind": "files", "files": [try file(3 << 20, in: source).path]])
+        await waitUntil("今天的份额用完了") { mac.status.relay.exhaustion == .day || pc.now.status?.quota == "Day" }
     }
 
     private static func windowsPrefersDirectConnections(_ program: String, _ windows: String) async throws {

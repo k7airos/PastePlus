@@ -70,6 +70,27 @@ public struct SyncRelayStatus: Sendable, Equatable {
         case incompatible
         /// 服务器正忙。
         case busy
+        /// 整台服务器这个月的流量用完了。
+        case closed
+    }
+
+    /// 哪一份流量用完了。文字照常，大内容要等它恢复或直连。
+    public enum Exhaustion: Sendable, Equatable {
+        case day, month
+        /// 整台服务器快到上限了，对谁都只传文字。
+        case server
+    }
+
+    /// 这个准入码用了多少字节。上限为 0 表示不限。
+    public struct Usage: Codable, Sendable, Equatable {
+        public var day: Int64 = 0
+        public var dayLimit: Int64 = 0
+        public var month: Int64 = 0
+        public var monthLimit: Int64 = 0
+
+        package init() {}
+
+        var exhaustion: Exhaustion? { monthLimit > 0 && month >= monthLimit ? .month : dayLimit > 0 && day >= dayLimit ? .day : nil }
     }
 
     public enum State: Sendable, Equatable {
@@ -79,8 +100,10 @@ public struct SyncRelayStatus: Sendable, Equatable {
 
     public var state = State.off
     public var address = ""
-    /// 今天的流量用完了：文字照常，大内容要等明天或直连。
-    public var isQuotaUsedUp = false
+    /// 架它的人给它起的名字，可能没有。
+    public var name = ""
+    public var usage = Usage()
+    public var exhaustion: Exhaustion?
 
     public init() {}
 }
@@ -123,6 +146,9 @@ package struct SyncRelayMessage: Codable, Sendable {
     var spaces: [Claim]?
     var present: [Presence]?
     var limits: SyncRelayLimits?
+    var name: String?
+    var quota: SyncRelayStatus.Usage?
+    var slow: String?
 
     init(type: String) { self.type = type }
 }

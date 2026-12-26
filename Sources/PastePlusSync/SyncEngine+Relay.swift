@@ -38,7 +38,6 @@ extension SyncEngine {
     func adopt(relay settings: SyncRelaySettings) {
         guard settings.isValid else { return }
         vault.relay = settings
-        relayQuotaDay = nil
         saveNow()
         updateRelay()
         emitStatus()
@@ -54,6 +53,10 @@ extension SyncEngine {
         relay.log = { [weak self] in self?.log($0) }
         relay.onChange = { [weak self] in self?.emitStatus() }
         relay.onPresent = { [weak self] key, tag in self?.didAppear(tag, in: key) }
+        relay.onPace = { [weak self] key, tag, slowness in
+            guard let self, let device = self.vault.state.devices.first(where: { key.relayTag(of: $0.id) == tag }) else { return }
+            self.setSlowness(slowness, of: self.peer(device.id))
+        }
         relay.onCall = { [weak self] caller, connection in self?.accept(caller, connection) }
     }
 
@@ -61,8 +64,25 @@ extension SyncEngine {
         var status = SyncRelayStatus()
         status.address = vault.relay?.address ?? ""
         status.state = relay.state
-        status.isQuotaUsedUp = relay.state == .online && relayQuotaDay == Calendar.current.startOfDay(for: Date())
+        status.name = relay.name
+        status.usage = relay.usage
+        if relay.state == .online { status.exhaustion = relay.exhaustion }
         return status
+    }
+
+    /// 中继隔几秒说一次谁慢。好一阵没有再说，就是已经传完，或者那条连接不在了。
+    private func setSlowness(_ slowness: SyncSlowness?, of peer: SyncPeer) {
+        peer.slowness = slowness
+        peer.slownessTimer?.cancel()
+        peer.slownessTimer = nil
+        if slowness != nil {
+            let work = DispatchWorkItem { [weak self, weak peer] in
+                if let self, let peer { self.setSlowness(nil, of: peer) }
+            }
+            peer.slownessTimer = work
+            queue.asyncAfter(deadline: .now() + 8, execute: work)
+        }
+        emitStatus()
     }
 
     // MARK: - 接通
@@ -117,14 +137,10 @@ extension SyncEngine {
             guard let self else { return }
             switch result {
             case let .success(connection):
-                if purpose == .bulk { self.relayQuotaDay = nil }
+                if purpose == .bulk { self.relay.didOpenBulk() }
                 reply(self.relayed(connection, key: key, purpose: purpose, tag: tag), nil)
             case let .failure(error):
                 self.log("relay refused \(purpose.rawValue) to \(device): \(error.reason.rawValue)")
-                if error.reason == .quota {
-                    self.relayQuotaDay = Calendar.current.startOfDay(for: Date())
-                    self.emitStatus()
-                }
                 reply(nil, error.reason)
             }
         }
@@ -151,7 +167,7 @@ extension SyncEngine {
             peer?.isCallingBulk = false
             guard let self else { return }
             guard let link else {
-                if refusal == .quota { self.failRelayedTransfers(from: id, .relayQuota) }
+                if refusal?.exhaustion != nil { self.failRelayedTransfers(from: id, .relayQuota) }
                 return
             }
             guard peer?.main != nil else { return link.close() }

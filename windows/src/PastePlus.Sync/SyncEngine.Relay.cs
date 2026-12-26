@@ -19,8 +19,6 @@ internal sealed record SyncApproval(SyncLink Link, SyncHello Hello, SyncJoinRequ
 public sealed partial class SyncEngine
 {
     private readonly SyncRelayClient _relay;
-    /// <summary>哪一天听说中继的流量用完了，过了这天就不算数。</summary>
-    private DateOnly? _relayQuotaDay;
     private readonly Dictionary<string, double> _lastRelayedDial = [];
     /// <summary>想加入、正等着用户同意的设备。</summary>
     private readonly Dictionary<string, SyncApproval> _approvals = [];
@@ -46,7 +44,6 @@ public sealed partial class SyncEngine
     {
         if (!settings.IsValid) return;
         Vault.Relay = settings;
-        _relayQuotaDay = null;
         SaveNow();
         UpdateRelay();
         EmitStatus();
@@ -62,10 +59,23 @@ public sealed partial class SyncEngine
         _relay.OnChange = EmitStatus;
         _relay.OnPresent = DidAppear;
         _relay.OnCall = Accept;
+        _relay.OnPace = (key, tag, slowness) =>
+        {
+            if (Vault.State.Devices.Find(device => key.RelayTag(device.Id) == tag) is { } device) SetSlowness(slowness, Peer(device.Id));
+        };
+    }
+
+    /// <summary>中继隔几秒说一次谁慢。好一阵没有再说，就是已经传完，或者那条连接不在了。</summary>
+    private void SetSlowness(SyncSlowness? slowness, SyncPeer peer)
+    {
+        peer.Slowness = slowness;
+        peer.SlownessTimer?.Cancel();
+        peer.SlownessTimer = slowness is null ? null : Queue.PostDelayed(8, () => SetSlowness(null, peer));
+        EmitStatus();
     }
 
     private SyncRelayStatus RelayStatus => new(
-        _relay.State, Vault.Relay?.Address ?? "", _relay.State == SyncRelayState.Online && _relayQuotaDay == DateOnly.FromDateTime(DateTime.Now));
+        _relay.State, Vault.Relay?.Address ?? "", _relay.Name, _relay.Usage, _relay.State == SyncRelayState.Online ? _relay.Exhaustion : null);
 
     // MARK: 接通
 
@@ -129,16 +139,11 @@ public sealed partial class SyncEngine
         {
             if (dial is not null)
             {
-                if (purpose == SyncLinkPurpose.Bulk) _relayQuotaDay = null;
+                if (purpose == SyncLinkPurpose.Bulk) _relay.DidOpenBulk();
                 reply(Relayed(dial, key, purpose, tag, isInitiator: true), null);
                 return;
             }
             Log($"relay refused {purpose} to {device}: {refusal}");
-            if (refusal == SyncRelayRefusal.Quota)
-            {
-                _relayQuotaDay = DateOnly.FromDateTime(DateTime.Now);
-                EmitStatus();
-            }
             reply(null, refusal);
         });
     }
@@ -159,7 +164,7 @@ public sealed partial class SyncEngine
             peer.IsCallingBulk = false;
             if (link is null)
             {
-                if (refusal == SyncRelayRefusal.Quota) FailRelayedTransfers(id, SyncError.RelayQuota);
+                if (refusal is SyncRelayRefusal.Quota or SyncRelayRefusal.Month or SyncRelayRefusal.Closed) FailRelayedTransfers(id, SyncError.RelayQuota);
                 return;
             }
             if (peer.Main is null) link.Close(); else StartRelayed(link);
