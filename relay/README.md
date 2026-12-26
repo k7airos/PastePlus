@@ -2,7 +2,7 @@
 
 [English](#english)
 
-在 PastePlus 的界面里，你自己架的叫「自己的服务器」；下面说的「准入码」，界面上叫「邀请码」。
+在 PastePlus 的界面里，你自己架的叫「自己的服务器」；下面说的「准入码」，界面上叫「邀请码」。自己架的一直免费，功能和官方的一样。
 
 两台电脑不在同一个网络、也没装 Tailscale 这类工具时，PastePlus 可以经过一台中继服务器同步。这里就是中继的全部代码，一个独立的 Go 程序，不需要数据库，你可以架在自己的服务器上。
 
@@ -25,7 +25,7 @@ curl https://你的域名/healthz   # 看到 ok 就好了，第一次要等几�
 
 然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 不在同一 Wi-Fi 也能同步」，在「自己的服务器」里填上域名和准入码。其他电脑会自动跟上。
 
-新电脑不在身边的网络里时，在它上面选「加入已有的设备 → 改用恢复码」，填上恢复码，「连接方式」选「自己的服务器」，填地址和准入码，再到已有的电脑上核对 6 位数字并同意。
+要添加不在同一个网络的新电脑：在已有的电脑上点「添加设备 → 生成连接码」，在新电脑上点「加入已有的设备」，把连接码整段粘贴进去。它自己会带上服务器的地址，不用另外填准入码。
 
 > 服务器在中国大陆的，域名一般需要先备案，443 端口才能访问。
 
@@ -39,10 +39,18 @@ docker compose run --rm relay code -file /data/codes.json -name zhang -daily-mb 
 docker compose up -d
 ```
 
-准入码只显示一次，名单里只存它的哈希。名单改了以后 10 秒内生效，不用重启；停用或到期的会立刻断开。名单格式：
+| 选项 | 意思 |
+| --- | --- |
+| `-days 90` | 有效 90 天，**从第一次使用开始算**，提前发出去也不亏 |
+| `-until 2027-03-01` | 或者写一个固定的日期，当天仍可用 |
+| `-count 50` | 一次生成 50 个，一行一个 |
+| `-daily-mb`、`-monthly-mb`、`-devices` | 单独给它定流量和台数，不写就用服务器的默认值 |
+| `-disable 准入码` | 停用一个 |
+
+准入码只显示一次，名单里只存它的哈希。名单改了以后 10 秒内生效，不用重启；停用或到期的会立刻断开。换新码时在 PastePlus 里直接填新的，原来没用完的天数会接在后面。名单格式：
 
 ```json
-{ "codes": [ { "name": "zhang", "hash": "…", "dailyMB": 200, "monthlyMB": 3072, "rateKBps": 2048, "devices": 8, "expires": "2027-03-01", "disabled": false } ] }
+{ "codes": [ { "name": "zhang", "hash": "…", "dailyMB": 200, "monthlyMB": 3072, "rateKBps": 2048, "devices": 8, "days": 90, "disabled": false } ] }
 ```
 
 每个准入码每天、每月用了多少，记在 `/data/usage.json`。
@@ -85,11 +93,11 @@ docker compose up -d
 
 | 内存上限 | 最多连接 | 大约多少台设备同时在线 | 最多同时传几份大内容 |
 | --- | --- | --- | --- |
-| 256 MB | 2,621 | 1,300 | 64 |
-| 512 MB | 5,242 | 2,600 | 129 |
-| 2 GB | 20,971 | 10,000 | 516 |
+| 256 MB | 2,621 | 1,300 | 42 |
+| 512 MB | 5,242 | 2,600 | 84 |
+| 2 GB | 20,971 | 10,000 | 338 |
 
-- 512 MB 下开满 129 份大内容、对方全都不收，1,600 台设备同时猛灌：最高 179 MB。
+- 512 MB 下开满 84 份大内容、对方全都不收，1,600 台设备同时猛灌：最高 213 MB。256 MB 下同样猛灌：最高 108 MB。
 - 先不够用的几乎总是带宽，不是内存或处理器。
 - 上面 2 GB 那一行是按同样的算法推出来的，没有带 HTTPS 实测。
 
@@ -136,9 +144,9 @@ cp .env.example .env      # set your domain and an access code
 docker compose up -d --build
 ```
 
-Then open PastePlus → Settings → Sync → Sync Across Different Networks on one computer, choose Your Own Server, and enter the domain and access code. Your other computers follow automatically.
+Then open PastePlus → Settings → Sync → Sync Across Different Networks on one computer, choose Your Own Server, and enter the domain and access code. Your other computers follow automatically. To add a computer on another network, click Add Device, then Get a Code, and paste the whole code on the new computer.
 
-To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. Quotas, speed, device count and expiry can be set per code. Changes apply within 10 seconds. The tables above list all limits and measured capacity.
+To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. The tables above list all limits and measured capacity.
 
 If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month.
 
