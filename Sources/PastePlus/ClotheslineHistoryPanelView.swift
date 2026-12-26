@@ -409,7 +409,7 @@ struct ClotheslineHistoryPanelView: View {
                 standardToolbarContent
             }
         }
-        .padding(.horizontal, isToolbarExpanded || model.isMultiSelecting ? 8 : 2)
+        .padding(.horizontal, isToolbarExpanded || model.isMultiSelecting ? 8 : 6)
         .environment(\.panelCompactToolbar, true)
         .frame(height: ClotheslineLayout.toolbarCapsuleHeight)
         .background(toolbarBackground)

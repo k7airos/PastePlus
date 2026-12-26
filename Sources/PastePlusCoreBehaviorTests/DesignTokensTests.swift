@@ -188,9 +188,11 @@ extension PastePlusCoreBehaviorTests {
         // 色带要让开 2pt 选中边框。
         expectTrue(HistoryPanelLayout.membershipStripeTopInset >= 4)
         expectTrue(ClotheslineLayout.membershipStripeBottomInset >= 4)
-        expectEqual(ClotheslineLayout.toolbarCapsuleHeight, 32)
+        // 28pt 控件上下至少各留 6pt，不能贴着工具条边框。
+        expectTrue(ClotheslineLayout.toolbarCapsuleHeight >= 28 + 6 * 2)
         expectEqual(ClotheslineLayout.toolbarViewportMargin, 32)
-        expectTrue(ClotheslineLayout.toolbarCapsuleHeight + 6 <= ClotheslineLayout.toolbarZoneHeight)
+        // 工具条距面板顶边 6pt，下沿与横杆区之间也要留空。
+        expectTrue(6 + ClotheslineLayout.toolbarCapsuleHeight + 4 <= ClotheslineLayout.toolbarZoneHeight)
         expectEqual(MenuBarDropdownLayout.folderTileHeight, 56)
         expectTrue((64...72).contains(MenuBarDropdownLayout.favoriteCardHeight))
         expectEqual(MenuBarDropdownLayout.favoriteThumbnailSide, 44)

@@ -637,7 +637,7 @@ struct MenuBarDropdownView: View {
         HStack(spacing: 4) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
+                    HStack(spacing: PanelDesign.spacingXS) {
                         ForEach(visibleTabs) { tab in
                             Button {
                                 withAnimation(reduceMotion ? nil : PanelDesign.selectionAnimation) {
@@ -674,7 +674,10 @@ struct MenuBarDropdownView: View {
                             .layoutPriority(1)
                         }
                     }
+                    // 选中描边和焦点环画在标签外沿，内外各补 3pt 抵消，避免被滚动区域裁掉。
+                    .padding(3)
                 }
+                .padding(-3)
                 .onChange(of: selectedTab) {
                     withAnimation(reduceMotion ? nil : PanelDesign.quickAnimation) {
                         proxy.scrollTo(selectedTab, anchor: .center)
@@ -690,8 +693,7 @@ struct MenuBarDropdownView: View {
                 }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(PanelDesign.spacingS)
     } }
 
     @ViewBuilder

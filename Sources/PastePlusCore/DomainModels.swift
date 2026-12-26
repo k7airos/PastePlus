@@ -2038,9 +2038,9 @@ public enum ClotheslineLayout {
     public static let trailingPadding: Double = 40
 
     /// 面板顶部给悬浮工具条的高度预算，位于滚动区之上。
-    public static let toolbarZoneHeight: Double = 46
-    /// 悬浮工具条胶囊高度：28 控件加上下各 2。收起与展开同高，悬停时搜索框不跳动。
-    public static let toolbarCapsuleHeight: Double = 32
+    public static let toolbarZoneHeight: Double = 50
+    /// 悬浮工具条胶囊高度：28 控件加上下各 6。收起与展开同高，悬停时搜索框不跳动。
+    public static let toolbarCapsuleHeight: Double = 40
     /// 工具条与屏幕左右边缘至少留的距离之和，展开后最宽为「视口宽 - 此值」。
     public static let toolbarViewportMargin: Double = 32
     /// 晾衣架卡片顶部中央留给物理挂件，收藏夹色带因此画在底边。
