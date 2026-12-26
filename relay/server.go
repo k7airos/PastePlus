@@ -1,0 +1,642 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"log"
+	mathrand "math/rand/v2"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type config struct {
+	// 客户端填的地址里的主机名。登录签名里带着它，别的中继骗到的签名拿来这里用不了。
+	host string
+	// 三选一：名单、一个共用的准入码，或完全开放。
+	codesFile string
+	code      string
+	open      bool
+
+	usageFile  string
+	trustProxy bool
+
+	dailyMB, rateKBps, devices int64
+	// 告诉客户端的上限：多大以内自动传，最大能传多大。中继看不懂内容，执行靠客户端，兜底靠每日额度。
+	autoMB, transferMB int64
+	bandwidthMbps      int64
+	perAddress         int
+	memory             int64
+
+	// 测试时缩短。
+	pairWait, controlIdle, sessionIdle, writeWait time.Duration
+}
+
+func (c *config) defaults() accountLimits {
+	return accountLimits{daily: c.dailyMB << 20, rate: c.rateKBps << 10, devices: int(c.devices)}
+}
+
+const (
+	protocolVersion = 1
+	// 登录时一次最多报几个空间：现在的一把钥匙，加上 16 把还没过期的旧钥匙。
+	maxSpaces = 17
+	// 控制消息都很短，最长的是登录。
+	maxControl = 8 << 10
+	// 一条数据消息的长度上限。只是限制一帧的声明长度，中继从不把整条消息放进内存。
+	maxMessage = 4 << 20
+
+	mainsPerAccount    = 128
+	bulksPerAccount    = 4
+	pendingPerAccount  = 16
+	devicesPerSpace    = 32
+	controlQueueLength = 128
+)
+
+type spaceKey [32]byte
+
+// member 是一台在线设备在某个空间里的位置。
+type member struct {
+	control *control
+	// 在它登录时报的空间里排第几，之后都用这个序号称呼。
+	index int
+}
+
+type server struct {
+	config   *config
+	accounts *accounts
+	guard    *memoryGuard
+	failures failures
+	perAddr  counters
+
+	bandwidth *bucket
+	maxConns  int64
+	maxBulks  int64
+	conns     atomic.Int64
+	bulks     atomic.Int64
+	forwarded atomic.Int64
+
+	mu       sync.Mutex
+	spaces   map[spaceKey]map[string]member
+	pending  map[string]*seat
+	sessions map[*session]struct{}
+	controls map[*control]struct{}
+	closing  bool
+}
+
+func newServer(config *config) (*server, error) {
+	accounts, err := newAccounts(config)
+	if err != nil {
+		return nil, err
+	}
+	bytesPerSecond := config.bandwidthMbps * 1_000_000 / 8
+	s := &server{
+		config: config, accounts: accounts,
+		bandwidth: newBucket(bytesPerSecond, bytesPerSecond/4),
+		maxConns:  max(64, config.memory*6/10/connCost),
+		maxBulks:  max(2, config.memory*3/10/bulkCost),
+		spaces:    map[spaceKey]map[string]member{}, pending: map[string]*seat{},
+		sessions: map[*session]struct{}{}, controls: map[*control]struct{}{},
+	}
+	s.guard = &memoryGuard{limit: config.memory, usage: func() int64 {
+		return memoryInUse(s.conns.Load()*2*2*smallSocketBuffer + s.bulks.Load()*2*2*2*bulkSocketBuffer)
+	}}
+	return s, nil
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /v1/control", s.serveControl)
+	mux.HandleFunc("GET /v1/session", s.serveSession)
+	return mux
+}
+
+// run 每隔一会儿看看内存、名单和日期，直到 ctx 结束。
+func (s *server) run(ctx context.Context) {
+	memory := time.NewTicker(250 * time.Millisecond)
+	slow := time.NewTicker(10 * time.Second)
+	defer memory.Stop()
+	defer slow.Stop()
+	for tick := 0; ; {
+		select {
+		case <-ctx.Done():
+			s.shutDown()
+			return
+		case <-memory.C:
+			if s.guard.check() >= shedding {
+				s.shed()
+			}
+		case now := <-slow.C:
+			if err := s.accounts.reload(); err != nil {
+				log.Printf("access list not reloaded, keeping the previous one: %v", err)
+			}
+			s.expel()
+			if tick++; tick%6 == 0 {
+				if err := s.accounts.settle(now); err != nil {
+					log.Printf("usage not saved: %v", err)
+				}
+				s.report()
+			}
+		}
+	}
+}
+
+// report 只写总数，不写地址、设备和空间。
+func (s *server) report() {
+	s.mu.Lock()
+	controls, sessions := len(s.controls), len(s.sessions)
+	s.mu.Unlock()
+	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB",
+		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20)
+}
+
+// shed 随机断开一半正在传的大内容，把内存让出来。客户端会续传，不会丢东西。
+func (s *server) shed() {
+	s.mu.Lock()
+	var bulks []*session
+	for session := range s.sessions {
+		if session.isBulk {
+			bulks = append(bulks, session)
+		}
+	}
+	s.mu.Unlock()
+	mathrand.Shuffle(len(bulks), func(i, j int) { bulks[i], bulks[j] = bulks[j], bulks[i] })
+	bulks = bulks[:(len(bulks)+1)/2]
+	for _, session := range bulks {
+		session.close(closeBusy, "busy")
+	}
+	log.Printf("memory is nearly full, closed %d bulk sessions", len(bulks))
+}
+
+// expel 断开准入码已经停用或到期的设备。
+func (s *server) expel() {
+	s.mu.Lock()
+	var controls []*control
+	for control := range s.controls {
+		if !control.account.isUsable() {
+			controls = append(controls, control)
+		}
+	}
+	var sessions []*session
+	for session := range s.sessions {
+		if !session.account.isUsable() {
+			sessions = append(sessions, session)
+		}
+	}
+	s.mu.Unlock()
+	for _, control := range controls {
+		control.deny("access")
+	}
+	for _, session := range sessions {
+		session.close(closePolicy, "access")
+	}
+}
+
+func (s *server) shutDown() {
+	s.mu.Lock()
+	s.closing = true
+	controls, sessions := s.controls, s.sessions
+	var open []func()
+	for control := range controls {
+		open = append(open, func() { control.ws.Close() })
+	}
+	for session := range sessions {
+		open = append(open, func() { session.close(websocket.CloseGoingAway, "restarting") })
+	}
+	s.mu.Unlock()
+	for _, close := range open {
+		close()
+	}
+	if err := s.accounts.settle(time.Now()); err != nil {
+		log.Printf("usage not saved: %v", err)
+	}
+}
+
+// source 是用来计数的来源地址。IPv6 一个家庭通常有一整段，按 /56 算。
+func (s *server) source(r *http.Request) string {
+	text := r.RemoteAddr
+	if s.config.trustProxy {
+		// 只信最靠近我们的反向代理写的那一个，前面的可以随便伪造。
+		forwarded := r.Header.Values("X-Forwarded-For")
+		if len(forwarded) > 0 {
+			parts := strings.Split(forwarded[len(forwarded)-1], ",")
+			text = strings.TrimSpace(parts[len(parts)-1])
+		}
+	}
+	return sourceKey(text)
+}
+
+// hostName 去掉端口：签名里只写主机名，反向代理换了端口也不受影响。
+func hostName(text string) string {
+	if host, _, err := net.SplitHostPort(text); err == nil {
+		text = host
+	}
+	return strings.ToLower(strings.Trim(text, "[]"))
+}
+
+func sourceKey(text string) string {
+	if host, _, err := net.SplitHostPort(text); err == nil {
+		text = host
+	}
+	address, err := netip.ParseAddr(text)
+	if err != nil {
+		return "unknown"
+	}
+	address = address.Unmap().WithZone("")
+	if address.Is6() {
+		prefix, _ := address.Prefix(56)
+		return prefix.String()
+	}
+	return address.String()
+}
+
+// admit 在升级成 WebSocket 之前检查。通过时返回来源和用完要调用的函数。
+func (s *server) admit(w http.ResponseWriter, r *http.Request) (string, func(), bool) {
+	source := s.source(r)
+	if s.guard.at(noConnections) {
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return "", nil, false
+	}
+	if s.failures.blocked(source) {
+		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+		return "", nil, false
+	}
+	if !s.perAddr.add(source, s.config.perAddress) {
+		http.Error(w, "too many connections", http.StatusTooManyRequests)
+		return "", nil, false
+	}
+	return source, func() { s.perAddr.done(source) }, true
+}
+
+// 写缓冲只在写的那一刻借用，空闲的连接不占。
+var writeBuffers sync.Pool
+
+var upgrader = websocket.Upgrader{
+	HandshakeTimeout: 10 * time.Second,
+	ReadBufferSize:   1024,
+	WriteBufferSize:  copyBuffer + 64,
+	WriteBufferPool:  &writeBuffers,
+	// 客户端不是网页，不会带 Origin。带了的一定是网页，拒绝。
+	CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
+}
+
+// 控制连接 ————————————————————————————————————————————————
+
+type message struct {
+	Type   string `json:"type"`
+	V      int    `json:"v,omitempty"`
+	Nonce  string `json:"nonce,omitempty"`
+	Host   string `json:"host,omitempty"`
+	Access string `json:"access,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Space  int    `json:"space"`
+	Device string `json:"device,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Token  string `json:"token,omitempty"`
+	Reason string `json:"reason,omitempty"`
+
+	Spaces  []spaceClaim `json:"spaces,omitempty"`
+	Present []present    `json:"present,omitempty"`
+	Limits  *limits      `json:"limits,omitempty"`
+}
+
+type spaceClaim struct {
+	Key       string `json:"key"`
+	Device    string `json:"device"`
+	Signature string `json:"sig"`
+}
+
+type present struct {
+	Space  int    `json:"space"`
+	Device string `json:"device"`
+}
+
+type limits struct {
+	Automatic int64 `json:"auto"`
+	Transfer  int64 `json:"transfer"`
+}
+
+// control 是一台设备常驻的控制连接：登录、谁在线、请求与另一台设备接通。内容不走这里。
+type control struct {
+	ws      *websocket.Conn
+	account *account
+	spaces  []spaceKey
+	devices []string
+	out     chan message
+	done    chan struct{}
+	once    sync.Once
+	rate    *bucket
+}
+
+// send 不等待：对方来不及收控制消息，说明连接已经不行了，断开让它重连。
+func (c *control) send(m message) {
+	select {
+	case c.out <- m:
+	case <-c.done:
+	default:
+		c.close()
+	}
+}
+
+func (c *control) close() {
+	c.once.Do(func() {
+		close(c.done)
+		c.ws.Close()
+	})
+}
+
+func (c *control) deny(reason string) {
+	c.send(message{Type: "denied", Reason: reason})
+	time.AfterFunc(time.Second, c.close)
+}
+
+// signedText 是登录时要签名的内容。
+func signedText(host string, nonce []byte, device string) []byte {
+	text := append([]byte("pasteplus-relay-v1\n"+host+"\n"), nonce...)
+	return append(text, device...)
+}
+
+func isTag(text string) bool {
+	raw, err := hex.DecodeString(text)
+	return err == nil && len(raw) == 16 && strings.ToLower(text) == text
+}
+
+func (s *server) serveControl(w http.ResponseWriter, r *http.Request) {
+	source, release, ok := s.admit(w, r)
+	if !ok {
+		return
+	}
+	host := s.config.host
+	if host == "" {
+		host = hostName(r.Host)
+	}
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		release()
+		return
+	}
+	// 换到新的协程里，原来那个连同 HTTP 请求的内存就可以放掉了。
+	go func() {
+		defer release()
+		defer ws.Close()
+		s.converse(ws, host, source)
+	}()
+}
+
+func (s *server) converse(ws *websocket.Conn, host, source string) {
+	ws.SetReadLimit(maxControl)
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	ws.SetWriteDeadline(time.Now().Add(s.config.writeWait))
+	if ws.WriteJSON(message{Type: "challenge", V: protocolVersion, Nonce: hex.EncodeToString(nonce)}) != nil {
+		return
+	}
+	ws.SetReadDeadline(time.Now().Add(15 * time.Second))
+	var login message
+	if ws.ReadJSON(&login) != nil {
+		return
+	}
+	deny := func(reason string) {
+		ws.WriteJSON(message{Type: "denied", Reason: reason})
+		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(closePolicy, reason), time.Now().Add(time.Second))
+	}
+	if login.Type != "auth" || login.V != protocolVersion || len(login.Spaces) == 0 || len(login.Spaces) > maxSpaces {
+		deny("version")
+		return
+	}
+	account, err := s.accounts.find(login.Access, source)
+	if err != nil {
+		s.failures.add(source)
+		deny("access")
+		return
+	}
+	c := &control{ws: ws, account: account, out: make(chan message, controlQueueLength), done: make(chan struct{}), rate: newBucket(10, 60)}
+	claimed := map[spaceKey]bool{}
+	for _, claim := range login.Spaces {
+		key, err1 := hex.DecodeString(claim.Key)
+		signature, err2 := hex.DecodeString(claim.Signature)
+		if err1 != nil || err2 != nil || len(key) != ed25519.PublicKeySize || !isTag(claim.Device) ||
+			!ed25519.Verify(key, signedText(host, nonce, claim.Device), signature) {
+			s.failures.add(source)
+			deny("signature")
+			return
+		}
+		space := spaceKey(sha256.Sum256(key))
+		if claimed[space] {
+			deny("version")
+			return
+		}
+		claimed[space] = true
+		c.spaces, c.devices = append(c.spaces, space), append(c.devices, claim.Device)
+	}
+	account.mu.Lock()
+	hasRoom := account.devices < account.limits.devices
+	if hasRoom {
+		account.devices++
+	}
+	account.mu.Unlock()
+	if !hasRoom {
+		// 断线重连时，旧的那条可能还没被发现已经断了。同一台设备就顶替它。
+		if hasRoom = s.isReconnecting(c); hasRoom {
+			account.mu.Lock()
+			account.devices++
+			account.mu.Unlock()
+		}
+	}
+	if !hasRoom {
+		deny("devices")
+		return
+	}
+	defer func() {
+		account.mu.Lock()
+		account.devices--
+		account.mu.Unlock()
+	}()
+	if !s.enter(c) {
+		deny("busy")
+		return
+	}
+	defer s.leave(c)
+	defer c.close()
+	go c.write(s.config.writeWait)
+
+	ws.SetReadDeadline(time.Now().Add(s.config.controlIdle))
+	for {
+		var m message
+		if ws.ReadJSON(&m) != nil {
+			return
+		}
+		ws.SetReadDeadline(time.Now().Add(s.config.controlIdle))
+		if c.rate.take(1) > 5*time.Second {
+			return
+		}
+		switch m.Type {
+		case "ping":
+			c.send(message{Type: "pong"})
+		case "open":
+			s.open(c, m)
+		}
+	}
+}
+
+func (c *control) write(wait time.Duration) {
+	defer c.close()
+	for {
+		select {
+		case <-c.done:
+			return
+		case m := <-c.out:
+			c.ws.SetWriteDeadline(time.Now().Add(wait))
+			if c.ws.WriteJSON(m) != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *server) isReconnecting(c *control) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, exists := s.spaces[c.spaces[0]][c.devices[0]]
+	return exists && old.control.account == c.account
+}
+
+// enter 登记在线，并告诉同一空间的其他设备。
+func (s *server) enter(c *control) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false
+	}
+	for index, space := range c.spaces {
+		if members := s.spaces[space]; len(members) >= devicesPerSpace && members[c.devices[index]].control == nil {
+			return false
+		}
+	}
+	s.controls[c] = struct{}{}
+	ready := message{Type: "ready", Limits: &limits{Automatic: s.config.autoMB << 20, Transfer: s.config.transferMB << 20}}
+	replaced := map[*control]bool{}
+	for index, space := range c.spaces {
+		members := s.spaces[space]
+		if members == nil {
+			members = map[string]member{}
+			s.spaces[space] = members
+		}
+		device := c.devices[index]
+		if old := members[device].control; old != nil {
+			replaced[old] = true
+		}
+		for other, there := range members {
+			if other == device {
+				continue
+			}
+			ready.Present = append(ready.Present, present{index, other})
+			there.control.send(message{Type: "join", Space: there.index, Device: device})
+		}
+		members[device] = member{c, index}
+	}
+	for old := range replaced {
+		old.deny("replaced")
+	}
+	c.send(ready)
+	return true
+}
+
+func (s *server) leave(c *control) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.controls, c)
+	for index, space := range c.spaces {
+		members := s.spaces[space]
+		if members[c.devices[index]].control != c {
+			continue
+		}
+		delete(members, c.devices[index])
+		if len(members) == 0 {
+			delete(s.spaces, space)
+		}
+		for _, there := range members {
+			there.control.send(message{Type: "leave", Space: there.index, Device: c.devices[index]})
+		}
+	}
+}
+
+// open 给两台设备各发一张一次性的入场券，让它们各开一条连接过来接通。
+func (s *server) open(c *control, m message) {
+	refuse := func(reason string) { c.send(message{Type: "refused", ID: m.ID, Reason: reason}) }
+	isBulk := m.Kind == "bulk"
+	if len(m.ID) == 0 || len(m.ID) > 32 || m.Space < 0 || m.Space >= len(c.spaces) || (!isBulk && m.Kind != "main") {
+		c.close()
+		return
+	}
+	switch {
+	case !c.account.isUsable():
+		refuse("access")
+		return
+	case isBulk && c.account.overQuota():
+		refuse("quota")
+		return
+	case isBulk && s.guard.at(noBulk), s.guard.at(noConnections):
+		refuse("busy")
+		return
+	}
+	account := c.account
+	account.mu.Lock()
+	isFull := account.pending >= pendingPerAccount || (isBulk && account.bulks >= bulksPerAccount) || (!isBulk && account.mains >= mainsPerAccount)
+	if !isFull {
+		account.pending++
+		if isBulk {
+			account.bulks++
+		} else {
+			account.mains++
+		}
+	}
+	account.mu.Unlock()
+	if isFull {
+		refuse("busy")
+		return
+	}
+	session := &session{server: s, account: account, isBulk: isBulk, met: make(chan struct{}), gone: make(chan struct{})}
+	if isBulk && s.bulks.Add(1) > s.maxBulks {
+		session.release()
+		refuse("busy")
+		return
+	}
+	s.mu.Lock()
+	there, exists := s.spaces[c.spaces[m.Space]][m.Device]
+	if !exists || there.control == c || s.closing {
+		s.mu.Unlock()
+		session.release()
+		refuse("offline")
+		return
+	}
+	session.timer = time.AfterFunc(s.config.pairWait, func() {
+		select {
+		case <-session.met:
+		default:
+			session.close(closePolicy, "timeout")
+		}
+	})
+	s.sessions[session] = struct{}{}
+	var tokens [2]string
+	for side := range tokens {
+		raw := make([]byte, 24)
+		rand.Read(raw)
+		tokens[side] = hex.EncodeToString(raw)
+		session.tokens[side] = tokens[side]
+		s.pending[tokens[side]] = &seat{session, side}
+	}
+	s.mu.Unlock()
+	c.send(message{Type: "session", ID: m.ID, Token: tokens[0]})
+	there.control.send(message{Type: "incoming", Space: there.index, Device: c.devices[m.Space], Kind: m.Kind, Token: tokens[1]})
+}

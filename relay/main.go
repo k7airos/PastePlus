@@ -1,0 +1,232 @@
+// pasteplus-relay 让不在同一个网络里的设备也能同步：把两台设备的连接接在一起，只搬密文。
+//
+// 设备之间的加密在它们自己手里，这里没有任何钥匙。内容不落盘，也不排队。
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	if len(os.Args) > 1 && os.Args[1] == "code" {
+		if err := addCode(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := serve(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// text 和 number 先看环境变量，再给命令行覆盖，放在容器里也好配置。
+func text(flags *flag.FlagSet, target *string, name, fallback, help string) {
+	if value, ok := os.LookupEnv(variable(name)); ok {
+		fallback = value
+	}
+	flags.StringVar(target, name, fallback, help+" ["+variable(name)+"]")
+}
+
+func number(flags *flag.FlagSet, target *int64, name string, fallback int64, help string) {
+	if value, ok := os.LookupEnv(variable(name)); ok {
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			log.Fatalf("%s: %v", variable(name), err)
+		}
+		fallback = parsed
+	}
+	flags.Int64Var(target, name, fallback, help+" ["+variable(name)+"]")
+}
+
+func toggle(flags *flag.FlagSet, target *bool, name, help string) {
+	fallback, _ := strconv.ParseBool(os.Getenv(variable(name)))
+	flags.BoolVar(target, name, fallback, help+" ["+variable(name)+"]")
+}
+
+func variable(name string) string {
+	return "RELAY_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+func serve(arguments []string) error {
+	c := &config{pairWait: 12 * time.Second, controlIdle: 90 * time.Second, sessionIdle: 90 * time.Second, writeWait: 45 * time.Second}
+	var listen, certificate, key string
+	var memoryMB, perAddress int64
+	flags := flag.NewFlagSet("pasteplus-relay", flag.ExitOnError)
+	text(flags, &listen, "listen", ":8080", "address to listen on")
+	text(flags, &certificate, "tls-cert", "", "certificate file; leave empty behind a TLS reverse proxy")
+	text(flags, &key, "tls-key", "", "certificate key file")
+	text(flags, &c.host, "host", "", "public host name clients connect to, for example relay.example.com")
+	text(flags, &c.codesFile, "codes", "", "access list, one code per user (see: pasteplus-relay code)")
+	text(flags, &c.code, "code", "", "a single access code shared by all your devices")
+	toggle(flags, &c.open, "open", "let anyone in without a code; quotas then apply per address")
+	text(flags, &c.usageFile, "usage", "", "file that keeps daily and monthly traffic per code")
+	toggle(flags, &c.trustProxy, "trust-proxy", "take the client address from X-Forwarded-For")
+	number(flags, &c.dailyMB, "daily-mb", 1024, "traffic per code per day, 0 for no limit")
+	number(flags, &c.rateKBps, "rate-kbps", 2048, "large-content speed per code in KB/s, 0 for no limit")
+	number(flags, &c.devices, "devices", 8, "devices online at the same time per code")
+	number(flags, &c.autoMB, "auto-mb", 10, "content above this size asks before it is sent through the relay")
+	number(flags, &c.transferMB, "transfer-mb", 100, "largest single copy clients may send through the relay")
+	number(flags, &c.bandwidthMbps, "bandwidth-mbps", 0, "total large-content speed of this server, 0 for no limit")
+	number(flags, &perAddress, "per-address", 128, "connections per client address")
+	number(flags, &memoryMB, "memory-mb", 0, "memory this process may use, 0 to detect")
+	flags.Parse(arguments)
+
+	c.host = hostName(c.host)
+	c.perAddress = int(perAddress)
+	c.memory = memoryMB << 20
+	if c.memory <= 0 {
+		c.memory = availableMemory()
+	}
+	if c.open && (c.code != "" || c.codesFile != "") {
+		return errors.New("-open cannot be combined with -code or -codes")
+	}
+	if !c.open && c.code == "" && c.codesFile == "" {
+		return errors.New("set -code or -codes so strangers cannot use your bandwidth, or pass -open to let anyone in")
+	}
+	if c.code != "" && len(c.code) < 12 {
+		return errors.New("-code must have at least 12 characters")
+	}
+	if c.memory < 96<<20 {
+		return errors.New("at least 96 MB of memory is needed")
+	}
+	if c.host == "" {
+		log.Print("warning: -host is not set, so sign-ins are not tied to this server's name")
+	}
+	// 垃圾回收在到顶之前就更勤快一些。
+	debug.SetMemoryLimit(c.memory * 6 / 10)
+
+	s, err := newServer(c)
+	if err != nil {
+		return err
+	}
+	inner, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	var listener net.Listener = boundedListener{inner, s}
+	if certificate != "" || key != "" {
+		loader := &certificateLoader{certificate: certificate, key: key}
+		if _, err := loader.get(nil); err != nil {
+			return err
+		}
+		listener = tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: loader.get, NextProtos: []string{"http/1.1"}})
+	}
+	web := newWebServer(s)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	stopped := make(chan struct{})
+	go func() {
+		s.run(ctx)
+		web.Close()
+		close(stopped)
+	}()
+	log.Printf("listening on %s, memory %d MB, at most %d connections and %d large transfers", inner.Addr(), c.memory>>20, s.maxConns, s.maxBulks)
+	if err := web.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	<-stopped
+	return nil
+}
+
+func newWebServer(s *server) *http.Server {
+	return &http.Server{
+		Handler:           s.handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       10 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, conn)
+		},
+		// 握手失败之类的日志里带着来源地址，不记。
+		ErrorLog: log.New(discard{}, "", 0),
+	}
+}
+
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// certificateLoader 证书续期后自动换上新的，不用重启、不断开任何人。
+type certificateLoader struct {
+	certificate, key string
+
+	mu       sync.Mutex
+	loaded   *tls.Certificate
+	modified time.Time
+	checked  time.Time
+}
+
+func (l *certificateLoader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.loaded != nil && time.Since(l.checked) < time.Minute {
+		return l.loaded, nil
+	}
+	l.checked = time.Now()
+	info, err := os.Stat(l.certificate)
+	if err == nil && (l.loaded == nil || !info.ModTime().Equal(l.modified)) {
+		var pair tls.Certificate
+		if pair, err = tls.LoadX509KeyPair(l.certificate, l.key); err == nil {
+			l.loaded, l.modified = &pair, info.ModTime()
+		}
+	}
+	if l.loaded == nil {
+		return nil, err
+	}
+	return l.loaded, nil
+}
+
+// addCode 生成一个准入码，写进名单。准入码只在这里显示一次。
+func addCode(arguments []string) error {
+	flags := flag.NewFlagSet("pasteplus-relay code", flag.ExitOnError)
+	path := flags.String("file", "codes.json", "access list to add to")
+	name := flags.String("name", "", "label for this code, for example beta-001")
+	days := flags.Int("days", 0, "valid for this many days, 0 for no end")
+	daily := flags.Int64("daily-mb", -1, "traffic per day, -1 for the server default")
+	devices := flags.Int("devices", 0, "devices online at the same time, 0 for the server default")
+	flags.Parse(arguments)
+	if *name == "" {
+		return errors.New("-name is required")
+	}
+	file, err := readCodes(*path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range file.Codes {
+		if entry.Name == *name {
+			return fmt.Errorf("%q is already in %s", *name, *path)
+		}
+	}
+	code := newCode()
+	entry := codeEntry{Name: *name, Hash: hashCode(code), Devices: *devices}
+	if *days > 0 {
+		entry.Expires = time.Now().AddDate(0, 0, *days).Format(time.DateOnly)
+	}
+	if *daily >= 0 {
+		entry.DailyMB = daily
+	}
+	file.Codes = append(file.Codes, entry)
+	if err := writeFile(*path, file); err != nil {
+		return err
+	}
+	fmt.Printf("%s\nThe code is shown only once. A running relay picks it up within 10 seconds.\n", code)
+	return nil
+}
