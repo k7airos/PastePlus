@@ -57,20 +57,20 @@
 
 | 平台 | 最新版本 | 直接下载 | 包管理器 |
 | --- | --- | --- | --- |
-| **macOS**（14+ Apple Silicon） | `v0.28.0` | [GitHub Releases（.dmg / .tar.xz）](https://github.com/k7airos/PastePlus/releases/latest) · [官网](https://pasteplus.akang.store) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
-| **Windows**（10/11 x64） | `v0.23.0` | [GitHub Releases（Setup.exe / Portable.zip）](https://github.com/k7airos/PastePlus/releases) · [官网](https://pasteplus.akang.store) | `winget install k7airos.PastePlus` *（公开同步上线）* |
+| **macOS**（14+ Apple Silicon） | `v0.29.0` | [GitHub Releases（.dmg / .tar.xz）](https://github.com/k7airos/PastePlus/releases/latest) · [官网](https://pasteplus.akang.store) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
+| **Windows**（10/11 x64） | `v0.24.0` | [GitHub Releases（Setup.exe / Portable.zip）](https://github.com/k7airos/PastePlus/releases) · [官网](https://pasteplus.akang.store) | `winget install k7airos.PastePlus` *（公开同步上线）* |
 
 - **macOS**：官方包使用 Developer ID 签名并通过 Apple 公证。首次启动请按提示授予**辅助功能**（自动粘贴、按键显示）和**屏幕录制**（截图、长截图、录屏）权限。
 - **Windows**：独立自包含 WinUI 3 Native AOT 构建，无需额外安装 .NET 运行库或 Electron，支持自定义程序/数据目录与便携包。
 
 ## 核心特性与双端对齐
 
-| 模块 | 核心能力 | macOS（`v0.28.0`） | Windows（`v0.23.0`） |
+| 模块 | 核心能力 | macOS（`v0.29.0`） | Windows（`v0.24.0`） |
 | --- | --- | :---: | :---: |
-| **剪贴板历史** | 文本、链接、颜色、图片、文件（仅存路径不读文件正文）、内容与来源应用模糊搜索、图片文字离线搜索、一键粘贴为纯文本 | ✅ | ✅ |
+| **剪贴板历史** | 文本、链接、颜色、图片、文件（仅存路径不读文件正文）、内容与来源应用模糊搜索、图片文字离线搜索、一键粘贴为纯文本、Mac 与 Windows 通用的本地备份与恢复 | ✅ | ✅ |
 | **三种面板形态** | 透明底可拖拽**晾衣架**、**标准卡片栏**、指针旁**跟随光标**多标签快选 | ✅ | ✅ |
 | **收藏夹与收集** | 8 色收藏夹、开启**收集模式**自动归档新复制记录、多选批量收藏/删除 | ✅ | ✅ |
-| **截图与长截图** | 多屏跨边界框选与 HDR 色彩校正、**穿透截取被遮挡窗口**（悬停透视预览）、选区直出预设、独立序号章/椭圆/荧光笔/橡皮擦、弧形箭头、马赛克、圆角/阴影、**滚动长截图** | ✅ | ✅ |
+| **截图与长截图** | 多屏跨边界框选与 HDR 色彩校正、**穿透截取被遮挡窗口**（悬停透视预览）、选区直出预设、独立序号章/椭圆/荧光笔/橡皮擦、弧形箭头、马赛克与高斯模糊、聚光灯、圆角/阴影、**滚动长截图**（可自动滚动） | ✅ | ✅ |
 | **OCR 与翻译** | 系统本地 OCR（Windows 可选离线 PP-OCRv6）+ 原生/自定义 OpenAI 兼容 HTTPS 翻译（工具栏独立翻译按钮 `T` / `Ctrl+T`） | ✅ | ✅ |
 | **跨设备同步（Beta）** | 在一台电脑上复制，另一台马上能粘贴；也可以把历史里的卡片**拖到指定的设备上**发过去。文字、富文本、图片、文件和文件夹在 Mac 与 Windows 之间直接传送，走局域网或 Tailscale，端到端加密，不经过我们的服务器，无需账号 | ✅ Beta | ✅ Beta |
 | **区域录屏** | MP4 / GIF、系统声音 + 麦克风混轨、光标/点击/按键显示、**自动运镜**（镜头幅度与灵敏度可调） | ✅ | ✅ |
