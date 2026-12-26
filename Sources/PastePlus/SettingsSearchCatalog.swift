@@ -377,6 +377,15 @@ enum SettingsSearchCatalog {
                 targetID: "sync_send"
             ),
             SettingsSearchEntry(
+                id: "sync.relay",
+                section: .sync,
+                groupTitle: L("中继服务器", "Relay Server"),
+                title: L("设置中继服务器", "Set Up a Relay Server"),
+                summary: L("两台电脑连不上彼此时，由你自己的服务器转发", "Your own server passes content along when computers can't connect directly"),
+                keywords: "relay server self-host access code 中继 中转 服务器 自建 准入码 外网 异地 公司",
+                targetID: "sync_relay"
+            ),
+            SettingsSearchEntry(
                 id: "sync.limit",
                 section: .sync,
                 groupTitle: L("实时剪贴板", "Realtime Clipboard"),

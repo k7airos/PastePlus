@@ -212,6 +212,7 @@ struct SyncDeviceMap: View {
         switch device.connection {
         case .lan: return L("已连接 · 局域网", "Connected · Local network")
         case .tailscale: return L("已连接 · 通过 Tailscale", "Connected · Through Tailscale")
+        case .relay: return L("已连接 · 经过中继服务器", "Connected · Through the relay server")
         case .other: return L("已连接", "Connected")
         case .connecting: return L("正在连接…", "Connecting…")
         case .stopped: return L("那边关了同步，或者退出了 PastePlus", "Sync is off there, or PastePlus isn't running")

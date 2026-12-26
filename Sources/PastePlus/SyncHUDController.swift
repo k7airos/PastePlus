@@ -173,6 +173,8 @@ final class SyncHUDController: ObservableObject {
     private static func explain(_ error: SyncError) -> String {
         switch error {
         case .diskFull: L("磁盘空间不够。", "Not enough disk space.")
+        case .relayLimit: L("超过了中继服务器允许的大小。两台电脑直接连上后再复制一次。", "It's larger than the relay server allows. Copy it again once the computers connect directly.")
+        case .relayQuota: L("中继服务器今天的流量用完了。明天再试，或者让两台电脑直接连上。", "The relay server's traffic for today is used up. Try tomorrow, or connect the computers directly.")
         case .sourceUnavailable: L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there.")
         case .malformed, .authenticationFailed, .tooLarge: L("内容校验不通过，已丢弃。", "The content failed verification and was discarded.")
         default: L("连接中断。", "The connection was lost.")

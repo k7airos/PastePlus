@@ -18,6 +18,8 @@ struct SyncSettingsView: View {
     @State private var pairingAddress = ""
     @State private var recoveryCode = ""
     @State private var recoveryAddress = ""
+    @State private var relayAddress = ""
+    @State private var relayCode = ""
     @State private var usesRecoveryCode = false
     @State private var inputError: String?
     @State private var showsRecoveryCode = false
@@ -32,9 +34,11 @@ struct SyncSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             problems
             pairingCard
+            SyncApprovalCards(language: appState.settings.language)
             if sync.status.isConfigured {
                 overview
                 devices
+                SyncRelayCard(isEnabled: isEnabled, isHighlighted: highlightedTargetID == "sync_relay", language: appState.settings.language)
                 clipboardOptions
                 recovery
                 leaving
@@ -58,6 +62,7 @@ struct SyncSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .debugSyncPage)) { page in
             isJoining = page.userInfo?["joins"] as? Bool ?? false
             showsRecoveryCode = page.userInfo?["showsRecoveryCode"] as? Bool ?? false
+            usesRecoveryCode = page.userInfo?["usesRecoveryCode"] as? Bool ?? false
             editedDevice = page.userInfo?["edits"] as? String
             draftName = page.userInfo?["name"] as? String ?? ""
         }
@@ -74,7 +79,7 @@ struct SyncSettingsView: View {
         case .finished: 4
         case .failed: 5
         }
-        return [stage, sync.status.isConfigured, isJoining, showsRecoveryCode, sync.status.devices.map(\.id)]
+        return [stage, sync.status.isConfigured, isJoining, showsRecoveryCode, sync.status.devices.map(\.id), sync.status.joinRequests.map(\.id), sync.status.joinWaits.count]
     }
 
     /// 离开这一页就不再寻找附近的设备。等待配对的窗口留着：用户多半是走到另一台电脑前去了。
@@ -183,11 +188,17 @@ struct SyncSettingsView: View {
                             text: $recoveryCode,
                             isMonospaced: true
                         )
+                        PanelTextField(
+                            placeholder: L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)"),
+                            text: $recoveryAddress
+                        )
+                        SyncRelayFields(address: $relayAddress, code: $relayCode)
                         HStack(spacing: 8) {
-                            PanelTextField(
-                                placeholder: L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)"),
-                                text: $recoveryAddress
-                            )
+                            Text(L("那台电脑设置了中继服务器的话，在这里填同样的。没有就空着。", "If that computer uses a relay server, enter the same one here. Otherwise leave it empty."))
+                                .font(PanelDesign.captionFont)
+                                .foregroundStyle(PanelDesign.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
                             Button(L("加入", "Join"), action: joinWithRecoveryCode)
                                 .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
                                 .disabled(recoveryCode.isEmpty)
@@ -220,9 +231,17 @@ struct SyncSettingsView: View {
             guard let parsed = parse(recoveryAddress) else { return }
             endpoint = parsed
         }
+        var relay: (address: String, code: String)?
+        if !relayAddress.trimmingCharacters(in: .whitespaces).isEmpty {
+            guard let parsed = SyncRelayAddress(userInput: relayAddress) else {
+                inputError = SyncRelayCard.invalidAddress
+                return
+            }
+            relay = (parsed.text, relayCode.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         do {
-            try sync.joinSpace(recoveryCode: recoveryCode, address: endpoint)
-            recoveryCode = ""
+            try sync.joinSpace(recoveryCode: recoveryCode, address: endpoint, relay: relay)
+            (recoveryCode, relayCode) = ("", "")
         } catch SyncSpaceKey.CodeError.wrongLength {
             inputError = L("恢复码应该有 32 个字符，请检查有没有漏掉。", "A recovery code has 32 characters. Check if some are missing.")
         } catch {
@@ -393,6 +412,8 @@ struct SyncSettingsView: View {
                 warning(L("这台电脑已被其他设备移出同步。需要的话可以重新加入。", "This computer was removed from sync by another device. You can join again."))
             case .outdatedCode:
                 warning(L("这个恢复码已经换过了，请在其他设备上查看新的恢复码。", "This recovery code has been replaced. Get the new one from another device."))
+            case .declined:
+                warning(L("另一台电脑没有同意加入。需要的话，过一分钟再试。", "The other computer declined. You can try again in a minute."))
             case .cannotListen:
                 warning(L("无法接受其他设备的连接，正在重试。", "Can't accept connections from other devices. Retrying."))
             case .cannotSave:
@@ -445,6 +466,7 @@ struct SyncSettingsView: View {
         guard isEnabled else { return L("已关闭，不会连接任何设备", "Off. No devices are connected.") }
         let online = sync.status.devices.filter(\.connection.isConnected).count
         if online > 0 { return L("已连接 \(online) 台设备", online == 1 ? "1 device connected" : "\(online) devices connected") }
+        if let wait = sync.status.joinWaits.first { return L("等“\(wait.name)”同意后开始同步", "Sync starts once “\(wait.name)” allows it") }
         if sync.status.isLookingForDevices {
             return L("正在寻找其他设备，请确认它们开着，并且也打开了同步", "Looking for devices. Make sure sync is on there.")
         }
@@ -618,8 +640,8 @@ struct SyncSettingsView: View {
         SettingsGroup(
             title: L("支持的连接方式", "Supported Connections"),
             footer: L(
-                "暂不支持通过服务器中转、用 iCloud 或网盘同步，也还没有手机版。",
-                "Relay servers, iCloud or cloud drives, and phones aren't supported yet."
+                "暂不支持用 iCloud 或网盘同步，也还没有手机版。",
+                "iCloud, cloud drives, and phones aren't supported yet."
             )
         ) {
             fact(
@@ -631,17 +653,22 @@ struct SyncSettingsView: View {
                 "point.3.connected.trianglepath.dotted", L("Tailscale、ZeroTier 等组网工具", "Tailscale, ZeroTier and Similar"),
                 L("一台在家、一台在公司也能同步。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Works between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")
             )
+            SettingsDivider()
+            fact(
+                "server.rack", L("自己的中继服务器", "Your Own Relay Server"),
+                L("两台电脑连不上彼此时，由你自己架的服务器转发。单次最多 100 MB，由服务器决定；更大的请直接连。", "Your own server passes content along when your computers can't reach each other. The server sets the size limit, usually 100 MB per copy.")
+            )
         }
         .id("sync_network")
         SettingsGroup(title: L("安全与隐私", "Security & Privacy")) {
             fact(
-                "arrow.left.and.right", L("不经过我们的服务器", "Never Through Our Servers"),
-                L("内容在你的电脑之间直接传送。我们没有同步服务器，也不保存副本，不用注册账号。", "Content goes directly between your computers. We run no sync server, keep no copies, and need no account.")
+                "arrow.left.and.right", L("默认只在你的电脑之间传", "Directly Between Your Computers"),
+                L("没有设置中继服务器时，内容不经过任何服务器，也不用注册账号。设置了的话，直接连不上时才经过它，它不保存内容。", "Without a relay server, content never passes through any server, and no account is needed. With one, it's only used when a direct connection fails, and it stores nothing.")
             )
             SettingsDivider()
             fact(
                 "lock", L("端到端加密", "End-to-End Encrypted"),
-                L("只有加入同步的电脑能解开，密钥只保存在这些电脑上。", "Only computers you've added can read it. The keys stay on those computers.")
+                L("只有加入同步的电脑能解开，密钥只保存在这些电脑上，中继服务器也看不到内容。", "Only computers you've added can read it. The keys stay on those computers, so a relay server can't read it either.")
             )
             SettingsDivider()
             fact(

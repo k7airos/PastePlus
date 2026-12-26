@@ -25,12 +25,20 @@ extension ControlPlaneRouter {
         case "sync.join":
             guard let code = params["code"]?.stringValue else { return missing("code") }
             do {
-                try sync.joinSpace(recoveryCode: code, address: endpoint)
+                try sync.joinSpace(
+                    recoveryCode: code, address: endpoint,
+                    relay: params["relay"]?.stringValue.map { ($0, params["access"]?.stringValue ?? "") }
+                )
             } catch {
                 return missing("code")
             }
         case "sync.leave":
             sync.leaveSpace()
+        case "sync.relay":
+            sync.setRelay(address: params["relay"]?.stringValue ?? "", code: params["access"]?.stringValue ?? "")
+        case "sync.answer":
+            guard let request = sync.status.joinRequests.first else { return missing("request") }
+            sync.answer(request, approves: params["approves"]?.boolValue ?? true)
         case "sync.host":
             sync.openPairingWindow()
         case "sync.pair":
@@ -53,6 +61,7 @@ extension ControlPlaneRouter {
             // 代替点按，把设置页切到某个样子，用来截图。
             NotificationCenter.default.post(name: .debugSyncPage, object: nil, userInfo: [
                 "joins": params["joins"]?.boolValue ?? false, "showsRecoveryCode": params["showsRecoveryCode"]?.boolValue ?? false,
+                "editsRelay": params["editsRelay"]?.boolValue ?? false, "usesRecoveryCode": params["usesRecoveryCode"]?.boolValue ?? false,
                 "edits": params["edits"]?.stringValue as Any, "name": params["name"]?.stringValue ?? ""
             ])
         case "sync.remove":
@@ -195,6 +204,9 @@ extension ControlPlaneRouter {
             "deviceColor": .int(Int64(status.deviceColor)),
             "port": status.port.map { .int(Int64($0)) } ?? .null,
             "addresses": .array(status.addresses.map { .string($0) }),
+            "relay": .string("\(status.relay)"),
+            "joinRequests": .array(status.joinRequests.map { .string("\($0.name) \($0.digits)") }),
+            "joinWaits": .array(status.joinWaits.map { .string("\($0.name) \($0.digits)") }),
             "issues": .array(status.issues.map { .string("\($0)") }),
             "devices": .array(status.devices.map { device in
                 .object([

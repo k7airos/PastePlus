@@ -128,6 +128,8 @@ final class SyncController: ObservableObject {
         if DebugToolsSession.syncLoopbackOnly {
             configuration.isLoopbackOnly = true
             configuration.port = 0
+            // 互相不知道地址，只能经过中继连上，用来检查那时的样子。
+            configuration.sharesAddresses = ProcessInfo.processInfo.environment["PASTEPLUS_SYNC_RELAY_ONLY"] == nil
         }
         #endif
         let ready = configuration
@@ -159,7 +161,12 @@ final class SyncController: ObservableObject {
     private func handle(_ event: SyncEvent) async {
         switch event {
         case let .status(status):
+            let before = self.status.joinRequests
             self.status = status
+            for request in status.joinRequests where !before.contains(where: { $0.id == request.id }) { announce(request) }
+            for request in before where !status.joinRequests.contains(where: { $0.id == request.id }) {
+                hud.messages.first { $0.title == Self.title(of: request) }.map(hud.dismiss)
+            }
             SyncDeviceDirectory.shared.update(status)
             updateActivity()
         case let .pairing(state): pairing = state
@@ -188,8 +195,29 @@ final class SyncController: ObservableObject {
         }
     }
 
+    private static func title(of request: SyncJoinRequest) -> String {
+        L("“\(request.name)”想加入同步", "“\(request.name)” wants to join sync")
+    }
+
+    private func announce(_ request: SyncJoinRequest) {
+        hud.show(
+            Self.title(of: request),
+            detail: L("是你在操作的话，请到设置里核对数字并同意。", "If this is you, compare the numbers in Settings and allow it."),
+            symbol: "laptopcomputer", action: .openSettings
+        )
+    }
+
     private func show(_ notice: SyncNotice) {
         switch notice {
+        case let .tooLargeForRelay(name, limit):
+            hud.show(
+                L("“\(name)”复制的内容太大，没有接收", "A copy on “\(name)” was too large to receive"),
+                detail: L(
+                    "现在经过中继服务器连接，一次最多 \(limit >> 20) MB。两台电脑直接连上后再复制一次就行。",
+                    "You're connected through a relay server, which allows up to \(limit >> 20) MB per copy. Copy it again once the computers connect directly."
+                ),
+                symbol: "exclamationmark.triangle"
+            )
         case let .deviceJoined(name):
             hud.show(
                 L("“\(name)”加入了同步", "“\(name)” joined sync"),
@@ -492,12 +520,20 @@ final class SyncController: ObservableObject {
         withEngine { $0.createSpace() }
     }
 
-    /// - Parameter address: 不在同一局域网时，另一台设备的地址。
-    func joinSpace(recoveryCode: String, address: SyncEndpoint?) throws {
+    var relaySettings: SyncRelaySettings? { engine?.relaySettings }
+
+    func setRelay(address: String, code: String) { engine?.setRelay(address: address, code: code) }
+
+    func answer(_ request: SyncJoinRequest, approves: Bool) { engine?.answerJoinRequest(request.id, approves: approves) }
+
+    /// - Parameters:
+    ///   - address: 不在同一局域网时，另一台设备的地址。
+    ///   - relay: 两台连不上彼此时要经过的中继服务器。
+    func joinSpace(recoveryCode: String, address: SyncEndpoint?, relay: (address: String, code: String)? = nil) throws {
         _ = try SyncSpaceKey(recoveryCode: recoveryCode)
         turnOn()
         withEngine { engine in
-            try? engine.joinSpace(recoveryCode: recoveryCode)
+            try? engine.joinSpace(recoveryCode: recoveryCode, relay: relay)
             if let address { engine.connect(to: address) }
         }
     }
