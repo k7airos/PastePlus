@@ -691,11 +691,11 @@ public sealed partial class SettingsWindow
             null,
             Row(
                 L("导出本地备份", "Export Local Backup"),
-                L("打包剪贴板历史、收藏夹、待办、二维码及图片，支持 macOS 与 Windows 互通", "Packages history, collections, todos, QR codes, and images; interoperable across macOS and Windows"),
+                L("含历史、收藏夹、待办、二维码和图片，Mac 与 Windows 通用", "History, collections, todos, and images for Mac and Windows"),
                 exportBackupBtn),
             Row(
                 L("从备份恢复", "Restore from Backup"),
-                L("支持 .ppbackup 与 .zip，恢复时不会覆盖本机设置", "Supports .ppbackup and .zip; local settings are never overwritten"),
+                L("支持 .ppbackup 与 .zip，恢复时不会覆盖本机设置", ".ppbackup or .zip; your settings stay as they are"),
                 importBackupBtn));
         RegisterSearchTarget("history_backup_restore", backupGroup);
         page.Children.Add(backupGroup);

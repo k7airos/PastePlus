@@ -1021,8 +1021,9 @@ struct ClotheslineHangingCard<Content: View>: View {
         .overlay(alignment: .topTrailing) {
             if let checkState {
                 MultiSelectCheckmark(isChecked: checkState)
-                    .padding(.top, 8)
-                    .padding(.trailing, 8)
+                    // 晾衣架卡片头部比标准卡片低 7pt（给夹子让位），圆跟着下移才和文字对齐。
+                    .padding(.top, ClotheslineLayout.pegClearance)
+                    .padding(.trailing, 12)
             }
         }
         .clipShape(shape)
@@ -1901,9 +1902,14 @@ private final class ScrollInertiaMonitorView: NSView {
 
 /// 多选模式下卡片右上角的勾选圈。
 struct MultiSelectCheckmark: View {
+    static let side: CGFloat = 18
+
     var isChecked: Bool
 
+    @ObservedObject private var themeController = PanelThemeController.shared
+
     var body: some View {
+        let _ = themeController.revision
         ZStack {
             Circle()
                 .fill(isChecked ? PanelDesign.accent : ViewportBackdropColor.solid(PanelDesign.bgElevated))
@@ -1914,7 +1920,7 @@ struct MultiSelectCheckmark: View {
                     .foregroundStyle(PanelDesign.accentForeground)
             }
         }
-        .frame(width: 20, height: 20)
+        .frame(width: Self.side, height: Self.side)
         .shadow(
             color: PanelDesign.isBrutal ? .clear : Color.black.opacity(0.18),
             radius: PanelDesign.usesHardShadow ? 0 : 2,

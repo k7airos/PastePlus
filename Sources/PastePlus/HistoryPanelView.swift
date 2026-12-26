@@ -902,13 +902,17 @@ private struct HistoryCard: View, Equatable {
         }
         .overlay(alignment: .top) {
             GroupMembershipStripe(colorIndexes: groupColors)
-                .padding(.horizontal, 14)
+                .padding(.leading, 14)
+                // 多选时色带在勾选圆之前收住，不从圆的上方穿过。
+                .padding(.trailing, checkState == nil ? 14 : 12 + MultiSelectCheckmark.side + 6)
                 .padding(.top, HistoryPanelLayout.membershipStripeTopInset)
         }
         .overlay(alignment: .topTrailing) {
             if let checkState {
+                // 与卡片内容同一条右边线，并和头部文字垂直居中。
                 MultiSelectCheckmark(isChecked: checkState)
-                    .padding(8)
+                    .padding(.top, 9)
+                    .padding(.trailing, 12)
             }
         }
         .background(cardBackground(colorInfo: resolvedColorInfo))

@@ -2624,6 +2624,7 @@ struct PanelSurfaceFill: View {
 
     @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.controlActiveState) private var controlActiveState
 
     init(
         role: PanelShapeRole,
@@ -2669,6 +2670,9 @@ struct PanelSurfaceFill: View {
                 // 避免「玻璃叠玻璃」造成的双重轮廓，改用单层轻透磨砂底面与面板玻璃自然融合。
                 shape
                     .fill(NativeLiquidGlass.innerSurfaceFill(for: color, reduceTransparency: reduceTransparency))
+            } else if isProminentTint, controlActiveState != .key {
+                // 窗口失去焦点时系统会抽掉玻璃的染色，主按钮就成了灰底白字；改用实色保证看得清。
+                shape.fill(color)
             } else {
                 let resolvedLayer = nativeLayer ?? .control
                 let glassAlpha = isProminentTint
