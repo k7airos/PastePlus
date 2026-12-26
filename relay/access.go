@@ -166,6 +166,11 @@ func (a *account) refused() string {
 	return a.refusal
 }
 
+func (a *account) isTrial() bool {
+	plan := a.plan()
+	return plan != nil && plan.Trial
+}
+
 func (a *account) plan() *term {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -197,8 +202,9 @@ type usage struct {
 }
 
 type serverUsage struct {
-	Since string `json:"since"`
-	Bytes int64  `json:"bytes"`
+	Since  string `json:"since"`
+	Bytes  int64  `json:"bytes"`
+	Trials int64  `json:"trials,omitempty"`
 }
 
 // openAccounts 是开放模式下最多同时记多少个来源，免得有人换着地址把内存撑大。

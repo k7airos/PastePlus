@@ -90,7 +90,7 @@ func serve(arguments []string) error {
 	text(flags, &c.name, "name", "", "a name for this relay, shown in PastePlus")
 	number(flags, &c.rateKBps, "rate-kbps", 2048, "large-content speed per code in KB/s, 0 for no limit")
 	number(flags, &c.devices, "devices", 8, "devices online at the same time per code")
-	number(flags, &c.trialDays, "trial-days", 0, "offer a free trial of this many days without a code, 0 for none")
+	number(flags, &c.trialDays, "trial-days", 0, "offer a free trial of this many days without a code, 0 for none; all trials together get at most 30% of -server-monthly-gb")
 	number(flags, &c.trialsPerDay, "trials-per-day", 200, "most free trials started per day")
 	number(flags, &c.autoMB, "auto-mb", 10, "content above this size asks before it is sent through the relay")
 	number(flags, &c.transferMB, "transfer-mb", 100, "largest single copy clients may send through the relay")

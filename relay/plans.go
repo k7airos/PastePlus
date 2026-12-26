@@ -125,7 +125,7 @@ func (a *accounts) redeem(code, previous string, now time.Time) (*term, string) 
 func (a *accounts) trial(source string, now time.Time) (string, *term, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.config.trialDays <= 0 || a.trialSources[source] >= trialsPerSource {
+	if a.config.trialDays <= 0 || a.trialSources[source] >= trialsPerSource || a.meter.isTrialShareUsed() {
 		return "", nil, "trial"
 	}
 	length := a.config.trialDays * daySeconds

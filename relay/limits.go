@@ -244,6 +244,9 @@ func (f *failures) blocked(key string) bool {
 // meter 是整台服务器的流量表，按网卡上进出的量来记，加密、协议和网络包头的开销都算。
 //
 // 云服务器多半按月给流量，有的进、出都算，用完就停机。所以要在它之前自己停下来。
+// trialShare 是免费试用加起来最多能用掉的份额（百分比）。白用的人再多，也不能把付费用户的流量用光。
+const trialShare = 30
+
 type meter struct {
 	// 一个计费周期最多用多少，0 表示不限。
 	limit int64
@@ -251,8 +254,10 @@ type meter struct {
 	day int
 
 	bytes atomic.Int64
-	mu    sync.Mutex
-	since string
+	// 其中免费试用的。
+	trials atomic.Int64
+	mu     sync.Mutex
+	since  string
 }
 
 func newMeter(limit int64, day int, now time.Time) *meter {
@@ -284,6 +289,7 @@ func (m *meter) restore(saved serverUsage) {
 	defer m.mu.Unlock()
 	if saved.Since == m.since {
 		m.bytes.Store(saved.Bytes)
+		m.trials.Store(saved.Trials)
 	}
 }
 
@@ -293,19 +299,25 @@ func (m *meter) roll(now time.Time) {
 	if since := m.start(now); since != m.since {
 		m.since = since
 		m.bytes.Store(0)
+		m.trials.Store(0)
 	}
 }
 
 func (m *meter) usage() serverUsage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return serverUsage{m.since, m.bytes.Load()}
+	return serverUsage{m.since, m.bytes.Load(), m.trials.Load()}
 }
 
 // isLow 只剩最后 5%：留给文字，不再传大内容。
 func (m *meter) isLow() bool { return m.limit > 0 && m.bytes.Load() >= m.limit/100*95 }
 
 func (m *meter) isEmpty() bool { return m.limit > 0 && m.bytes.Load() >= m.limit }
+
+// isTrialShareUsed 免费试用的那一份用完了：试用的不再传大内容，也不再开新的试用。文字照常。
+func (m *meter) isTrialShareUsed() bool {
+	return m.limit > 0 && m.trials.Load() >= m.limit/100*trialShare
+}
 
 // pace 看一份大内容是被哪一头拖慢的，好告诉用户该怎么办。
 //

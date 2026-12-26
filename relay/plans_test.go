@@ -311,6 +311,77 @@ func TestTrialAndRenewalOverTheWire(t *testing.T) {
 	}
 }
 
+// 白用的人再多，也不能把付费用户的流量用光。
+func TestTrialsShareOnePartOfTheTraffic(t *testing.T) {
+	folder := t.TempDir()
+	codes, usage := filepath.Join(folder, "codes.json"), filepath.Join(folder, "usage.json")
+	paid := newCode()
+	writeFile(codes, codeFile{[]codeEntry{{Name: "paid", Hash: hashCode(paid), Days: 365}}})
+	b := startRelay(t, func(c *config) {
+		c.code, c.codesFile, c.usageFile, c.trialDays, c.trialsPerDay, c.serverMonthlyGB = "", codes, usage, 14, 200, 1
+	})
+	trial := b.ask(message{Type: "trial"}).Access
+	pair := func(code string) (*client, *client) {
+		key := newKey()
+		one, two := b.login(code, b.host, newTag(), key), b.login(code, b.host, newTag(), key)
+		one.expect("ready")
+		two.expect("ready")
+		return one, two
+	}
+	send := func(one, two *client, kind string) {
+		t.Helper()
+		left, right := b.connect(one, two, kind)
+		left.WriteMessage(websocket.BinaryMessage, make([]byte, 1000))
+		if _, err := readAll(right, 1000); err != nil {
+			t.Fatal(kind, err)
+		}
+	}
+	free, other := pair(trial)
+	send(free, other, "bulk")
+	meter := b.server.meter
+	if used := meter.trials.Load(); used != 2000 {
+		t.Fatal("in and out should both count", used)
+	}
+	customer, laptop := pair(paid)
+	send(customer, laptop, "bulk")
+	if meter.trials.Load() != 2000 {
+		t.Fatal("only trials count")
+	}
+
+	meter.trials.Store(300_000_000)
+	free.ws.WriteJSON(message{Type: "open", ID: "1", Device: other.tag, Kind: "bulk"})
+	if m := free.expect("refused"); m.Reason != "closed" {
+		t.Fatal(m)
+	}
+	if m := b.ask(message{Type: "trial"}); m.Reason != "trial" {
+		t.Fatal(m)
+	}
+	send(free, other, "main")
+	send(customer, laptop, "bulk")
+
+	// 重启不会忘，下个月从头算。
+	b.server.accounts.settle(time.Now())
+	again := newMeter(1_000_000_000, 1, time.Now())
+	newAccounts(b.server.config, again)
+	if !again.isTrialShareUsed() {
+		t.Fatal("a restart forgot the trials")
+	}
+	again.roll(time.Now().AddDate(0, 1, 0))
+	if again.isTrialShareUsed() {
+		t.Fatal("a new month should start from zero")
+	}
+
+	// 付了钱马上恢复，不用重新连接。
+	code := newCode()
+	writeFile(codes, codeFile{[]codeEntry{{Name: "paid", Hash: hashCode(paid), Days: 365}, {Name: "new", Hash: hashCode(code), Days: 365}}})
+	os.Chtimes(codes, time.Now(), time.Now().Add(time.Minute))
+	if m := b.ask(message{Type: "redeem", Access: code, Previous: trial}); m.Type != "redeemed" {
+		t.Fatal(m)
+	}
+	b.server.accounts.reload()
+	send(free, other, "bulk")
+}
+
 func TestInvites(t *testing.T) {
 	b := startRelay(t, nil)
 	host, _ := b.join(newTag(), newKey())

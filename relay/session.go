@@ -312,7 +312,7 @@ func (s *session) drain(from *websocket.Conn) bool {
 			var n int
 			n, err = reader.Read(buffer[:])
 			left -= n
-			s.account.charge(n)
+			s.bill(n)
 		}
 	}
 	return false
@@ -354,13 +354,21 @@ func (s *session) copy(to, from *websocket.Conn, reader io.Reader, buffer []byte
 	}
 }
 
+// bill 记在这份额度头上。免费试用的再合起来记一笔，和整台服务器一样，进出各算一次。
+func (s *session) bill(n int) {
+	s.account.charge(n)
+	if s.account.isTrial() {
+		s.server.meter.trials.Add(2 * int64(n))
+	}
+}
+
 // charge 记账，返回为了不超速要歇多久。额度在传的途中用完的，大内容立刻断开。
 func (s *session) charge(n int, limit *bucket) time.Duration {
-	s.account.charge(n)
+	s.bill(n)
 	s.server.forwarded.Add(int64(n))
 	global := s.server.bandwidth.take(n)
 	spent := s.account.spent()
-	if spent == "" && s.isBulk && s.server.meter.isLow() {
+	if spent == "" && s.isBulk && s.server.isLow(s.account) {
 		spent = "closed"
 	}
 	if s.isBulk {

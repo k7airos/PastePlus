@@ -170,8 +170,14 @@ func (s *server) report() {
 	controls, sessions := len(s.controls), len(s.sessions)
 	s.mu.Unlock()
 	trials, paid := s.accounts.count(time.Now())
-	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB trials=%d plans=%d",
-		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9, trials, paid)
+	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB trials=%d (%.1fGB) plans=%d",
+		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9,
+		trials, float64(s.meter.trials.Load())/1e9, paid)
+}
+
+// isLow 剩下的流量要留给别人，这份额度先不传大内容。
+func (s *server) isLow(account *account) bool {
+	return s.meter.isLow() || (account.isTrial() && s.meter.isTrialShareUsed())
 }
 
 // shed 随机断开一半正在传的大内容，把内存让出来。客户端会续传，不会丢东西。
@@ -704,7 +710,7 @@ func (s *server) arrange(session *session, account *account, find func() ([2]sea
 	switch {
 	case account.refused() != "":
 		return tokens, "access"
-	case isBulk && s.meter.isLow():
+	case isBulk && s.isLow(account):
 		return tokens, "closed"
 	case isBulk && account.spent() != "":
 		return tokens, account.spent()
