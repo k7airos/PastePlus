@@ -203,6 +203,17 @@ public sealed class SyncHudTests
     public void RelayLimitsAreExplained(SyncError error)
     {
         _hud.Update(Transfer(1, SyncTransferPhase.Failed, failure: error));
-        Assert.Contains(AppLocalization.L("中继服务器", "relay server"), Assert.Single(_hud.Messages).Detail);
+        Assert.Contains(AppLocalization.L("集市", "the market"), Assert.Single(_hud.Messages).Detail);
+    }
+
+    [Fact]
+    public void SlowTransfersSayWhichSideIsSlow()
+    {
+        var transfer = Transfer(1, SyncTransferPhase.Running, speed: 500_000);
+        Assert.DoesNotContain(SyncMarket.Brief(SyncSlowness.There), SyncHud.Progress(transfer));
+        Assert.EndsWith(SyncMarket.Brief(SyncSlowness.There), SyncHud.Progress(transfer, SyncSlowness.There));
+        // 小卡片最多四行。
+        Assert.Equal(4, SyncHud.Progress(transfer, SyncSlowness.Limit).Split('\n').Length);
+        Assert.Equal(3, Enum.GetValues<SyncSlowness>().Select(SyncMarket.Explain).Distinct().Count());
     }
 }

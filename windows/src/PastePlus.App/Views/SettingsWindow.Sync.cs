@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
@@ -85,7 +86,7 @@ public sealed partial class SettingsWindow
         Add(() => !_sync.Status.IsConfigured && CanStartPairing ? (_syncIsJoining, _syncUsesRecoveryCode) : null, part => _syncIsJoining ? BuildSyncJoin(part, Render) : BuildSyncIntroduction(Render));
         Add(() => Configured(true), BuildSyncOverview);
         Add(() => Configured(true), part => BuildSyncDevices(part, out map));
-        Add(() => Configured((IsSyncOn, _syncRelayDraft)), BuildSyncRelay);
+        Add(() => Configured((IsSyncOn, _syncMarketDraft, _sync.Status.Relay.Address)), BuildSyncRelay);
         Add(() => Configured(IsSyncOn), _ => BuildSyncClipboardOptions());
         // 移除设备会更换恢复码，所以设备有增减时重建这一块，免得还显示着旧的。
         Add(() => Configured(string.Join(",", _sync.Status.Devices.Select(device => device.Id))), _ => BuildSyncRecovery());
@@ -121,7 +122,7 @@ public sealed partial class SettingsWindow
             // 离开这一页就不再寻找附近的设备。等待配对的窗口留着：用户多半是走到另一台电脑前去了。
             _sync.BrowseForNearbyDevices(false);
             _syncIsJoining = _syncUsesRecoveryCode = false;
-            _syncRelayDraft = null;
+            _syncMarketDraft = null;
             _renderSync = null;
             if (_sync.Pairing is SyncPairingState.Finished) _sync.CancelPairing();
         };
@@ -220,18 +221,24 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
         var address = new TextBox { PlaceholderText = L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)") };
         AutomationProperties.SetName(address, L("另一台的地址", "Address of the other computer"));
-        var (relay, access) = SyncRelayFields("", "");
+        var market = new SyncMarketFields("", "");
+        market.Show(MarketChoice.None);
+        MarketChoice[] choices = SyncMarket.OfficialAddress is null ? [MarketChoice.None, MarketChoice.Own] : [MarketChoice.None, MarketChoice.Official, MarketChoice.Own];
+        var choice = MarketChoice.None;
+        var picker = Choice([.. choices.Select(item => item switch
+        {
+            MarketChoice.Official => SyncMarket.OfficialName,
+            MarketChoice.Own => SyncMarket.OwnName,
+            _ => L("没有", "No"),
+        })], 0, index => market.Show(choice = choices[index]), width: SettingsLayout.StandardSlot);
+        AutomationProperties.SetName(picker, L("那台电脑加入的集市", "The market that computer joined"));
         void Join()
         {
             ShowSyncError(error, null);
             SyncEndpoint? endpoint = null;
             if (address.Text.Trim().Length > 0 && (endpoint = ParseSyncAddress(address.Text, error)) is null) return;
             (string, string)? chosen = null;
-            if (relay.Text.Trim().Length > 0)
-            {
-                if (ParseSyncRelay(relay.Text, error) is not { } parsed) return;
-                chosen = (parsed.Text, access.Text.Trim());
-            }
+            if (choice != MarketChoice.None && (chosen = market.Parse(error)) is null) return;
             try
             {
                 _sync.JoinSpace(code.Text, endpoint, chosen);
@@ -245,14 +252,18 @@ public sealed partial class SettingsWindow
         }
         var join = ActionButton(L("加入", "Join"), accent: true, Join);
         join.IsEnabled = false;
-        code.TextChanged += (_, _) => join.IsEnabled = code.Text.Trim().Length > 0;
-        foreach (var input in new[] { code, address, relay, access }) OnEnter(input, () => { if (join.IsEnabled) Join(); });
+        void Check() => join.IsEnabled = code.Text.Trim().Length > 0 && (choice == MarketChoice.None || market.IsComplete);
+        code.TextChanged += (_, _) => Check();
+        market.Changed += Check;
+        foreach (var input in new[] { code, address }.Concat(market.Inputs)) OnEnter(input, () => { if (join.IsEnabled) Join(); });
 
-        var note = SyncDetail(L("那台电脑设置了中继服务器的话，在这里填同样的。没有就空着。", "If that computer uses a relay server, enter the same one here. Otherwise leave it empty."));
+        var note = SyncDetail(L("不在同一个网络时，两台要在同一个集市才能碰面。", "Away from the same network, both computers must be at the same market to meet."));
+        var question = Label(L("那台电脑加入了集市吗？", "Has that computer joined a market?"), 13, _palette.TextSecondary);
+        question.VerticalAlignment = VerticalAlignment.Center;
         return Group(
             L("用恢复码加入", "Join with a Recovery Code"),
             L("恢复码在已经同步的电脑上，「设置 › 同步」的最下面。", "Find it at the bottom of Settings › Sync on a computer that already syncs."),
-            new StackPanel { Spacing = 10, Padding = new Thickness(16), Children = { code, address, SyncRelayRow(relay, access), SyncLine(note, join) } });
+            new StackPanel { Spacing = 10, Padding = new Thickness(16), Children = { code, address, SyncLine(question, picker), market.Element, SyncLine(note, join) } });
     }
 
     /// <summary>格式不对时在 <paramref name="error"/> 里说明并返回 null。</summary>
@@ -402,6 +413,7 @@ public sealed partial class SettingsWindow
     {
         if (!IsSyncOn) return L("已关闭，不会连接任何设备", "Off. No devices are connected.");
         var status = _sync.Status;
+        if (!status.HasNetwork) return L("这台电脑没有网络，连上后会自动继续", "This computer is offline. Sync continues once it's back");
         var online = status.Devices.Count(device => device.IsConnected);
         if (online > 0) return L($"已连接 {online} 台设备", online == 1 ? "1 device connected" : $"{online} devices connected");
         if (status.JoinWaits.Count > 0) return L($"等「{status.JoinWaits[0].Name}」同意后开始同步", $"Sync starts once “{status.JoinWaits[0].Name}” allows it");
@@ -637,36 +649,57 @@ public sealed partial class SettingsWindow
                 L("退出同步", "Leave Sync"),
                 () => _sync.LeaveSpace()))));
 
-    /// <summary>开始同步前后都能看到：能用哪些网络、内容经过哪里。</summary>
+    /// <summary>开始同步前后都能看到：能用哪些网络、内容经过哪里、谁能看到。</summary>
     private void BuildSyncExplanation(StackPanel page)
     {
         var network = Group(
-            L("支持的连接方式", "Supported Connections"),
-            L("暂不支持用 iCloud 或网盘同步，也还没有手机版。", "iCloud, cloud drives, and phones aren't supported yet."),
-            SyncFact(Icons.Wifi, L("同一个局域网", "Same Local Network"),
-                L("连着同一个路由器就行，Wi-Fi 和网线都可以。自动找到对方，速度最快。", "Wi-Fi or cable, on the same router. Computers find each other automatically, and it's the fastest.")),
-            SyncFact(Icons.Network, L("Tailscale、ZeroTier 等组网工具", "Tailscale, ZeroTier and Similar"),
-                L("一台在家、一台在公司也能同步。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Works between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")),
-            SyncFact(Icons.Globe, L("自己的中继服务器", "Your Own Relay Server"),
-                L("两台电脑连不上彼此时，由你自己架的服务器转发。单次最多 100 MB，由服务器决定；更大的请直接连。", "Your own server passes content along when your computers can't reach each other. The server sets the size limit, usually 100 MB per copy.")));
+            L("电脑之间怎么碰面", "How Your Computers Meet"),
+            L("哪条路近就自动走哪条，不用你选。暂不支持用 iCloud 或网盘同步，也还没有手机版。", "The shortest way is chosen automatically. iCloud, cloud drives, and phones aren't supported yet."),
+            SyncFact(Icons.Wifi, L("就在身边 · 局域网", "Nearby · Local Network"),
+                L("连着同一个路由器，Wi-Fi 和网线都可以。自动找到对方，速度最快。", "On the same router, over Wi-Fi or cable. Computers find each other automatically, and it's the fastest.")),
+            SyncFact(Icons.Network, L("走专线 · Tailscale、ZeroTier 等", "Private Line · Tailscale, ZeroTier and Similar"),
+                L("一台在家、一台在公司也能直接连。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Connects directly between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")),
+            SyncFact(Icons.Market, L("去集市 · 中继服务器", "At the Market · Relay Server"),
+                L("前两条路都走不通时，到集市碰面，由它把内容递过去。什么都不用装，但速度和大小有限制。", "When neither works, they meet at the market, which hands content over. There's nothing to install, but speed and size are limited.")));
         var security = Group(
             L("安全与隐私", "Security & Privacy"), null,
-            SyncFact(Icons.Arrow, L("默认只在你的电脑之间传", "Directly Between Your Computers"),
-                L("没有设置中继服务器时，内容不经过任何服务器，也不用注册账号。设置了的话，直接连不上时才经过它，它不保存内容。", "Without a relay server, content never passes through any server, and no account is needed. With one, it's only used when a direct connection fails, and it stores nothing.")),
-            SyncFact(Icons.Lock, L("端到端加密", "End-to-End Encrypted"),
-                L("只有加入同步的电脑能解开，密钥只保存在这些电脑上，中继服务器也看不到内容。", "Only computers you've added can read it. The keys stay on those computers, so a relay server can't read it either.")),
-            SyncFact(Icons.Globe, L("用 Tailscale 时可能经过它的服务器", "Tailscale May Use Its Own Servers"),
-                L("两台电脑没法直接连上时，Tailscale 会用自己的服务器中转。经过那里的是加密后的内容，它看不到。", "If your computers can't reach each other directly, Tailscale relays through its servers. What passes through is already encrypted, so it can't be read there.")));
+            SyncFact(Icons.Lock, L("出门前就锁好 · 端到端加密", "Locked Before It Leaves · End-to-End Encrypted"),
+                L("内容在你的电脑上加密，到你的另一台电脑上才解开。钥匙只在这些电脑上，集市和路上的任何人都没有。", "Content is encrypted on your computer and only opened on your other one. The keys stay on those computers. The market and everyone in between never have them.")),
+            SyncFact(Icons.Hidden, L("集市知道什么、不知道什么", "What the Market Knows"),
+                L("知道：入场码、网络地址、哪几台电脑是一起的、什么时候在线、传了多少。不知道：内容、文件名、电脑的名字。递完就忘，不留存内容。", "It knows your entry code, network address, which computers belong together, when they're online and how much they send. It doesn't know the content, file names or computer names, and it keeps no content.")),
+            SyncFact(Icons.Person, L("新电脑要你点头", "New Computers Need Your OK"),
+                L("就算恢复码被别人拿到，从集市来的新电脑也要在你已有的电脑上核对数字、点同意，才能加入。", "Even if someone gets your recovery code, a new computer coming through the market can't join until you compare the numbers and allow it on one you already have.")),
+            SyncFact(Icons.Code, L("代码公开，欢迎自己查", "Open Source. Check It Yourself"),
+                L("不用只听我们说。加密和集市的代码都公开，可以自己看，也可以交给懂的朋友或 AI 审一遍。我们没法证明服务器上跑的就是这份代码，所以钥匙从一开始就不给它。",
+                    "Don't just take our word for it. The encryption and market code is public, so read it yourself or have a friend or an AI review it. We can't prove which code a server runs, which is why it never gets the keys."),
+                (L("加密的代码", "Encryption Code"), SyncMarket.EncryptionSource), (L("集市的代码", "Market Code"), SyncMarket.MarketSource), (L("设计说明", "Design Notes"), SyncMarket.Design)),
+            SyncFact(Icons.Storage, L("还是不放心，就自己开一个", "Still Unsure? Run Your Own"),
+                L("集市的程序也公开，有一台服务器就能自己架，内容只经过你的机器。", "The market program is public too. With a server of your own, content only passes through your machine."),
+                (L("架设方法", "How to Set It Up"), SyncMarket.Hosting)),
+            SyncFact(Icons.Globe, L("不加入集市，就不经过服务器", "No Market, No Server"),
+                L("只在你的电脑之间直接传，也不用注册账号。用 Tailscale 时它可能用自己的服务器中转，那里同样只看得到加密后的内容。", "Content goes directly between your computers, with no account. Tailscale may relay through its own servers, which also only see encrypted content.")));
         RegisterSearchTarget("sync_network", network);
         RegisterSearchTarget("sync_security", security);
         page.Children.Add(network);
         page.Children.Add(security);
     }
 
-    private Grid SyncFact(string glyph, string title, string detail)
+    private Grid SyncFact(string glyph, string title, string detail, params (string Title, string Url)[] links)
     {
         var icon = SyncIconBox(Glyph(glyph, 15, _palette.TextSecondary));
         var texts = new StackPanel { Spacing = 3, Children = { Label(title, 13, _palette.TextPrimary, FontWeights.Medium), SyncDetail(detail) } };
+        if (links.Length > 0)
+        {
+            var buttons = Buttons([.. links.Select(link =>
+            {
+                var button = ActionButton(link.Title, accent: false, () => ExternalLinks.Open(new Uri(link.Url)));
+                ToolTipService.SetToolTip(button, link.Url);
+                return button;
+            })]);
+            buttons.HorizontalAlignment = HorizontalAlignment.Left;
+            buttons.Margin = new Thickness(0, 6, 0, 0);
+            texts.Children.Add(buttons);
+        }
         var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(16, 10, 16, 10) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

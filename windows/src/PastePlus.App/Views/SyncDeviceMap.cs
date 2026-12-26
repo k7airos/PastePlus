@@ -35,6 +35,7 @@ internal sealed class SyncDeviceMap
     private readonly StackPanel _others = new() { Spacing = 16, VerticalAlignment = VerticalAlignment.Center };
     private readonly SyncDeviceTile _own;
     private readonly TextBlock _ownName;
+    private readonly TextBlock _ownCaption;
     private readonly Button _ownButton;
     private readonly Dictionary<string, Row> _rows = new(StringComparer.Ordinal);
     private readonly Border _vacantTile;
@@ -46,7 +47,7 @@ internal sealed class SyncDeviceMap
     private bool _isOn;
 
     /// <summary>右边的一台设备。</summary>
-    private sealed record Row(SyncDeviceTile Tile, TextBlock Name, TextBlock Detail, SyncLinkLine Line, Button Element)
+    private sealed record Row(SyncDeviceTile Tile, TextBlock Name, TextBlock Detail, SyncLinkLine Line, SyncMarketStop Stop, Button Element)
     {
         public required SyncDeviceStatus Device { get; set; }
     }
@@ -63,13 +64,13 @@ internal sealed class SyncDeviceMap
         // 两边留一样宽，名字才能对准图标的正中。
         _ownName.MaxWidth = OwnWidth - ChevronSpace * 2;
         _ownName.Margin = new Thickness(ChevronSpace, 0, 0, 0);
-        var caption = Label(L("这台电脑", "This computer"), 11, palette.TextMuted, FontWeights.Medium);
-        caption.HorizontalAlignment = HorizontalAlignment.Center;
+        _ownCaption = Label("", 11, palette.TextMuted, FontWeights.Medium);
+        _ownCaption.HorizontalAlignment = HorizontalAlignment.Center;
         var ownChevron = Chevron();
         var ownTitle = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { _ownName, ownChevron } };
         _ownButton = DeviceButton(() => _status.DeviceId, _own, ownChevron, new StackPanel
         {
-            Width = OwnWidth, Spacing = 8, Children = { _own.Element, new StackPanel { Spacing = 1, Children = { ownTitle, caption } } },
+            Width = OwnWidth, Spacing = 8, Children = { _own.Element, new StackPanel { Spacing = 1, Children = { ownTitle, _ownCaption } } },
         }, remove: null);
 
         // 还没有其他设备时，右边留一个空位。
@@ -119,7 +120,8 @@ internal sealed class SyncDeviceMap
     {
         (_status, _isOn) = (status, isOn);
         var ownColor = Palette.GroupColor(status.DeviceColor);
-        _own.Update(ownColor, isOn ? SyncDeviceLight.On : SyncDeviceLight.Off);
+        _own.Update(ownColor, isOn && status.HasNetwork ? SyncDeviceLight.On : SyncDeviceLight.Off);
+        _ownCaption.Text = status.HasNetwork ? L("这台电脑", "This computer") : L("没有网络", "No network");
         _ownName.Text = status.DeviceName;
         Describe(_ownButton, status.DeviceName);
 
@@ -132,6 +134,7 @@ internal sealed class SyncDeviceMap
             row.Tile.Update(color, device.IsConnected ? SyncDeviceLight.On : device.Connection == SyncConnection.Connecting ? SyncDeviceLight.Waiting : SyncDeviceLight.Off);
             row.Name.Text = device.Name;
             Describe(row.Element, device.Name);
+            row.Stop.Update(isOn && device.Connection == SyncConnection.Relay, SyncMarket.IsOfficial(status.Relay.Address), device.Slowness is not null);
             row.Line.Update(device.IsConnected, device.Connection == SyncConnection.Connecting, ownColor, color);
         }
         _vacantTitle.Text = isWaiting ? L("正在等另一台电脑", "Waiting for another computer") : L("还没有其他设备", "No other devices yet");
@@ -143,7 +146,7 @@ internal sealed class SyncDeviceMap
     /// <summary>「刚刚还连着」「5 分钟前」会随时间变化。</summary>
     public void RefreshTimes()
     {
-        foreach (var row in _rows.Values) row.Detail.Text = _isOn ? Describe(row.Device) : L("没有连接", "Not connected");
+        foreach (var row in _rows.Values) row.Detail.Text = _isOn ? Describe(row.Device, _status.Relay) : L("没有连接", "Not connected");
     }
 
     /// <summary>有一份内容正在走：一个点沿着连线移动，到了那头荡开一圈。</summary>
@@ -166,7 +169,11 @@ internal sealed class SyncDeviceMap
             _rows[device.Id] = row;
             _others.Children.Add(row.Element);
         }
-        foreach (var row in kept.Values) row.Line.Remove();
+        foreach (var row in kept.Values)
+        {
+            row.Line.Remove();
+            _lines.Children.Remove(row.Stop.Element);
+        }
         if (devices.Count == 0) _others.Children.Add(_vacancy);
         _vacantLine.IsVisible = devices.Count == 0;
     }
@@ -185,7 +192,11 @@ internal sealed class SyncDeviceMap
         title.Children.Add(chevron);
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { title, detail } };
         var button = DeviceButton(() => device.Id, tile, chevron, Line(tile.Element, texts), () => _remove(_rows[device.Id].Device));
-        return new Row(tile, name, detail, new SyncLinkLine(_palette, _lines, Animates, tile.Ripple), button) { Device = device };
+        var line = new SyncLinkLine(_palette, _lines, Animates, tile.Ripple);
+        // 后加的在上面，盖住连线的中段。
+        var stop = new SyncMarketStop(_palette, Animates);
+        _lines.Children.Add(stop.Element);
+        return new Row(tile, name, detail, line, stop, button) { Device = device };
     }
 
     /// <summary>设备本身就是按钮：点它，旁边弹出改名、换颜色和移除的小卡片；右键也有同样的操作。</summary>
@@ -259,7 +270,9 @@ internal sealed class SyncDeviceMap
         var own = Bounds(_own.Element);
         foreach (var row in _rows.Values)
         {
-            if (row.Tile.Element.ActualWidth > 0) row.Line.Place(own, Bounds(row.Tile.Element));
+            if (row.Tile.Element.ActualWidth == 0) continue;
+            row.Line.Place(own, Bounds(row.Tile.Element));
+            row.Stop.Place(row.Line.PointAt(0.5));
         }
         if (_rows.Count == 0 && _vacantTile.ActualWidth > 0) _vacantLine.Place(own, Bounds(_vacantTile));
     }
@@ -294,13 +307,16 @@ internal sealed class SyncDeviceMap
         return element;
     }
 
-    private static string Describe(SyncDeviceStatus device)
+    private static string Describe(SyncDeviceStatus device, SyncRelayStatus market)
     {
         switch (device.Connection)
         {
-            case SyncConnection.Lan: return L("已连接 · 局域网", "Connected · Local network");
-            case SyncConnection.Tailscale: return L("已连接 · 通过 Tailscale", "Connected · Through Tailscale");
-            case SyncConnection.Relay: return L("已连接 · 经过中继服务器", "Connected · Through the relay server");
+            case SyncConnection.Lan: return L("已连接 · 就在身边，走局域网", "Connected · Nearby, on the local network");
+            case SyncConnection.Tailscale: return L("已连接 · 走专线，用的 Tailscale", "Connected · Private line, through Tailscale");
+            case SyncConnection.Relay:
+                var name = SyncMarket.NameOf(market);
+                var place = L($"已连接 · 在「{name}」碰面", $"Connected · Meeting at “{name}”");
+                return device.Slowness is { } slowness ? $"{place}\n{SyncMarket.Explain(slowness)}" : place;
             case SyncConnection.Other: return L("已连接", "Connected");
             case SyncConnection.Connecting: return L("正在连接…", "Connecting…");
             case SyncConnection.Stopped: return L("那边关了同步，或者退出了 PastePlus", "Sync is off there, or PastePlus isn't running");
@@ -315,6 +331,68 @@ internal sealed class SyncDeviceMap
 }
 
 internal enum SyncDeviceLight { On, Waiting, Off }
+
+/// <summary>连线中间的集市：这两台电脑在那里碰面。传得慢时变成警告色。</summary>
+internal sealed class SyncMarketStop
+{
+    private const double Side = 24;
+
+    private readonly Palette _palette;
+    private readonly FontIcon _glyph;
+
+    public SyncMarketStop(Palette palette, bool animates)
+    {
+        _palette = palette;
+        _glyph = Glyph(Icons.Market, 11, palette.TextSecondary);
+        (_glyph.HorizontalAlignment, _glyph.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
+        Element = new Border
+        {
+            Width = Side, Height = Side, CornerRadius = new CornerRadius(Side / 2), BorderThickness = new Thickness(1.2), Opacity = 0, Child = _glyph,
+            Background = Palette.Brush(Palette.OpaqueComposite(palette.BgElevated, palette.BgBase)),
+        };
+        if (animates) Element.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromSeconds(0.3) };
+        AutomationProperties.SetAccessibilityView(Element, AccessibilityView.Raw);
+    }
+
+    public Border Element { get; }
+
+    public void Update(bool isShown, bool isOfficial, bool isSlow)
+    {
+        var tint = isSlow ? _palette.Warning : _palette.TextSecondary;
+        _glyph.Glyph = isOfficial ? Icons.Market : Icons.Storage;
+        _glyph.Foreground = Palette.Brush(tint);
+        Element.BorderBrush = Palette.Brush(tint, 0.45);
+        Element.Opacity = isShown ? 1 : 0;
+    }
+
+    public void Place(Point center)
+    {
+        Canvas.SetLeft(Element, center.X - Side / 2);
+        Canvas.SetTop(Element, center.Y - Side / 2);
+    }
+}
+
+/// <summary>集市的图标，和设备的图标是一套：底色加右下角的灯。</summary>
+internal sealed class SyncMarketTile
+{
+    private readonly SyncDeviceTile _tile;
+    private readonly Palette _palette;
+
+    public SyncMarketTile(Palette palette, bool isOfficial)
+    {
+        _palette = palette;
+        _tile = new SyncDeviceTile(palette, isOfficial ? Icons.Market : Icons.Storage, 38, animates: false) { ShowsLamp = false };
+        _tile.Update(palette.Accent, SyncDeviceLight.On);
+    }
+
+    public Grid Element => _tile.Element;
+
+    public void Update(SyncDeviceLight light)
+    {
+        _tile.ShowsLamp = true;
+        _tile.Update(_palette.Accent, light);
+    }
+}
 
 /// <summary>一台设备的图标：底色是它的颜色，右下角的灯表示有没有连着。</summary>
 internal sealed class SyncDeviceTile
@@ -331,11 +409,16 @@ internal sealed class SyncDeviceTile
 
     /// <param name="lamp">右下角的灯有多大。</param>
     public SyncDeviceTile(Palette palette, SyncPlatform platform, double side, bool animates, double lamp = 11)
+        : this(palette, platform == SyncPlatform.Mac ? Icons.Laptop : Icons.Desktop, side, animates, lamp)
+    {
+    }
+
+    public SyncDeviceTile(Palette palette, string glyph, double side, bool animates, double lamp = 11)
     {
         _palette = palette;
         _animates = animates;
         var corner = new CornerRadius(Corner(palette, side));
-        _glyph = Glyph(platform == SyncPlatform.Mac ? Icons.Laptop : Icons.Desktop, side * 0.45, palette.TextPrimary);
+        _glyph = Glyph(glyph, side * 0.45, palette.TextPrimary);
         (_glyph.HorizontalAlignment, _glyph.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
         _surface = new Border { CornerRadius = corner, BorderThickness = new Thickness(1), Child = _glyph };
         _ripple = new Border
@@ -600,7 +683,7 @@ internal sealed class SyncLinkLine
         },
     };
 
-    private Point PointAt(double progress)
+    public Point PointAt(double progress)
     {
         var (t, u) = (progress, 1 - progress);
         var (a, b, c, d) = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t);

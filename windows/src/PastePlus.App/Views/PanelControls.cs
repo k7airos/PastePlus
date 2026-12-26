@@ -608,6 +608,10 @@ internal static class PanelControls
         public const string Pause = "\uE769";       // mac pause.circle
         public const string Send = "\uE724";        // mac paperplane.fill（发送到设备）
         public const string Lock = "\uE72E";        // mac lock.fill（还没传完的内容）
+        public const string Market = "\uE719";      // mac storefront（集市）
+        public const string Hidden = "\uED1A";      // mac eye.slash（看不到的内容）
+        public const string Person = "\uE77B";      // mac person.badge.shield.checkmark（新设备要同意）
+        public const string Code = "\uE943";        // mac chevron.left.forwardslash.chevron.right（源码）
         public const string Wifi = "\uE701";        // mac wifi（局域网）
         public const string Network = "\uE968";     // mac point.3.connected.trianglepath.dotted（组网工具）
     }

@@ -173,8 +173,8 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     private static string Explain(SyncError? error) => error switch
     {
         SyncError.DiskFull => L("磁盘空间不够。", "Not enough disk space."),
-        SyncError.RelayLimit => L("超过了中继服务器允许的大小。两台电脑直接连上后再复制一次。", "It's larger than the relay server allows. Copy it again once the computers connect directly."),
-        SyncError.RelayQuota => L("中继服务器今天的流量用完了。明天再试，或者让两台电脑直接连上。", "The relay server's traffic for today is used up. Try tomorrow, or connect the computers directly."),
+        SyncError.RelayLimit => L("超过了集市一次能带的大小。两台电脑连到同一个网络后再复制一次。", "It's larger than the market can carry. Copy it again once both computers are on the same network."),
+        SyncError.RelayQuota => L("集市的份额用完了。等份额恢复，或者让两台电脑连到同一个网络。", "Your share at the market is used up. Wait until it's renewed, or put both computers on the same network."),
         SyncError.SourceUnavailable => L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there."),
         SyncError.Malformed or SyncError.AuthenticationFailed or SyncError.TooLarge =>
             L("内容校验不通过，已丢弃。", "The content failed verification and was discarded."),
@@ -269,12 +269,12 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
         _ => L($"没有送到「{delivery.DeviceName}」", $"Not delivered to “{delivery.DeviceName}”"),
     };
 
-    public static string Detail(OutgoingDelivery delivery) => delivery.Phase switch
+    public static string Detail(OutgoingDelivery delivery, SyncSlowness? slowness = null) => delivery.Phase switch
     {
         // 好几条时，原因里已经说了一共几条。
         OutgoingPhase.Failed => delivery.Count > 1 ? delivery.Failure! : $"{delivery.Label}\n{delivery.Failure}",
         OutgoingPhase.Waiting => $"{delivery.Label}\n{L("对方上线后继续", "Resumes when it's back online")}",
-        OutgoingPhase.Sending when delivery.Percent is { } percent => $"{delivery.Label} · {percent}",
+        OutgoingPhase.Sending when delivery.Percent is { } percent => slowness is { } cause ? $"{delivery.Label} · {percent}\n{SyncMarket.Brief(cause)}" : $"{delivery.Label} · {percent}",
         _ => delivery.Label,
     };
 
@@ -366,12 +366,13 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     public static string Line(SyncClipSummary summary) => $"{Label(summary)} · {Size(summary.Size)}";
 
     /// <summary>右上角卡片里的说明：是什么、传了多少，速度说得准时再加上速度和剩余时间。对方不在线时说明什么时候继续。</summary>
-    public static string Progress(SyncTransferStatus transfer)
+    /// <param name="slowness">经过集市传得慢时，慢在哪里。</param>
+    public static string Progress(SyncTransferStatus transfer, SyncSlowness? slowness = null)
     {
         var text = $"{Label(transfer.Summary)}\n{Amount(transfer)}";
         if (Outlook(transfer) is not { } outlook) return text;
         if (transfer is { Phase: SyncTransferPhase.Running, BytesPerSecond: { } speed }) text += $" · {Size(speed)}/s";
-        return $"{text}\n{outlook}";
+        return slowness is { } cause ? $"{text}\n{outlook}\n{SyncMarket.Brief(cause)}" : $"{text}\n{outlook}";
     }
 
     /// <summary>传了几分之几，0 到 1。</summary>

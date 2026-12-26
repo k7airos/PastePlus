@@ -342,7 +342,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _sync.Hud.Changed += (_, _) =>
         {
             if (_syncHud is null && _sync.Hud.IsEmpty) return;
-            _syncHud ??= new SyncHudWindow(_sync.Hud, Palette.For(_settings.Current), device => Palette.GroupColor(_sync.Devices.ColorOf(device)));
+            _syncHud ??= new SyncHudWindow(_sync.Hud, Palette.For(_settings.Current), device => Palette.GroupColor(_sync.Devices.ColorOf(device)),
+                id => _sync.Status.Devices.FirstOrDefault(device => device.Id == id)?.Slowness);
             _syncHud.Refresh();
         };
         _sync.Hud.ActionRequested += action =>

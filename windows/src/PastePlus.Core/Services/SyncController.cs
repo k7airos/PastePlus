@@ -286,8 +286,8 @@ public sealed class SyncController
             case SyncNoticeKind.TooLargeForRelay:
                 Hud.Show(
                     L($"「{name}」复制的内容太大，没有接收", $"A copy on “{name}” was too large to receive"),
-                    L($"现在经过中继服务器连接，一次最多 {notice.Limit >> 20} MB。两台电脑直接连上后再复制一次就行。",
-                        $"You're connected through a relay server, which allows up to {notice.Limit >> 20} MB per copy. Copy it again once the computers connect directly."),
+                    L($"两台电脑现在在集市碰面，一次最多带 {notice.Limit >> 20} MB。连到同一个网络后再复制一次就行。",
+                        $"Your computers are meeting at the market, which carries up to {notice.Limit >> 20} MB per copy. Copy it again once both are on the same network."),
                     SyncHudIcon.Warning);
                 break;
             case SyncNoticeKind.PeerNeedsUpgrade:
