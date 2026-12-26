@@ -129,6 +129,8 @@ public struct SyncRelayStatus: Sendable, Equatable {
     public var plan: SyncRelayPlan?
     /// 这台电脑用过免费试用。
     public var hasTried = false
+    /// 停用了，但准入码还留着，可以直接重新开启。
+    public var isPaused = false
 
     public init() {}
 }

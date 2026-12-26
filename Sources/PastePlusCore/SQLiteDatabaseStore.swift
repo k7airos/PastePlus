@@ -471,6 +471,12 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         return rows.first?.record
     }
 
+    /// 按内容指纹读取单条记录。
+    public func fetchRecord(contentHash: String) throws -> ClipboardRecord? {
+        try requireOpen()
+        return try fetchRecordByHash(contentHash)
+    }
+
     /// 读取尚未进行离线 OCR 索引的图片记录（最新优先）。
     public func fetchUnindexedImageRecords(limit: Int) throws -> [ClipboardRecord] {
         try requireOpen()

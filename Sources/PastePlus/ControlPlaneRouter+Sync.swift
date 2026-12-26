@@ -36,6 +36,13 @@ extension ControlPlaneRouter {
             sync.leaveSpace()
         case "sync.relay":
             sync.setRelay(address: params["relay"]?.stringValue ?? "", code: params["access"]?.stringValue ?? "")
+        case "sync.leaveRelay":
+            sync.leaveRelay()
+        case "sync.invite":
+            sync.createInvite()
+        case "sync.enter":
+            guard let invite = params["code"]?.stringValue.flatMap({ SyncInvite(userInput: $0, relay: SyncMarket.officialAddress) }) else { return missing("code") }
+            sync.join(with: invite)
         case "sync.answer":
             guard let request = sync.status.joinRequests.first else { return missing("request") }
             sync.answer(request, approves: params["approves"]?.boolValue ?? true)
@@ -205,6 +212,7 @@ extension ControlPlaneRouter {
             "port": status.port.map { .int(Int64($0)) } ?? .null,
             "addresses": .array(status.addresses.map { .string($0) }),
             "relay": .string("\(status.relay)"),
+            "invite": status.invite.map { .string($0.invite.text(omitting: SyncMarket.officialAddress)) } ?? .null,
             "joinRequests": .array(status.joinRequests.map { .string("\($0.name) \($0.digits)") }),
             "joinWaits": .array(status.joinWaits.map { .string("\($0.name) \($0.digits)") }),
             "issues": .array(status.issues.map { .string("\($0)") }),

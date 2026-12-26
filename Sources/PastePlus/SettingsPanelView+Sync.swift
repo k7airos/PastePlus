@@ -34,7 +34,7 @@ struct SyncSettingsView: View {
             problems
             pairingCard
             SyncApprovalCards(language: appState.settings.language)
-            if sync.status.isConfigured {
+            if sync.status.isConfigured, !isJoining {
                 overview
                 devices
                 SyncRelayCard(
@@ -54,14 +54,15 @@ struct SyncSettingsView: View {
         }
         .onDisappear(perform: leavePage)
         .onChange(of: sync.status.isConfigured) { _, isConfigured in
-            guard isConfigured else { return }
-            isJoining = false
-            sync.browseForNearbyDevices(false)
-            sync.watchConnections(isPanelVisible)
+            if isConfigured { didJoin() }
+        }
+        .onChange(of: sync.pairing) { _, state in
+            if case .finished = state { didJoin() }
         }
         #if PASTEPLUS_DEBUG_TOOLS
         .onReceive(NotificationCenter.default.publisher(for: .debugSyncPage)) { page in
-            isJoining = page.userInfo?["joins"] as? Bool ?? false
+            isJoining = false
+            if page.userInfo?["joins"] as? Bool == true { startJoining() }
             showsRecoveryCode = page.userInfo?["showsRecoveryCode"] as? Bool ?? false
             usesRecoveryCode = page.userInfo?["usesRecoveryCode"] as? Bool ?? false
             editedDevice = page.userInfo?["edits"] as? String
@@ -80,7 +81,7 @@ struct SyncSettingsView: View {
         case .finished: 4
         case .failed: 5
         }
-        return [stage, sync.status.isConfigured, isJoining, showsRecoveryCode, sync.status.devices.map(\.id), sync.status.joinRequests.map(\.id), sync.status.joinWaits.count]
+        return [stage, sync.status.isConfigured, sync.status.invite?.invite.code, isJoining, showsRecoveryCode, sync.status.devices.map(\.id), sync.status.joinRequests.map(\.id), sync.status.joinWaits.count]
     }
 
     /// 离开这一页就不再寻找附近的设备。等待配对的窗口留着：用户多半是走到另一台电脑前去了。
@@ -91,6 +92,22 @@ struct SyncSettingsView: View {
         finishEditing()
         sync.watchConnections(false)
         if case .finished = sync.pairing { sync.cancelPairing() }
+    }
+
+    private func didJoin() {
+        isJoining = false
+        pairingAddress = ""
+        sync.browseForNearbyDevices(false)
+        sync.watchConnections(isPanelVisible)
+    }
+
+    private func startJoining() {
+        if case .hosting = sync.pairing { sync.cancelPairing() }
+        isJoining = true
+        // 连接码多半是从另一台发过来、刚刚复制的。
+        let copied = ClipboardCoordinator.shared.pasteboard.string(forType: .string) ?? ""
+        if SyncInvite(userInput: copied, relay: SyncMarket.officialAddress) != nil { pairingAddress = copied.trimmingCharacters(in: .whitespacesAndNewlines) }
+        sync.browseForNearbyDevices(true)
     }
 
     // MARK: - 还没有开始同步
@@ -117,11 +134,8 @@ struct SyncSettingsView: View {
                         sync.createSpace()
                     }
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
-                    Button(L("加入已有的设备", "Join Existing Devices")) {
-                        isJoining = true
-                        sync.browseForNearbyDevices(true)
-                    }
-                    .buttonStyle(CapsuleActionButtonStyle())
+                    Button(L("加入已有的设备", "Join Existing Devices"), action: startJoining)
+                        .buttonStyle(CapsuleActionButtonStyle())
                 }
             }
             .padding(16)
@@ -134,8 +148,8 @@ struct SyncSettingsView: View {
             SettingsGroup(
                 title: L("加入已有的设备", "Join Existing Devices"),
                 footer: L(
-                    "先在已经开始同步的电脑上打开“设置 → 同步”，点“添加设备”，它就会出现在上面。",
-                    "On a computer that already syncs, open Settings → Sync and click Add Device. It will appear above."
+                    "先在已经开始同步的电脑上打开“设置 → 同步”，点“添加设备”，它就会出现在上面。不在同一 Wi-Fi 的话，连接码也在那里生成。",
+                    "On a computer that already syncs, open Settings → Sync and click Add Device. It will appear above. On another network, get a connection code there."
                 )
             ) {
                 if sync.nearby.isEmpty {
@@ -167,12 +181,9 @@ struct SyncSettingsView: View {
                 }
                 SettingsDivider()
                 inputRow(
-                    title: L("找不到？输入它的地址", "Not listed? Enter its address"),
-                    prompt: L("例如 100.64.0.3", "e.g. 100.64.0.3"), text: $pairingAddress, action: L("连接", "Connect")
-                ) {
-                    guard let endpoint = parse(pairingAddress) else { return }
-                    sync.pair(at: endpoint)
-                }
+                    title: L("不在同一 Wi-Fi？", "On another network?"),
+                    prompt: L("连接码，或者它的地址", "Connection code or address"), text: $pairingAddress, action: L("连接", "Connect"), perform: connect
+                )
             }
 
             if usesRecoveryCode {
@@ -227,11 +238,23 @@ struct SyncSettingsView: View {
                     leavePage()
                 }
                 .buttonStyle(CapsuleActionButtonStyle())
-                if !usesRecoveryCode {
+                if !usesRecoveryCode, !sync.status.isConfigured {
                     Button(L("改用恢复码", "Use a Recovery Code")) { usesRecoveryCode = true }
                         .buttonStyle(CapsuleActionButtonStyle())
                 }
             }
+        }
+    }
+
+    /// 填的可能是连接码，也可能是另一台电脑的地址。
+    private func connect() {
+        if let invite = SyncInvite(userInput: pairingAddress, relay: SyncMarket.officialAddress) {
+            inputError = nil
+            sync.join(with: invite)
+        } else if pairingAddress.contains("@") || !pairingAddress.contains(where: { ".:".contains($0) }) && pairingAddress.contains("-") && pairingAddress == pairingAddress.uppercased() {
+            inputError = L("连接码不对。请在那台电脑上点“复制”，整段粘贴过来。", "That connection code isn't right. Click Copy on the other computer and paste the whole code here.")
+        } else if let endpoint = parse(pairingAddress) {
+            sync.pair(at: endpoint)
         }
     }
 
@@ -280,6 +303,15 @@ struct SyncSettingsView: View {
     @ViewBuilder
     private var pairingCard: some View {
         switch sync.pairing {
+        // 不再等局域网里的电脑了，给出去的连接码还有效。
+        case .idle where sync.status.invite != nil && !isJoining, .failed(.expired) where sync.status.invite != nil && !isJoining:
+            pairingGroup(L("添加设备", "Add Device")) {
+                SyncInviteSection(language: appState.settings.language)
+                HStack {
+                    Spacer(minLength: 0)
+                    cancelButton
+                }
+            }
         case .idle:
             EmptyView()
         case let .hosting(until):
@@ -308,6 +340,8 @@ struct SyncSettingsView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                SettingsDivider().padding(.horizontal, -16)
+                SyncInviteSection(language: appState.settings.language)
             }
         case .connecting:
             pairingGroup(L("加入已有的设备", "Join Existing Devices")) {
@@ -383,9 +417,13 @@ struct SyncSettingsView: View {
         }
     }
 
+    /// 不添加了，给出去的连接码也作废。
     private var cancelButton: some View {
-        Button(L("取消", "Cancel")) { sync.cancelPairing() }
-            .buttonStyle(CapsuleActionButtonStyle())
+        Button(L("取消", "Cancel")) {
+            sync.withdrawInvite()
+            sync.cancelPairing()
+        }
+        .buttonStyle(CapsuleActionButtonStyle())
     }
 
     private func isFailure(_ state: SyncPairingState) -> Bool {
@@ -413,6 +451,9 @@ struct SyncSettingsView: View {
         case .expired: L("等待超时，请重新开始。", "Timed out. Please start again.")
         case .tooManyAttempts: L("失败次数太多，请过 10 分钟再试。", "Too many failed attempts. Try again in 10 minutes.")
         case .connectionLost: L("连接中断，请重新开始。", "The connection was lost. Please start again.")
+        case .unknownInvite:
+            L("这个连接码不对，或者已经用过、过期了。请在那台电脑上重新生成一个。",
+              "This connection code is wrong, already used or expired. Get a new one on the other computer.")
         }
     }
 
@@ -525,6 +566,15 @@ struct SyncSettingsView: View {
                         manualAddress = ""
                     }
                 }
+                if isEnabled, sync.status.devices.isEmpty, !sync.status.isLookingForDevices, sync.pairing == .idle, sync.status.invite == nil {
+                    SettingsDivider()
+                    SettingsRow(
+                        title: L("另一台也已经开始同步了？", "Already started sync on the other one?"), detail: L("让这台电脑加入它就行", "Have this computer join it")
+                    ) {
+                        Button(L("加入…", "Join…"), action: startJoining)
+                            .buttonStyle(CapsuleActionButtonStyle())
+                    }
+                }
             }
             if let inputError { errorText(inputError) }
         }
@@ -555,7 +605,7 @@ struct SyncSettingsView: View {
             L("所有设备都会停用。之后要连同一个 Wi-Fi，或者用 Tailscale 才能同步。",
               "It turns off on all your devices. After that, they only sync on the same network or through Tailscale."),
             action: L("停用", "Turn Off")
-        ) { sync.setRelay(address: "", code: "") }
+        ) { sync.leaveRelay() }
     }
 
     private var clipboardOptions: some View {

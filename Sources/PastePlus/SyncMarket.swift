@@ -21,6 +21,27 @@ enum SyncMarket {
         officialAddress == nil ? L("自己的服务器", "Your Own Server") : L("早早集市或自己的服务器", "Zaozao Market or Your Own Server")
     }
 
+    /// 还能用多久。
+    static func describe(_ plan: SyncRelayPlan) -> String {
+        if plan.isOver { return plan.isTrial ? L("试用已结束", "Trial ended") : L("已到期", "Expired") }
+        let days = Int((plan.end.timeIntervalSinceNow / 86400).rounded(.up))
+        if plan.isTrial {
+            return days > 1 ? L("试用还剩 \(days) 天", "\(days) days left in trial") : L("试用还剩不到 1 天", "Less than a day left in trial")
+        }
+        guard days <= 30 else {
+            let date = plan.end.formatted(.dateTime.year().month().day().locale(AppLocalization.locale))
+            return L("用到 \(date)", "Good until \(date)")
+        }
+        return days > 1 ? L("还有 \(days) 天到期", "\(days) days left") : L("还有不到 1 天到期", "Less than a day left")
+    }
+
+    /// 剪贴板上刚好是一个开通码，例如刚从订单里复制的。
+    @MainActor
+    static var copiedCode: String? {
+        ClipboardCoordinator.shared.pasteboard.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased().wholeMatch(of: /[0-9A-Z]{5}(-[0-9A-Z]{5}){3}/).map { String($0.output.0) }
+    }
+
     static func isOfficial(_ address: String) -> Bool { officialAddress != nil && address == officialAddress }
 
     static func name(of relay: SyncRelayStatus) -> String {
@@ -53,5 +74,12 @@ enum SyncMarket {
         private static let files = "https://github.com/k7airos/PastePlus/blob/main"
         static var security: URL { URL(string: files + L("/docs/sync-security.md", "/docs/sync-security.en.md"))! }
         static var hosting: URL { URL(string: files + L("/relay/README.md", "/relay/README.md#english"))! }
+        /// 买开通码的网页。定下来之前是空的，界面上不出现「购买」。
+        static let shop: URL? = {
+            #if PASTEPLUS_DEBUG_TOOLS
+            if let address = ProcessInfo.processInfo.environment["PASTEPLUS_SHOP"] { return URL(string: address) }
+            #endif
+            return nil
+        }()
     }
 }

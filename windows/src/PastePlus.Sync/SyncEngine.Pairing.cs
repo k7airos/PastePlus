@@ -66,7 +66,7 @@ public sealed partial class SyncEngine
     /// <summary>在局域网里寻找正在等待配对的设备，结果通过 <see cref="SyncEvent.NearbyChanged"/> 给出。</summary>
     public void BrowseForNearbyDevices(bool isEnabled) => Queue.Post(() => _transport.BrowseForPairing(isEnabled));
 
-    /// <summary>加入附近那台设备所在的同步空间。</summary>
+    /// <summary>加入附近那台设备所在的同步空间。自己先建了一个、还没有别的设备时也可以，原来的不要了。</summary>
     public void PairWithNearby(string id) => Queue.Post(() => BeginJoining(_transport.EndpointsOfNearby(id)));
 
     /// <summary>按地址加入，用于 Tailscale 等发现不了对方的网络。</summary>
@@ -127,6 +127,14 @@ public sealed partial class SyncEngine
         Fail(failure);
     }
 
+    /// <summary>正等着局域网里的电脑，它却用连接码加入了：不用再等。</summary>
+    private void FinishWaiting(SyncDeviceRecord guest)
+    {
+        if (_pairingUntil is null || _pairing is not null) return;
+        EndPairing(countsAsFailure: false);
+        Show(new SyncPairingState.Finished(guest.Name));
+    }
+
     private void EndPairing(bool countsAsFailure)
     {
         if (countsAsFailure) _pairingFailures.Add(SyncClock.Now);
@@ -136,7 +144,7 @@ public sealed partial class SyncEngine
 
     private void BeginJoining(IReadOnlyList<SyncEndpoint> endpoints)
     {
-        if (Vault.IsConfigured || _pairing is not null || _pairingAttempt is not null || _visit is not null) return;
+        if (Vault.State.Devices.Count > 0 || _pairing is not null || _pairingAttempt is not null || _visit is not null) return;
         if (endpoints.Count == 0)
         {
             Fail(SyncPairingFailure.CannotConnect);
@@ -349,7 +357,8 @@ public sealed partial class SyncEngine
             ForgetCopies();
             Vault.AbandonSpace();
         }
-        if (relay is { IsValid: true }) Vault.Relay = relay;
+        // 用那一组正在用的中继。它们没有时，才把自己的带过去。
+        Vault.Relay = relay is { IsValid: true } ? relay : Vault.Relay is { } own ? own with { ChangedAt = 1 } : null;
         Join(accepted.Key, accepted.Space.Epoch, accepted.Space.Devices, accepted.Space.Removed);
         Show(new SyncPairingState.Finished(accepted.Host.Name));
     }

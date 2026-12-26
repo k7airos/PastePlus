@@ -77,7 +77,7 @@ extension SyncEngine {
         emitter.yield(.notice(.relayPlan(plan)))
     }
 
-    /// 换一个中继，不先问它；或者填空地址停用。其他设备会自动跟上。
+    /// 换一个中继，不先问它；或者填空地址停用，这时准入码可以留着，以后好重新开启。其他设备会自动跟上。
     public func setRelay(address: String, code: String) {
         queue.async {
             guard self.vault.isConfigured else { return }
@@ -127,6 +127,7 @@ extension SyncEngine {
         if relay.state == .online { status.exhaustion = relay.exhaustion }
         status.plan = relay.plan
         status.hasTried = vault.state.hasTried == true
+        status.isPaused = vault.relay.map { $0.address.isEmpty && !$0.code.isEmpty } ?? false
         return status
     }
 

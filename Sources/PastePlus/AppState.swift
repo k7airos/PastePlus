@@ -315,6 +315,10 @@ final class AppState: ObservableObject {
         databasePersistence.fetchRecord(id: id)
     }
 
+    func fetchRecord(contentHash: String) async -> ClipboardRecord? {
+        await databasePersistence.fetchRecordAsync(contentHash: contentHash)
+    }
+
     /// 收藏的记录引用的全部文件。读不出来时返回 nil。
     func favoriteFiles() async -> [URL]? {
         var files: [URL] = []
@@ -336,7 +340,8 @@ final class AppState: ObservableObject {
     func insertClipboardPayload(
         _ payload: ClipboardPayload,
         source: ClipboardSource = ClipboardSource(),
-        replacing item: IncomingHistoryItem? = nil
+        replacing item: IncomingHistoryItem? = nil,
+        copiedAt: Date? = nil
     ) async -> ClipboardRecord? {
         guard persistenceWritesAllowed else { return nil }
         let limits = settings.historyLimits
@@ -354,6 +359,8 @@ final class AppState: ObservableObject {
                     record.source = source
                     // 留在原来的位置上，不因为传得久就跑到后来的复制前面。
                     if let item { (record.id, record.createdAt) = (item.id, item.startedAt) }
+                    // 补收的也排在当时复制的位置上。
+                    if let copiedAt { record.createdAt = copiedAt }
                     if case let .image(data, _, pasteboardData) = payload {
                         let candidateURL = AppPaths.imagesDirectory.appendingPathComponent(
                             URL(fileURLWithPath: record.contentHash).lastPathComponent

@@ -40,6 +40,9 @@ final class SyncHUDController: ObservableObject {
     private var received: [SyncTimestamp: (isOnClipboard: Bool, files: [URL])] = [:]
     /// 同一台设备接连指定发来几份时合在一起说。
     private var announced: (device: String, count: Int, at: TimeInterval)?
+    /// 刚补收了几条，按设备分开数。
+    private var caughtUp: [String: Int] = [:]
+    private var catchingUp: Task<Void, Never>?
     private var panel: NSPanel?
     private var size = CGSize.zero
     #if PASTEPLUS_DEBUG_TOOLS
@@ -131,6 +134,25 @@ final class SyncHUDController: ObservableObject {
                 : L("已放进历史，你刚复制的内容没有动", "Saved to History. What you just copied is untouched."),
             symbol: clip.symbol, action: clip.content.files.isEmpty ? nil : .reveal(clip.content.files), sender: device
         )
+    }
+
+    /// 补收的一条接一条地来，停下来以后合在一起说。
+    func didCatchUp(with device: String) {
+        caughtUp[device, default: 0] += 1
+        catchingUp?.cancel()
+        catchingUp = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            for (device, count) in caughtUp {
+                let name = SyncDeviceDirectory.shared.name(ofDevice: device)
+                show(
+                    L("补收了“\(name)”的 \(count) 条复制", count == 1 ? "Caught up on 1 copy from “\(name)”" : "Caught up on \(count) copies from “\(name)”"),
+                    detail: L("是没连上的时候复制的，已经放进历史", "Copied while the two were apart. Saved to History."),
+                    symbol: "clock.arrow.circlepath"
+                )
+            }
+            caughtUp = [:]
+        }
     }
 
     // MARK: - 发出去的内容

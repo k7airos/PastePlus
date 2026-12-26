@@ -77,6 +77,7 @@ extension SyncEngine {
                 link.close()
                 self.closeInvite()
                 self.admit(guest)
+                self.finishWaiting(guest)
                 self.emitter.yield(.notice(.deviceJoined(name: guest.name)))
             default: link.close(.malformed)
             }

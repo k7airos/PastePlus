@@ -39,6 +39,8 @@ final class SyncController: ObservableObject {
     private var sharing: Task<ClipboardSource?, Never>?
     private var shareNumber = 0
     private var publishedNumber = 0
+    /// 发出去的复制在历史里的指纹。其他设备错过了、回头来补收时，靠它找到那条记录。
+    private var published: [(id: SyncTimestamp, hash: Task<String?, Never>)] = []
     private var recording: Task<Void, Never>?
     /// 正在接收的内容，包括刚开始、还没在历史里占位的。
     private var incoming: [SyncTimestamp: IncomingTransfer] = [:]
@@ -124,6 +126,7 @@ final class SyncController: ObservableObject {
         configuration.log = { DiagnosticLogger.info(.sync, $0) }
         configuration.filesToKeep = { await shared.appState?.favoriteFiles() }
         configuration.isOnClipboard = { await shared.holds($0) }
+        configuration.recall = { await shared.recall($0) }
         #if PASTEPLUS_DEBUG_TOOLS
         if DebugToolsSession.syncLoopbackOnly {
             configuration.isLoopbackOnly = true
@@ -245,6 +248,18 @@ final class SyncController: ObservableObject {
                 L("“\(name)”的 PastePlus 版本不同，请更新到最新版", "“\(name)” runs a different PastePlus version. Please update."),
                 symbol: "square.and.arrow.down"
             )
+        case let .relayPlan(plan):
+            let name = SyncMarket.name(of: status.relay)
+            // 上一次说的还没有人看到，已经过时了。
+            hud.messages.filter { $0.symbol == "storefront" }.forEach(hud.dismiss)
+            hud.show(
+                L("\(name)：\(SyncMarket.describe(plan))", "\(name): \(SyncMarket.describe(plan))"),
+                detail: plan.isOver
+                    ? L("同一 Wi-Fi 下照常同步。想在别处也能用，可以续上，或者自己搭服务器。",
+                        "Sync still works on the same network. To use it anywhere, renew or host your own server.")
+                    : L("到期以后，同一 Wi-Fi 下照常同步。", "After that, sync still works on the same network."),
+                symbol: "storefront", action: .openSettings
+            )
         }
     }
 
@@ -263,9 +278,10 @@ final class SyncController: ObservableObject {
     var debugPresence: SyncPresence?
     #endif
 
+    /// - Parameter payload: 记进历史的样子。
     /// - Returns: 内容其实是别的设备复制、被其他工具搬到这里来的话，是在那台设备上的来源。
     func share(
-        _ content: SyncClipContent, changeCount: Int, presence: SyncPresence, source: ClipboardSource
+        _ content: SyncClipContent, recordedAs payload: ClipboardPayload, changeCount: Int, presence: SyncPresence, source: ClipboardSource
     ) -> Task<ClipboardSource?, Never>? {
         guard let engine else { return nil }
         let capturedAt = SyncClock.now
@@ -293,6 +309,7 @@ final class SyncController: ObservableObject {
                 fingerprint: clip.fingerprint, changeCount: changeCount, isFormatted: content.html != nil || content.rtf != nil
             )
             let publication = await engine.publish(clip)
+            if let id = publication.id { remember(id, payload) }
             if publication.isSent {
                 for device in status.devices where device.connection.isConnected { pulses.send(SyncPulse(deviceID: device.id, isOutgoing: true)) }
             }
@@ -300,6 +317,31 @@ final class SyncController: ObservableObject {
         }
         sharing = task
         return task
+    }
+
+    private func remember(_ id: SyncTimestamp, _ payload: ClipboardPayload) {
+        let limits = settingsLimits
+        let hash = Task.detached(priority: .utility) { try? ClipboardRecordFactory.record(from: payload, limits: limits).contentHash }
+        published = published.suffix(49) + [(id, hash)]
+    }
+
+    private var settingsLimits: ClipboardHistoryLimits { appState?.settings.historyLimits ?? .default }
+
+    /// 有设备错过了这次复制，现在来补收。已经从历史里删掉的就不给了。
+    private func recall(_ id: SyncTimestamp) async -> SyncLocalClip? {
+        guard let hash = await published.first(where: { $0.id == id })?.hash.value,
+              let record = await appState?.fetchRecord(contentHash: hash) else { return nil }
+        return try? await Self.clip(from: record, presence: .away)
+    }
+
+    /// 历史里的一条记录。要读图片和文件，在后台进行。
+    nonisolated private static func clip(from record: ClipboardRecord, presence: SyncPresence) async throws -> SyncLocalClip? {
+        try await Task.detached(priority: .userInitiated) {
+            try SyncLocalClip.prepare(
+                ClipboardSyncContent.prepared(ClipboardSyncContent.outgoing(record)), presence: presence, capturedAt: SyncClock.now,
+                application: record.sourceApplicationName, applicationID: record.sourceApplicationBundleIdentifier
+            )
+        }.value
     }
 
     /// 剪贴板上现在是不是这份内容。
@@ -371,12 +413,7 @@ final class SyncController: ObservableObject {
                 guard let token = delivery.token(for: record.id), delivery.unfinishedTokens.contains(token) else { continue }
                 do {
                     guard let engine else { throw SyncError.closed }
-                    let clip = try await Task.detached(priority: .userInitiated) {
-                        try SyncLocalClip.prepare(
-                            ClipboardSyncContent.prepared(ClipboardSyncContent.outgoing(record)), presence: .acting, capturedAt: SyncClock.now,
-                            application: record.sourceApplicationName, applicationID: record.sourceApplicationBundleIdentifier
-                        )
-                    }.value
+                    let clip = try await Self.clip(from: record, presence: .acting)
                     guard delivery.unfinishedTokens.contains(token) else { continue }
                     guard let clip else { throw SyncError.sourceUnavailable }
                     delivery.markStarted(token)
@@ -403,6 +440,8 @@ final class SyncController: ObservableObject {
     private func receive(_ clip: SyncIncomingClip) async {
         guard let engine else { return }
         pulse(from: clip.origin.deviceID)
+        // 错过之后补收的只进历史，剪贴板不动。
+        guard clip.copiedAt == nil else { return record(clip) }
         let isReady = await write(clip, from: engine)
         hud.didReceive(clip, isOnClipboard: isReady)
         if clip.isDirect { hud.announce(clip, isOnClipboard: isReady) }
@@ -456,7 +495,10 @@ final class SyncController: ObservableObject {
         let previous = recording
         recording = Task {
             await previous?.value
-            let saved = await appState.insertClipboardPayload(payload, source: clip.origin.source, replacing: transfer?.item)
+            let saved = await appState.insertClipboardPayload(
+                payload, source: clip.origin.source, replacing: transfer?.item, copiedAt: clip.copiedAt
+            )
+            if saved != nil, clip.copiedAt != nil { hud.didCatchUp(with: clip.origin.deviceID) }
             guard transfer != nil else { return }
             Task {
                 // 下拉面板稍后才读到这条记录，占位的卡片多留一会儿，中间不出现空档。
@@ -522,7 +564,35 @@ final class SyncController: ObservableObject {
 
     var relaySettings: SyncRelaySettings? { engine?.relaySettings }
 
+    /// 先问过服务器，它说行才保存。
+    /// - Returns: 没有成功的原因。
+    func useRelay(address: String, code: String) async -> SyncRelayStatus.Problem? { await engine?.useRelay(address: address, code: code) }
+
+    func startTrial() async -> SyncRelayStatus.Problem? {
+        guard let address = SyncMarket.officialAddress else { return .trialUnavailable }
+        return await engine?.startTrial(at: address)
+    }
+
+    /// 停用，其他设备也跟着停用。官方的留着开通码，之后点一下就能重新开启。
+    func leaveRelay() { setRelay(address: "", code: SyncMarket.isOfficial(status.relay.address) ? relaySettings?.code ?? "" : "") }
+
+    func resumeRelay() async -> SyncRelayStatus.Problem? {
+        guard let address = SyncMarket.officialAddress else { return .unreachable }
+        return await useRelay(address: address, code: relaySettings?.code ?? "")
+    }
+
+    /// 不先问服务器。
     func setRelay(address: String, code: String) { engine?.setRelay(address: address, code: code) }
+
+    /// 给不在同一 Wi-Fi 的电脑一个连接码。要先连着服务器。
+    func createInvite() { engine?.createInvite() }
+
+    func withdrawInvite() { engine?.withdrawInvite() }
+
+    func join(with invite: SyncInvite) {
+        turnOn()
+        withEngine { $0.join(with: invite) }
+    }
 
     func answer(_ request: SyncJoinRequest, approves: Bool) { engine?.answerJoinRequest(request.id, approves: approves) }
 

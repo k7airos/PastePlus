@@ -138,8 +138,8 @@ final class SyncRelayClient: @unchecked Sendable {
         failures += 1
         let delay: TimeInterval = switch problem {
         case .accessDenied, .incompatible, .tooManyDevices: 120
-        // 也许会在另一台电脑上续费。
-        case .expired: 600
+        // 多半正在另一台电脑上续费，刚到期时问得勤一些。
+        case .expired: [60, 120, 300, 600][min(failures, 4) - 1]
         // 流量已经用完，来问的次数也要省着。
         case .closed: 1800
         default: [1, 2, 5, 10, 30][min(failures, 5) - 1]

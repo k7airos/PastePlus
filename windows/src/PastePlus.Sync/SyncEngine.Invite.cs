@@ -87,6 +87,7 @@ public sealed partial class SyncEngine
                     link.Close();
                     CloseInvite();
                     Admit(joined);
+                    FinishWaiting(joined);
                     Emit(new SyncEvent.Notice(SyncNoticeKind.DeviceJoined, joined.Name));
                     break;
                 default:

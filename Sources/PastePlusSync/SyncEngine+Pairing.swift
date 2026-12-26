@@ -115,7 +115,7 @@ extension SyncEngine {
         queue.async { self.transport.browseForPairing(enabled) }
     }
 
-    /// 加入附近那台设备所在的同步空间。
+    /// 加入附近那台设备所在的同步空间。自己先建了一个、还没有别的设备时也可以，原来的不要了。
     public func pair(withNearby id: String) {
         queue.async {
             guard let endpoint = self.transport.endpoint(ofNearby: id) else { return self.emit(.failed(.cannotConnect)) }
@@ -181,6 +181,13 @@ extension SyncEngine {
         emit(.failed(failure))
     }
 
+    /// 正等着局域网里的电脑，它却用连接码加入了：不用再等。
+    func finishWaiting(_ guest: SyncDeviceRecord) {
+        guard pairing.windowUntil != nil, pairing.session == nil else { return }
+        endPairing(countsAsFailure: false)
+        emit(.finished(deviceName: guest.name))
+    }
+
     private func endPairing(countsAsFailure: Bool) {
         if countsAsFailure { pairing.failures.append(SyncClock.now) }
         (pairing.session, pairing.windowUntil, pairing.attempt, pairing.visit) = (nil, nil, nil, nil)
@@ -190,7 +197,7 @@ extension SyncEngine {
     private func emit(_ state: SyncPairingState) { emitter.yield(.pairing(state)) }
 
     private func beginJoining(_ endpoint: NWEndpoint) {
-        guard !vault.isConfigured, pairing.session == nil, pairing.attempt == nil, pairing.visit == nil else { return }
+        guard vault.state.devices.isEmpty, pairing.session == nil, pairing.attempt == nil, pairing.visit == nil else { return }
         emit(.connecting)
         let link = SyncLink(number: makeLinkNumber(), dialing: endpoint, mode: .pairing, identity: vault.identity, queue: queue)
         pairing.attempt = link
@@ -365,7 +372,8 @@ extension SyncEngine {
             forgetCopies()
             vault.abandonSpace()
         }
-        if let relay, relay.isValid { vault.relay = relay }
+        // 用那一组正在用的中继。它们没有时，才把自己的带过去。
+        vault.relay = relay.flatMap { $0.isValid ? $0 : nil } ?? vault.relay.map { .init(address: $0.address, code: $0.code, changedAt: 1) }
         let space = handover.space
         join(handover.key, epoch: space.epoch, devices: space.devices, removed: space.removed)
         emit(.finished(deviceName: handover.host.name))

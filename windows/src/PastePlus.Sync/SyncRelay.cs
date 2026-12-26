@@ -130,9 +130,10 @@ public sealed record SyncRelayUsage(long Day = 0, long DayLimit = 0, long Month 
 /// <param name="Name">架它的人给它起的名字，可能没有。</param>
 /// <param name="Plan">用到什么时候。没有期限时是 null。</param>
 /// <param name="HasTried">这台电脑用过免费试用。</param>
+/// <param name="IsPaused">停用了，但准入码还留着，可以直接重新开启。</param>
 public sealed record SyncRelayStatus(
     SyncRelayState State = SyncRelayState.Off, string Address = "", string Name = "", SyncRelayUsage? Usage = null, SyncRelayExhaustion? Exhaustion = null,
-    SyncRelayPlan? Plan = null, bool HasTried = false);
+    SyncRelayPlan? Plan = null, bool HasTried = false, bool IsPaused = false);
 
 /// <summary>准入码用到什么时候。</summary>
 /// <param name="Until">1970 年以来的秒数。</param>

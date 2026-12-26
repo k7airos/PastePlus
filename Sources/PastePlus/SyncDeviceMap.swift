@@ -100,9 +100,10 @@ struct SyncDeviceMap: View {
 
     private func color(_ index: Int) -> Color { ClipboardGroupColors.color(index) }
 
-    /// 正等着另一台电脑来连，或者用恢复码加入后还在找。
+    /// 正等着另一台电脑来连，或者用恢复码加入后还在找。给出去的连接码没人用也算。
     private var isWaiting: Bool {
         if case .hosting = sync.pairing { return true }
+        if status.invite != nil { return true }
         return isEnabled && status.isLookingForDevices
     }
 

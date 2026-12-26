@@ -218,8 +218,8 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         var delay = problem switch
         {
             SyncRelayState.AccessDenied or SyncRelayState.Incompatible or SyncRelayState.TooManyDevices => 120,
-            // 也许会在另一台电脑上续费。
-            SyncRelayState.Expired => 600,
+            // 多半正在另一台电脑上续费，刚到期时问得勤一些。
+            SyncRelayState.Expired => new[] { 60, 120, 300, 600 }[Math.Min(_failures, 4) - 1],
             // 流量已经用完，来问的次数也要省着。
             SyncRelayState.Closed => 1800,
             _ => Delays[Math.Min(_failures, Delays.Length) - 1],

@@ -535,6 +535,26 @@ enum SyncEngineTests {
         // 重启之后不用再配对。
         try await b.restart()
         await expectConnected([a, b])
+
+        // 两台都点过「从这台电脑开始」，照样能连到一起。
+        await c.createSpace()
+        a.engine.openPairingWindow()
+        await a.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+        c.engine.pair(at: a.endpoint)
+        await waitUntil("两边都显示数字") { verification(a) != nil && verification(c) != nil }
+        a.engine.confirmPairing(matches: true)
+        c.engine.confirmPairing(matches: true)
+        await expectConnected([a, b, c])
+        expectEqual(c.engine.recoveryCode, a.engine.recoveryCode)
+        // 已经有别的电脑的，不会被拉到另一组去。
+        let other = try SyncTestDevice("另一组")
+        defer { other.shutDown() }
+        await other.createSpace()
+        other.engine.openPairingWindow()
+        await other.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+        c.engine.pair(at: other.endpoint)
+        try await Task.sleep(for: .milliseconds(200))
+        expectNil(verification(other))
     }
 
     private static func rejectedPairingSharesNothing() async throws {

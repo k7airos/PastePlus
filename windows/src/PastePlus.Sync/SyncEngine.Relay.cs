@@ -74,7 +74,7 @@ public sealed partial class SyncEngine
         Emit(new SyncEvent.Notice(SyncNoticeKind.RelayPlan, Plan: plan));
     }
 
-    /// <summary>换一个中继，不先问它；或者填空地址停用。其他设备会自动跟上。</summary>
+    /// <summary>换一个中继，不先问它；或者填空地址停用，这时准入码可以留着，以后好重新开启。其他设备会自动跟上。</summary>
     public void SetRelay(string address, string code) => Queue.Post(() => Use(new SyncRelaySettings(address, code, SyncClock.WallMillis)));
 
     public Task<SyncRelaySettings?> RelaySettingsAsync() => Queue.InvokeAsync(() => Vault.Relay);
@@ -121,7 +121,7 @@ public sealed partial class SyncEngine
 
     private SyncRelayStatus RelayStatus => new(
         _relay.State, Vault.Relay?.Address ?? "", _relay.Name, _relay.Usage, _relay.State == SyncRelayState.Online ? _relay.Exhaustion : null,
-        _relay.Plan, Vault.State.HasTried == true);
+        _relay.Plan, Vault.State.HasTried == true, Vault.Relay is { Address: "", Code.Length: > 0 });
 
     // MARK: 接通
 

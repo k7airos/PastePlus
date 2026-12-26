@@ -55,6 +55,23 @@ public class SyncPairingTests
         // 重启之后不用再配对。
         await b.RestartAsync();
         await bench.ConnectedAsync(a, b);
+
+        // 两台都点过「从这台电脑开始」，照样能连到一起。
+        await c.CreateSpaceAsync();
+        await HostingAsync(a);
+        c.Engine.PairAt(a.Endpoint);
+        await bench.UntilAsync("两边都显示数字", () => Verification(a) is not null && Verification(c) is not null);
+        a.Engine.ConfirmPairing(matches: true);
+        c.Engine.ConfirmPairing(matches: true);
+        await bench.ConnectedAsync(a, b, c);
+        Assert.Equal(a.RecoveryCode, c.RecoveryCode);
+        // 已经有别的电脑的，不会被拉到另一组去。
+        var other = bench.Device("另一组");
+        await other.CreateSpaceAsync();
+        await HostingAsync(other);
+        c.Engine.PairAt(other.Endpoint);
+        await Task.Delay(200);
+        Assert.Null(Verification(other));
     }
 
     [Fact]

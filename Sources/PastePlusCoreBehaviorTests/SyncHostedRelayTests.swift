@@ -82,6 +82,20 @@ extension SyncRelayTests {
         await expectRelayed(a, b)
         await b.expect("也知道还剩几天") { $0.status.relay.plan == a.status.relay.plan }
         expectTrue(a.now.notices.allSatisfy { if case .relayPlan = $0 { false } else { true } }, "还早，不用提醒")
+        // 丙自己先建了一个，也试用过，后来才在同一个 Wi-Fi 下加入：用那一组正在用的，不会反过来把它们的换掉。
+        let c = try device("丙")
+        defer { c.shutDown() }
+        await c.createSpace()
+        expectNil(await c.engine.startTrial(at: shop.relay.address))
+        let code = a.engine.relaySettings?.code
+        expectTrue(c.engine.relaySettings?.code != code)
+        a.engine.openPairingWindow()
+        await a.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+        c.engine.pair(at: a.endpoint)
+        await waitUntil("两边都显示数字") { [a, c].allSatisfy { if case .verifying = $0.now.pairing { true } else { false } } }
+        [a, c].forEach { $0.engine.confirmPairing(matches: true) }
+        await expectRelayed(b, c)
+        expectTrue([a, b, c].allSatisfy { $0.engine.relaySettings?.code == code })
         // 退出以后也记得用过试用。
         a.engine.leaveSpace()
         await a.expect("退出") { !$0.status.isConfigured }
@@ -164,7 +178,11 @@ extension SyncRelayTests {
         let before = try await b.copy("乙自己的")
         // 乙自己先点过「从这台电脑开始」，还没有别的电脑。
         await b.createSpace()
+        // 甲还开着「添加设备」，等的就是它。
+        a.engine.openPairingWindow()
+        await a.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
         try await connect(b, to: a)
+        await a.expect("不用再等") { $0.pairing == .finished(deviceName: "MacBook") }
         await expectRelayed(a, b)
         expectEqual(b.engine.recoveryCode, a.engine.recoveryCode)
         expectEqual(b.engine.relaySettings, a.engine.relaySettings)
