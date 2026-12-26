@@ -176,8 +176,9 @@ public sealed class CoreMicroPerfTests
         foreach (var offset in new[] { 0, 45, 95, 148, 210 })
             session.Accept(MakeFrameWithFooter(page, pageWidth, viewHeight, footerHeight, offset));
 
-        var composed = session.Compose(out var composedHeight);
+        // 拼完条带就释放了，先取预览。
         var (previewPixels, previewWidth, previewHeight) = session.Preview(120, 160);
+        var composed = session.Compose(out var composedHeight);
         var expectedPreview = ReferencePreview(composed, pageWidth, composedHeight, 120, 160);
         Assert.Equal(expectedPreview.Width, previewWidth);
         Assert.Equal(expectedPreview.Height, previewHeight);
@@ -186,8 +187,8 @@ public sealed class CoreMicroPerfTests
         var wideSession = new ScrollingCaptureSession(320, 120);
         var widePage = MakePatternedPage(320, 320);
         wideSession.Accept(MakeFrameWithFooter(widePage, 320, 120, 0, 0));
-        var wideComposed = wideSession.Compose(out var wideHeight);
         var (widePrevPx, widePrevW, widePrevH) = wideSession.Preview(300, 200);
+        var wideComposed = wideSession.Compose(out var wideHeight);
         var expectedWidePrev = ReferencePreview(wideComposed, 320, wideHeight, 300, 200);
         Assert.Equal(expectedWidePrev.Width, widePrevW);
         Assert.Equal(expectedWidePrev.Height, widePrevH);

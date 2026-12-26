@@ -26,7 +26,7 @@ public final class ScrollingCaptureFrameFeatures: @unchecked Sendable {
 
     public convenience init(_ buffer: ScrollingCapturePixelBuffer) {
         self.init(width: buffer.width, height: buffer.height)
-        buffer.rgba.withUnsafeBytes {
+        buffer.pixels.withUnsafeBytes {
             reduce(base: $0.baseAddress!, bytesPerRow: buffer.bytesPerRow, layout: .rgba)
         }
         summarizeNeighbours()

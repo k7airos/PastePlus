@@ -43,31 +43,39 @@ public enum ScrollingCapturePolicy: Sendable {
 // MARK: - Pixel buffer
 
 /// Tight RGBA8888 bitmap used by the stitcher (row-major, 4 bytes/pixel).
-public struct ScrollingCapturePixelBuffer: Sendable, Equatable {
+public struct ScrollingCapturePixelBuffer: Sendable {
     public let width: Int
     public let height: Int
-    public let rgba: [UInt8]
+    public let pixels: PagedBytes
 
-    public init(width: Int, height: Int, rgba: [UInt8]) {
+    /// `fill` 写满 `width * height * 4` 字节。
+    public init(width: Int, height: Int, fill: (UnsafeMutableRawBufferPointer) -> Void) {
         precondition(width > 0 && height > 0)
-        precondition(rgba.count >= width * height * 4)
         self.width = width
         self.height = height
-        if rgba.count == width * height * 4 {
-            self.rgba = rgba
-        } else {
-            self.rgba = Array(rgba.prefix(width * height * 4))
+        pixels = PagedBytes(count: width * height * 4, fill: fill)
+    }
+
+    public init(width: Int, height: Int, rgba: [UInt8]) {
+        precondition(rgba.count >= width * height * 4)
+        self.init(width: width, height: height) { target in
+            rgba.withUnsafeBytes { target.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(target.count))) }
         }
     }
+
+    /// 复制成数组；整张长图很大，只在需要逐字节比较时用。
+    public var rgba: [UInt8] { pixels.withUnsafeBytes { Array($0) } }
 
     public var bytesPerRow: Int { width * 4 }
 
     func rows(_ range: Range<Int>) -> ScrollingCapturePixelBuffer {
-        ScrollingCapturePixelBuffer(
-            width: width,
-            height: range.count,
-            rgba: Array(rgba[(range.lowerBound * bytesPerRow)..<(range.upperBound * bytesPerRow)])
-        )
+        ScrollingCapturePixelBuffer(width: width, height: range.count) { target in
+            pixels.withUnsafeBytes {
+                target.copyMemory(from: UnsafeRawBufferPointer(
+                    rebasing: $0[(range.lowerBound * bytesPerRow)..<(range.upperBound * bytesPerRow)]
+                ))
+            }
+        }
     }
 }
 
@@ -83,7 +91,7 @@ public enum ScrollingCaptureAlignment: Equatable, Sendable {
 
 // MARK: - Stitch
 
-public struct ScrollingCaptureStitchResult: Sendable, Equatable {
+public struct ScrollingCaptureStitchResult: Sendable {
     public var image: ScrollingCapturePixelBuffer
     public var truncated: Bool
     public var stripCountUsed: Int

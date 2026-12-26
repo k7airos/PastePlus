@@ -37,6 +37,9 @@ public sealed class SignedFeedSource : IUpdateSource, IDisposable
         set => _includeBeta = value;
     }
 
+    /// <summary>最近一次检查用到的小包索引；没有合适的小包时为 null。</summary>
+    internal DeltaIndex? Deltas { get; private set; }
+
     /// <summary>安装包下载进度（后台线程，约每 250ms 一次）。</summary>
     public event Action<DownloadProgress>? DownloadProgressChanged;
 
@@ -54,7 +57,40 @@ public sealed class SignedFeedSource : IUpdateSource, IDisposable
     public async Task<VelopackAssetFeed> GetReleaseFeed(
         IVelopackLogger logger, string? appId, string channel, Guid? stagingId = null, VelopackAsset? latestLocal = null)
     {
-        var stableChannel = NormalizeStableChannel(channel);
+        var feed = await GetFullReleasesAsync(logger, NormalizeStableChannel(channel));
+        // 主索引里的小包一律不用，原因见 DeltaIndex。
+        feed = new VelopackAssetFeed { Assets = [.. feed.Assets.Where(asset => asset.Type == VelopackAssetType.Full)] };
+        Deltas = null;
+        if (latestLocal is null || feed.Assets.MaxBy(asset => asset.Version) is not { } newest || newest.Version <= latestLocal.Version) return feed;
+        if (await TryGetDeltaAsync(logger, NormalizeStableChannel(channel), latestLocal, newest) is { } delta)
+            feed.Assets = [.. feed.Assets, delta];
+        return feed;
+    }
+
+    /// <summary>找从本机完整包直接升到最新版的小包。任何问题都只记日志，照旧下载完整包。</summary>
+    private async Task<VelopackAsset?> TryGetDeltaAsync(IVelopackLogger logger, string stableChannel, VelopackAsset local, VelopackAsset newest)
+    {
+        var url = _baseUrl + DeltaIndex.FileName(newest.Version.IsPrerelease ? $"{stableChannel}-beta" : stableChannel);
+        try
+        {
+            var index = DeltaIndex.Parse(await DownloadVerifiedAsync(url));
+            if (index.Version != newest.Version || index.From(local.Version) is not { } delta || delta.Size >= newest.Size)
+            {
+                logger.Info($"没有从 {local.Version} 到 {newest.Version} 的小包，下载完整包");
+                return null;
+            }
+            Deltas = index;
+            return delta;
+        }
+        catch (Exception error)
+        {
+            logger.Info($"读取小包索引失败，下载完整包：{error.Message}");
+            return null;
+        }
+    }
+
+    private async Task<VelopackAssetFeed> GetFullReleasesAsync(IVelopackLogger logger, string stableChannel)
+    {
         var stableFeed = await DownloadVerifiedFeedAsync(logger, stableChannel);
         if (!_includeBeta)
         {
@@ -109,14 +145,26 @@ public sealed class SignedFeedSource : IUpdateSource, IDisposable
         return await VerifyAndParseFeedAsync(feedUrl, feed);
     }
 
+    private async Task<byte[]> DownloadVerifiedAsync(string url)
+    {
+        var content = await _downloader.DownloadBytes(url);
+        await VerifyAsync(url, content);
+        return content;
+    }
+
     private async Task<VelopackAssetFeed> VerifyAndParseFeedAsync(string feedUrl, byte[] feed)
+    {
+        await VerifyAsync(feedUrl, feed);
+        return VelopackAssetFeed.FromJson(Encoding.UTF8.GetString(feed));
+    }
+
+    private async Task VerifyAsync(string feedUrl, byte[] feed)
     {
         var signature = await _downloader.DownloadString(feedUrl + ".sig");
         if (!FeedSignature.Verify(_publicKey, feed, signature))
         {
             throw new FeedSignatureException(L("更新索引签名校验失败，已拒绝本次更新。", "Update feed signature verification failed. The update was rejected."));
         }
-        return VelopackAssetFeed.FromJson(Encoding.UTF8.GetString(feed));
     }
 
     public Task DownloadReleaseEntry(

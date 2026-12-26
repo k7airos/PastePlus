@@ -161,6 +161,11 @@ internal sealed class ScrollingCaptureWindow : Window
             _frame = null;
             _preview?.Close();
             _preview = null;
+            if (_session is { } session)
+            {
+                // 采样线程可能还占着锁，不在界面线程上等。
+                _ = Task.Run(() => { lock (session) session.Dispose(); });
+            }
             _session = null;
             Content = null;
         });

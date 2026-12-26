@@ -46,7 +46,8 @@ final class ScreenshotPinBoard: ObservableObject {
     private var modalSuspensionDepth = 0
     private var newCollectionController: PinNewCollectionWindowController?
     private let maximumPinCount = 12
-    private let maximumImageCost: Int64 = 256 * 1024 * 1024
+    /// 按显示图加编辑底图一起算；两份通常一样大，所以能贴的张数和只算显示图、上限 256 MB 时相同。
+    private let maximumImageCost: Int64 = 512 * 1024 * 1024
     private let baseLevel = NSWindow.Level(
         rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 20
     )
@@ -61,6 +62,7 @@ final class ScreenshotPinBoard: ObservableObject {
     /// Pre-flight capacity check so screenshot pinning does not insert a history item when the board is full.
     func canPin(
         image: NSImage,
+        baseImage: CGImage?,
         displaySize: NSSize,
         anchorCenter: NSPoint,
         preferredScreen: NSScreen?
@@ -71,7 +73,7 @@ final class ScreenshotPinBoard: ObservableObject {
             displaySize: displaySize,
             anchorCenter: anchorCenter,
             preferredScreen: preferredScreen
-        )
+        ) + Self.imageCost(baseImage)
         return totalImageCost + cost <= maximumImageCost
     }
 
@@ -97,8 +99,9 @@ final class ScreenshotPinBoard: ObservableObject {
             anchorCenter: anchorCenter,
             preferredScreen: preferredScreen
         )
+        let cost = prepared.cost + Self.imageCost(editablePayload?.baseCGImage)
         guard pins.count < maximumPinCount,
-              totalImageCost + prepared.cost <= maximumImageCost else {
+              totalImageCost + cost <= maximumImageCost else {
             return false
         }
         // Point size = window size; bitmap keeps native pixels for sharpness.
@@ -176,8 +179,9 @@ final class ScreenshotPinBoard: ObservableObject {
             self.persistUpdatedOpenPin(pin)
         }
         pins.append(pin)
-        pinCosts[ObjectIdentifier(pin)] = prepared.cost
-        totalImageCost += prepared.cost
+        pinCosts[ObjectIdentifier(pin)] = cost
+        totalImageCost += cost
+        logMemory("added")
         installKeyMonitorIfNeeded()
         pin.show()
         bringToFront(pin)
@@ -262,8 +266,9 @@ final class ScreenshotPinBoard: ObservableObject {
             payload: payload,
             fallbackPNGData: fallbackPNGData
         )
-        pinCosts[ObjectIdentifier(pin)] = prepared.cost
-        totalImageCost = max(0, totalImageCost - previousCost + prepared.cost)
+        let cost = prepared.cost + Self.imageCost(payload.baseCGImage)
+        pinCosts[ObjectIdentifier(pin)] = cost
+        totalImageCost = max(0, totalImageCost - previousCost + cost)
         pin.orderFrontRegardless()
         pin.makeKey()
         bringToFront(pin)
@@ -541,6 +546,8 @@ final class ScreenshotPinBoard: ObservableObject {
         pins.removeAll { $0 === pin }
         totalImageCost -= pinCosts.removeValue(forKey: ObjectIdentifier(pin)) ?? 0
         totalImageCost = max(0, totalImageCost)
+        logMemory("closed")
+        ProcessMemory.scheduleFreedMemoryRelief()
         let hadEditablePersistence = pin.editablePayload != nil
         pin.prepareForClose()
         pin.close()
@@ -629,6 +636,18 @@ final class ScreenshotPinBoard: ObservableObject {
         for pin in pins where pin.isClickThrough {
             pin.setTemporaryClickThroughUnlock(unlocked)
         }
+    }
+
+    private func logMemory(_ event: String) {
+        DiagnosticLogger.info(
+            .screenshot,
+            "pin \(event) count=\(pins.count) imageMB=\(totalImageCost / 1_048_576) \(ProcessMemory.logNote())"
+        )
+    }
+
+    private static func imageCost(_ image: CGImage?) -> Int64 {
+        guard let image else { return 0 }
+        return Int64(image.bytesPerRow) * Int64(image.height)
     }
 
     private func imageCost(_ image: NSImage) -> Int64 {
