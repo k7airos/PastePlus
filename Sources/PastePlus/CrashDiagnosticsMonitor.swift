@@ -190,6 +190,28 @@ enum ProcessMemory {
         return Int(usage.ri_phys_footprint / 1_048_576)
     }
 
+    /// 日志里附带的内存占用。偏高时再拆开：图形（窗口、图层、画面缓冲）、堆里在用的、堆里空闲没还的，
+    /// 对不上的部分就是直接向系统要的图片内存。
+    static func logNote() -> String {
+        guard let total = footprintMB() else { return "footprintMB=?" }
+        var note = "footprintMB=\(total)"
+        guard total >= 400 else { return note }
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        if result == KERN_SUCCESS {
+            note += " graphicsMB=\(info.ledger_tag_graphics_footprint / 1_048_576)"
+        }
+        var heap = malloc_statistics_t()
+        malloc_zone_statistics(nil, &heap)
+        let unused = heap.size_allocated > heap.size_in_use ? heap.size_allocated - heap.size_in_use : 0
+        return note + " heapUsedMB=\(heap.size_in_use / 1_048_576) heapFreeMB=\(unused / 1_048_576)"
+    }
+
     @MainActor private static var reliefWorkItem: DispatchWorkItem?
 
     /// 截图会话结束后释放的整屏位图（单张约 20MB）会被分配器暂留，迟迟不还给系统，
@@ -200,6 +222,10 @@ enum ProcessMemory {
         let item = DispatchWorkItem {
             DispatchQueue.global(qos: .utility).async {
                 _ = malloc_zone_pressure_relief(nil, 0)
+                // 收尾后仍然偏高才记，用来找没放掉的内存。
+                if (footprintMB() ?? 0) >= 400 {
+                    DiagnosticLogger.warn(.launch, "memory still high after release \(logNote())")
+                }
             }
         }
         reliefWorkItem = item

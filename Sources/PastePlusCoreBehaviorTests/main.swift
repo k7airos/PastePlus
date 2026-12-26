@@ -204,6 +204,7 @@ struct PastePlusCoreBehaviorTests {
         scrollingCaptureStitchesEachPageTypeExactly()
         scrollingCaptureNeverSkipsContentSilently()
         scrollingCaptureKeepsAnchorLimitAndRewindRules()
+        largeImagesReleaseMemoryWithTheirLastOwner()
         ScrollingCaptureScenarioTests.runAll()
         collageTemplateCatalogCoversCommonLayouts()
         collageCatalogKeepsLayoutAcrossAspectRatios()
@@ -6951,10 +6952,11 @@ struct PastePlusCoreBehaviorTests {
             // 侧栏停在每一屏的同一位置，只能比较右边的内容。
             let from = extras.contains(.sidebar) ? LongPage.sidebarColumns : 0
             let result = accumulator.compose()!.image, ideal = page.ideal(slowAndFast[0], slowAndFast.last!, extras)
-            expectEqual(result.rgba.count, ideal.count, label)
+            let stitched = result.rgba
+            expectEqual(stitched.count, ideal.count, label)
             let differs = (0..<min(result.height, ideal.count / LongPage.width / 4)).first { y in
                 let row = y * LongPage.width * 4
-                return result.rgba[(row + from * 4)..<(row + LongPage.width * 4)] != ideal[(row + from * 4)..<(row + LongPage.width * 4)]
+                return stitched[(row + from * 4)..<(row + LongPage.width * 4)] != ideal[(row + from * 4)..<(row + LongPage.width * 4)]
             }
             expectTrue(differs == nil, "\(label): row \(differs ?? -1) differs")
         }
@@ -7001,6 +7003,60 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(accumulator.accept(page.frame(100)), .gapCleared)
     }
 
+    private static func largeImagesReleaseMemoryWithTheirLastOwner() {
+        // 拼完条带就放掉了：不再接画面，也没有第二份成品。
+        let page = longPages[.article]!
+        let accumulator = stitch(page, .footer, [100, 200, 300]).accumulator
+        expectEqual(accumulator.compose()!.image.rgba, page.ideal(100, 300, .footer))
+        expectEqual(accumulator.accept(page.frame(400, .footer)), .waiting)
+        expectTrue(accumulator.compose() == nil)
+
+        // 裁剪图仍引用整张原图；独立拷贝不引用，像素、格式和色彩空间不变。
+        let layouts: [(CGColorSpace, UInt32)] = [
+            (CGColorSpace(name: CGColorSpace.displayP3)!, CGImageAlphaInfo.premultipliedLast.rawValue),
+            (CGColorSpace(name: CGColorSpace.sRGB)!, CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            (CGColorSpace(name: CGColorSpace.sRGB)!, CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        ]
+        let side = 64, crop = CGRect(x: 5, y: 9, width: 21, height: 17)
+        for (space, info) in layouts {
+            weak var pixels: PagedBytes?
+            var cropped: CGImage?
+            autoreleasepool {
+                let source = PagedBytes(count: side * side * 4) { target in
+                    // 四个通道都不超过 200，预乘透明度的格式也合法。
+                    for index in target.indices { target[index] = index % 4 == 3 || info & 7 == 2 && index % 4 == 0 ? 255 : UInt8((index * 37 + index / 251) % 201) }
+                }
+                pixels = source
+                cropped = CGImage(
+                    width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                    space: space, bitmapInfo: CGBitmapInfo(rawValue: info), provider: source.makeDataProvider()!,
+                    decode: nil, shouldInterpolate: false, intent: .defaultIntent
+                )!.cropping(to: crop)
+            }
+            expectTrue(pixels != nil, "a crop keeps the whole source alive")
+            var copy: CGImage?
+            autoreleasepool {
+                copy = cropped!.detachedCopy()
+                expectEqual(copy!.width, 21)
+                expectEqual(copy!.height, 17)
+                expectEqual(copy!.bitmapInfo, cropped!.bitmapInfo)
+                expectTrue(copy!.colorSpace == cropped!.colorSpace)
+                expectEqual(tightPixels(copy!), tightPixels(cropped!), "layout \(info)")
+                cropped = nil
+            }
+            expectTrue(pixels == nil, "layout \(info): the copy still holds the source")
+            expectTrue(copy != nil)
+        }
+    }
+
+    /// 图片自己的字节，去掉行尾补齐。
+    private static func tightPixels(_ image: CGImage) -> [UInt8] {
+        let data = image.dataProvider!.data! as Data
+        return (0..<image.height).flatMap { row in
+            Array(data[(row * image.bytesPerRow)..<(row * image.bytesPerRow + image.width * 4)])
+        }
+    }
+
     private static func scrollingCaptureKeepsAnchorLimitAndRewindRules() {
         let page = longPages[.article]!
         // 向上回滚：不动已拼内容，翻回去多远都不误报；回到原处以后接着拼。
@@ -7023,12 +7079,13 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(limited.steps, [.kept, .kept, .limit, .waiting, .waiting])
         expectTrue(limited.accumulator.truncated)
         expectFalse(limited.accumulator.hasCoverageGap)
+        // 拼完条带就释放了，先取预览。
+        let preview = limited.accumulator.preview()!
         let image = limited.accumulator.compose()!.image
         expectEqual(image.height, LongPage.view + 150)
         let contentBytes = (LongPage.view + 150 - LongPage.footerRows) * LongPage.width * 4
         expectEqual(Array(image.rgba[0..<contentBytes]), Array(page.rgba[0..<contentBytes]))
 
-        let preview = limited.accumulator.preview()!
         expectEqual(preview.width, ScrollingCapturePolicy.previewWidth)
         expectEqual(preview.height, (LongPage.view + 150) * preview.width / LongPage.width)
     }

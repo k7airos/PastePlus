@@ -705,7 +705,8 @@ final class FloatingPanelController: NSObject {
             DiagnosticLogger.info(
                 .panel,
                 "show title=\(title) style=\(style) size=\(size) firstIdle=\(result.firstIdle)ms "
-                    + "maxStall=\(result.maxStall)ms stalls>33ms=\(result.longStalls)"
+                    + "maxStall=\(result.maxStall)ms stalls>33ms=\(result.longStalls) "
+                    + ProcessMemory.logNote()
             )
         }
     }
@@ -738,7 +739,8 @@ final class FloatingPanelController: NSObject {
             DiagnosticLogger.info(
                 .panel,
                 "hide title=\(panel.title) reason=\(hideReason) style=\(style) "
-                    + "size=\(Int(panel.frame.width))x\(Int(panel.frame.height)) duration=\(elapsed)ms"
+                    + "size=\(Int(panel.frame.width))x\(Int(panel.frame.height)) duration=\(elapsed)ms "
+                    + ProcessMemory.logNote()
             )
         }
         hideStartedAt = nil

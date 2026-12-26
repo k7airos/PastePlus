@@ -42,16 +42,57 @@ public static class ScrollingCapturePolicy
     public static int MaximumShift(int viewHeight) => viewHeight * MaxNovelPercent / 100;
 }
 
-/// <summary>一块 BGRA 像素（自上而下，紧凑）。</summary>
-public sealed record ScrollingPixels(int Width, int Height, byte[] Bgra)
+/// <summary>
+/// 一块 BGRA 像素（自上而下，紧凑）。放在托管堆外面，<see cref="Dispose"/> 时立刻还给系统：
+/// 托管大数组要等下一次完整回收才放，拼长图时条带和成品会同时占着两份内存。
+/// </summary>
+internal sealed unsafe class ScrollingPixels : IDisposable
 {
-    public static ScrollingPixels From(ReadOnlySpan<byte> bgra, int width, int height) => new(width, height, bgra[..(width * height * 4)].ToArray());
+    private byte* _pixels;
 
-    public ScrollingPixels Rows(int start, int count)
+    public ScrollingPixels(ReadOnlySpan<byte> bgra, int width, int height)
     {
-        start = Math.Clamp(start, 0, Height);
-        count = Math.Clamp(count, 0, Height - start);
-        return new(Width, count, Bgra.AsSpan(start * Width * 4, count * Width * 4).ToArray());
+        Width = width;
+        Height = height;
+        var source = bgra[..checked(width * height * 4)];
+        _pixels = (byte*)NativeMemory.Alloc((nuint)Math.Max(1, source.Length));
+        source.CopyTo(new Span<byte>(_pixels, source.Length));
+    }
+
+    /// <summary>会话没有正常收尾时兜底。</summary>
+    ~ScrollingPixels() => Free();
+
+    public int Width { get; }
+    public int Height { get; }
+
+    /// <summary>只在持有这块像素期间使用，用完要 <see cref="GC.KeepAlive"/>。</summary>
+    public ReadOnlySpan<byte> Bgra
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_pixels is null, this);
+            return new(_pixels, Width * Height * 4);
+        }
+    }
+
+    /// <summary>最上面的几行，另存一份。</summary>
+    public ScrollingPixels Top(int rows)
+    {
+        var top = new ScrollingPixels(Bgra, Width, rows);
+        GC.KeepAlive(this);
+        return top;
+    }
+
+    public void Dispose()
+    {
+        Free();
+        GC.SuppressFinalize(this);
+    }
+
+    private void Free()
+    {
+        NativeMemory.Free(_pixels);
+        _pixels = null;
     }
 }
 
@@ -1138,7 +1179,7 @@ public enum ScrollingStep { Waiting, Kept, CoverageGap, GapCleared, Limit }
 /// 约定：已拼内容 + 底栏始终等于“从第一屏顶部到锚点帧底部”。底部没有跟着滚动的行放在底栏里，
 /// 每次按最近两帧重新判断，所以底栏中途出现、消失或变高都能改回来。
 /// </summary>
-public sealed class ScrollingCaptureSession
+public sealed class ScrollingCaptureSession : IDisposable
 {
     private readonly int _maximumHeight;
     private readonly List<ScrollingPixels> _parts = [];
@@ -1177,7 +1218,7 @@ public sealed class ScrollingCaptureSession
         if (_anchor is null)
         {
             _anchor = features;
-            _parts.Add(ScrollingPixels.From(frame, Width, ViewHeight));
+            _parts.Add(new ScrollingPixels(frame, Width, ViewHeight));
             Strips = 1;
             Height = ViewHeight;
             return ScrollingStep.Kept;
@@ -1233,6 +1274,7 @@ public sealed class ScrollingCaptureSession
         HoldBack(footerRows);
         var rows = Math.Min(novelRows, remaining);
         _parts.Add(Slice(frame, ViewHeight - footerRows - novelRows, rows));
+        _footer?.Dispose();
         _footer = footerRows > 0 ? Slice(frame, ViewHeight - footerRows, footerRows) : null;
         _anchor = features;
         _bars = match.Bars;
@@ -1246,38 +1288,53 @@ public sealed class ScrollingCaptureSession
         return ScrollingStep.Limit;
     }
 
-    private ScrollingPixels Slice(ReadOnlySpan<byte> frame, int start, int rows) => ScrollingPixels.From(frame[(start * Width * 4)..], Width, rows);
+    private ScrollingPixels Slice(ReadOnlySpan<byte> frame, int start, int rows) => new(frame[(start * Width * 4)..], Width, rows);
 
     /// <summary>在已拼内容和底栏之间挪动，直到底栏正好是锚点帧最下面的 <paramref name="rows"/> 行。</summary>
     private void HoldBack(int rows)
     {
         var held = _footer?.Height ?? 0;
-        if (_footer is not null && rows < held) _parts.Add(_footer.Rows(0, held - rows));
+        if (_footer is not null && rows < held) _parts.Add(_footer.Top(held - rows));
         var excess = rows - held;
         while (excess > 0 && _parts.Count > 0)
         {
             var last = _parts[^1];
             _parts.RemoveAt(_parts.Count - 1);
-            if (last.Height > excess) _parts.Add(last.Rows(0, last.Height - excess));
+            if (last.Height > excess) _parts.Add(last.Top(last.Height - excess));
             excess -= last.Height;
+            last.Dispose();
         }
     }
 
-    private IEnumerable<ScrollingPixels> Pieces() => _footer is null ? _parts : _parts.Append(_footer);
-
-    /// <summary>拼好的长图（BGRA）。</summary>
+    /// <summary>拼好的长图（BGRA），只能调用一次：每段拷进结果后立刻释放，条带和成品不会同时占两份内存。</summary>
     public byte[] Compose(out int height)
     {
-        height = Pieces().Sum(piece => piece.Height);
-        var result = new byte[checked(Width * height * 4)];
+        height = _parts.Sum(piece => piece.Height) + (_footer?.Height ?? 0);
+        // 不清零：清零会先把整块内存占满，后面边拷边放就没有意义了。申请失败时条带还在，可以重试。
+        var result = GC.AllocateUninitializedArray<byte>(checked(Width * height * 4));
+        if (_footer is not null) _parts.Add(_footer);
+        _footer = null;
+        _reachedLimit = true;
         var offset = 0;
-        foreach (var piece in Pieces())
+        foreach (var piece in _parts)
         {
-            Buffer.BlockCopy(piece.Bgra, 0, result, offset, piece.Bgra.Length);
-            offset += piece.Bgra.Length;
+            piece.Bgra.CopyTo(result.AsSpan(offset));
+            offset += piece.Width * piece.Height * 4;
+            piece.Dispose();
         }
+        _parts.Clear();
         for (var alpha = 3; alpha < result.Length; alpha += 4) result[alpha] = 255;
         return result;
+    }
+
+    /// <summary>放掉所有条带；之后送来的画面不再处理。</summary>
+    public void Dispose()
+    {
+        _reachedLimit = true;
+        foreach (var piece in _parts) piece.Dispose();
+        _parts.Clear();
+        _footer?.Dispose();
+        _footer = null;
     }
 
     /// <summary>直接从拼接段取小图做实时预览，不为预览反复分配整张长图。</summary>

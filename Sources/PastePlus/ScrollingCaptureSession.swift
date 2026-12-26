@@ -236,9 +236,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
 
         // Only decode full-res RGBA for frames that are going to be kept.
         let step = accumulator.accept(features) {
-            Self.makeRGBA(from: pixelBuffer).map {
-                ScrollingCapturePixelBuffer(width: captureW, height: captureH, rgba: $0)
-            }
+            Self.makeRGBA(from: pixelBuffer)
         }
         let count = accumulator.stripCount
         let height = accumulator.estimatedHeight
@@ -317,7 +315,7 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
     }
 
     @_optimize(speed)
-    nonisolated private static func makeRGBA(from pixelBuffer: CVPixelBuffer) -> [UInt8]? {
+    nonisolated private static func makeRGBA(from pixelBuffer: CVPixelBuffer) -> ScrollingCapturePixelBuffer? {
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
@@ -328,12 +326,8 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
               let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
 
         // BGRA (little-endian 32PremultipliedFirst) → RGBA
-        let byteCount = width * height * 4
-        return [UInt8](unsafeUninitializedCapacity: byteCount) { dstBuf, initializedCount in
-            guard let dst = dstBuf.baseAddress else {
-                initializedCount = 0
-                return
-            }
+        return ScrollingCapturePixelBuffer(width: width, height: height) { target in
+            let dst = target.baseAddress!.assumingMemoryBound(to: UInt8.self)
             var di = 0
             for y in 0..<height {
                 let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt8.self)
@@ -347,7 +341,6 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
                     di += 4
                 }
             }
-            initializedCount = byteCount
         }
     }
 }
@@ -356,20 +349,15 @@ final class ScrollingCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate 
 
 enum ScrollingCaptureImageBridge {
     static func cgImage(from buffer: ScrollingCapturePixelBuffer) -> CGImage? {
-        let bytesPerRow = buffer.width * 4
-        let cfData: CFData? = buffer.rgba.withUnsafeBytes { raw in
-            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            return CFDataCreate(kCFAllocatorDefault, ptr, raw.count)
-        }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let cfData, let provider = CGDataProvider(data: cfData) else { return nil }
+        guard let provider = buffer.pixels.makeDataProvider() else { return nil }
         return CGImage(
             width: buffer.width,
             height: buffer.height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow,
+            bytesPerRow: buffer.bytesPerRow,
             space: colorSpace,
             bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
             provider: provider,
