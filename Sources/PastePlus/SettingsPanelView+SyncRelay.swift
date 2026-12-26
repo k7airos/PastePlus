@@ -353,8 +353,8 @@ struct SyncInviteSection: View {
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
             }
             note(L(
-                "在另一台电脑上点“加入已有的设备”，输入这个连接码。24 小时内有效，只能用一次，别发给其他人。",
-                "On the other computer, click Join Existing Devices and enter this code. It works once within 24 hours. Don't share it with anyone else."
+                "在另一台电脑上点“加入已有的设备”，填上它。24 小时内有效，只能用一次，别发给别人。",
+                "On the other computer, click Join Existing Devices and enter it. It works once within 24 hours. Don't share it."
             ))
         } else if sync.status.relay.state == .online {
             HStack(spacing: 10) {
