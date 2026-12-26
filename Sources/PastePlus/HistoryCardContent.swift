@@ -144,7 +144,7 @@ struct HistoryCardContent: View {
             if isMultiSelecting {
                 // 多选模式下右上角放勾选圆，隐藏贴边装饰图标并让出宽度，避免叠打。
                 Color.clear
-                    .frame(width: 20, height: 14)
+                    .frame(width: MultiSelectCheckmark.side + 4, height: 14)
             } else if isColorCard {
                 PanelChromeShape(role: .card, corner: min(3, PanelDesign.mediaCorner))
                     .fill(primaryInk.opacity(0.12))

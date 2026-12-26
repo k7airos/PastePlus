@@ -4414,8 +4414,10 @@ struct RecordSettingsPanelView: View {
                 .lineLimit(1)
                 .accessibilityHidden(true)
             Spacer(minLength: 4)
-            Toggle(title, isOn: isOn)
+            // 粗野主义的自绘开关不认 `labelsHidden()`，标题留空才不会在开关旁再画一遍。
+            Toggle("", isOn: isOn)
                 .labelsHidden()
+                .accessibilityLabel(title)
                 .panelToggleStyle()
                 .controlSize(.mini)
                 .tint(PanelDesign.accent)
@@ -4926,6 +4928,8 @@ private struct ScreenshotCompactSlider: View {
     var range: ClosedRange<Double>
     var width: CGFloat
 
+    private static let knobSize: CGFloat = 12
+
     @ObservedObject private var themeController = PanelThemeController.shared
     @FocusState private var isFocused: Bool
 
@@ -4933,6 +4937,8 @@ private struct ScreenshotCompactSlider: View {
         let _ = themeController.revision
         GeometryReader { geo in
             let span = range.upperBound - range.lowerBound
+            // 滑块圆点始终落在轨道范围内，两端都不会盖住旁边的数值。
+            let travel = max(1, geo.size.width - Self.knobSize)
             let fraction = span == 0 ? 0 : (value - range.lowerBound) / span
             let clamped = min(max(CGFloat(fraction), 0), 1)
             ZStack(alignment: .leading) {
@@ -4941,29 +4947,37 @@ private struct ScreenshotCompactSlider: View {
                     .frame(height: 3)
                 Capsule()
                     .fill(PanelDesign.accent)
-                    .frame(width: max(3, geo.size.width * clamped), height: 3)
+                    .frame(width: max(3, travel * clamped + Self.knobSize / 2), height: 3)
                 Circle()
                     .fill(Color.white)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5))
-                    .frame(width: 12, height: 12)
+                    .frame(width: Self.knobSize, height: Self.knobSize)
                     .shadow(color: .black.opacity(0.22), radius: 0.8, y: 0.4)
-                    .offset(x: geo.size.width * clamped - 6)
+                    .offset(x: travel * clamped)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0).onChanged { drag in
-                    let x = min(max(drag.location.x, 0), geo.size.width)
-                    let t = geo.size.width == 0 ? 0 : Double(x / geo.size.width)
-                    value = range.lowerBound + span * t
+                    let t = min(max((drag.location.x - Self.knobSize / 2) / travel, 0), 1)
+                    value = range.lowerBound + span * Double(t)
                 }
             )
         }
         .frame(width: width, height: 24)
-        .focusable()
+        // 和按钮一致：只在系统开启「键盘导航」时参与焦点，否则一打开工具条焦点环就落在滑块上。
+        .focusable(true, interactions: .activate)
         .focused($isFocused)
         .focusEffectDisabled()
-        .panelFocusRing(isFocused: isFocused, role: .capsule, corner: 6)
+        .overlay {
+            // 焦点环要向外画 4pt，所以贴着 18pt 高的内框画，才不会超出 28pt 的胶囊被裁掉。
+            Color.clear
+                .frame(height: 18)
+                .panelFocusRing(isFocused: isFocused, role: .capsule, corner: 6)
+                .allowsHitTesting(false)
+        }
+        // 左侧给焦点环留位置，不压到数值。
+        .padding(.leading, 4)
         .onKeyPress(.leftArrow) { step(-1) }
         .onKeyPress(.rightArrow) { step(1) }
         .accessibilityElement()
