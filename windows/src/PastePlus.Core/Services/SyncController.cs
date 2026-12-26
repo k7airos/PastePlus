@@ -223,6 +223,7 @@ public sealed class SyncController
         switch (message)
         {
             case SyncEvent.StatusChanged changed:
+                Hud.Update(Status.JoinRequests, changed.Status.JoinRequests);
                 Status = changed.Status;
                 UpdateFormats();
                 UpdateDevices();
@@ -281,6 +282,13 @@ public sealed class SyncController
                 break;
             case SyncNoticeKind.SendingPaused:
                 Hud.Show(L("剪贴板变化太频繁，暂停发送 1 分钟", "Too many clipboard changes; sending is paused for 1 minute"), null, SyncHudIcon.Paused);
+                break;
+            case SyncNoticeKind.TooLargeForRelay:
+                Hud.Show(
+                    L($"「{name}」复制的内容太大，没有接收", $"A copy on “{name}” was too large to receive"),
+                    L($"现在经过中继服务器连接，一次最多 {notice.Limit >> 20} MB。两台电脑直接连上后再复制一次就行。",
+                        $"You're connected through a relay server, which allows up to {notice.Limit >> 20} MB per copy. Copy it again once the computers connect directly."),
+                    SyncHudIcon.Warning);
                 break;
             case SyncNoticeKind.PeerNeedsUpgrade:
                 Hud.Show(
@@ -581,15 +589,22 @@ public sealed class SyncController
         WithEngine(engine => engine.CreateSpace());
     }
 
+    public Task<SyncRelaySettings?> RelaySettingsAsync() => _engine?.RelaySettingsAsync() ?? Task.FromResult<SyncRelaySettings?>(null);
+
+    public void SetRelay(string address, string code) => _engine?.SetRelay(address, code);
+
+    public void Answer(SyncJoinRequest request, bool approves) => _engine?.AnswerJoinRequest(request.Id, approves);
+
     /// <param name="address">不在同一局域网时，另一台设备的地址。</param>
+    /// <param name="relay">两台连不上彼此时要经过的中继服务器。</param>
     /// <exception cref="SyncCodeException">恢复码输入有误。</exception>
-    public void JoinSpace(string recoveryCode, SyncEndpoint? address)
+    public void JoinSpace(string recoveryCode, SyncEndpoint? address, (string Address, string Code)? relay = null)
     {
         _ = SyncSpaceKey.FromRecoveryCode(recoveryCode);
         TurnOn();
         WithEngine(engine =>
         {
-            engine.JoinSpace(recoveryCode);
+            engine.JoinSpace(recoveryCode, relay);
             if (address is { } endpoint) engine.Connect(endpoint);
         });
     }

@@ -383,6 +383,15 @@ public static class SettingsSearchCatalog
             Keywords: "send receive 发送 接收 单向",
             TargetId: "sync_send"),
         new(
+            Id: "sync.relay",
+            SectionId: "sync",
+            SectionTitle: SectionTitle("sync"),
+            GroupTitle: L("中继服务器", "Relay Server"),
+            Title: L("设置中继服务器", "Set Up a Relay Server"),
+            Summary: L("两台电脑连不上彼此时，由你自己的服务器转发", "Your own server passes content along when computers can't connect directly"),
+            Keywords: "relay server self-host access code 中继 中转 服务器 自建 准入码 外网 异地 公司",
+            TargetId: "sync_relay"),
+        new(
             Id: "sync.limit",
             SectionId: "sync",
             SectionTitle: SectionTitle("sync"),
@@ -406,7 +415,7 @@ public static class SettingsSearchCatalog
             SectionTitle: SectionTitle("sync"),
             GroupTitle: L("支持的连接方式", "Supported Connections"),
             Title: L("可以用哪些网络同步", "Networks You Can Sync Over"),
-            Summary: L("同一个局域网，或 Tailscale、ZeroTier 等组网工具", "The same local network, or Tailscale, ZeroTier and similar"),
+            Summary: L("同一个局域网、Tailscale 等组网工具，或自己的中继服务器", "The same local network, Tailscale and similar, or your own relay server"),
             Keywords: "network vpn wireguard 局域网 wifi tailscale zerotier 组网 异地 icloud 网盘 手机",
             TargetId: "sync_network"),
         new(
@@ -415,7 +424,7 @@ public static class SettingsSearchCatalog
             SectionTitle: SectionTitle("sync"),
             GroupTitle: L("安全与隐私", "Security & Privacy"),
             Title: L("同步的内容会经过哪里", "Where Synced Content Goes"),
-            Summary: L("电脑之间直接传送，端到端加密，不经过我们的服务器", "Directly between your computers, end-to-end encrypted"),
+            Summary: L("端到端加密，默认在电脑之间直接传送", "End-to-end encrypted, directly between your computers by default"),
             Keywords: "security privacy encryption server 安全 隐私 加密 服务器 中转 账号",
             TargetId: "sync_security"),
 

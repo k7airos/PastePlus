@@ -173,11 +173,32 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     private static string Explain(SyncError? error) => error switch
     {
         SyncError.DiskFull => L("磁盘空间不够。", "Not enough disk space."),
+        SyncError.RelayLimit => L("超过了中继服务器允许的大小。两台电脑直接连上后再复制一次。", "It's larger than the relay server allows. Copy it again once the computers connect directly."),
+        SyncError.RelayQuota => L("中继服务器今天的流量用完了。明天再试，或者让两台电脑直接连上。", "The relay server's traffic for today is used up. Try tomorrow, or connect the computers directly."),
         SyncError.SourceUnavailable => L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there."),
         SyncError.Malformed or SyncError.AuthenticationFailed or SyncError.TooLarge =>
             L("内容校验不通过，已丢弃。", "The content failed verification and was discarded."),
         _ => L("连接中断。", "The connection was lost."),
     };
+
+    // ───────────── 想加入的设备 ─────────────
+
+    /// <summary>有新设备想加入时说一声，处理完就收起来，免得还留着一张已经没用的卡片。</summary>
+    public void Update(IReadOnlyList<SyncJoinRequest> before, IReadOnlyList<SyncJoinRequest> now)
+    {
+        foreach (var request in now.Where(request => before.All(item => item.Id != request.Id)))
+        {
+            Show(
+                Title(request), L("是你在操作的话，请到设置里核对数字并同意。", "If this is you, compare the numbers in Settings and allow it."),
+                SyncHudIcon.Device, new SyncHudAction.OpenSettings());
+        }
+        foreach (var request in before.Where(request => now.All(item => item.Id != request.Id)))
+        {
+            if (_messages.Find(message => message.Title == Title(request)) is { } message) Dismiss(message);
+        }
+    }
+
+    private static string Title(SyncJoinRequest request) => L($"「{request.Name}」想加入同步", $"“{request.Name}” wants to join sync");
 
     // ───────────── 指定发来的内容 ─────────────
 

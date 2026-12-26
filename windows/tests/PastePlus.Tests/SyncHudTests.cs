@@ -181,4 +181,28 @@ public sealed class SyncHudTests
         using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.EndsWith("等 3 个", SyncHud.Label(several), StringComparison.Ordinal);
         using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.EndsWith("and 2 more", SyncHud.Label(several), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void JoinRequestsAreAnnouncedOnceAndPutAwayWhenAnswered()
+    {
+        SyncJoinRequest[] asked = [new("a", "新电脑", SyncPlatform.Windows, "123456")];
+        _hud.Update([], asked);
+        Assert.IsType<SyncHudAction.OpenSettings>(Assert.Single(_hud.Messages).Action);
+
+        var refreshes = _refreshes;
+        _hud.Update(asked, asked);
+        Assert.Equal(refreshes, _refreshes);
+
+        _hud.Update(asked, []);
+        Assert.True(_hud.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(SyncError.RelayLimit)]
+    [InlineData(SyncError.RelayQuota)]
+    public void RelayLimitsAreExplained(SyncError error)
+    {
+        _hud.Update(Transfer(1, SyncTransferPhase.Failed, failure: error));
+        Assert.Contains(AppLocalization.L("中继服务器", "relay server"), Assert.Single(_hud.Messages).Detail);
+    }
 }

@@ -300,6 +300,7 @@ internal sealed class SyncDeviceMap
         {
             case SyncConnection.Lan: return L("已连接 · 局域网", "Connected · Local network");
             case SyncConnection.Tailscale: return L("已连接 · 通过 Tailscale", "Connected · Through Tailscale");
+            case SyncConnection.Relay: return L("已连接 · 经过中继服务器", "Connected · Through the relay server");
             case SyncConnection.Other: return L("已连接", "Connected");
             case SyncConnection.Connecting: return L("正在连接…", "Connecting…");
             case SyncConnection.Stopped: return L("那边关了同步，或者退出了 PastePlus", "Sync is off there, or PastePlus isn't running");

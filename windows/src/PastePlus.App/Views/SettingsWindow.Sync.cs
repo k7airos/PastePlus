@@ -22,6 +22,8 @@ public sealed partial class SettingsWindow
 {
     private bool _syncIsJoining;
     private bool _syncUsesRecoveryCode;
+    /// <summary>刷新正显示着的「同步」页，不在这一页时为 null。</summary>
+    private Action? _renderSync;
 
     /// <summary>
     /// 页面里的一块。同步状态随时会变，所以只重建内容有变化的那几块，免得输入框丢掉焦点和还没提交的文字，动画也不会断。
@@ -68,6 +70,7 @@ public sealed partial class SettingsWindow
         {
             foreach (var part in parts) part.Render();
         }
+        _renderSync = Render;
         void Add(Func<object?> state, Func<SyncPart, FrameworkElement> build)
         {
             var part = new SyncPart(state, build);
@@ -77,9 +80,12 @@ public sealed partial class SettingsWindow
 
         Add(() => _sync.Failure is null && _sync.Status.Issues.Count == 0 ? null : (_sync.Failure, string.Join(",", _sync.Status.Issues)), _ => BuildSyncProblems());
         Add(() => _sync.Pairing is SyncPairingState.Idle ? null : (_sync.Pairing, _sync.Status.DeviceName, SyncAddresses()), _ => BuildSyncPairing());
+        Add(() => _sync.Status.JoinRequests.Count == 0 && _sync.Status.JoinWaits.Count == 0 ? null
+            : string.Join(",", _sync.Status.JoinRequests.Select(request => request.Id + request.Digits + request.Name).Concat(_sync.Status.JoinWaits.Select(wait => wait.Digits + wait.Name))), _ => BuildSyncApprovals());
         Add(() => !_sync.Status.IsConfigured && CanStartPairing ? (_syncIsJoining, _syncUsesRecoveryCode) : null, part => _syncIsJoining ? BuildSyncJoin(part, Render) : BuildSyncIntroduction(Render));
         Add(() => Configured(true), BuildSyncOverview);
         Add(() => Configured(true), part => BuildSyncDevices(part, out map));
+        Add(() => Configured((IsSyncOn, _syncRelayDraft)), BuildSyncRelay);
         Add(() => Configured(IsSyncOn), _ => BuildSyncClipboardOptions());
         // 移除设备会更换恢复码，所以设备有增减时重建这一块，免得还显示着旧的。
         Add(() => Configured(string.Join(",", _sync.Status.Devices.Select(device => device.Id))), _ => BuildSyncRecovery());
@@ -115,6 +121,8 @@ public sealed partial class SettingsWindow
             // 离开这一页就不再寻找附近的设备。等待配对的窗口留着：用户多半是走到另一台电脑前去了。
             _sync.BrowseForNearbyDevices(false);
             _syncIsJoining = _syncUsesRecoveryCode = false;
+            _syncRelayDraft = null;
+            _renderSync = null;
             if (_sync.Pairing is SyncPairingState.Finished) _sync.CancelPairing();
         };
         Refresh();
@@ -212,14 +220,21 @@ public sealed partial class SettingsWindow
         AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
         var address = new TextBox { PlaceholderText = L("另一台的地址（同一局域网可以不填）", "Address of the other computer (optional on the same network)") };
         AutomationProperties.SetName(address, L("另一台的地址", "Address of the other computer"));
+        var (relay, access) = SyncRelayFields("", "");
         void Join()
         {
             ShowSyncError(error, null);
             SyncEndpoint? endpoint = null;
             if (address.Text.Trim().Length > 0 && (endpoint = ParseSyncAddress(address.Text, error)) is null) return;
+            (string, string)? chosen = null;
+            if (relay.Text.Trim().Length > 0)
+            {
+                if (ParseSyncRelay(relay.Text, error) is not { } parsed) return;
+                chosen = (parsed.Text, access.Text.Trim());
+            }
             try
             {
-                _sync.JoinSpace(code.Text, endpoint);
+                _sync.JoinSpace(code.Text, endpoint, chosen);
             }
             catch (SyncCodeException problem)
             {
@@ -231,18 +246,13 @@ public sealed partial class SettingsWindow
         var join = ActionButton(L("加入", "Join"), accent: true, Join);
         join.IsEnabled = false;
         code.TextChanged += (_, _) => join.IsEnabled = code.Text.Trim().Length > 0;
-        foreach (var input in new[] { code, address }) OnEnter(input, () => { if (join.IsEnabled) Join(); });
+        foreach (var input in new[] { code, address, relay, access }) OnEnter(input, () => { if (join.IsEnabled) Join(); });
 
-        var row = new Grid { ColumnSpacing = 8 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(address);
-        Grid.SetColumn(join, 1);
-        row.Children.Add(join);
+        var note = SyncDetail(L("那台电脑设置了中继服务器的话，在这里填同样的。没有就空着。", "If that computer uses a relay server, enter the same one here. Otherwise leave it empty."));
         return Group(
             L("用恢复码加入", "Join with a Recovery Code"),
             L("恢复码在已经同步的电脑上，「设置 › 同步」的最下面。", "Find it at the bottom of Settings › Sync on a computer that already syncs."),
-            new StackPanel { Spacing = 10, Padding = new Thickness(16), Children = { code, row } });
+            new StackPanel { Spacing = 10, Padding = new Thickness(16), Children = { code, address, SyncRelayRow(relay, access), SyncLine(note, join) } });
     }
 
     /// <summary>格式不对时在 <paramref name="error"/> 里说明并返回 null。</summary>
@@ -292,23 +302,30 @@ public sealed partial class SettingsWindow
 
     private StackPanel BuildSyncVerification(SyncPairingState.Verifying state, Func<Button> cancel)
     {
-        var digits = Label($"{state.Digits[..3]} {state.Digits[3..]}", 34, _palette.TextPrimary, FontWeights.SemiBold);
-        digits.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        digits.HorizontalAlignment = HorizontalAlignment.Center;
-        AutomationProperties.SetName(digits, string.Join(' ', state.Digits.ToCharArray()));
-        var question = Label(state.IsConfirmed
+        var question = state.IsConfirmed
             ? L($"还需要在「{state.DeviceName}」上也点一次「一样」。", $"Now click They Match on “{state.DeviceName}” too.")
-            : L($"「{state.DeviceName}」的屏幕上也是这个数字吗？", $"Does “{state.DeviceName}” show the same number?"), 13, _palette.TextSecondary);
-        question.TextWrapping = TextWrapping.Wrap;
-        question.TextAlignment = TextAlignment.Center;
-        question.HorizontalAlignment = HorizontalAlignment.Center;
+            : L($"「{state.DeviceName}」的屏幕上也是这个数字吗？", $"Does “{state.DeviceName}” show the same number?");
         var buttons = state.IsConfirmed
             ? Buttons(SyncSpinner(), cancel())
             : Buttons(
                 ActionButton(L("不一样", "They Don't Match"), accent: false, () => _sync.ConfirmPairing(false)),
                 ActionButton(L("一样", "They Match"), accent: true, () => _sync.ConfirmPairing(true)));
-        buttons.HorizontalAlignment = HorizontalAlignment.Center;
-        return SyncPairingGroup(L("核对数字", "Compare the Numbers"), digits, question, buttons);
+        return SyncDigitsGroup(L("核对数字", "Compare the Numbers"), state.Digits, question, buttons);
+    }
+
+    /// <summary>两台电脑上要核对的 6 位数字，下面是问题和按钮。</summary>
+    private StackPanel SyncDigitsGroup(string title, string digits, string note, FrameworkElement actions)
+    {
+        var number = Label($"{digits[..3]} {digits[3..]}", 34, _palette.TextPrimary, FontWeights.SemiBold);
+        number.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        number.HorizontalAlignment = HorizontalAlignment.Center;
+        AutomationProperties.SetName(number, string.Join(' ', digits.ToCharArray()));
+        var question = Label(note, 13, _palette.TextSecondary);
+        question.TextWrapping = TextWrapping.Wrap;
+        question.TextAlignment = TextAlignment.Center;
+        question.HorizontalAlignment = HorizontalAlignment.Center;
+        actions.HorizontalAlignment = HorizontalAlignment.Center;
+        return SyncPairingGroup(title, number, question, actions);
     }
 
     private StackPanel SyncPairingGroup(string title, params FrameworkElement[] lines)
@@ -358,6 +375,7 @@ public sealed partial class SettingsWindow
             {
                 SyncIssue.Removed => L("这台电脑已被其他设备移出同步。需要的话可以重新加入。", "This computer was removed from sync by another device. You can join again."),
                 SyncIssue.OutdatedCode => L("这个恢复码已经换过了，请在其他设备上查看新的恢复码。", "This recovery code has been replaced. Get the new one from another device."),
+                SyncIssue.Declined => L("另一台电脑没有同意加入。需要的话，过一分钟再试。", "The other computer declined. You can try again in a minute."),
                 SyncIssue.CannotSave => L("同步信息没能保存到这台电脑上，正在重试。现在退出 PastePlus 的话，可能要重新加入。",
                     "Sync details couldn't be saved on this computer. Retrying. If you quit PastePlus now, you may have to join again."),
                 _ => L("无法接受其他设备的连接，正在重试。", "Can't accept connections from other devices. Retrying."),
@@ -386,6 +404,7 @@ public sealed partial class SettingsWindow
         var status = _sync.Status;
         var online = status.Devices.Count(device => device.IsConnected);
         if (online > 0) return L($"已连接 {online} 台设备", online == 1 ? "1 device connected" : $"{online} devices connected");
+        if (status.JoinWaits.Count > 0) return L($"等「{status.JoinWaits[0].Name}」同意后开始同步", $"Sync starts once “{status.JoinWaits[0].Name}” allows it");
         if (status.IsLookingForDevices) return L("正在寻找其他设备，请确认它们开着，并且也打开了同步", "Looking for your other devices. Make sure they're on and syncing.");
         if (status.Devices.Count == 0) return L("还没有其他设备", "No other devices yet");
         return status.Devices.Any(device => device.Connection == SyncConnection.Connecting)
@@ -623,17 +642,19 @@ public sealed partial class SettingsWindow
     {
         var network = Group(
             L("支持的连接方式", "Supported Connections"),
-            L("暂不支持通过服务器中转、用 iCloud 或网盘同步，也还没有手机版。", "Relay servers, iCloud or cloud drives, and phones aren't supported yet."),
+            L("暂不支持用 iCloud 或网盘同步，也还没有手机版。", "iCloud, cloud drives, and phones aren't supported yet."),
             SyncFact(Icons.Wifi, L("同一个局域网", "Same Local Network"),
                 L("连着同一个路由器就行，Wi-Fi 和网线都可以。自动找到对方，速度最快。", "Wi-Fi or cable, on the same router. Computers find each other automatically, and it's the fastest.")),
             SyncFact(Icons.Network, L("Tailscale、ZeroTier 等组网工具", "Tailscale, ZeroTier and Similar"),
-                L("一台在家、一台在公司也能同步。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Works between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")));
+                L("一台在家、一台在公司也能同步。两台都要登录同一个网络，第一次连接时输入对方的地址。", "Works between home and office. Both computers must be on the same network there. Enter the other one's address the first time.")),
+            SyncFact(Icons.Globe, L("自己的中继服务器", "Your Own Relay Server"),
+                L("两台电脑连不上彼此时，由你自己架的服务器转发。单次最多 100 MB，由服务器决定；更大的请直接连。", "Your own server passes content along when your computers can't reach each other. The server sets the size limit, usually 100 MB per copy.")));
         var security = Group(
             L("安全与隐私", "Security & Privacy"), null,
-            SyncFact(Icons.Arrow, L("不经过我们的服务器", "Never Through Our Servers"),
-                L("内容在你的电脑之间直接传送。我们没有同步服务器，也不保存副本，不用注册账号。", "Content goes directly between your computers. We run no sync server, keep no copies, and need no account.")),
+            SyncFact(Icons.Arrow, L("默认只在你的电脑之间传", "Directly Between Your Computers"),
+                L("没有设置中继服务器时，内容不经过任何服务器，也不用注册账号。设置了的话，直接连不上时才经过它，它不保存内容。", "Without a relay server, content never passes through any server, and no account is needed. With one, it's only used when a direct connection fails, and it stores nothing.")),
             SyncFact(Icons.Lock, L("端到端加密", "End-to-End Encrypted"),
-                L("只有加入同步的电脑能解开，密钥只保存在这些电脑上。", "Only computers you've added can read it. The keys stay on those computers.")),
+                L("只有加入同步的电脑能解开，密钥只保存在这些电脑上，中继服务器也看不到内容。", "Only computers you've added can read it. The keys stay on those computers, so a relay server can't read it either.")),
             SyncFact(Icons.Globe, L("用 Tailscale 时可能经过它的服务器", "Tailscale May Use Its Own Servers"),
                 L("两台电脑没法直接连上时，Tailscale 会用自己的服务器中转。经过那里的是加密后的内容，它看不到。", "If your computers can't reach each other directly, Tailscale relays through its servers. What passes through is already encrypted, so it can't be read there.")));
         RegisterSearchTarget("sync_network", network);
