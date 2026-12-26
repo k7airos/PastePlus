@@ -1,0 +1,233 @@
+import Foundation
+import Network
+
+/// 想加入同步、正等着用户同意的设备。
+public struct SyncJoinRequest: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let platform: SyncPlatform
+    /// 两边屏幕上显示同样的 6 位数字，对得上才是同一台。
+    public let digits: String
+}
+
+/// 本机正等着其他设备同意。
+public struct SyncJoinWait: Sendable, Equatable {
+    /// 要去哪台设备上点同意。
+    public let name: String
+    public let digits: String
+}
+
+/// 经过中继连接。
+///
+/// 中继只负责把两台设备的连接接在一起，之后仍是两台设备自己握手、加密，和直连是同一套做法。
+/// 所以中继看不到内容，也冒充不了任何一台设备；有直连时始终优先直连。
+extension SyncEngine {
+    // MARK: - 设置
+
+    /// 换一个中继，或者填空地址停用。其他设备会自动跟上。
+    public func setRelay(address: String, code: String) {
+        queue.async {
+            guard self.vault.isConfigured else { return }
+            self.adopt(relay: .init(address: address, code: code, changedAt: SyncClock.wallMillis))
+            self.broadcastInfo()
+        }
+    }
+
+    public var relaySettings: SyncRelaySettings? { queue.sync { vault.relay } }
+
+    func adopt(relay settings: SyncRelaySettings) {
+        guard settings.isValid else { return }
+        vault.relay = settings
+        relayQuotaDay = nil
+        saveNow()
+        updateRelay()
+        emitStatus()
+    }
+
+    /// 钥匙、身份、设置和开关，任何一样变了都要重新登录。没有变化时什么也不做。
+    func updateRelay() {
+        guard isRunning, vault.isConfigured, let settings = vault.relay, !settings.address.isEmpty else { return relay.update(nil) }
+        relay.update(.init(settings: settings, keys: vault.usableKeys, device: vault.identity.id))
+    }
+
+    func listenToRelay() {
+        relay.log = { [weak self] in self?.log($0) }
+        relay.onChange = { [weak self] in self?.emitStatus() }
+        relay.onPresent = { [weak self] key, tag in self?.didAppear(tag, in: key) }
+        relay.onCall = { [weak self] caller, connection in self?.accept(caller, connection) }
+    }
+
+    var relayStatus: SyncRelayStatus {
+        var status = SyncRelayStatus()
+        status.address = vault.relay?.address ?? ""
+        status.state = relay.state
+        status.isQuotaUsedUp = relay.state == .online && relayQuotaDay == Calendar.current.startOfDay(for: Date())
+        return status
+    }
+
+    // MARK: - 接通
+
+    private func didAppear(_ tag: String, in key: SyncSpaceKey) {
+        guard isRunning else { return }
+        guard let device = vault.state.devices.first(where: { key.relayTag(of: $0.id) == tag }) else {
+            // 刚用恢复码加入、谁也不认识时，由本机去找别人。已经在同步里的等对方来，免得两边互相拨。
+            if key == vault.space, vault.state.epoch == 0 { dialUnknown(relayTag: tag, key: key) }
+            return
+        }
+        let peer = peer(device.id)
+        peer.saidGoodbye = false
+        guard peer.needsDial, peer.main == nil || peer.main?.isAwaitingPong == true else { return }
+        // 正在拨的都是直连地址，不等它们一个个超时。
+        peer.attempt?.cancel()
+        peer.attempt = nil
+        scheduleDial(device.id, after: vault.identity.id < device.id ? 0 : 0.6)
+    }
+
+    /// 刚用恢复码加入，还没有被哪台设备认下：隔一会儿再问一遍在线的设备。
+    func dialUnknownThroughRelay() {
+        guard vault.state.epoch == 0, let space = vault.space else { return }
+        for tag in relay.others(in: space) { dialUnknown(relayTag: tag, key: space) }
+    }
+
+    private func dialUnknown(relayTag tag: String, key: SyncSpaceKey) {
+        let now = SyncClock.now
+        guard now - (lastRelayedDial[tag] ?? -.infinity) > 15, !links.values.contains(where: { $0.isRelayed && !$0.isClosed && $0.relayTag == tag }) else { return }
+        lastRelayedDial[tag] = now
+        relay.call(tag, key: key, purpose: .main) { [weak self] result in
+            guard let self, case let .success(connection) = result else { return }
+            let link = self.relayed(connection, key: key, purpose: .main, tag: tag)
+            self.links[link.number] = link
+            link.onOpen = { [weak self] in self?.begin($0) }
+            link.onClose = { [weak self] link, _ in self?.links[link.number] = nil }
+            link.start(timeout: self.configuration.timing.handshake)
+        }
+    }
+
+    private func relayed(_ connection: NWConnection, key: SyncSpaceKey, purpose: SyncHello.Purpose, tag: String, isInitiator: Bool = true) -> SyncLink {
+        let link = SyncLink(number: makeLinkNumber(), relayed: connection, key: key, isInitiator: isInitiator, identity: vault.identity, queue: queue)
+        link.purpose = purpose
+        link.relayTag = tag
+        return link
+    }
+
+    /// 作为一次拨号里的一条路线。
+    func call(_ device: String, key: SyncSpaceKey, purpose: SyncHello.Purpose, reply: @escaping (SyncLink?, SyncRelayClient.Refusal?) -> Void) {
+        let tag = key.relayTag(of: device)
+        relay.call(tag, key: key, purpose: purpose) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case let .success(connection):
+                if purpose == .bulk { self.relayQuotaDay = nil }
+                reply(self.relayed(connection, key: key, purpose: purpose, tag: tag), nil)
+            case let .failure(error):
+                self.log("relay refused \(purpose.rawValue) to \(device): \(error.reason.rawValue)")
+                if error.reason == .quota {
+                    self.relayQuotaDay = Calendar.current.startOfDay(for: Date())
+                    self.emitStatus()
+                }
+                reply(nil, error.reason)
+            }
+        }
+    }
+
+    private func accept(_ caller: SyncRelayClient.Caller, _ connection: NWConnection) {
+        let waiting = links.values.count { !$0.isInitiator && !$0.isRegistered && $0.purpose == .main }
+        guard isRunning, waiting < 16 else { return }
+        let link = relayed(connection, key: caller.key, purpose: caller.purpose, tag: caller.tag, isInitiator: false)
+        links[link.number] = link
+        link.onOpen = { [weak self] in self?.begin($0) }
+        link.onClose = { [weak self] link, reason in
+            self?.links[link.number] = nil
+            self?.log("relayed #\(link.number) did not open: \(reason)")
+        }
+        link.start(timeout: configuration.timing.handshake)
+    }
+
+    /// 专门传大内容的连接。用完额度时，正等着它的内容不用再等了。
+    func openRelayedBulk(to id: String) {
+        guard let peer = peers[id], !peer.isCallingBulk, !peer.bulk.contains(where: { !$0.isClosed }), let key = relay.key(for: id) else { return }
+        peer.isCallingBulk = true
+        call(id, key: key, purpose: .bulk) { [weak self, weak peer] link, refusal in
+            peer?.isCallingBulk = false
+            guard let self else { return }
+            guard let link else {
+                if refusal == .quota { self.failRelayedTransfers(from: id, .relayQuota) }
+                return
+            }
+            guard peer?.main != nil else { return link.close() }
+            self.links[link.number] = link
+            link.onOpen = { [weak self] in self?.begin($0) }
+            link.onClose = { [weak self] link, _ in self?.links[link.number] = nil }
+            link.start(timeout: self.configuration.timing.handshake)
+        }
+    }
+
+    // MARK: - 新设备要先问过用户
+
+    /// 恢复码走漏时，有了中继，任何地方的人都连得过来。所以没见过的设备经过中继加入时，要有人在已有的设备上点同意。
+    ///
+    /// 局域网和组网工具里的不用：能连到这里，已经说明在用户自己的网络里。
+    func askToJoin(_ hello: SyncHello, on link: SyncLink) {
+        if declinedUntil > SyncClock.now { return reject(link, .declined) }
+        if let old = approvals[hello.device] { old.link.close() }
+        guard approvals.count < 3, let transcript = link.transcript else { return link.close() }
+        link.isWaitingForApproval = true
+        let name = Self.cleanName(hello.name ?? "")
+        approvals[hello.device] = SyncApproval(
+            link: link, hello: hello,
+            request: .init(id: hello.device, name: name.isEmpty ? L10n.unknownDevice : name, platform: hello.platform ?? .mac, digits: Self.approvalDigits(transcript))
+        )
+        log("asking the user about \(hello.device)")
+        send(.wait(.init(name: vault.state.name)), on: link)
+        emitStatus()
+        queue.asyncAfter(deadline: .now() + configuration.timing.pairingWindow) { [weak link] in
+            if let link, link.isWaitingForApproval { link.close(.timedOut) }
+        }
+    }
+
+    func receive(_ wait: SyncWait, on link: SyncLink) {
+        guard vault.state.epoch == 0, link.isInitiator, let transcript = link.transcript else { return }
+        link.isWaitingForApproval = true
+        joinWaits[link.number] = .init(name: Self.cleanName(wait.name), digits: Self.approvalDigits(transcript))
+        emitStatus()
+    }
+
+    /// 6 位数字由握手摘要算出，每条连接都不同，中继和其他人算不出来。
+    package static func approvalDigits(_ transcript: Data) -> String {
+        let value = Data.syncSHA256(Data("pasteplus-approve-v1".utf8), transcript).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        return String(format: "%06d", Int(value % 1_000_000))
+    }
+
+    /// 用户在这台设备上同意或拒绝了一台新设备。
+    public func answerJoinRequest(_ id: String, approves: Bool) {
+        queue.async {
+            guard let approval = self.approvals[id] else { return }
+            if approves { return self.approve(id) }
+            self.approvals[id] = nil
+            // 拿着恢复码的人可以换个身份马上再来，所以拒绝之后安静一会儿。
+            self.declinedUntil = SyncClock.now + 60
+            self.reject(approval.link, .declined)
+            self.emitStatus()
+        }
+    }
+
+    func approve(_ id: String) {
+        guard let approval = approvals.removeValue(forKey: id) else { return }
+        approval.link.isWaitingForApproval = false
+        approved.insert(id)
+        log("approved \(id)")
+        welcome(approval.hello, on: approval.link)
+        emitStatus()
+    }
+
+    func forgetApproval(of link: SyncLink) {
+        joinWaits[link.number] = nil
+        for (id, approval) in approvals where approval.link === link { approvals[id] = nil }
+    }
+}
+
+struct SyncApproval {
+    let link: SyncLink
+    let hello: SyncHello
+    let request: SyncJoinRequest
+}

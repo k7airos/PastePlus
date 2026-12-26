@@ -218,10 +218,10 @@ extension SyncEngine {
         )
     }
 
-    /// 走组网工具时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。
+    /// 走组网工具或中继时一秒可能只有几 KB，随事件一起发的话，对方要等全部收完才知道有东西来了，所以只放一个来回就能送到的。
     private var inlineBudget: Int {
         if let budget = configuration.inlineBudget { return budget }
-        let isRemote = peers.values.contains { $0.main?.remoteHost.map(SyncAddress.kind(of:)) == .overlay }
+        let isRemote = peers.values.contains { peer in peer.main.map { $0.isRelayed || $0.remoteHost.map(SyncAddress.kind(of:)) == .overlay } == true }
         return isRemote ? 12 << 10 : SyncProtocol.inlineBudget
     }
 
@@ -355,7 +355,10 @@ extension SyncEngine {
         let transfer = SyncTransfer(event: event, draft: draft, peerID: id, origin: origin(of: event), isRequested: false)
         if draft.transferSize > 0, let lastLocal, lastLocal.fingerprint == event.fingerprint, draft.isCovered(by: lastLocal.content) {
             deliver(lastLocal.content, transfer)
-        } else if draft.transferSize <= preferences.automaticLimit {
+        } else if let limit = relayLimits(for: id), draft.transferSize > limit.transfer {
+            log("too large for the relay: \(draft.transferSize)")
+            if isNewest { emitter.yield(.notice(.tooLargeForRelay(name: name(of: id), limit: limit.transfer))) }
+        } else if draft.transferSize <= min(preferences.automaticLimit, relayLimits(for: id)?.automatic ?? .max) {
             // 已经有更新的复制也照样接收，传完只进历史。
             begin(transfer)
         } else if isNewest {
@@ -461,27 +464,44 @@ extension SyncEngine {
             if transfer.waitingSince == nil { transfer.waitingSince = SyncClock.now }
             return report(transfer, .waiting)
         }
-        transfer.waitingSince = nil
+        if let limit = relayLimits(for: transfer.peerID), transfer.draft.transferSize > limit.transfer { return fail(transfer, SyncError.relayLimit) }
+        // 中继正忙时会来回试几次，一直没有接通的话要记着等了多久。
+        if !main.isRelayed || transfer.isSmall { transfer.waitingSince = nil }
         report(transfer, .running)
         // 不大的直接走传消息的连接，不用等另一条连上，也不用排在大文件后面。
         if transfer.isSmall, bulk.map(isBusy) ?? true { return use(main, for: transfer) }
         if let bulk { return use(bulk, for: transfer) }
-        if main.isInitiator { openBulk(to: transfer.peerID) } else { send(.dial, on: main) }
+        // 经过中继时两边都能请它接通，由要内容的一方来。
+        if main.isInitiator || main.isRelayed { openBulk(to: transfer.peerID) } else { send(.dial, on: main) }
         transfer.fallback?.cancel()
         let work = DispatchWorkItem { [weak self, weak transfer] in
             guard let self, let transfer, transfer.link == nil, !transfer.isOver, let main = self.peers[transfer.peerID]?.main else { return }
-            self.use(main, for: transfer)
+            guard main.isRelayed else { return self.use(main, for: transfer) }
+            // 中继给传消息的连接限了速，不能拿来传大内容，过一会儿再请它接通。
+            if transfer.waitingSince == nil { transfer.waitingSince = SyncClock.now }
+            self.findLink(for: transfer)
+            if transfer.link == nil, !transfer.isOver { self.report(transfer, .waiting) }
         }
         transfer.fallback = work
         queue.asyncAfter(deadline: .now() + configuration.timing.bulkPatience, execute: work)
     }
 
     func openBulk(to id: String) {
+        if peers[id]?.main?.isRelayed == true { return openRelayedBulk(to: id) }
         guard let peer = peers[id], let main = peer.main, let endpoint = main.endpoint, let record = record(id),
               !peer.bulk.contains(where: { !$0.isClosed })
         else { return }
         _ = open([endpoint], expecting: record.publicKey, purpose: .bulk) { [weak self] link in
             if let link { self?.begin(link) }
+        }
+    }
+
+    /// 只能经过中继连上这台设备时，中继允许多大。
+    func relayLimits(for id: String) -> SyncRelayLimits? { peers[id]?.main?.isRelayed == true ? relay.limits : nil }
+
+    func failRelayedTransfers(from id: String, _ error: SyncError) {
+        for transfer in Array(transfers.values) where transfer.peerID == id && transfer.link == nil && !transfer.jobs.isEmpty && !transfer.isSmall {
+            fail(transfer, error)
         }
     }
 
@@ -513,6 +533,7 @@ extension SyncEngine {
         guard !transfer.isOver else { return }
         transfer.fallback?.cancel()
         transfer.link = link
+        transfer.waitingSince = nil
         // 从已经收到的地方接着要；还在路上的旧数据按序号丢弃。
         transfer.nextRequest = transfer.nextArrival
         transfer.pace.note(transfer.status.completed, at: SyncClock.now)

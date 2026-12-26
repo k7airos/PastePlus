@@ -24,12 +24,14 @@ public struct SyncDeviceStatus: Sendable, Equatable, Identifiable {
         case connecting
         case lan
         case tailscale
+        /// 经过中继服务器。
+        case relay
         /// 连着，但说不准走的是哪种网络，例如别的组网工具。
         case other
 
         public var isConnected: Bool {
             switch self {
-            case .lan, .tailscale, .other: true
+            case .lan, .tailscale, .relay, .other: true
             case .offline, .stopped, .connecting: false
             }
         }
@@ -65,6 +67,8 @@ public enum SyncIssue: Sendable, Equatable {
     case removed
     /// 输入的恢复码已经更换。
     case outdatedCode
+    /// 用恢复码加入时，其他设备上的人没有同意。
+    case declined
     /// macOS「本地网络」权限被拒绝。
     case localNetworkDenied
     case cannotListen
@@ -85,6 +89,11 @@ public struct SyncStatus: Sendable, Equatable {
     public var port: UInt16?
     /// 其他设备手动添加本机时可以输入的地址。
     public var addresses: [String] = []
+    public var relay = SyncRelayStatus()
+    /// 想加入的新设备，要用户在这里同意或拒绝。
+    public var joinRequests: [SyncJoinRequest] = []
+    /// 本机正等着其他设备上的人同意。
+    public var joinWaits: [SyncJoinWait] = []
 
     public init() {}
 }
@@ -97,6 +106,8 @@ public enum SyncNotice: Sendable, Equatable {
     case anotherToolIsCarrying
     case sendingPaused
     case peerNeedsUpgrade(name: String)
+    /// 只能走中继，而这份内容太大，没有接收。
+    case tooLargeForRelay(name: String, limit: Int64)
 }
 
 public struct SyncClipSummary: Sendable, Equatable {

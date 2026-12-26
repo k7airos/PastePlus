@@ -247,6 +247,7 @@ extension SyncEngine {
     func networkDidChange(isUp: Bool) {
         guard isRunning else { return }
         if refreshOwnEndpoints(), isUp { reconnect() }
+        else if isUp, relay.state != .online { relay.reconnect() }
         emitStatus()
     }
 }

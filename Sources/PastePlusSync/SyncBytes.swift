@@ -15,6 +15,10 @@ public enum SyncError: Error, Hashable, Sendable {
     /// 来源内容在传输途中变了，或已经不在了。
     case sourceUnavailable
     case diskFull
+    /// 对方只能经过中继连上，而这份内容超过了中继允许的大小。
+    case relayLimit
+    /// 中继今天的流量用完了。
+    case relayQuota
 }
 
 public enum SyncRejection: String, Codable, Equatable, Sendable {
@@ -28,6 +32,8 @@ public enum SyncRejection: String, Codable, Equatable, Sendable {
     case stopped
     /// 对方退出了同步空间。
     case left
+    /// 对方的用户没有同意这台新设备加入。
+    case declined
 }
 
 /// 按大端序读取。协议里的整数都是大端序。

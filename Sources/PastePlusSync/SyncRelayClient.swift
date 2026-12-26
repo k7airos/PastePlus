@@ -1,0 +1,260 @@
+import CryptoKit
+import Foundation
+import Network
+
+/// 与中继之间常驻的控制连接：登录、知道谁在线、请中继接通另一台设备。内容不走这里。
+///
+/// 只在引擎的队列上使用。
+final class SyncRelayClient: @unchecked Sendable {
+    struct Setup: Equatable {
+        var settings: SyncRelaySettings
+        /// 现在的空间密钥在前，后面是还没过期的旧钥匙：离线很久的设备拿着旧钥匙回来，也要找得到它。
+        var keys: [SyncSpaceKey]
+        var device: String
+    }
+
+    enum Refusal: String {
+        case offline, busy, quota, access, unreachable
+    }
+
+    struct Caller {
+        let key: SyncSpaceKey
+        let tag: String
+        let purpose: SyncHello.Purpose
+    }
+
+    private static let pingInterval: TimeInterval = 25
+    private static let patience: TimeInterval = 12
+
+    private let queue: DispatchQueue
+    private(set) var setup: Setup?
+    private(set) var limits = SyncRelayLimits()
+    private(set) var state = SyncRelayStatus.State.off { didSet { if state != oldValue { onChange?() } } }
+
+    var onChange: (() -> Void)?
+    /// 有设备上线了。第一个参数是它所在空间的钥匙。
+    var onPresent: ((SyncSpaceKey, String) -> Void)?
+    /// 另一台设备请中继接通本机。
+    var onCall: ((Caller, NWConnection) -> Void)?
+    var log: ((String) -> Void)?
+
+    private var address: SyncRelayAddress?
+    private var connection: NWConnection?
+    private var present: [Set<String>] = []
+    private var requests: [String: (Result<NWConnection, RefusalError>) -> Void] = [:]
+    private var failures = 0
+    private var retry: DispatchWorkItem?
+    private var timer: DispatchSourceTimer?
+    private var lastHeard: TimeInterval = 0
+
+    struct RefusalError: Error { let reason: Refusal }
+
+    init(queue: DispatchQueue) {
+        self.queue = queue
+    }
+
+    // MARK: - 启停
+
+    /// 设置、钥匙或身份变了就重新登录，没变则什么也不做。nil 表示不用中继。
+    func update(_ new: Setup?) {
+        guard new != setup else { return }
+        setup = new
+        address = new.flatMap { SyncRelayAddress(userInput: $0.settings.address) }
+        failures = 0
+        drop()
+        if address == nil { state = .off } else { connect() }
+    }
+
+    /// 网络变了或刚唤醒：原来的连接多半已经不通，直接换一条。
+    func reconnect() {
+        guard address != nil else { return }
+        failures = 0
+        drop()
+        connect()
+    }
+
+    private func drop() {
+        retry?.cancel()
+        retry = nil
+        timer?.cancel()
+        timer = nil
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        present = []
+        let waiting = requests.values
+        requests = [:]
+        for reply in waiting { reply(.failure(.init(reason: .unreachable))) }
+    }
+
+    private func connect() {
+        guard let address, let connection = Self.open(address, "/v1/control") else { return }
+        if case .failed = state {} else { state = .connecting }
+        self.connection = connection
+        connection.stateUpdateHandler = { [weak self, weak connection] change in
+            guard let self, let connection, self.connection === connection else { return }
+            switch change {
+            case .ready: self.receive(on: connection)
+            case .failed, .cancelled, .waiting: self.lose(.unreachable)
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + Self.patience) { [weak self, weak connection] in
+            guard let self, let connection, self.connection === connection, self.state != .online else { return }
+            self.lose(.unreachable)
+        }
+    }
+
+    /// 断开了，过一会儿再连。准入码不对之类的问题重试也没用，隔久一点。
+    private func lose(_ problem: SyncRelayStatus.Problem?) {
+        guard connection != nil else { return }
+        drop()
+        failures += 1
+        let delay: TimeInterval = switch problem {
+        case .accessDenied, .incompatible, .tooManyDevices: 120
+        default: [1, 2, 5, 10, 30][min(failures, 5) - 1]
+        }
+        // 偶尔断一下不用说，连着几次都不行才算有问题。
+        if let problem, problem != .unreachable || failures >= 3 { state = .failed(problem) } else if state == .online { state = .connecting }
+        let work = DispatchWorkItem { [weak self] in self?.connect() }
+        retry = work
+        // 服务器重启后，不要让所有设备在同一刻涌回来。
+        queue.asyncAfter(deadline: .now() + delay * .random(in: 0.7...1.3), execute: work)
+    }
+
+    static func open(_ address: SyncRelayAddress, _ path: String, token: String? = nil) -> NWConnection? {
+        guard let url = address.url(path) else { return nil }
+        let options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = true
+        options.maximumMessageSize = 1 << 20
+        if let token { options.setAdditionalHeaders([("Authorization", "Bearer \(token)")]) }
+        let parameters = SyncLink.parameters(tls: address.isSecure ? NWProtocolTLS.Options() : nil)
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        return NWConnection(to: .url(url), using: parameters)
+    }
+
+    // MARK: - 收发
+
+    private func receive(on connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, _, _, error in
+            guard let self, self.connection === connection else { return }
+            guard let data, error == nil, let message = try? SyncJSON.decode(SyncRelayMessage.self, from: data) else {
+                return self.lose(.unreachable)
+            }
+            self.lastHeard = SyncClock.now
+            self.handle(message)
+            if self.connection === connection { self.receive(on: connection) }
+        }
+    }
+
+    private func send(_ message: SyncRelayMessage) {
+        guard let connection, let data = try? SyncJSON.encode(message) else { return }
+        let context = NWConnection.ContentContext(identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+    }
+
+    private func handle(_ message: SyncRelayMessage) {
+        guard let setup, let address else { return }
+        switch message.type {
+        case "challenge":
+            guard let nonce = message.nonce.flatMap(Data.init(syncHex:)), nonce.count >= 16 else { return lose(.incompatible) }
+            var login = SyncRelayMessage(type: "auth")
+            login.v = 1
+            login.access = setup.settings.code
+            login.spaces = setup.keys.compactMap { key in
+                let tag = key.relayTag(of: setup.device), signer = key.relayKey
+                guard let signature = try? signer.signature(for: SyncSpaceKey.relayChallenge(host: address.host, nonce: nonce, tag: tag)) else { return nil }
+                return .init(key: signer.publicKey.rawRepresentation.syncHex, device: tag, sig: signature.syncHex)
+            }
+            send(login)
+        case "ready":
+            failures = 0
+            limits = message.limits ?? .init()
+            present = setup.keys.map { _ in [] }
+            for item in message.present ?? [] where present.indices.contains(item.space) { present[item.space].insert(item.device) }
+            log?("relay ready, \(present.reduce(0) { $0 + $1.count }) others online")
+            keepAlive()
+            state = .online
+            for (key, tags) in zip(setup.keys, present) { for tag in tags { onPresent?(key, tag) } }
+        case "join":
+            guard let (space, tag) = place(message) else { return }
+            present[space].insert(tag)
+            onPresent?(setup.keys[space], tag)
+        case "leave":
+            guard let (space, tag) = place(message) else { return }
+            present[space].remove(tag)
+        case "session":
+            guard let reply = message.id.flatMap({ requests.removeValue(forKey: $0) }) else { return }
+            guard let token = message.token, let connection = Self.open(address, "/v1/session", token: token) else {
+                return reply(.failure(.init(reason: .unreachable)))
+            }
+            reply(.success(connection))
+        case "refused":
+            let reason = message.reason.flatMap(Refusal.init) ?? .busy
+            message.id.flatMap { requests.removeValue(forKey: $0) }?(.failure(.init(reason: reason)))
+        case "incoming":
+            guard let (space, tag) = place(message), let token = message.token,
+                  let connection = Self.open(address, "/v1/session", token: token)
+            else { return }
+            onCall?(Caller(key: setup.keys[space], tag: tag, purpose: message.kind == "bulk" ? .bulk : .main), connection)
+        case "denied":
+            log?("relay denied: \(message.reason ?? "?")")
+            let problem: SyncRelayStatus.Problem? = switch message.reason {
+            case "access": .accessDenied
+            case "devices": .tooManyDevices
+            case "version", "signature": .incompatible
+            case "busy": .busy
+            // 被本机的另一条连接顶替，或者以后新增的原因。
+            default: nil
+            }
+            lose(problem)
+        default: break
+        }
+    }
+
+    private func place(_ message: SyncRelayMessage) -> (Int, String)? {
+        guard let space = message.space, present.indices.contains(space), let tag = message.device else { return nil }
+        return (space, tag)
+    }
+
+    private func keepAlive() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.pingInterval, repeating: Self.pingInterval, leeway: .seconds(2))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            // 上一次问的还没有回音。
+            if SyncClock.now - self.lastHeard > Self.pingInterval * 1.8 { return self.lose(.unreachable) }
+            self.send(SyncRelayMessage(type: "ping"))
+        }
+        timer.resume()
+        self.timer = timer
+    }
+
+    // MARK: - 接通
+
+    /// 同一空间里在线的其他设备。
+    func others(in key: SyncSpaceKey) -> Set<String> {
+        guard let index = setup?.keys.firstIndex(of: key), present.indices.contains(index) else { return [] }
+        return present[index]
+    }
+
+    /// 这台设备现在在哪个空间里。拿着新钥匙的优先。
+    func key(for device: String) -> SyncSpaceKey? {
+        guard state == .online, let setup else { return nil }
+        return zip(setup.keys, present).first { $0.1.contains($0.0.relayTag(of: device)) }?.0
+    }
+
+    /// 请中继接通一台设备。成功时得到一条还没有打开的连接，打开后对面就是它。
+    func call(_ tag: String, key: SyncSpaceKey, purpose: SyncHello.Purpose, reply: @escaping (Result<NWConnection, RefusalError>) -> Void) {
+        guard state == .online, let space = setup?.keys.firstIndex(of: key) else { return reply(.failure(.init(reason: .unreachable))) }
+        let id = Data.syncRandom(8).syncHex
+        requests[id] = reply
+        var message = SyncRelayMessage(type: "open")
+        (message.id, message.space, message.device, message.kind) = (id, space, tag, purpose.rawValue)
+        send(message)
+        queue.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
+            self?.requests.removeValue(forKey: id)?(.failure(.init(reason: .unreachable)))
+        }
+    }
+}

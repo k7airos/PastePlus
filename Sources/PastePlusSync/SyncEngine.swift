@@ -47,6 +47,10 @@ public final class SyncEngine: @unchecked Sendable {
         package var doubt: TimeInterval = 3
         package var handshake: TimeInterval = 15
         package var dialStagger: TimeInterval = 0.15
+        /// 直连先试这么久，还没通就同时请中继接通。
+        package var relayDelay: TimeInterval = 0.6
+        /// 走上中继以后，过多久再试一次直连。
+        package var directRetry: TimeInterval = 10
         package var housekeeping: TimeInterval = 5
         /// 断开不久的设备重试得勤一些，之后逐步放慢。
         package var retry: [(within: TimeInterval, delay: TimeInterval)] = [(20, 1.5), (120, 5), (600, 15), (.infinity, 60)]
@@ -104,6 +108,17 @@ public final class SyncEngine: @unchecked Sendable {
     /// 收到的复制一份一份来，不打乱先后。
     var checking: Task<Void, Never>?
     lazy var transport = SyncTransport(engine: self)
+    let relay: SyncRelayClient
+    /// 哪一天听说中继的流量用完了，过了这天就不算数。
+    var relayQuotaDay: Date?
+    var lastRelayedDial: [String: TimeInterval] = [:]
+    /// 想加入、正等着用户同意的设备。
+    var approvals: [String: SyncApproval] = [:]
+    /// 用户同意过、对方的名单还没到的。
+    var approved: Set<String> = []
+    var declinedUntil: TimeInterval = -.infinity
+    /// 本机正等着别的设备同意，按连接编号记。
+    var joinWaits: [Int: SyncJoinWait] = [:]
 
     private var nextLinkNumber = 0
     private var housekeeping: DispatchSourceTimer?
@@ -122,9 +137,13 @@ public final class SyncEngine: @unchecked Sendable {
             name: configuration.deviceName, host: configuration.host, now: SyncClock.wallMillis
         )
         policy = SyncRelayPolicy(device: vault.identity.id, latest: vault.state.latest, seen: vault.state.seen)
+        relay = SyncRelayClient(queue: queue)
         (events, emitter) = AsyncStream.makeStream(of: SyncEvent.self, bufferingPolicy: .unbounded)
         // 还没有启动（用户关着同步）时，设置页也要能看到名单。
-        queue.async { self.emitStatus() }
+        queue.async {
+            self.listenToRelay()
+            self.emitStatus()
+        }
     }
 
     // MARK: - 公开方法
@@ -159,10 +178,12 @@ public final class SyncEngine: @unchecked Sendable {
     }
 
     /// 用恢复码加入。不在同一局域网时，还要用 `connect(to:)` 给出另一台设备的地址。
-    public func joinSpace(recoveryCode: String) throws {
+    /// - Parameter relay: 不在同一个网络时要经过的中继。空间里已经设过的话，以那边的为准。
+    public func joinSpace(recoveryCode: String, relay: (address: String, code: String)? = nil) throws {
         let key = try SyncSpaceKey(recoveryCode: recoveryCode)
         queue.async {
             guard !self.vault.isConfigured else { return }
+            if let relay { self.vault.relay = .init(address: relay.address, code: relay.code, changedAt: 1) }
             self.join(key, epoch: 0)
         }
     }
@@ -243,10 +264,11 @@ public final class SyncEngine: @unchecked Sendable {
         vault.state.joinedAt = now
         vault.state.devices = devices.filter { $0.id != vault.identity.id }
         vault.state.removed = removed
-        issues.removeAll { $0 == .removed || $0 == .outdatedCode }
+        issues.removeAll { [.removed, .outdatedCode, .declined].contains($0) }
         vault.adopt(key, epoch: epoch, now: now)
         saveNow()
         isRunning ? transport.refreshAdvertisement() : startNetwork()
+        updateRelay()
         dialEveryone()
         emitStatus()
     }
@@ -258,7 +280,8 @@ public final class SyncEngine: @unchecked Sendable {
         manualEndpoints = []
         outgoing = SyncOutgoingStore()
         (currentArrival, lastLocal) = (nil, nil)
-        issues.removeAll { $0 != .removed && $0 != .outdatedCode }
+        issues.removeAll { ![.removed, .outdatedCode, .declined].contains($0) }
+        (approvals, approved, joinWaits, lastRelayedDial) = ([:], [], [:], [:])
         saveNow()
         emitStatus()
     }
@@ -270,7 +293,10 @@ public final class SyncEngine: @unchecked Sendable {
         vault.adopt(SyncSpaceKey(), epoch: vault.state.epoch + 1, now: SyncClock.wallMillis)
         saveNow()
         for peer in peers.values { if let link = peer.main { sendRekey(on: link) } }
+        // 正等着同意的设备拿的是旧恢复码。
+        for approval in Array(approvals.values) { approval.link.close() }
         transport.refreshAdvertisement()
+        updateRelay()
         dialEveryone()
         emitStatus()
     }
@@ -308,7 +334,7 @@ public final class SyncEngine: @unchecked Sendable {
         if let main = peer.main {
             // 问它没有回音，还不能算断线，但也别说还连着。线路慢时晚几秒很正常，所以多等一会儿再改口。
             let isInDoubt = main.hasBeenSilent(for: timing.doubt * 2) && !peer.isTransferring(within: timing.probe)
-            return isInDoubt ? .connecting : SyncAddress.route(to: main.remoteHost ?? "")
+            return isInDoubt ? .connecting : main.isRelayed ? .relay : SyncAddress.route(to: main.remoteHost ?? "")
         }
         if peer.saidGoodbye { return .stopped }
         return SyncClock.now - peer.lostAt < timing.reconnecting ? .connecting : .offline
@@ -350,6 +376,8 @@ public final class SyncEngine: @unchecked Sendable {
             vault.state.describeItself(as: settled)
             hasChanged = true
         }
+        // 别的设备上已经同意了，这里不用再问。
+        for id in Array(approvals.keys) where record(id) != nil { approve(id) }
         for name in joined { emitter.yield(.notice(.deviceJoined(name: name))) }
         guard hasChanged else { return }
         broadcastInfo(except: peerID)
@@ -419,6 +447,9 @@ public final class SyncEngine: @unchecked Sendable {
                 direct: peers[record.id]?.direct ?? .unknown
             )
         }
+        status.relay = relayStatus
+        status.joinRequests = approvals.values.map(\.request).sorted { $0.id < $1.id }
+        status.joinWaits = joinWaits.sorted { $0.key < $1.key }.map(\.value)
         guard status != lastStatus else { return }
         lastStatus = status
         emitter.yield(.status(status))
@@ -453,6 +484,7 @@ public final class SyncEngine: @unchecked Sendable {
         timer.setEventHandler { [weak self] in self?.keepHouse() }
         timer.resume()
         housekeeping = timer
+        updateRelay()
         discardUnfinishedFiles()
         cleanReceivedFiles()
         dialEveryone()
@@ -475,6 +507,7 @@ public final class SyncEngine: @unchecked Sendable {
         peers = [:]
         for link in Array(links.values) where !link.isClosed { link.closeAfterSending() }
         transport.stop()
+        updateRelay()
         emitStatus()
     }
 
@@ -501,10 +534,17 @@ public final class SyncEngine: @unchecked Sendable {
             let timing = configuration.timing
             if peer.main?.hasBeenSilent(for: timing.doubt) == true, !peer.isTransferring(within: timing.probe) { dial(peer.id) }
         }
+        // 等人点同意可能要几分钟，这期间也要有动静，否则中继会当成断线。
+        for link in links.values where link.isWaitingForApproval && now - link.lastReceived >= heartbeat { link.probe(timeout: configuration.timing.probe) }
+        // 旧钥匙过期之后，不再守着它的空间。
+        updateRelay()
         // 一直没有数据进来时，也要让界面上的速度跟着降下来。
         for transfer in transfers.values where transfer.status.phase == .running && transfer.draft.transferSize > 0 { report(transfer, .running) }
         // 用恢复码加入后还没找到任何设备：附近有的话隔一会儿再试一次。
-        if vault.state.devices.isEmpty { transport.evaluateServices() }
+        if vault.state.devices.isEmpty {
+            transport.evaluateServices()
+            dialUnknownThroughRelay()
+        }
         expireOutgoing(now: now)
         if now - lastCleaning > 3600 { cleanReceivedFiles() }
         // 「正在连接」和「离线」的分界只看过了多久，没有别的事情会来提醒。
@@ -546,8 +586,10 @@ final class SyncPeer: @unchecked Sendable {
     var lostAt = SyncClock.now
     /// 对方主动说了要停止同步，不用急着重连。
     var saidGoodbye = false
-    /// 没有连接，或者现有的连接问了还没有回音。
-    var needsDial: Bool { main?.isAwaitingPong ?? true }
+    /// 没有连接，或者现有的连接问了还没有回音。走着中继的也一直找机会换成直连。
+    var needsDial: Bool { main.map { $0.isAwaitingPong || $0.isRelayed } ?? true }
+    /// 已经请中继接通传大内容的连接，还没有回音。
+    var isCallingBulk = false
     var direct = SyncDeviceStatus.Direct.unknown
     /// 它断开的时候取消的，等连上再告诉它。
     var cancelled: [SyncTimestamp] = []

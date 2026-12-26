@@ -48,6 +48,7 @@ extension SyncEngine {
             dial(device.id, evenIfConnected: true)
         }
         dialManualEndpoints()
+        relay.reconnect()
         emitStatus()
     }
 
@@ -72,8 +73,10 @@ extension SyncEngine {
         let peer = peer(id)
         guard peer.attempt == nil, peer.needsDial || evenIfConnected else { return }
         let candidates = candidates(for: record, peer: peer)
-        guard !candidates.isEmpty else { return scheduleDial(id, after: retryDelay(for: peer)) }
-        peer.attempt = open(candidates, expecting: record.publicKey, purpose: .main) { [weak self] link in
+        // 已经有能用的连接时，再拨只是为了换成直连。
+        let relayKey = peer.main == nil || peer.main?.isAwaitingPong == true ? relay.key(for: id) : nil
+        guard !candidates.isEmpty || relayKey != nil else { return scheduleDial(id, after: retryDelay(for: peer)) }
+        peer.attempt = open(candidates, expecting: record.publicKey, purpose: .main, relayedBy: relayKey.map { (id, $0) }) { [weak self] link in
             guard let self else { return }
             self.peers[id]?.attempt = nil
             if let link {
@@ -128,11 +131,24 @@ extension SyncEngine {
     }
 
     /// 依次错开开拨，第一条握手成功、身份也对得上的胜出，其余取消。
+    /// - Parameter route: 直连一时不通的话，同时请中继接通这台设备。
     func open(
-        _ endpoints: [NWEndpoint], expecting publicKey: Data?, purpose: SyncHello.Purpose,
+        _ endpoints: [NWEndpoint], expecting publicKey: Data?, purpose: SyncHello.Purpose, relayedBy route: (device: String, key: SyncSpaceKey)? = nil,
         settle: @escaping (SyncLink?) -> Void
     ) -> SyncDialAttempt {
-        let attempt = SyncDialAttempt(remaining: endpoints.count)
+        let attempt = SyncDialAttempt(remaining: endpoints.count + (route == nil ? 0 : 1))
+        if let route {
+            let work = DispatchWorkItem { [weak self] in
+                self?.call(route.device, key: route.key, purpose: purpose) { link, _ in
+                    guard let self else { return }
+                    guard !attempt.isOver else { return link?.close() ?? () }
+                    guard let link else { return self.giveUp(attempt, settle) }
+                    self.start(link, publicKey, attempt, settle)
+                }
+            }
+            attempt.pending.append(work)
+            queue.asyncAfter(deadline: .now() + (endpoints.isEmpty ? 0 : configuration.timing.relayDelay), execute: work)
+        }
         for (index, endpoint) in endpoints.enumerated() {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -151,13 +167,23 @@ extension SyncEngine {
         guard !attempt.isOver, let key = keys.first else { return }
         let link = SyncLink(number: makeLinkNumber(), dialing: endpoint, mode: .link(key), identity: vault.identity, queue: queue)
         link.purpose = purpose
+        // 连上了却马上被断开，多半是对方不认这把钥匙。用旧钥匙再试，好把换钥匙的消息送到。
+        start(link, publicKey, attempt, settle, retry: keys.count < 2 ? nil : { [weak self] in
+            self?.open(endpoint, with: keys.dropFirst(), publicKey, purpose, attempt, settle)
+        })
+    }
+
+    private func giveUp(_ attempt: SyncDialAttempt, _ settle: (SyncLink?) -> Void) {
+        attempt.remaining -= 1
+        guard attempt.remaining == 0, !attempt.isOver else { return }
+        attempt.finish(keeping: nil)
+        settle(nil)
+    }
+
+    private func start(
+        _ link: SyncLink, _ publicKey: Data?, _ attempt: SyncDialAttempt, _ settle: @escaping (SyncLink?) -> Void, retry: (() -> Void)? = nil
+    ) {
         attempt.links.append(link)
-        func giveUp() {
-            attempt.remaining -= 1
-            guard attempt.remaining == 0, !attempt.isOver else { return }
-            attempt.finish(keeping: nil)
-            settle(nil)
-        }
         link.onOpen = { [weak self] link in
             guard !attempt.isOver else { return link.close() }
             if publicKey == nil || publicKey == link.remotePublicKey {
@@ -167,20 +193,15 @@ extension SyncEngine {
                 // 这个地址现在属于另一台自己的设备：照样可以用，但不算这次拨号成功。
                 attempt.links.removeAll { $0 === link }
                 self?.begin(link)
-                giveUp()
+                self?.giveUp(attempt, settle)
             }
         }
         link.onClose = { [weak self] link, reason in
             attempt.links.removeAll { $0 === link }
-            guard !attempt.isOver else { return }
+            guard let self, !attempt.isOver else { return }
             // 拨不通很平常（对方关机、地址过期），只记连上了却被拒绝的。
-            if link.didConnect { self?.log("dial #\(link.number) refused: \(reason)") }
-            // 连上了却马上被断开，多半是对方不认这把钥匙。用旧钥匙再试，好把换钥匙的消息送到。
-            if link.didConnect, reason != .timedOut, keys.count > 1 {
-                self?.open(endpoint, with: keys.dropFirst(), publicKey, purpose, attempt, settle)
-            } else {
-                giveUp()
-            }
+            if link.didConnect { self.log("dial #\(link.number) refused: \(reason)") }
+            if link.didConnect, reason != .timedOut, let retry { retry() } else { self.giveUp(attempt, settle) }
         }
         link.start(timeout: configuration.timing.handshake)
     }
@@ -228,7 +249,7 @@ extension SyncEngine {
         link.onClose = { [weak self] link, reason in self?.didClose(link, reason) }
         if link.isInitiator { sendHello(on: link) }
         queue.asyncAfter(deadline: .now() + configuration.timing.handshake) { [weak link] in
-            guard let link, !link.isRegistered else { return }
+            guard let link, !link.isRegistered, !link.isWaitingForApproval else { return }
             link.close(.timedOut)
         }
     }
@@ -237,7 +258,8 @@ extension SyncEngine {
         guard let space = vault.space else { return link.close() }
         link.didSendHello = true
         send(.hello(SyncHello(
-            device: vault.identity.id, epoch: vault.state.epoch, keyID: space.keyID, purpose: link.purpose, instance: instance
+            device: vault.identity.id, epoch: vault.state.epoch, keyID: space.keyID, purpose: link.purpose, instance: instance,
+            name: link.isRelayed ? vault.state.name : nil, platform: link.isRelayed ? .mac : nil
         )), on: link)
     }
 
@@ -265,6 +287,17 @@ extension SyncEngine {
         guard known != nil || usedKey == space else {
             return reject(link, vault.state.removed.contains(hello.device) ? .removed : .outdatedCode)
         }
+        if known == nil, link.isRelayed, vault.state.epoch > 0 || hello.epoch == 0, !approved.contains(hello.device) {
+            // 两台都还没有加入的设备互相帮不上忙。
+            guard vault.state.epoch > 0 else { return link.close() }
+            return askToJoin(hello, on: link)
+        }
+        welcome(hello, on: link)
+    }
+
+    /// 已经确认是自己的设备：对齐钥匙，然后开始用这条连接。
+    func welcome(_ hello: SyncHello, on link: SyncLink) {
+        guard let space = vault.space else { return link.close() }
         guard hello.keyID == space.keyID else {
             // 两台设备在断开期间各自移除过别的设备，代数相同、钥匙不同：编号较小的一方再换一次。
             if vault.state.epoch == hello.epoch, vault.identity.id < hello.device { rotateKey(removing: nil) }
@@ -288,10 +321,11 @@ extension SyncEngine {
     /// 两边按同样的规则选择，不会各留一条：同一方拨的留新的，因为只有认为旧的断了才会重拨；
     /// 双方各拨一条，留设备编号较小一方拨的。旧连接还在等存活检查结果的，不算数。
     private func settleDuplicates(_ link: SyncLink, with id: String) {
-        guard let old = peer(id).main, old !== link, !old.isClosed, old.isInitiator != link.isInitiator, !old.isAwaitingPong else {
+        guard let old = peer(id).main, old !== link, !old.isClosed, !old.isAwaitingPong, old.isRelayed != link.isRelayed || old.isInitiator != link.isInitiator else {
             return register(link, for: id)
         }
-        let newIsPreferred = link.isInitiator == (vault.identity.id < id)
+        // 一条直连、一条走中继时，总是留直连。
+        let newIsPreferred = old.isRelayed != link.isRelayed ? old.isRelayed : link.isInitiator == (vault.identity.id < id)
         if newIsPreferred { return register(link, for: id) }
         if link.isInitiator { return link.close() }
         // 对方愿意重拨，说明旧连接在它那边可能已经断了。问一声再决定。
@@ -313,6 +347,8 @@ extension SyncEngine {
         let old = peer.main
         peer.main = link
         link.isRegistered = true
+        link.isWaitingForApproval = false
+        joinWaits[link.number] = nil
         peer.attempt?.cancel()
         peer.attempt = nil
         peer.retry?.cancel()
@@ -326,17 +362,27 @@ extension SyncEngine {
             vault.state.reachable[id] = remote
             manualEndpoints.removeAll { $0 == remote || link.endpoint == $0.networkEndpoint }
         }
-        log("connected #\(link.number) \(link.isInitiator ? "to" : "from") \(id) via \(SyncAddress.kind(of: link.remoteHost ?? "").rawValue)")
+        log("connected #\(link.number) \(link.isInitiator ? "to" : "from") \(id) via \(link.isRelayed ? "relay" : SyncAddress.kind(of: link.remoteHost ?? "").rawValue)")
         vault.state.lastSeen[id] = SyncClock.wallMillis
         sendInfo(on: link)
         saveSoon()
         emitStatus()
+        if link.isRelayed {
+            scheduleDial(id, after: configuration.timing.directRetry)
+        } else {
+            // 换成直连以后，正在走中继的大内容也跟着换过来。
+            for bulk in peer.bulk where bulk.isRelayed { bulk.close() }
+        }
         resumeTransfers(from: id)
         resumeDeliveries(to: id, on: link)
     }
 
     private func didClose(_ link: SyncLink, _ reason: SyncError) {
         links[link.number] = nil
+        if link.isWaitingForApproval {
+            forgetApproval(of: link)
+            emitStatus()
+        }
         log("closed #\(link.number) \(link.purpose.rawValue) \(link.peerID ?? "?"): \(reason)")
         guard let id = link.peerID, let peer = peers[id] else { return }
         peer.bulk.removeAll { $0 === link }
@@ -363,6 +409,7 @@ extension SyncEngine {
         vault.state.joinedAt = SyncClock.wallMillis
         saveNow()
         transport.refreshAdvertisement()
+        updateRelay()
         emitStatus()
         reconnect()
     }
@@ -420,6 +467,7 @@ extension SyncEngine {
         case let .hello(hello): return receive(hello, on: link)
         case let .rekey(rekey): return receive(rekey, on: link)
         case let .bye(reason): return receive(reason, on: link)
+        case let .wait(wait): return receive(wait, on: link)
         default: break
         }
         // 其余消息只接受已经确认过身份的设备。
@@ -432,7 +480,7 @@ extension SyncEngine {
         case let .fetch(fetch): serve(fetch, on: link)
         case .dial: openBulk(to: id)
         case let .direct(report): receive(report, from: id)
-        case .hello, .rekey, .bye, .unknown: break
+        case .hello, .rekey, .bye, .wait, .unknown: break
         }
     }
 
@@ -441,7 +489,7 @@ extension SyncEngine {
     func sendInfo(on link: SyncLink) {
         send(.info(SyncInfo(
             devices: [selfRecord] + vault.state.devices, removed: vault.state.removed, clock: policy.latest, latest: outgoing.latestInfo(policy),
-            receives: preferences.receives
+            receives: preferences.receives, relay: vault.relay
         )), on: link)
     }
 
@@ -455,7 +503,12 @@ extension SyncEngine {
         }
         if let clock = info.clock { policy.observe(clock) }
         peer(id).direct = info.receives.map { $0 ? .ready : .off } ?? .outdated
+        approved.remove(id)
         merge(devices: info.devices, removed: info.removed, from: id)
+        if let theirs = info.relay, theirs.changedAt > vault.relay?.changedAt ?? 0, theirs.isValid {
+            adopt(relay: theirs)
+            broadcastInfo(except: id)
+        }
         if vault.state.reachable[id] == nil, let host = link.lastingHost, let port = own.addresses.first?.port {
             vault.state.reachable[id] = SyncEndpoint(host: host, port: port)
         }
@@ -498,6 +551,7 @@ extension SyncEngine {
         if !link.isRegistered, let hello = link.remoteHello { receive(hello, on: link) }
         dialEveryone()
         saveNow()
+        updateRelay()
         emitStatus()
     }
 
@@ -507,6 +561,9 @@ extension SyncEngine {
         switch reason {
         case .outdatedCode where vault.state.epoch == 0:
             issues = [.outdatedCode]
+            return forgetSpace(telling: nil)
+        case .declined where vault.state.epoch == 0:
+            issues = [.declined]
             return forgetSpace(telling: nil)
         case .removed, .outdatedCode:
             // 只有名单里的设备说了才算。它不再认识本机，说明本机已经不在同步里了。
@@ -521,7 +578,7 @@ extension SyncEngine {
             emitter.yield(.notice(.deviceLeft(name: known.name)))
             saveSoon()
             emitStatus()
-        case .duplicate: break
+        case .duplicate, .declined: break
         }
         link.close()
     }

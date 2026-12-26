@@ -39,6 +39,11 @@ extension SyncEngine {
             let id = policy.startDelivery(clip.fingerprint, now: now, wallMillis: SyncClock.wallMillis)
             let entry = entry(for: clip, id: id, isDirect: true)
             status.total = entry.blobs.reduce(0) { $0 + $1.reference.size }
+            if let limit = relayLimits(for: device), status.total > limit.transfer {
+                status.phase = .failed(.relayLimit)
+                emitter.yield(.delivery(status))
+                return
+            }
             deliveries[id] = SyncDelivery(entry, status: status)
             log("delivering \(status.total) bytes to \(device)")
             saveSoon()

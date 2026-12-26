@@ -1,0 +1,146 @@
+import CryptoKit
+import Foundation
+
+/// 中继服务器的地址。只接受加密的连接，自己家里的地址除外：内容本来就是端到端加密的，但准入码不能明文走公网。
+public struct SyncRelayAddress: Equatable, Sendable {
+    public let host: String
+    public let port: UInt16
+    public let isSecure: Bool
+
+    /// 接受 `relay.example.com`、`https://relay.example.com:8443`、`ws://192.168.1.5:8080`。
+    public init?(userInput: String) {
+        var text = userInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var isSecure = true
+        if let range = text.range(of: "://") {
+            switch text[..<range.lowerBound].lowercased() {
+            case "https", "wss": break
+            case "http", "ws": isSecure = false
+            default: return nil
+            }
+            text = String(text[range.upperBound...])
+        }
+        while text.hasSuffix("/") { text.removeLast() }
+        // 单独一个 IPv6 地址要写成 [地址]，否则分不清哪一段是端口。
+        guard !text.contains("/"), text.hasPrefix("[") || text.filter({ $0 == ":" }).count <= 1 else { return nil }
+        let hasPort = text.hasPrefix("[") ? !text.hasSuffix("]") : text.contains(":")
+        guard let endpoint = SyncEndpoint(userInput: text) else { return nil }
+        host = endpoint.host.lowercased()
+        port = hasPort ? endpoint.port : isSecure ? 443 : 80
+        self.isSecure = isSecure
+        if !isSecure, ![.loopback, .lan, .overlay, .linkLocal].contains(SyncAddress.kind(of: host)) { return nil }
+    }
+
+    private var authority: String {
+        let name = host.contains(":") ? "[\(host)]" : host
+        return port == (isSecure ? 443 : 80) ? name : "\(name):\(port)"
+    }
+
+    /// 给用户看，也用来保存。
+    public var text: String { (isSecure ? "https://" : "http://") + authority }
+
+    func url(_ path: String) -> URL? { URL(string: (isSecure ? "wss://" : "ws://") + authority + path) }
+}
+
+/// 中继的地址和准入码。整个空间共用一份：在一台设备上填好，其他设备自动跟上。
+public struct SyncRelaySettings: Codable, Equatable, Sendable {
+    /// 空的表示不用中继。
+    public var address: String
+    public var code: String
+    /// 修改的时间，两边不一致时以较新的为准。
+    package var changedAt: Int64
+
+    enum CodingKeys: String, CodingKey { case address = "url", code, changedAt = "at" }
+
+    package init(address: String, code: String, changedAt: Int64) {
+        (self.address, self.code, self.changedAt) = (address, code, changedAt)
+    }
+
+    var isValid: Bool { code.utf8.count <= 128 && address.utf8.count <= 300 && (address.isEmpty || SyncRelayAddress(userInput: address) != nil) }
+}
+
+public struct SyncRelayStatus: Sendable, Equatable {
+    public enum Problem: Sendable, Equatable {
+        /// 连不上服务器，会一直重试。
+        case unreachable
+        /// 准入码不对、已停用或已到期。
+        case accessDenied
+        /// 这个准入码下同时在线的设备太多。
+        case tooManyDevices
+        /// 服务器登记的域名和填的地址不一样，或两边的版本对不上。
+        case incompatible
+        /// 服务器正忙。
+        case busy
+    }
+
+    public enum State: Sendable, Equatable {
+        case off, connecting, online
+        case failed(Problem)
+    }
+
+    public var state = State.off
+    public var address = ""
+    /// 今天的流量用完了：文字照常，大内容要等明天或直连。
+    public var isQuotaUsedUp = false
+
+    public init() {}
+}
+
+/// 中继说的「多大以内」。中继看不懂内容，所以由两端自己遵守；不守规矩的，还有限速和每日流量兜底。
+package struct SyncRelayLimits: Codable, Equatable, Sendable {
+    /// 多大以内自动传。
+    package var automatic: Int64 = 10 << 20
+    /// 一次复制最大多少。
+    package var transfer: Int64 = 100 << 20
+
+    enum CodingKeys: String, CodingKey { case automatic = "auto", transfer }
+
+    package init() {}
+}
+
+/// 控制连接上的消息，都是一行 JSON。字段名和 `relay/server.go` 一致。
+package struct SyncRelayMessage: Codable, Sendable {
+    package struct Claim: Codable, Sendable {
+        var key: String
+        var device: String
+        var sig: String
+    }
+
+    package struct Presence: Codable, Sendable {
+        var space: Int
+        var device: String
+    }
+
+    package var type: String
+    var v: Int?
+    var nonce: String?
+    var access: String?
+    var id: String?
+    var space: Int?
+    var device: String?
+    var kind: String?
+    var token: String?
+    var reason: String?
+    var spaces: [Claim]?
+    var present: [Presence]?
+    var limits: SyncRelayLimits?
+
+    init(type: String) { self.type = type }
+}
+
+package extension SyncSpaceKey {
+    /// 登录中继用的签名钥匙。中继只见到公钥，从它推不出空间密钥，也认不出换钥匙前后是同一组设备。
+    var relayKey: Curve25519.Signing.PrivateKey {
+        // 任意 32 字节都是有效的 Ed25519 私钥。
+        try! Curve25519.Signing.PrivateKey(rawRepresentation: derive("relay-auth"))
+    }
+
+    /// 设备在中继上的代号。只有同一空间的设备对得上是谁，换钥匙后跟着变。
+    func relayTag(of device: String) -> String {
+        Data(HMAC<SHA256>.authenticationCode(for: Data(device.utf8), using: derive("relay-tag"))).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 登录时签名的内容。带着服务器的名字：别的中继骗到签名，也不能拿去冒充。
+    static func relayChallenge(host: String, nonce: Data, tag: String) -> Data {
+        Data("pasteplus-relay-v1\n\(host)\n".utf8) + nonce + Data(tag.utf8)
+    }
+}

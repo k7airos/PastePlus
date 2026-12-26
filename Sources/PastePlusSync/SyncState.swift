@@ -19,6 +19,8 @@ struct SyncSecrets: Codable {
     var seed: Data?
     /// 换掉的旧钥匙，只用来认出还没换新钥匙的设备，30 天后删除。
     var retired: [Retired] = []
+    /// 准入码等于花钱的凭据，和钥匙放在一起。
+    var relay: SyncRelaySettings?
 }
 
 /// 不含密钥的本机状态：名单、去重记录和上次可用的地址。
@@ -60,6 +62,7 @@ final class SyncVault {
     private(set) var space: SyncSpaceKey?
     private(set) var retired: [(key: SyncSpaceKey, retiredAt: Int64)] = []
     var state: SyncState
+    var relay: SyncRelaySettings? { didSet { if relay != oldValue { hasUnsavedSecrets = true } } }
     /// 身份或钥匙变了，还没有存进钥匙串。
     private var hasUnsavedSecrets = false
 
@@ -74,6 +77,7 @@ final class SyncVault {
         retired = (stored?.retired ?? []).compactMap { item in
             SyncSpaceKey(seed: item.seed).map { ($0, item.retiredAt) }
         }.filter { now - $0.retiredAt < Self.retiredKeyLifetime }
+        relay = stored?.relay
         if let stored, let known = SyncDeviceIdentity(id: stored.deviceID, privateKey: stored.privateKey), state.host == host {
             identity = known
         } else {
@@ -108,6 +112,7 @@ final class SyncVault {
     func forget() {
         space = nil
         retired = []
+        relay = nil
         identity = SyncDeviceIdentity()
         // 颜色也忘掉：下次加入的可能是另一组设备，要重新分一种没人用的。
         state = SyncState(name: state.name, renamedAt: state.renamedAt, host: state.host, latest: state.latest)
@@ -124,7 +129,7 @@ final class SyncVault {
         if hasUnsavedSecrets {
             let secrets = SyncSecrets(
                 deviceID: identity.id, privateKey: identity.privateKey.rawRepresentation, seed: space?.seed,
-                retired: retired.map { .init(seed: $0.key.seed, retiredAt: $0.retiredAt) }
+                retired: retired.map { .init(seed: $0.key.seed, retiredAt: $0.retiredAt) }, relay: relay
             )
             try secretStore.write(JSONEncoder().encode(secrets))
             hasUnsavedSecrets = false
