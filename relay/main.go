@@ -20,6 +20,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/crypto/acme"
+	"golang.org/x/crypto/acme/autocert"
 )
 
 func main() {
@@ -65,12 +68,14 @@ func variable(name string) string {
 
 func serve(arguments []string) error {
 	c := &config{pairWait: 12 * time.Second, controlIdle: 90 * time.Second, sessionIdle: 90 * time.Second, writeWait: 45 * time.Second}
-	var listen, certificate, key string
+	var listen, certificate, key, certificates, directory string
 	var memoryMB, perAddress int64
 	flags := flag.NewFlagSet("pasteplus-relay", flag.ExitOnError)
 	text(flags, &listen, "listen", ":8080", "address to listen on")
-	text(flags, &certificate, "tls-cert", "", "certificate file; leave empty behind a TLS reverse proxy")
+	text(flags, &certificate, "tls-cert", "", "certificate file, if you do not use -auto-tls")
 	text(flags, &key, "tls-key", "", "certificate key file")
+	text(flags, &certificates, "auto-tls", "", "get and renew a free certificate for -host and keep it in this folder; port 443 must be reachable")
+	text(flags, &directory, "acme-directory", acme.LetsEncryptURL, "certificate authority used by -auto-tls")
 	text(flags, &c.host, "host", "", "public host name clients connect to, for example relay.example.com")
 	text(flags, &c.codesFile, "codes", "", "access list, one code per user (see: pasteplus-relay code)")
 	text(flags, &c.code, "code", "", "a single access code shared by all your devices")
@@ -108,6 +113,9 @@ func serve(arguments []string) error {
 	if c.host == "" {
 		log.Print("warning: -host is not set, so sign-ins are not tied to this server's name")
 	}
+	if certificates != "" && c.host == "" {
+		return errors.New("-auto-tls needs -host")
+	}
 	// 垃圾回收在到顶之前就更勤快一些。
 	debug.SetMemoryLimit(c.memory * 6 / 10)
 
@@ -120,7 +128,10 @@ func serve(arguments []string) error {
 		return err
 	}
 	var listener net.Listener = boundedListener{inner, s}
-	if certificate != "" || key != "" {
+	switch {
+	case certificates != "":
+		listener = tls.NewListener(listener, automaticTLS(certificates, directory, c.host))
+	case certificate != "" || key != "":
 		loader := &certificateLoader{certificate: certificate, key: key}
 		if _, err := loader.get(nil); err != nil {
 			return err
@@ -143,6 +154,16 @@ func serve(arguments []string) error {
 	}
 	<-stopped
 	return nil
+}
+
+// automaticTLS 自己申请和续期证书。放在中继里做，不在前面另加反向代理：那样多出来的一层不归 memoryGuard 管，
+// 压测时先被撑爆的就是它。
+func automaticTLS(folder, directory, host string) *tls.Config {
+	manager := &autocert.Manager{
+		Prompt: autocert.AcceptTOS, Cache: autocert.DirCache(folder), HostPolicy: autocert.HostWhitelist(host),
+		Client: &acme.Client{DirectoryURL: directory},
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: manager.GetCertificate, NextProtos: []string{"http/1.1", acme.ALPNProto}}
 }
 
 func newWebServer(s *server) *http.Server {

@@ -530,3 +530,24 @@ func TestLastWordsArrive(t *testing.T) {
 		<-stopped
 	}
 }
+
+// 一边走了以后，另一边不能趁着收尾的那一小会儿不限速地灌。
+func TestLeavingDoesNotOpenTheGate(t *testing.T) {
+	b, left, right := pair(t, "bulk", nil)
+	right.Close()
+	sent := 0
+	for left.WriteMessage(websocket.BinaryMessage, make([]byte, 64<<10)) == nil {
+		sent += 64 << 10
+	}
+	// 收下来扔掉的那些，加上两头的系统缓冲。
+	if sent > 8<<20 {
+		t.Fatalf("%d MB went through after the other side left", sent>>20)
+	}
+	b.server.accounts.mu.Lock()
+	defer b.server.accounts.mu.Unlock()
+	for _, account := range b.server.accounts.byName {
+		if account.used == 0 {
+			t.Fatal("traffic was not counted")
+		}
+	}
+}

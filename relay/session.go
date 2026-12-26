@@ -21,6 +21,8 @@ const (
 	mainBurst = 512 << 10
 	// 一边断开后，留给另一边收完最后几句话的时间。
 	linger = 2 * time.Second
+	// 这段时间里最多再收这么多。不设上限的话，一直灌的人可以在这 2 秒里不限速、不计流量。
+	lingerBytes = 1 << 20
 	// 今天的额度用完以后，文字还能传，只是慢。
 	mainRateOverQuota = 8 << 10
 )
@@ -228,10 +230,9 @@ func (s *session) end(to, from *websocket.Conn) {
 	s.mu.Unlock()
 	to.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 	from.SetReadDeadline(time.Now().Add(linger))
-	for {
-		if _, _, err := from.NextReader(); err != nil {
-			break
-		}
+	if !s.drain(from) {
+		// 还在一直发，不再理它，等 linger 到了断开。
+		return
 	}
 	s.mu.Lock()
 	s.ended++
@@ -240,6 +241,25 @@ func (s *session) end(to, from *websocket.Conn) {
 	if isOver {
 		s.close(websocket.CloseNormalClosure, "")
 	}
+}
+
+// drain 把 from 还在发的收下来扔掉，直到它断开。超过 lingerBytes 就不再读，返回 false。
+func (s *session) drain(from *websocket.Conn) bool {
+	buffer := copyBuffers.Get().(*[copyBuffer]byte)
+	defer copyBuffers.Put(buffer)
+	for left := lingerBytes; left > 0; {
+		_, reader, err := from.NextReader()
+		if err != nil {
+			return true
+		}
+		for err == nil && left > 0 {
+			var n int
+			n, err = reader.Read(buffer[:])
+			left -= n
+			s.account.charge(n)
+		}
+	}
+	return false
 }
 
 func (s *session) copy(to, from *websocket.Conn, reader io.Reader, buffer []byte, limit *bucket, idle, wait time.Duration) error {

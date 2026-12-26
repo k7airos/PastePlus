@@ -15,3 +15,9 @@ DerivedData/
 .env
 .env.*
 !.env.example
+
+# 中继服务器
+relay/pasteplus-relay
+relay/codes.json
+relay/usage.json
+relay/certificates/

@@ -103,7 +103,8 @@ func (g *memoryGuard) at(level pressure) bool { return pressure(g.level.Load()) 
 
 // memoryInUse 是进程自己的内存，加上系统替连接攒着的数据。
 //
-// 系统只说得出整台机器一共攒了多少，别的程序的也算在里面，所以再用 ours 封顶：我们的连接最多能攒这么多。
+// 在容器里能读到只属于这个容器的数字。直接跑在系统上时只有整台机器的总数，别的程序的也算在里面，
+// 所以再用 ours 封顶：我们的连接最多能攒这么多。
 func memoryInUse(ours int64) int64 {
 	if statm, err := os.ReadFile("/proc/self/statm"); err == nil {
 		page := int64(os.Getpagesize())
@@ -112,7 +113,7 @@ func memoryInUse(ours int64) int64 {
 			pages, _ := strconv.ParseInt(fields[1], 10, 64)
 			total = pages * page
 		}
-		return total + min(tcpPages()*page, ours)
+		return total + min(socketMemory(page), ours)
 	}
 	// macOS 等只用来开发，粗略一些没关系。
 	var stats runtime.MemStats
@@ -120,7 +121,16 @@ func memoryInUse(ours int64) int64 {
 	return int64(stats.Sys - stats.HeapReleased)
 }
 
-func tcpPages() int64 {
+func socketMemory(page int64) int64 {
+	if stat, err := os.ReadFile("/sys/fs/cgroup/memory.stat"); err == nil {
+		for line := range strings.Lines(string(stat)) {
+			if value, found := strings.CutPrefix(line, "sock "); found {
+				if used, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil {
+					return used
+				}
+			}
+		}
+	}
 	data, err := os.ReadFile("/proc/net/sockstat")
 	if err != nil {
 		return 0
@@ -130,7 +140,7 @@ func tcpPages() int64 {
 			for i := 1; i+1 < len(fields); i += 2 {
 				if fields[i] == "mem" {
 					pages, _ := strconv.ParseInt(fields[i+1], 10, 64)
-					return pages
+					return pages * page
 				}
 			}
 		}

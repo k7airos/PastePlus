@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -219,6 +220,9 @@ func large(pairs [][2]*device, links [][2]*websocket.Conn, duration time.Duratio
 			started.Add(1)
 			go push(left)
 			if isAbuse {
+				// 一直连着但不读。没有人引用的连接会被回收、断开，那就不是在测这个了。
+				time.Sleep(duration)
+				runtime.KeepAlive(right)
 				return
 			}
 			for {
