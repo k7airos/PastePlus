@@ -149,6 +149,7 @@ struct SyncRelayCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
+                if draft.choice == .own { SyncMarketLink(title: L("搭建方法", "How to Set It Up"), url: SyncMarket.Page.hosting) }
                 Spacer(minLength: 0)
                 Button(L("取消", "Cancel"), action: close)
                     .buttonStyle(CapsuleActionButtonStyle())
@@ -248,6 +249,18 @@ struct SyncMarketDraft: Equatable {
 
     static var invalidAddress: String {
         L("服务器地址不对，要以 https 开头。家里的服务器可以用 http。", "Invalid server address. Use an https address; http is only allowed on your own network.")
+    }
+}
+
+/// 在浏览器里打开说明。
+struct SyncMarketLink: View {
+    let title: String
+    let url: URL
+
+    var body: some View {
+        Button { NSWorkspace.shared.open(url) } label: { Label(title, appSymbol: "arrow.up.right", pointSize: 10) }
+            .buttonStyle(CapsuleActionButtonStyle())
+            .help(url.absoluteString)
     }
 }
 

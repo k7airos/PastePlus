@@ -440,6 +440,7 @@ macOS 现在每 300 毫秒看一次剪贴板。有其他设备连着、30 秒内
 | 同一 Wi-Fi | 局域网直连，插网线也算 |
 
 - 除了「早早集市」这个名字，不打比方。能用一句话说完的不写两句。
+- 设置页只写用得上的。安全说明单独一页（`docs/sync-security.md`，英文 `sync-security.en.md`），设置页留一行入口；改了安全设计，要一起改这一页。
 - 自己架的可以起名字，但含有「早早集市」的不显示，免得冒充官方。
 - 官方地址写在 `SyncMarket.officialAddress`（Windows 是 `SyncMarket.OfficialAddress`）。定下来之前是空的，界面上只出现「自己的服务器」。调试版可以用环境变量 `PASTEPLUS_MARKET` 指定。
 

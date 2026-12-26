@@ -688,74 +688,32 @@ struct SyncSettingsView: View {
             )
         }
         .id("sync_network")
-        SettingsGroup(title: L("安全与隐私", "Security & Privacy")) {
-            fact(
-                "lock", L("全程加密", "End-to-End Encrypted"),
-                L("只有你自己的电脑能解开，服务器也看不到内容（端到端加密）。", "Only your own computers can open your content. The server can't read it.")
-            )
-            SettingsDivider()
-            fact(
-                "eye.slash", L("服务器能看到什么", "What the Server Can See"),
-                L("能看到：邀请码、IP 地址、哪些电脑是一组、在线时间、传输大小。看不到：内容、文件名、电脑名。内容不会保存在服务器上。", "It sees your invite code, IP address, which computers belong together, when they're online and how much they send. It can't see content, file names or computer names, and it stores no content.")
-            )
-            SettingsDivider()
-            fact(
-                "person.badge.shield.checkmark", L("新电脑要你同意", "New Computers Need Your OK"),
-                L("就算恢复码泄露，别人通过服务器加入时，也要你在已有的电脑上点同意。", "Even if your recovery code leaks, nobody can join through the server until you allow it on a computer you already have.")
-            )
-            SettingsDivider()
-            fact(
-                "chevron.left.forwardslash.chevron.right", L("代码公开，可以自己查", "Open Source. Check It Yourself"),
-                L(
-                    "也可以让懂的朋友或 AI 帮忙看。就算服务器被人动过手脚，没有密钥也看不到内容。",
-                    "Or have a friend or an AI check it. Even a tampered server can't read your content, because it never has the keys."
-                ),
-                links: [
-                    (L("加密代码", "Encryption Code"), SyncMarket.Source.encryption), (L("服务器代码", "Server Code"), SyncMarket.Source.market),
-                    (L("设计说明", "Design Notes"), SyncMarket.Source.design)
-                ]
-            )
-            SettingsDivider()
-            fact(
-                "server.rack", L("可以用自己的服务器", "Use Your Own Server"),
-                L("不想经过别人的服务器，可以自己搭一个，程序免费。", "If you'd rather not use someone else's server, host your own for free."),
-                links: [(L("搭建方法", "How to Set It Up"), SyncMarket.Source.hosting)]
-            )
-            SettingsDivider()
-            fact(
-                "globe", L("不用服务器也能同步", "Works Without a Server"),
-                L("同一 Wi-Fi 下直接传，不经过服务器，也不用注册账号。Tailscale 有时会用它的服务器中转，同样看不到内容。", "On the same network, content goes straight between your computers, with no account. Tailscale may use its own servers, which can't read it either.")
-            )
+        SettingsGroup {
+            SettingsRow(
+                title: L("安全与隐私", "Security & Privacy"),
+                detail: L("全程加密，服务器看不到内容", "End-to-end encrypted. The server can't read it"),
+                isHighlighted: highlightedTargetID == "sync_security"
+            ) {
+                SyncMarketLink(title: L("查看说明", "Learn More"), url: SyncMarket.Page.security)
+            }
         }
         .id("sync_security")
     }
 
-    private func fact(_ symbol: String, _ title: String, _ detail: String, links: [(title: String, url: URL)] = []) -> some View {
+    private func fact(_ symbol: String, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             AppIcon(systemName: symbol, size: .lg, style: .subtleContainer, foregroundColor: PanelDesign.textSecondary)
             VStack(alignment: .leading, spacing: 3) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(PanelDesign.bodyFont.weight(.medium))
-                        .foregroundStyle(PanelDesign.textPrimary)
-                    Text(detail)
-                        .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.textMuted)
-                        .lineSpacing(1.5)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-                if !links.isEmpty {
-                    HStack(spacing: 8) {
-                        ForEach(links, id: \.url) { link in
-                            Button { NSWorkspace.shared.open(link.url) } label: { Label(link.title, appSymbol: "arrow.up.right", pointSize: 10) }
-                                .buttonStyle(CapsuleActionButtonStyle())
-                                .help(link.url.absoluteString)
-                        }
-                    }
-                    .padding(.top, 6)
-                }
+                Text(title)
+                    .font(PanelDesign.bodyFont.weight(.medium))
+                    .foregroundStyle(PanelDesign.textPrimary)
+                Text(detail)
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)

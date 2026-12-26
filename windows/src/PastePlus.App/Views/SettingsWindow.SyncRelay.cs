@@ -187,7 +187,13 @@ public sealed partial class SettingsWindow
         foreach (var input in fields.Inputs) OnEnter(input, Save);
         content.Children.Add(fields.Element);
         content.Children.Add(error);
-        content.Children.Add(SyncLine(new Border(), Buttons(ActionButton(L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)), save)));
+        FrameworkElement help = new Border();
+        if (draft.Choice == MarketChoice.Own)
+        {
+            help = SyncMarketLink(L("搭建方法", "How to Set It Up"), SyncMarket.HostingPage);
+            help.HorizontalAlignment = HorizontalAlignment.Left;
+        }
+        content.Children.Add(SyncLine(help, Buttons(ActionButton(L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)), save)));
     }
 
     /// <summary>地址和邀请码，加入同步时和设置里用的是同一组输入框。官方集市只要填邀请码。</summary>

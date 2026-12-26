@@ -10,12 +10,11 @@ namespace PastePlus.Core.Services;
 /// </summary>
 public static class SyncMarket
 {
-    private const string Repository = "https://github.com/k7airos/PastePlus";
+    private const string Files = "https://github.com/k7airos/PastePlus/blob/main";
 
-    public const string EncryptionSource = Repository + "/tree/main/windows/src/PastePlus.Sync";
-    public const string MarketSource = Repository + "/tree/main/relay";
-    public const string Design = Repository + "/blob/main/docs/superpowers/specs/2026-12-23-cross-device-sync-design.md";
-    public const string Hosting = Repository + "/blob/main/relay/README.md";
+    /// <summary>安全说明太长，不放在设置页里。</summary>
+    public static string SecurityPage => Files + L("/docs/sync-security.md", "/docs/sync-security.en.md");
+    public static string HostingPage => Files + L("/relay/README.md", "/relay/README.md#english");
 
     /// <summary>官方集市的地址。定下来之前是空的，界面上只有「自己的服务器」。</summary>
     public static string? OfficialAddress { get; internal set; }

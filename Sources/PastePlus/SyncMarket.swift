@@ -48,11 +48,10 @@ enum SyncMarket {
         }
     }
 
-    enum Source {
-        private static let repository = "https://github.com/k7airos/PastePlus"
-        static let encryption = URL(string: "\(repository)/tree/main/Sources/PastePlusSync")!
-        static let market = URL(string: "\(repository)/tree/main/relay")!
-        static let design = URL(string: "\(repository)/blob/main/docs/superpowers/specs/2026-12-23-cross-device-sync-design.md")!
-        static let hosting = URL(string: "\(repository)/blob/main/relay/README.md")!
+    /// 说明太长，不放在设置页里。
+    enum Page {
+        private static let files = "https://github.com/k7airos/PastePlus/blob/main"
+        static var security: URL { URL(string: files + L("/docs/sync-security.md", "/docs/sync-security.en.md"))! }
+        static var hosting: URL { URL(string: files + L("/relay/README.md", "/relay/README.md#english"))! }
     }
 }

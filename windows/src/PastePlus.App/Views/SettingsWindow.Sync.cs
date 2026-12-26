@@ -661,45 +661,28 @@ public sealed partial class SettingsWindow
                 L("已经在用的话，不在同一 Wi-Fi 也能连。第一次要输入对方的地址。", "If you already use one, it works across different networks. Enter the other computer's address the first time.")),
             SyncFact(Icons.Market, SyncMarket.Choices,
                 L("不在同一 Wi-Fi 时用，不用装别的软件。速度和文件大小有限制。", "For different networks, with nothing else to install. Speed and file size are limited.")));
-        var security = Group(
-            L("安全与隐私", "Security & Privacy"), null,
-            SyncFact(Icons.Lock, L("全程加密", "End-to-End Encrypted"),
-                L("只有你自己的电脑能解开，服务器也看不到内容（端到端加密）。", "Only your own computers can open your content. The server can't read it.")),
-            SyncFact(Icons.Hidden, L("服务器能看到什么", "What the Server Can See"),
-                L("能看到：邀请码、IP 地址、哪些电脑是一组、在线时间、传输大小。看不到：内容、文件名、电脑名。内容不会保存在服务器上。", "It sees your invite code, IP address, which computers belong together, when they're online and how much they send. It can't see content, file names or computer names, and it stores no content.")),
-            SyncFact(Icons.Person, L("新电脑要你同意", "New Computers Need Your OK"),
-                L("就算恢复码泄露，别人通过服务器加入时，也要你在已有的电脑上点同意。", "Even if your recovery code leaks, nobody can join through the server until you allow it on a computer you already have.")),
-            SyncFact(Icons.Code, L("代码公开，可以自己查", "Open Source. Check It Yourself"),
-                L("也可以让懂的朋友或 AI 帮忙看。就算服务器被人动过手脚，没有密钥也看不到内容。",
-                    "Or have a friend or an AI check it. Even a tampered server can't read your content, because it never has the keys."),
-                (L("加密代码", "Encryption Code"), SyncMarket.EncryptionSource), (L("服务器代码", "Server Code"), SyncMarket.MarketSource), (L("设计说明", "Design Notes"), SyncMarket.Design)),
-            SyncFact(Icons.Storage, L("可以用自己的服务器", "Use Your Own Server"),
-                L("不想经过别人的服务器，可以自己搭一个，程序免费。", "If you'd rather not use someone else's server, host your own for free."),
-                (L("搭建方法", "How to Set It Up"), SyncMarket.Hosting)),
-            SyncFact(Icons.Globe, L("不用服务器也能同步", "Works Without a Server"),
-                L("同一 Wi-Fi 下直接传，不经过服务器，也不用注册账号。Tailscale 有时会用它的服务器中转，同样看不到内容。", "On the same network, content goes straight between your computers, with no account. Tailscale may use its own servers, which can't read it either.")));
+        // 说明太长，设置页里只留入口。
+        var security = Card(Row(
+            L("安全与隐私", "Security & Privacy"), L("全程加密，服务器看不到内容", "End-to-end encrypted. The server can't read it"),
+            SyncMarketLink(L("查看说明", "Learn More"), SyncMarket.SecurityPage)));
         RegisterSearchTarget("sync_network", network);
         RegisterSearchTarget("sync_security", security);
         page.Children.Add(network);
         page.Children.Add(security);
     }
 
-    private Grid SyncFact(string glyph, string title, string detail, params (string Title, string Url)[] links)
+    /// <summary>在浏览器里打开说明。</summary>
+    private FrameworkElement SyncMarketLink(string title, string url)
+    {
+        var button = ActionButton(title, accent: false, () => ExternalLinks.Open(new Uri(url)));
+        ToolTipService.SetToolTip(button, url);
+        return button;
+    }
+
+    private Grid SyncFact(string glyph, string title, string detail)
     {
         var icon = SyncIconBox(Glyph(glyph, 15, _palette.TextSecondary));
         var texts = new StackPanel { Spacing = 3, Children = { Label(title, 13, _palette.TextPrimary, FontWeights.Medium), SyncDetail(detail) } };
-        if (links.Length > 0)
-        {
-            var buttons = Buttons([.. links.Select(link =>
-            {
-                var button = ActionButton(link.Title, accent: false, () => ExternalLinks.Open(new Uri(link.Url)));
-                ToolTipService.SetToolTip(button, link.Url);
-                return button;
-            })]);
-            buttons.HorizontalAlignment = HorizontalAlignment.Left;
-            buttons.Margin = new Thickness(0, 6, 0, 0);
-            texts.Children.Add(buttons);
-        }
         var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(16, 10, 16, 10) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
