@@ -128,10 +128,7 @@ public sealed class SyncMarketTests
         Assert.Equal(["50 MB", "0 KB", "一直有效"], gauges.Select(gauge => gauge.Text));
         Assert.Equal([0.25, 0, 1], gauges.Select(gauge => gauge.Left));
         Assert.Equal([false, true, false], gauges.Select(gauge => gauge.IsLow));
-        // 卡片上的水位看先用完的那个。
-        Assert.Equal(0, SyncMarket.DataLeft(new(SyncRelayState.Online, SyncMarket.OfficialAddress!, "", usage, null)));
         // 自己的服务器没有设上限，就不列。
-        Assert.Null(SyncMarket.DataLeft(new(SyncRelayState.Online, "https://relay.example.com", "", new SyncRelayUsage(), null)));
         Assert.Empty(SyncMarket.Gauges(new(SyncRelayState.Online, "https://relay.example.com", "", new SyncRelayUsage(), null)));
     }
 

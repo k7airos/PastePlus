@@ -70,7 +70,7 @@ public static partial class SyncMarket
         public int Used => Mine.Count + Others;
         public bool IsFull => Used >= Limit;
         /// <summary>太多了就只写数字，不画出来。</summary>
-        public bool FitsOnCard => Limit <= 6;
+        public bool FitsInRow => Limit <= 6;
         public string Text => L($"{Used} / {Limit} 台在用", $"{Used} of {Limit} in use");
     }
 
@@ -83,9 +83,6 @@ public static partial class SyncMarket
         var mine = relay.OnlineDevices ?? [];
         return new Seating(mine, Math.Max(0, used - mine.Count), usage.DeviceLimit);
     }
-
-    /// <summary>流量还剩几成。今天和本月的，看先用完的那个。没有上限时是 null。</summary>
-    public static double? DataLeft(SyncRelayStatus relay) => Gauges(relay).Where(gauge => gauge.Kind != GaugeKind.Time).Min(gauge => (double?)gauge.Left);
 
     /// <summary>今天、本月、期限，各还剩多少。</summary>
     /// <param name="Left">还剩几成，0 到 1。</param>

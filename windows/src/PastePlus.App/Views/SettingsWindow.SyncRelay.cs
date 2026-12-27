@@ -182,7 +182,7 @@ public sealed partial class SettingsWindow
         const double side = 32;
         var status = _sync.Status;
         var content = new StackPanel { Spacing = 8 };
-        if (seats.FitsOnCard)
+        if (seats.FitsInRow)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             for (var index = 0; index < seats.Limit; index++)

@@ -44,7 +44,7 @@ enum SyncMarket {
         var used: Int { mine.count + others }
         var isFull: Bool { used >= limit }
         /// 太多了就只写数字，不画出来。
-        var fitsOnCard: Bool { limit <= 6 }
+        var fitsInRow: Bool { limit <= 6 }
         var text: String { L("\(used) / \(limit) 台在用", "\(used) of \(limit) in use") }
     }
 
@@ -55,11 +55,6 @@ enum SyncMarket {
         let isKnown = relay.state == .online || relay.state == .failed(.tooManyDevices)
         let used = isKnown ? min(relay.usage.devices, relay.usage.deviceLimit) : 0
         return Seats(mine: relay.onlineDevices, others: max(0, used - relay.onlineDevices.count), limit: relay.usage.deviceLimit)
-    }
-
-    /// 流量还剩几成。今天和本月的，看先用完的那个。没有上限时是 nil。
-    static func dataLeft(of relay: SyncRelayStatus) -> Double? {
-        gauges(of: relay).filter { $0.id != .time }.map(\.left).min()
     }
 
     /// 今天、本月、期限，各还剩多少。
