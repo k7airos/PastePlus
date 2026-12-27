@@ -72,8 +72,11 @@ struct SyncPairingContext {
     fileprivate var visit: Int?
     fileprivate var failures: [TimeInterval] = []
 
+    /// 本机刚去连别人，数字还没出来。
+    var isReachingOut: Bool { attempt != nil || session.map { !$0.isHost && $0.digits == nil } ?? false }
+
     /// 只在窗口打开、且没有别的设备正在配对时才接受。
-    var acceptsConnections: Bool { session == nil && (windowUntil.map { $0 > Date() } ?? false) }
+    var acceptsConnections: Bool { (session == nil || isReachingOut) && (windowUntil.map { $0 > Date() } ?? false) }
 }
 
 extension SyncEngine {
@@ -219,6 +222,18 @@ extension SyncEngine {
 
     func hostPairing(on link: SyncLink) {
         guard pairing.acceptsConnections else { return link.close() }
+        // 两台同时点了对方。只留一条，两边算出来的是同一条。
+        if pairing.isReachingOut {
+            guard let theirs = link.remotePublicKey, theirs.lexicographicallyPrecedes(vault.identity.publicKey) else {
+                // 让它自己收起这一条。真是另一台来连，过一会儿再回绝。
+                return queue.asyncAfter(deadline: .now() + 3) { link.close() }
+            }
+            for own in [pairing.attempt, pairing.session?.link] {
+                own?.onClose = nil
+                own?.close()
+            }
+            (pairing.attempt, pairing.session) = (nil, nil)
+        }
         _ = beginSession(link, isHost: true)
         transport.refreshAdvertisement()
     }
@@ -372,8 +387,13 @@ extension SyncEngine {
             forgetCopies()
             vault.abandonSpace()
         }
-        // 用那一组正在用的中继。它们没有时，才把自己的带过去。
-        vault.relay = relay.flatMap { $0.isValid ? $0 : nil } ?? vault.relay.map { .init(address: $0.address, code: $0.code, changedAt: 1) }
+        // 用那一组正在用的中继。它们没有时，把自己的带过去；它们只是试用、自己的是买来的，也带过去。
+        let theirs = relay.flatMap { $0.isValid ? $0 : nil }
+        var own = vault.relay
+        own?.changedAt = 1
+        let bringsOwn = theirs == nil || own?.outranksTrials == true && theirs?.isTrial == true
+        vault.relay = bringsOwn ? own : theirs
+        heldTrial = bringsOwn ? theirs : nil
         let space = handover.space
         join(handover.key, epoch: space.epoch, devices: space.devices, removed: space.removed)
         emit(.finished(deviceName: handover.host.name))

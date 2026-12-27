@@ -649,11 +649,7 @@ public sealed partial class SyncEngine
         Merge(info.Devices, info.Removed, id);
         // 对方换了网络，也许已经到了同一个网络里。
         if (Record(id) is { } record && !record.Addresses.SequenceEqual(addresses)) Dial(id);
-        if (info.Relay is { IsValid: true } theirs && theirs.ChangedAt > (Vault.Relay?.ChangedAt ?? 0))
-        {
-            Adopt(theirs);
-            BroadcastInfo(except: id);
-        }
+        if (info.Relay is { } theirs) Follow(theirs, id);
         if (!Vault.State.Reachable.ContainsKey(id) && link.LastingHost is { } host && own.Addresses.Count > 0)
         {
             Vault.State.Reachable[id] = new SyncEndpoint(host, own.Addresses[0].Port);

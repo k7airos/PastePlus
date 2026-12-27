@@ -29,7 +29,10 @@ public sealed partial class SyncEngine
     private int? _visit;
 
     /// <summary>只在窗口打开、且没有别的设备正在配对时才接受。</summary>
-    internal bool AcceptsPairing => _pairing is null && _pairingUntil > DateTimeOffset.UtcNow;
+    internal bool AcceptsPairing => (_pairing is null || IsReachingOut) && _pairingUntil > DateTimeOffset.UtcNow;
+
+    /// <summary>本机刚去连别人，数字还没出来。</summary>
+    private bool IsReachingOut => _pairingAttempt is not null || _pairing is { IsHost: false, Digits: null };
 
     // MARK: 公开方法
 
@@ -180,6 +183,23 @@ public sealed partial class SyncEngine
         {
             link.Close();
             return;
+        }
+        // 两台同时点了对方。只留一条，两边算出来的是同一条。
+        if (IsReachingOut)
+        {
+            if (link.RemotePublicKey is not { } theirs || theirs.AsSpan().SequenceCompareTo(Vault.Identity.PublicKey) >= 0)
+            {
+                // 让它自己收起这一条。真是另一台来连，过一会儿再回绝。
+                Queue.PostDelayed(3, () => link.Close());
+                return;
+            }
+            foreach (var own in new[] { _pairingAttempt, _pairing?.Link })
+            {
+                if (own is null) continue;
+                own.OnClose = null;
+                own.Close();
+            }
+            (_pairingAttempt, _pairing) = (null, null);
         }
         BeginSession(link, isHost: true);
         _transport.RefreshAdvertisement();
@@ -357,8 +377,12 @@ public sealed partial class SyncEngine
             ForgetCopies();
             Vault.AbandonSpace();
         }
-        // 用那一组正在用的中继。它们没有时，才把自己的带过去。
-        Vault.Relay = relay is { IsValid: true } ? relay : Vault.Relay is { } own ? own with { ChangedAt = 1 } : null;
+        // 用那一组正在用的中继。它们没有时，把自己的带过去；它们只是试用、自己的是买来的，也带过去。
+        var theirs = relay is { IsValid: true } ? relay : null;
+        var own = Vault.Relay is { } used ? used with { ChangedAt = 1 } : null;
+        var bringsOwn = theirs is null || (own is { OutranksTrials: true } && theirs.IsTrial);
+        Vault.Relay = bringsOwn ? own : theirs;
+        _heldTrial = bringsOwn ? theirs : null;
         Join(accepted.Key, accepted.Space.Epoch, accepted.Space.Devices, accepted.Space.Removed);
         Show(new SyncPairingState.Finished(accepted.Host.Name));
     }

@@ -52,7 +52,10 @@ extension SyncEngine {
                         continuation.resume(returning: problem)
                     case let .success(answer):
                         if self.vault.isConfigured {
-                            self.adopt(relay: .init(address: address, code: answer.access ?? question.access ?? "", changedAt: SyncClock.wallMillis))
+                            self.adopt(relay: .init(
+                                address: address, code: answer.access ?? question.access ?? "", changedAt: SyncClock.wallMillis,
+                                isTrial: question.type == "trial" || answer.plan?.isTrial == true
+                            ))
                             self.broadcastInfo()
                         }
                         continuation.resume(returning: nil)
@@ -88,8 +91,47 @@ extension SyncEngine {
 
     public var relaySettings: SyncRelaySettings? { queue.sync { vault.relay } }
 
+    /// 别的设备那里有一份更新的设置：跟上，再告诉其他设备。
+    ///
+    /// 只有一种不跟：它是试用，本机用的是买来的开通码。两台各自开通过再凑到一起时，留下付过钱的那个。
+    func follow(_ theirs: SyncRelaySettings, from id: String?) {
+        guard theirs.isValid, theirs.changedAt > vault.relay?.changedAt ?? 0 else { return }
+        if var own = vault.relay, own.outranksTrials, theirs.isTrial, !theirs.address.isEmpty {
+            switch relay.state {
+            // 本机的已经不能用了，例如退了款。
+            case .failed(.expired), .failed(.accessDenied): break
+            case .online:
+                // 当成刚改过的，所有设备就都会跟上它。
+                own.changedAt = theirs.changedAt + 1
+                adopt(relay: own)
+                return broadcastInfo()
+            // 还不知道本机的能不能用，等服务器回话。
+            default: return heldTrial = theirs
+            }
+        }
+        adopt(relay: theirs)
+        broadcastInfo(except: id)
+    }
+
+    /// 服务器回话了：记下现在用的是不是试用，再处理刚才没有决定的。
+    private func reviewRelaySettings() {
+        if relay.state == .online, let isTrial = vault.relay.map({ _ in relay.plan?.isTrial == true }), vault.relay?.isTrial != isTrial {
+            vault.relay?.isTrial = isTrial
+            saveSoon()
+        }
+        if let trial = heldTrial {
+            heldTrial = nil
+            follow(trial, from: nil)
+        }
+        // 退款或到期。换码之前接通的连接记在原来的码上，服务器不会替我们断开。
+        if [.failed(.expired), .failed(.accessDenied)].contains(relay.state) {
+            for link in links.values.filter(\.isRelayed) { link.close() }
+        }
+    }
+
     func adopt(relay settings: SyncRelaySettings) {
         guard settings.isValid else { return }
+        heldTrial = nil
         vault.relay = settings
         saveNow()
         updateRelay()
@@ -106,6 +148,7 @@ extension SyncEngine {
     func listenToRelay() {
         relay.log = { [weak self] in self?.log($0) }
         relay.onChange = { [weak self] in
+            self?.reviewRelaySettings()
             self?.remindOfPlan()
             self?.emitStatus()
         }

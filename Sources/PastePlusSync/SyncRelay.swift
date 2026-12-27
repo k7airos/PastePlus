@@ -48,12 +48,22 @@ public struct SyncRelaySettings: Codable, Equatable, Sendable {
     public var code: String
     /// 修改的时间，两边不一致时以较新的为准。
     package var changedAt: Int64
+    private var trial: Bool?
 
-    enum CodingKeys: String, CodingKey { case address = "url", code, changedAt = "at" }
+    enum CodingKeys: String, CodingKey { case address = "url", code, changedAt = "at", trial }
 
-    package init(address: String, code: String, changedAt: Int64) {
-        (self.address, self.code, self.changedAt) = (address, code, changedAt)
+    package init(address: String, code: String, changedAt: Int64, isTrial: Bool = false) {
+        (self.address, self.code, self.changedAt, trial) = (address, code, changedAt, isTrial ? true : nil)
     }
+
+    /// 免费试用领来的。
+    package var isTrial: Bool {
+        get { trial == true }
+        set { trial = newValue ? true : nil }
+    }
+
+    /// 买来的开通码，或者自己的服务器：别的电脑带来的试用不能把它换掉。
+    var outranksTrials: Bool { !address.isEmpty && !isTrial }
 
     var isValid: Bool { code.utf8.count <= 128 && address.utf8.count <= 300 && (address.isEmpty || SyncRelayAddress(userInput: address) != nil) }
 }

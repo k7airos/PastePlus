@@ -540,10 +540,7 @@ extension SyncEngine {
         merge(devices: info.devices, removed: info.removed, from: id)
         // 对方换了网络，也许已经到了同一个网络里。
         if record(id)?.addresses != addresses { dial(id) }
-        if let theirs = info.relay, theirs.changedAt > vault.relay?.changedAt ?? 0, theirs.isValid {
-            adopt(relay: theirs)
-            broadcastInfo(except: id)
-        }
+        if let theirs = info.relay { follow(theirs, from: id) }
         if vault.state.reachable[id] == nil, let host = link.lastingHost, let port = own.addresses.first?.port {
             vault.state.reachable[id] = SyncEndpoint(host: host, port: port)
         }

@@ -5,6 +5,9 @@ import PastePlusSync
 extension SyncRelayTests {
     static let hostedTests: [(String, @Sendable (String) async throws -> Void)] = [
         ("trial", trialStartsWithoutACode),
+        ("paid code beats a trial", paidCodeBeatsATrial),
+        ("trial beats a refunded code", trialBeatsARefundedCode),
+        ("both click connect", bothClickConnect),
         ("renewal", renewalReachesEveryDevice),
         ("expiry", expiryIsExplainedOnce),
         ("connection code", connectionCodeAddsADevice),
@@ -15,6 +18,7 @@ extension SyncRelayTests {
 
     static let hostedWindowsTests: [(String, @Sendable (String, String) async throws -> Void)] = [
         ("windows trial", windowsStartsATrial),
+        ("windows brings a paid code", windowsBringsAPaidCode),
         ("windows joins with a connection code", windowsJoinsWithAConnectionCode),
         ("windows gives a connection code", windowsGivesAConnectionCode),
     ]
@@ -49,6 +53,18 @@ extension SyncRelayTests {
             try process.run()
             process.waitUntilExit()
             return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        /// 退款：停用一个开通码。
+        func refund(_ code: String) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: program)
+            process.arguments = ["code", "-file", folder.appendingPathComponent("codes.json").path, "-disable", code]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            expectEqual(process.terminationStatus, 0)
         }
 
         /// 当作所有人的期限都只剩这么久。
@@ -100,6 +116,89 @@ extension SyncRelayTests {
         a.engine.leaveSpace()
         await a.expect("退出") { !$0.status.isConfigured }
         expectTrue(a.status.relay.hasTried)
+    }
+
+    /// 在同一个 Wi-Fi 下加入：两边核对数字。
+    private static func pairNearby(_ guest: SyncTestDevice, with host: SyncTestDevice) async {
+        host.engine.openPairingWindow()
+        await host.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+        guest.engine.pair(at: host.endpoint)
+        await confirm(guest, host)
+    }
+
+    private static func confirm(_ a: SyncTestDevice, _ b: SyncTestDevice) async {
+        await waitUntil("两边都显示数字") { [a, b].allSatisfy { if case .verifying = $0.now.pairing { true } else { false } } }
+        [a, b].forEach { $0.engine.confirmPairing(matches: true) }
+    }
+
+    /// 一台买了开通码，另一台点了试用，然后才凑到一起：不管谁加入谁，都用买来的那个。退款以后两台都断开。
+    private static func paidCodeBeatsATrial(_ program: String) async throws {
+        let shop = try await Shop(program)
+        defer { shop.close() }
+        for (days, joinsNearby, paidJoins) in [(365, true, true), (0, false, true), (30, true, false)] {
+            let paid = try device("买了的"), trial = try device("试用的")
+            defer { [paid, trial].forEach { $0.shutDown() } }
+            await paid.createSpace()
+            await trial.createSpace()
+            let code = try shop.sell(days: days)
+            expectNil(await paid.engine.useRelay(address: shop.relay.address, code: code))
+            // 试用的后开通，时间更新。
+            try await Task.sleep(for: .milliseconds(20))
+            expectNil(await trial.engine.startTrial(at: shop.relay.address))
+            for each in [paid, trial] { await each.expect("登录中继") { $0.status.relay.state == .online } }
+            let (guest, host) = paidJoins ? (paid, trial) : (trial, paid)
+            if joinsNearby { await pairNearby(guest, with: host) } else { try await connect(guest, to: host) }
+            await waitUntil("两台都用买来的", within: 20) {
+                [paid, trial].allSatisfy { $0.engine.relaySettings?.code == code && $0.status.relay.state == .online && $0.status.relay.plan?.isTrial != true }
+            }
+            // 在同一个 Wi-Fi 下是直连的，不经过服务器，退款以后也照常。
+            if joinsNearby { await waitUntil("连上了") { paid.isConnected(to: trial) && trial.isConnected(to: paid) } } else { await expectRelayed(paid, trial) }
+            try shop.refund(code)
+            await waitUntil("退款后两台都断开", within: 20) { [paid, trial].allSatisfy { $0.status.relay.state == .failed(.accessDenied) } }
+            if !joinsNearby { await waitUntil("彼此也断开了", within: 20) { !paid.isConnected(to: trial) && !trial.isConnected(to: paid) } }
+        }
+    }
+
+    /// 买来的已经退款，就不能再顶掉别人的试用。
+    private static func trialBeatsARefundedCode(_ program: String) async throws {
+        let shop = try await Shop(program)
+        let a = try device("退款的"), b = try device("试用的")
+        defer { [a, b].forEach { $0.shutDown() }; shop.close() }
+        await a.createSpace()
+        await b.createSpace()
+        let code = try shop.sell(days: 365)
+        expectNil(await a.engine.useRelay(address: shop.relay.address, code: code))
+        await a.expect("登录中继") { $0.status.relay.state == .online }
+        try shop.refund(code)
+        await a.expect("停用了", within: 20) { $0.status.relay.state == .failed(.accessDenied) }
+        expectNil(await b.engine.startTrial(at: shop.relay.address))
+        await b.expect("登录中继") { $0.status.relay.state == .online }
+        let trial = b.engine.relaySettings!.code
+        try await connect(a, to: b)
+        await waitUntil("都用试用的", within: 20) { [a, b].allSatisfy { $0.engine.relaySettings?.code == trial && $0.status.relay.state == .online } }
+        await expectRelayed(a, b)
+    }
+
+    /// 两台都点了「连接另一台电脑」，又同时点了对方：照样只出来一组数字。
+    private static func bothClickConnect(_: String) async throws {
+        for _ in 0..<5 {
+            let a = try device("甲"), b = try device("乙")
+            defer { [a, b].forEach { $0.shutDown() } }
+            for each in [a, b] {
+                await each.createSpace()
+                each.engine.openPairingWindow()
+                await each.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+            }
+            let (toA, toB) = (a.endpoint, b.endpoint)
+            a.engine.pair(at: toB)
+            b.engine.pair(at: toA)
+            await waitUntil("两边都显示数字") { [a, b].allSatisfy { if case .verifying = $0.now.pairing { true } else { false } } }
+            guard case let .verifying(one, _, _, _) = a.now.pairing, case let .verifying(two, _, _, _) = b.now.pairing else { continue }
+            expectEqual(one, two)
+            [a, b].forEach { $0.engine.confirmPairing(matches: true) }
+            await waitUntil("都加好了") { a.status.devices.count == 1 && b.status.devices.count == 1 }
+            expectEqual(a.engine.recoveryCode, b.engine.recoveryCode)
+        }
     }
 
     private static func renewalReachesEveryDevice(_ program: String) async throws {
@@ -320,6 +419,25 @@ extension SyncRelayTests {
         mac.engine.refreshConnections()
         await expectRelayed(mac, pc)
         await waitUntil("Mac 也换成新的") { mac.engine.relaySettings?.code == another }
+    }
+
+    /// PC 上买过开通码，再用连接码加入正在试用的 Mac：Mac 也换成买来的。
+    private static func windowsBringsAPaidCode(_ program: String, _ windows: String) async throws {
+        let shop = try await Shop(program)
+        let mac = try device("Mac"), pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)
+        defer { mac.shutDown(); pc.shutDown(); shop.close() }
+        await pc.expect("启动") { $0.status?.id != nil }
+        pc.run("create")
+        let code = try shop.sell(days: 365)
+        expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": code]).reason, nil)
+        await mac.createSpace()
+        expectNil(await mac.engine.startTrial(at: shop.relay.address))
+        await mac.expect("登录中继") { $0.status.relay.state == .online }
+        mac.engine.createInvite()
+        await mac.expect("有了连接码") { $0.status.invite != nil }
+        pc.run("enter", ["code": mac.status.invite!.invite.text(omitting: nil)])
+        await waitUntil("都用买来的", within: 20) { mac.engine.relaySettings?.code == code && pc.now.status?.plan?.trial == false }
+        await expectRelayed(mac, pc)
     }
 
     private static func windowsJoinsWithAConnectionCode(_ program: String, _ windows: String) async throws {

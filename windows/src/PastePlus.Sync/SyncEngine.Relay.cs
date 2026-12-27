@@ -19,6 +19,8 @@ internal sealed record SyncApproval(SyncLink Link, SyncHello Hello, SyncJoinRequ
 public sealed partial class SyncEngine
 {
     private readonly SyncRelayClient _relay;
+    /// <summary>别的设备带来的试用。本机用的是买来的开通码，正等服务器说它还能不能用。</summary>
+    private SyncRelaySettings? _heldTrial;
     private readonly Dictionary<string, double> _lastRelayedDial = [];
     /// <summary>想加入、正等着用户同意的设备。</summary>
     private readonly Dictionary<string, SyncApproval> _approvals = [];
@@ -45,7 +47,10 @@ public sealed partial class SyncEngine
         if (old is not null && SyncRelayAddress.Parse(old.Address) == server) question = question with { Previous = old.Code };
         var (answer, problem) = await SyncRelayErrand.RunAsync(question, server).ConfigureAwait(false);
         if (answer is null) Log($"relay turned down {question.Type}: {problem}");
-        else await Queue.InvokeAsync(() => Use(new SyncRelaySettings(address, answer.Access ?? question.Access ?? "", SyncClock.WallMillis))).ConfigureAwait(false);
+        else await Queue.InvokeAsync(() => Use(new SyncRelaySettings(address, answer.Access ?? question.Access ?? "", SyncClock.WallMillis)
+        {
+            IsTrial = question.Type == "trial" || answer.Plan is { IsTrial: true },
+        })).ConfigureAwait(false);
         return problem;
     }
 
@@ -79,9 +84,56 @@ public sealed partial class SyncEngine
 
     public Task<SyncRelaySettings?> RelaySettingsAsync() => Queue.InvokeAsync(() => Vault.Relay);
 
+    /// <summary>
+    /// 别的设备那里有一份更新的设置：跟上，再告诉其他设备。
+    ///
+    /// 只有一种不跟：它是试用，本机用的是买来的开通码。两台各自开通过再凑到一起时，留下付过钱的那个。
+    /// </summary>
+    private void Follow(SyncRelaySettings theirs, string? id)
+    {
+        if (!theirs.IsValid || theirs.ChangedAt <= (Vault.Relay?.ChangedAt ?? 0)) return;
+        // 本机的已经不能用了，例如退了款，就照常跟上。
+        if (Vault.Relay is { OutranksTrials: true } own && theirs is { IsTrial: true, Address.Length: > 0 }
+            && _relay.State is not (SyncRelayState.Expired or SyncRelayState.AccessDenied))
+        {
+            // 还不知道本机的能不能用，等服务器回话。
+            if (_relay.State != SyncRelayState.Online)
+            {
+                _heldTrial = theirs;
+                return;
+            }
+            // 当成刚改过的，所有设备就都会跟上它。
+            Adopt(own with { ChangedAt = theirs.ChangedAt + 1 });
+            BroadcastInfo();
+            return;
+        }
+        Adopt(theirs);
+        BroadcastInfo(except: id);
+    }
+
+    /// <summary>服务器回话了：记下现在用的是不是试用，再处理刚才没有决定的。</summary>
+    private void ReviewRelaySettings()
+    {
+        var isTrial = _relay.Plan is { IsTrial: true };
+        if (_relay.State == SyncRelayState.Online && Vault.Relay is { } settings && settings.IsTrial != isTrial)
+        {
+            Vault.Relay = settings with { IsTrial = isTrial };
+            SaveSoon();
+        }
+        if (_heldTrial is { } trial)
+        {
+            _heldTrial = null;
+            Follow(trial, null);
+        }
+        // 退款或到期。换码之前接通的连接记在原来的码上，服务器不会替我们断开。
+        if (_relay.State is not (SyncRelayState.Expired or SyncRelayState.AccessDenied)) return;
+        foreach (var link in _links.Values.Where(link => link.IsRelayed).ToList()) link.Close();
+    }
+
     private void Adopt(SyncRelaySettings settings)
     {
         if (!settings.IsValid) return;
+        _heldTrial = null;
         Vault.Relay = settings;
         SaveNow();
         UpdateRelay();
@@ -98,6 +150,7 @@ public sealed partial class SyncEngine
         _relay.Log = Log;
         _relay.OnChange = () =>
         {
+            ReviewRelaySettings();
             RemindOfPlan();
             EmitStatus();
         };

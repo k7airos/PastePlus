@@ -80,6 +80,14 @@ public sealed record SyncRelayAddress
 public sealed record SyncRelaySettings(
     [property: JsonPropertyName("url")] string Address, string Code, [property: JsonPropertyName("at")] long ChangedAt)
 {
+    /// <summary>免费试用领来的。</summary>
+    [JsonPropertyName("trial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsTrial { get; init; }
+
+    /// <summary>买来的开通码，或者自己的服务器：别的电脑带来的试用不能把它换掉。</summary>
+    [JsonIgnore]
+    internal bool OutranksTrials => Address.Length > 0 && !IsTrial;
+
     [JsonIgnore]
     internal bool IsValid => Encoding.UTF8.GetByteCount(Code) <= 128 && Encoding.UTF8.GetByteCount(Address) <= 300
         && (Address.Length == 0 || SyncRelayAddress.Parse(Address) is not null);

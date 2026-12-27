@@ -118,6 +118,8 @@ public final class SyncEngine: @unchecked Sendable {
     var isRecalling = false
     lazy var transport = SyncTransport(engine: self)
     let relay: SyncRelayClient
+    /// 别的设备带来的试用。本机用的是买来的开通码，正等服务器说它还能不能用。
+    var heldTrial: SyncRelaySettings?
     /// 这台电脑现在有没有网络。
     var hasNetwork = true
     var lastRelayedDial: [String: TimeInterval] = [:]
