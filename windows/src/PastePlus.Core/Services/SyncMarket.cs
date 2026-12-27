@@ -24,7 +24,7 @@ public static partial class SyncMarket
     /// <summary>买共享卡的网页。空着的话，界面上不出现「购买」。</summary>
     public static string? ShopPage => "https://akang.store" + L("/sync/", "/en/sync/");
 
-    public static string OfficialName => L("早早集市", "Zaozao Market");
+    public static string OfficialName => L("早早集市", "Z-Market");
 
     public static string OwnName => L("自己的服务器", "Your Own Server");
 
@@ -34,7 +34,7 @@ public static partial class SyncMarket
     {
         if (IsOfficial(relay.Address)) return OfficialName;
         // 名字由架它的人起，不能让它冒充官方的。
-        var isPretending = relay.Name.Contains("早早集市", StringComparison.Ordinal) || relay.Name.Contains("zaozao", StringComparison.OrdinalIgnoreCase);
+        var isPretending = new[] { "早早集市", "zaozao", "z-market" }.Any(name => relay.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
         return relay.Name.Length == 0 || isPretending ? OwnName : relay.Name;
     }
 
@@ -93,8 +93,8 @@ public static partial class SyncMarket
 
         public string Title => Kind switch
         {
-            GaugeKind.Day => L("今天还能传", "Left today"),
-            GaugeKind.Month => L("本月还能传", "Left this month"),
+            GaugeKind.Day => L("今天还剩", "Left today"),
+            GaugeKind.Month => L("本月还剩", "This month"),
             _ => L("还能用", "Time left"),
         };
     }
@@ -128,7 +128,7 @@ public static partial class SyncMarket
     {
         if (plan.IsOver) return L("已到期", "Expired");
         var days = (int)Math.Ceiling((plan.End - DateTimeOffset.UtcNow).TotalDays);
-        return days > 1 ? L($"{days} 天", $"{days} days") : L("不到 1 天", "Less than a day");
+        return days > 1 ? L($"{days} 天", $"{days} days") : L("不到 1 天", "Under a day");
     }
 
     /// <summary>服务器按 1024 进位设上限，照着显示才是整数。</summary>

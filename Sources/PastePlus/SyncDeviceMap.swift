@@ -474,7 +474,7 @@ private struct SyncMarketStop: ButtonStyle {
             .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.3), value: isPressed)
             .contentShape(Circle().inset(by: -5))
             .onHover { isHovered = $0 }
-            .help(stop.isSuggestion ? L("用早早集市就能连上", "Use Zaozao Market to connect") : SyncMarket.name(of: stop.relay))
+            .help(stop.isSuggestion ? L("用早早集市就能连上", "Use Z-Market to connect") : SyncMarket.name(of: stop.relay))
             .accessibilityLabel(stop.label)
         }
 

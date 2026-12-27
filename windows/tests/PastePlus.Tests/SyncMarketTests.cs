@@ -17,6 +17,7 @@ public sealed class SyncMarketTests
         Assert.Equal(SyncMarket.OwnName, SyncMarket.NameOf(Relay(SyncRelayState.Online)));
         Assert.Equal(SyncMarket.OwnName, SyncMarket.NameOf(Relay(SyncRelayState.Online, name: "早早集市 官方")));
         Assert.Equal(SyncMarket.OwnName, SyncMarket.NameOf(Relay(SyncRelayState.Online, name: "ZaoZao Market")));
+        Assert.Equal(SyncMarket.OwnName, SyncMarket.NameOf(Relay(SyncRelayState.Online, name: "Z-Market")));
         Assert.False(SyncMarket.IsOfficial("https://relay.example.com"));
         Assert.False(SyncMarket.IsOfficial(""));
     }

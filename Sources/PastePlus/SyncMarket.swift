@@ -15,7 +15,7 @@ enum SyncMarket {
         return SyncRelayAddress(userInput: "relay.akang.store")?.text
     }()
 
-    static var officialName: String { L("早早集市", "Zaozao Market") }
+    static var officialName: String { L("早早集市", "Z-Market") }
 
     /// 还能用多久。
     static func describe(_ plan: SyncRelayPlan) -> String {
@@ -70,8 +70,8 @@ enum SyncMarket {
         var isLow: Bool { left <= 0.1 }
         var title: String {
             switch id {
-            case .day: L("今天还能传", "Left today")
-            case .month: L("本月还能传", "Left this month")
+            case .day: L("今天还剩", "Left today")
+            case .month: L("本月还剩", "This month")
             case .time: L("还能用", "Time left")
             }
         }
@@ -105,7 +105,7 @@ enum SyncMarket {
     private static func remaining(_ plan: SyncRelayPlan) -> String {
         if plan.isOver { return L("已到期", "Expired") }
         let days = Int((plan.end.timeIntervalSinceNow / 86400).rounded(.up))
-        return days > 1 ? L("\(days) 天", "\(days) days") : L("不到 1 天", "Less than a day")
+        return days > 1 ? L("\(days) 天", "\(days) days") : L("不到 1 天", "Under a day")
     }
 
     /// 剪贴板上刚好是一个共享卡卡号，例如刚从订单里复制的。
@@ -120,7 +120,7 @@ enum SyncMarket {
     static func name(of relay: SyncRelayStatus) -> String {
         if isOfficial(relay.address) { return officialName }
         // 名字由架它的人起，不能让它冒充官方的。
-        let isPretending = ["早早集市", "zaozao"].contains { relay.name.localizedCaseInsensitiveContains($0) }
+        let isPretending = ["早早集市", "zaozao", "z-market"].contains { relay.name.localizedCaseInsensitiveContains($0) }
         return relay.name.isEmpty || isPretending ? L("自己的服务器", "Your Own Server") : relay.name
     }
 

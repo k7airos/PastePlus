@@ -387,9 +387,9 @@ public static class SettingsSearchCatalog
             SectionId: "sync",
             SectionTitle: SectionTitle("sync"),
             GroupTitle: L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
-            Title: Services.SyncMarket.OfficialAddress is null ? Services.SyncMarket.OwnName : L("早早集市和自己的服务器", "Zaozao Market and Your Own Server"),
+            Title: Services.SyncMarket.OfficialAddress is null ? Services.SyncMarket.OwnName : L("早早集市和自己的服务器", "Z-Market and Your Own Server"),
             Summary: L("通过服务器同步，全程加密", "Sync through a server, fully encrypted"),
-            Keywords: "market zaozao relay server self-host access invite entry code quota data 早早集市 集市 邀请码 入场码 流量 中继 中转 服务器 自建 自己搭 准入码 外网 异地 公司 不在同一 wifi",
+            Keywords: "z-market zaozao relay server self-host access invite entry code quota data 早早集市 集市 邀请码 入场码 流量 中继 中转 服务器 自建 自己搭 准入码 外网 异地 公司 不在同一 wifi",
             TargetId: "sync_relay"),
         new(
             Id: "sync.limit",

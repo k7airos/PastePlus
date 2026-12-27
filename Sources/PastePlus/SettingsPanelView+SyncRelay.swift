@@ -146,95 +146,158 @@ struct SyncMarketJoin: View {
         }
     }
 
-    /// 要等服务器回话的按钮。等的时候转圈，宽度不变。
     private func askButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .opacity(desk.isAsking ? 0 : 1)
-                .overlay { if desk.isAsking { ProgressView().controlSize(.small) } }
-        }
-        .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+        Button(action: action) { SyncAskLabel(title: title, isAsking: desk.isAsking) }
+            .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+    }
+}
+
+/// 要等服务器回话的按钮上的字。等的时候转圈，宽度不变。
+private struct SyncAskLabel: View {
+    let title: String
+    let isAsking: Bool
+
+    var body: some View {
+        Text(title)
+            .opacity(isAsking ? 0 : 1)
+            .overlay { if isAsking { ProgressView().controlSize(.small) } }
     }
 }
 
 // MARK: - 共享卡
 
 /// 点开早早集市看到的小卡片：谁在用这张卡、流量和期限各剩多少，续费和停用也在这里。
+///
+/// 填卡号时在原地换成另一页，卡片的大小不变：弹出以后再变高，上下会被裁掉。
 struct SyncMarketDetail: View {
     @ObservedObject var sync: SyncController
     @ObservedObject var desk: SyncMarketDesk
     let onLeave: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didCopy = false
+
+    private static let width: CGFloat = 280
+    private static let padding: CGFloat = 16
 
     private var relay: SyncRelayStatus { sync.status.relay }
     private var isOfficial: Bool { SyncMarket.isOfficial(relay.address) }
     /// 买来的才能分给别人。
     private var isShareable: Bool { isOfficial && relay.state == .online && relay.plan?.isTrial != true }
+    private var isEditing: Bool { desk.draft.choice != .none }
 
     var body: some View {
+        ZStack(alignment: .topLeading) {
+            overview
+                .opacity(isEditing ? 0 : 1)
+                .offset(x: isEditing && !reduceMotion ? -24 : 0)
+                .allowsHitTesting(!isEditing)
+                .accessibilityHidden(isEditing)
+            if isEditing {
+                entry.transition(reduceMotion ? .opacity : .offset(x: 24).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: isEditing)
+        .padding(Self.padding)
+        .frame(width: Self.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .syncPopover()
+    }
+
+    // MARK: 平时
+
+    private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(isShareable ? L("\(SyncMarket.officialName)共享卡", "\(SyncMarket.officialName) Shared Pass") : SyncMarket.name(of: relay))
-                        .font(PanelDesign.bodyFont.weight(.semibold))
-                        .foregroundStyle(PanelDesign.textPrimary)
-                        .lineLimit(1)
+                    title(isShareable ? L("\(SyncMarket.officialName)共享卡", "\(SyncMarket.officialName) Shared Pass") : SyncMarket.name(of: relay))
                     Spacer(minLength: 0)
-                    if relay.plan?.isTrial == true {
-                        Text(L("试用中", "Trial"))
-                            .font(PanelDesign.captionFont)
-                            .foregroundStyle(PanelDesign.textMuted)
-                    }
+                    if relay.plan?.isTrial == true { caption(L("试用中", "Trial")) }
                 }
-                if let note {
-                    Text(note)
-                        .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if let note { caption(note) }
             }
             if let seats = SyncMarket.seats(of: relay) { row(of: seats) }
-            VStack(spacing: 10) {
-                ForEach(SyncMarket.gauges(of: relay)) { gauge in
-                    VStack(spacing: 5) {
-                        HStack(spacing: 8) {
-                            Text(gauge.title).foregroundStyle(PanelDesign.textSecondary)
-                            Spacer(minLength: 8)
-                            Text(gauge.text)
-                                .foregroundStyle(gauge.isLow ? PanelDesign.warning : PanelDesign.textPrimary)
-                                .monospacedDigit()
-                                .contentTransition(.numericText())
-                        }
-                        .font(PanelDesign.bodyFont)
-                        if gauge.id != .time { bar(gauge) }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+            let gauges = SyncMarket.gauges(of: relay)
+            if !gauges.isEmpty {
+                HStack(alignment: .top, spacing: 8) { ForEach(gauges) { figure($0) } }
             }
-            if desk.draft.choice != .none || desk.error != nil {
-                SyncMarketJoin(desk: desk, relay: relay, isRenewing: true)
-            } else {
-                HStack(spacing: 8) {
-                    Button(L("停用", "Turn Off"), action: onLeave)
-                        .buttonStyle(.plain)
-                        .font(PanelDesign.labelFont)
-                        .foregroundStyle(PanelDesign.textMuted)
-                    Spacer(minLength: 8)
-                    if isShareable {
-                        Button(didCopy ? L("已复制", "Copied") : L("复制卡号", "Copy Pass"), action: copy)
-                            .buttonStyle(CapsuleActionButtonStyle())
-                    }
-                    if let change {
-                        Button(change) { desk.edit(isOfficial ? .official : .own) }
-                            .buttonStyle(CapsuleActionButtonStyle(isProminent: isOfficial))
-                    }
-                }
+            HStack(spacing: 8) {
+                button(L("停用", "Turn Off"), isAlone: change == nil, action: onLeave)
+                if let change { button(change) { desk.edit(isOfficial ? .official : .own) } }
             }
         }
-        .padding(16)
-        .frame(width: 280)
-        .syncPopover()
+    }
+
+    /// 上面小字说是什么，下面大字是还剩多少。
+    private func figure(_ gauge: SyncMarket.Gauge) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            caption(gauge.title)
+            Text(gauge.text)
+                .font(.system(size: 15, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(gauge.isLow ? PanelDesign.warning : PanelDesign.textPrimary)
+                .contentTransition(.numericText())
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: 填卡号
+
+    private var entry: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                title(isOfficial ? change ?? L("输入卡号", "Enter Pass") : L("更改服务器", "Change Server"))
+                Spacer(minLength: 0)
+                if !isOfficial {
+                    link(L("搭建方法", "How to Set It Up")) { NSWorkspace.shared.open(SyncMarket.Page.hosting) }
+                } else if let shop = SyncMarket.Page.shop {
+                    link(L("买共享卡", "Buy a Pass")) { NSWorkspace.shared.open(shop) }
+                }
+            }
+            SyncMarketFields(draft: $desk.draft, isStacked: true, onSubmit: desk.save)
+            if let error = desk.error {
+                caption(error, color: PanelDesign.danger)
+            } else if isOfficial {
+                caption(L("没用完的天数会接在后面", "Unused days are added on top"))
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                button(L("取消", "Cancel"), action: desk.close)
+                button(isOfficial ? L("开通", "Activate") : L("保存", "Save"), isProminent: true, action: desk.save)
+                    .disabled(!desk.draft.isComplete)
+            }
+        }
+        .disabled(desk.isAsking)
+    }
+
+    // MARK: 零件
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(PanelDesign.bodyFont.weight(.semibold)).foregroundStyle(PanelDesign.textPrimary).lineLimit(1)
+    }
+
+    private func caption(_ text: String, color: Color = PanelDesign.textMuted) -> some View {
+        Text(text).font(PanelDesign.captionFont).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func link(_ text: String, action: @escaping () -> Void) -> some View {
+        Button(text, action: action)
+            .buttonStyle(.plain)
+            .font(PanelDesign.labelFont)
+            .foregroundStyle(PanelDesign.accent)
+    }
+
+    /// 底下的按钮一样宽，占满一行。
+    private func button(_ text: String, isAlone: Bool = false, isProminent: Bool = false, action: @escaping () -> Void) -> some View {
+        let row = Self.width - Self.padding * 2
+        return Button(action: action) {
+            SyncAskLabel(title: text, isAsking: isProminent && desk.isAsking)
+                .frame(width: isAlone ? row - 24 : (row - 8) / 2 - 24)
+        }
+        .buttonStyle(CapsuleActionButtonStyle(isProminent: isProminent))
     }
 
     /// 每个位置一格：自己的电脑、朋友的、空着的。
@@ -251,19 +314,17 @@ struct SyncMarketDetail: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(seats.text).foregroundStyle(PanelDesign.textPrimary).monospacedDigit()
                 if seats.others > 0, !seats.mine.isEmpty {
-                    Text(L("其中 \(seats.others) 台是别人的", "\(seats.others) not yours")).foregroundStyle(PanelDesign.textMuted)
+                    Text(L("\(seats.others) 台是别人的", "\(seats.others) not yours")).foregroundStyle(PanelDesign.textMuted)
+                }
+                Spacer(minLength: 0)
+                if isShareable {
+                    link(didCopy ? L("已复制", "Copied") : L("复制卡号", "Copy Pass"), action: copy)
+                        .help(L("发给朋友就能一起用，互相看不到内容", "Send it to a friend to share. You can't see each other's content"))
                 }
             }
             .font(PanelDesign.bodyFont)
-            if isShareable {
-                Text(seats.isFull ? L("位置满了，有电脑下线才能再加", "All spots are taken until a computer goes offline")
-                    : L("可以分给朋友，各用各的，互相看不到", "Share it with friends. You can't see each other's content"))
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .lineLimit(1)
         }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -287,19 +348,6 @@ struct SyncMarketDetail: View {
                 .frame(width: side, height: side)
                 .help(L("空着", "Free"))
         }
-    }
-
-    private func bar(_ gauge: SyncMarket.Gauge) -> some View {
-        Capsule().fill(PanelDesign.textDim.opacity(0.25))
-            .overlay {
-                GeometryReader { proxy in
-                    Capsule().fill(gauge.isLow ? PanelDesign.warning : PanelDesign.accent)
-                        .frame(width: max(gauge.left > 0 ? 4 : 0, proxy.size.width * gauge.left))
-                }
-            }
-            .frame(height: 4)
-            .animation(.smooth(duration: 0.6), value: gauge.left)
-            .accessibilityHidden(true)
     }
 
     private func copy() {
@@ -379,17 +427,20 @@ struct SyncMarketLink: View {
 
 struct SyncMarketFields: View {
     @Binding var draft: SyncMarketDraft
+    /// 放在窄的地方，两个输入框上下排。
+    var isStacked = false
     var onSubmit: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 8) {
+        let layout = isStacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
             if draft.choice == .own {
                 PanelTextField(placeholder: L("地址，例如 relay.example.com", "Address, e.g. relay.example.com"), text: $draft.address, onSubmit: onSubmit)
             }
             if draft.choice != .none {
                 PanelTextField(
                     placeholder: draft.choice == .own ? L("邀请码", "Invite code") : L("共享卡卡号", "Shared Pass"), text: $draft.code,
-                    width: draft.choice == .own ? PanelDesign.slotStandardWidth : nil, isMonospaced: true, onSubmit: onSubmit
+                    width: draft.choice == .own && !isStacked ? PanelDesign.slotStandardWidth : nil, isMonospaced: true, onSubmit: onSubmit
                 )
             }
         }

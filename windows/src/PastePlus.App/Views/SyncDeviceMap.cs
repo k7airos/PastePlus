@@ -648,7 +648,7 @@ internal sealed class SyncMarketStop
         var name = isSuggestion ? SyncMarket.OfficialName : SyncMarket.NameOf(relay);
         AutomationProperties.SetName(Element, string.Join(L("，", ", "),
             gauges.Select(gauge => $"{gauge.Title} {gauge.Text}").Prepend(isSuggestion ? null : SyncMarket.Seats(relay)?.Text).Prepend(name).OfType<string>()));
-        ToolTipService.SetToolTip(Element, isSuggestion ? L("用早早集市就能连上", "Use Zaozao Market to connect") : name);
+        ToolTipService.SetToolTip(Element, isSuggestion ? L("用早早集市就能连上", "Use Z-Market to connect") : name);
     }
 
     private bool IsBusy
