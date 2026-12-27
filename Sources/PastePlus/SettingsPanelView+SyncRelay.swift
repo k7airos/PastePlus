@@ -287,7 +287,7 @@ struct SyncRelayCard: View {
 
     private var summary: String {
         var lines = [explanation]
-        if isEnabled, !isExpired, let plan = status.plan { lines.append(SyncMarket.describe(plan)) }
+        if isEnabled, !isExpired, status.state != .failed(.accessDenied), let plan = status.plan { lines.append(SyncMarket.describe(plan)) }
         if current == .own { lines.append(status.address.replacingOccurrences(of: "https://", with: "")) }
         return lines.joined(separator: "\n")
     }
@@ -316,7 +316,7 @@ struct SyncRelayCard: View {
         case .unreachable: L("连不上服务器，正在重试。同一 Wi-Fi 下不受影响", "Can't reach the server. Retrying. Devices on the same network aren't affected")
         case .accessDenied, .unknownInvite, .trialUnavailable:
             draft.choice == .official || current == .official
-                ? L("开通码不对，请核对一下", "The code isn't right. Check it and try again")
+                ? L("开通码不对，或者已经停用", "The code is wrong or no longer valid")
                 : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
         case .tooManyDevices: L("用这个码在线的设备太多了", "Too many devices are online with this code")
         case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")

@@ -84,7 +84,7 @@ public static partial class SyncMarket
     public static string Summary(SyncRelayStatus relay, bool isOn, bool hasNetwork, int count)
     {
         var text = Describe(relay, isOn, hasNetwork, count);
-        if (isOn && relay is { Plan: { } plan, State: not SyncRelayState.Expired }) text += $"\n{Describe(plan)}";
+        if (isOn && relay is { Plan: { } plan, State: not (SyncRelayState.Expired or SyncRelayState.AccessDenied) }) text += $"\n{Describe(plan)}";
         return IsOfficial(relay.Address) ? text : $"{text}\n{relay.Address.Replace("https://", "", StringComparison.Ordinal)}";
     }
 
@@ -124,7 +124,7 @@ public static partial class SyncMarket
         {
             case SyncRelayState.Unreachable: return L("连不上服务器，正在重试。同一 Wi-Fi 下不受影响", "Can't reach the server. Retrying. Devices on the same network aren't affected");
             case SyncRelayState.AccessDenied or SyncRelayState.UnknownInvite or SyncRelayState.TrialUnavailable:
-                return isOfficial ? L("开通码不对，请核对一下", "The code isn't right. Check it and try again")
+                return isOfficial ? L("开通码不对，或者已经停用", "The code is wrong or no longer valid")
                     : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid");
             case SyncRelayState.TooManyDevices: return L("用这个码在线的设备太多了", "Too many devices are online with this code");
             case SyncRelayState.Incompatible: return L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ");

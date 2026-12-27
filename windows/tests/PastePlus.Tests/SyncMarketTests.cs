@@ -84,6 +84,9 @@ public sealed class SyncMarketTests
         // 到期以后，这一句就是状态本身，不用再说一遍。
         var ended = Relay(SyncRelayState.Expired) with { Plan = new SyncRelayPlan(1, IsTrial: true) };
         using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("试用已结束，同一 Wi-Fi 下照常同步\nrelay.example.com", SyncMarket.Summary(ended, true, true, 0));
+        // 退款后码被停用：不再写还能用到哪天。
+        var refunded = Relay(SyncRelayState.AccessDenied) with { Address = SyncMarket.OfficialAddress, Plan = new SyncRelayPlan(4_000_000_000) };
+        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("开通码不对，或者已经停用", SyncMarket.Summary(refunded, true, true, 0));
         using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans))
             Assert.Equal("已连接，需要时会自动使用\n用到 2099 年 3 月 5 日\nrelay.example.com", SyncMarket.Summary(Relay(SyncRelayState.Online) with { Plan = plan }, true, true, 0));
     }
