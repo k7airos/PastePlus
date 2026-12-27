@@ -24,6 +24,8 @@ type plan struct {
 	Trial bool   `json:"trial,omitempty"`
 	// 续费时换成了哪一个（哈希）。其他电脑拿到新的之前，旧的照样能用。
 	Next string `json:"next,omitempty"`
+	// 退款停用了，天数已经扣掉。
+	Off bool `json:"off,omitempty"`
 }
 
 // term 给设备看：用到什么时候，是不是试用。没有期限的准入码没有这一项。
@@ -48,27 +50,56 @@ func (a *accounts) entry(hash string) (codeEntry, bool) {
 }
 
 // lookup 认出一个准入码。续过费的，顺着找到现在用的那一个。
+//
+// 先换成新的，再看能不能用：续过费以后只退了旧的那一笔，手里还是旧码的电脑也不该断。
 func (a *accounts) lookup(hash string) (string, codeEntry, bool) {
+	hash = a.current(hash)
+	entry, exists := a.entry(hash)
+	return hash, entry, exists
+}
+
+func (a *accounts) current(hash string) string {
 	for range 100 {
-		entry, exists := a.entry(hash)
-		if !exists {
+		plan := a.plans[hash]
+		if plan == nil || plan.Next == "" {
 			break
 		}
-		if plan := a.plans[hash]; plan == nil || plan.Next == "" {
-			return hash, entry, true
-		} else {
-			hash = plan.Next
+		hash = plan.Next
+	}
+	return hash
+}
+
+// cancel 退款停用时算清天数。几次续费的天数是一段接一段排的，只拿走退款的这一段里还没用掉的：
+// 后面续的往前挪；后面没有续的，就回到前面买过、还没用完的那一个。
+func (a *accounts) cancel(hash string, days int, now time.Time) {
+	plan := a.plans[hash]
+	plan.Off, a.isUrgent = true, true
+	begins := plan.Until - int64(days)*daySeconds
+	unused := max(0, plan.Until-max(now.Unix(), begins))
+	plan.Until -= unused
+	if last := a.current(hash); last != hash {
+		for next := a.plans[plan.Next]; next != nil; next = a.plans[next.Next] {
+			next.Until -= unused
+		}
+		return
+	}
+	previous := ""
+	for older, plan := range a.plans {
+		if older != hash && !plan.Off && a.current(older) == hash && (previous == "" || plan.Until > a.plans[previous].Until) {
+			previous = older
 		}
 	}
-	return "", codeEntry{}, false
+	if previous != "" {
+		a.plans[previous].Next, plan.Next = "", previous
+	}
 }
 
 // known 同上。名单里没有的话，先看看是不是刚加进去，不用等下一次定时重读。
-func (a *accounts) known(hash string) (string, codeEntry, bool) {
+func (a *accounts) known(hash string, now time.Time) (string, codeEntry, bool) {
 	if hash, entry, exists := a.lookup(hash); exists {
 		return hash, entry, true
 	}
-	a.readList()
+	a.readList(now)
 	return a.lookup(hash)
 }
 
@@ -102,7 +133,7 @@ func (a *accounts) redeem(code, previous string, now time.Time) (*term, string) 
 	if a.config.open {
 		return nil, ""
 	}
-	hash, entry, exists := a.known(hashCode(code))
+	hash, entry, exists := a.known(hashCode(code), now)
 	if !exists {
 		return nil, "access"
 	}
@@ -194,7 +225,7 @@ func (a *accounts) count(now time.Time) (trials, paid int) {
 	defer a.mu.Unlock()
 	for _, plan := range a.plans {
 		switch {
-		case plan.Until <= now.Unix() || plan.Next != "":
+		case plan.Until <= now.Unix() || plan.Next != "" || plan.Off:
 		case plan.Trial:
 			trials++
 		default:

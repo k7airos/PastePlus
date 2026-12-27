@@ -80,6 +80,7 @@ func serve(arguments []string) error {
 	text(flags, &c.host, "host", "", "public host name clients connect to, for example relay.example.com")
 	text(flags, &c.codesFile, "codes", "", "access list, one code per user (see: pasteplus-relay code)")
 	text(flags, &c.code, "code", "", "a single access code shared by all your devices")
+	text(flags, &c.adminKey, "admin-key", "", "lets a shop create codes and turn them off over HTTPS; at least 32 characters, empty for off")
 	toggle(flags, &c.open, "open", "let anyone in without a code; quotas then apply per address")
 	text(flags, &c.usageFile, "usage", "", "file that keeps daily and monthly traffic per code")
 	toggle(flags, &c.trustProxy, "trust-proxy", "take the client address from X-Forwarded-For")
@@ -113,6 +114,9 @@ func serve(arguments []string) error {
 	}
 	if c.code != "" && len(c.code) < 12 {
 		return errors.New("-code must have at least 12 characters")
+	}
+	if c.adminKey != "" && (len(c.adminKey) < minAdminKey || c.codesFile == "" || c.usageFile == "") {
+		return fmt.Errorf("-admin-key must have at least %d characters and needs -codes and -usage", minAdminKey)
 	}
 	if c.memory < 96<<20 {
 		return errors.New("at least 96 MB of memory is needed")
@@ -241,18 +245,18 @@ func addCodes(arguments []string) error {
 	devices := flags.Int("devices", 0, "devices online at the same time, 0 for the server default")
 	disable := flags.String("disable", "", "turn off this code instead of adding any, for example after a refund")
 	flags.Parse(arguments)
-	file, err := readCodes(*path)
-	if err != nil && (*disable != "" || !errors.Is(err, os.ErrNotExist)) {
-		return err
-	}
 	if *disable != "" {
-		index := slices.IndexFunc(file.Codes, func(entry codeEntry) bool { return strings.EqualFold(entry.Hash, hashCode(*disable)) })
-		if index < 0 {
-			return fmt.Errorf("this code is not in %s", *path)
+		var name string
+		err := editCodes(*path, func(file *codeFile) error {
+			if name = file.disable(*disable); name == "" {
+				return fmt.Errorf("this code is not in %s", *path)
+			}
+			return nil
+		})
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "%q is off. A running relay picks it up within 10 seconds.\n", name)
 		}
-		file.Codes[index].Disabled = true
-		fmt.Fprintf(os.Stderr, "%q is off. A running relay picks it up within 10 seconds.\n", file.Codes[index].Name)
-		return writeFile(*path, file)
+		return err
 	}
 	if *name == "" || *count < 1 || (*days > 0 && *until != "") {
 		return errors.New("-name is required, -count must be at least 1, and only one of -days and -until can be used")
@@ -260,32 +264,22 @@ func addCodes(arguments []string) error {
 	if _, err := time.Parse(time.DateOnly, *until); *until != "" && err != nil {
 		return err
 	}
-	taken := map[string]bool{}
-	for _, entry := range file.Codes {
-		taken[entry.Name] = true
+	entry := codeEntry{Name: *name, Devices: *devices, Days: *days, Expires: *until}
+	if *daily >= 0 {
+		entry.DailyMB = daily
+	}
+	if *monthly >= 0 {
+		entry.MonthlyMB = monthly
 	}
 	var codes []string
-	for number := 1; len(codes) < *count; number++ {
-		label := *name
-		if *count > 1 {
-			// 同一个名字可以分几批加，接着往下编号。
-			if label = fmt.Sprintf("%s-%03d", *name, number); taken[label] {
-				continue
-			}
-		} else if taken[label] {
-			return fmt.Errorf("%q is already in %s", label, *path)
+	err := editCodes(*path, func(file *codeFile) error {
+		if *count == 1 && slices.ContainsFunc(file.Codes, func(entry codeEntry) bool { return entry.Name == *name }) {
+			return fmt.Errorf("%q is already in %s", *name, *path)
 		}
-		code := newCode()
-		entry := codeEntry{Name: label, Hash: hashCode(code), Devices: *devices, Days: *days, Expires: *until}
-		if *daily >= 0 {
-			entry.DailyMB = daily
-		}
-		if *monthly >= 0 {
-			entry.MonthlyMB = monthly
-		}
-		file.Codes, codes = append(file.Codes, entry), append(codes, code)
-	}
-	if err := writeFile(*path, file); err != nil {
+		codes = file.generate(entry, *count, *count > 1)
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	fmt.Println(strings.Join(codes, "\n"))

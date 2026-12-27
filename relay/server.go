@@ -24,8 +24,10 @@ type config struct {
 	host string
 	// 三选一：名单、一个共用的准入码，或完全开放。
 	codesFile string
-	code      string
-	open      bool
+	// 店铺用它生成和停用准入码，空的就没有这个接口。
+	adminKey string
+	code     string
+	open     bool
 
 	usageFile  string
 	trustProxy bool
@@ -131,6 +133,10 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /v1/control", s.serveControl)
 	mux.HandleFunc("GET /v1/session", s.serveSession)
+	if s.config.adminKey != "" {
+		mux.HandleFunc("POST /v1/admin/codes", s.serveAdmin(s.createCodes))
+		mux.HandleFunc("POST /v1/admin/codes/disable", s.serveAdmin(s.disableCodes))
+	}
 	return mux
 }
 

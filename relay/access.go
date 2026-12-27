@@ -53,6 +53,38 @@ func newCode() string {
 	return text[:5] + "-" + text[5:10] + "-" + text[10:15] + "-" + text[15:]
 }
 
+// generate 照着 entry 加一批，返回新的准入码。同一个名字可以分几批加，接着往下编号。
+func (f *codeFile) generate(entry codeEntry, count int, isNumbered bool) []string {
+	taken := map[string]bool{}
+	for _, old := range f.Codes {
+		taken[old.Name] = true
+	}
+	var codes []string
+	for number, name := 1, entry.Name; len(codes) < count; number++ {
+		if isNumbered {
+			if entry.Name = fmt.Sprintf("%s-%03d", name, number); taken[entry.Name] {
+				continue
+			}
+		}
+		code := newCode()
+		entry.Hash = hashCode(code)
+		f.Codes, codes = append(f.Codes, entry), append(codes, code)
+	}
+	return codes
+}
+
+// disable 停用一个，返回它的名字。名单里没有时返回空的。
+func (f *codeFile) disable(code string) string {
+	hash := hashCode(code)
+	for index := range f.Codes {
+		if strings.EqualFold(f.Codes[index].Hash, hash) {
+			f.Codes[index].Disabled = true
+			return f.Codes[index].Name
+		}
+	}
+	return ""
+}
+
 func readCodes(path string) (codeFile, error) {
 	var file codeFile
 	data, err := os.ReadFile(path)
@@ -283,13 +315,14 @@ func (a *accounts) named(name string) *account {
 func (a *accounts) reload() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	err := a.readList()
+	now := time.Now()
+	err := a.readList(now)
 	// 名单没有、没改或者写坏了，也照样有人会到期。
-	a.review(time.Now())
+	a.review(now)
 	return err
 }
 
-func (a *accounts) readList() error {
+func (a *accounts) readList(now time.Time) error {
 	if a.config.codesFile == "" {
 		return nil
 	}
@@ -311,6 +344,11 @@ func (a *accounts) readList() error {
 	}
 	for _, entry := range file.Codes {
 		a.byHash[strings.ToLower(entry.Hash)] = entry
+	}
+	for hash, entry := range a.byHash {
+		if plan := a.plans[hash]; entry.Disabled && plan != nil && !plan.Off {
+			a.cancel(hash, entry.Days, now)
+		}
 	}
 	return nil
 }
@@ -362,7 +400,7 @@ func (a *accounts) find(code, source string, now time.Time) (*account, *term, st
 		}
 		return a.named(name), nil, ""
 	}
-	hash, entry, exists := a.known(hashCode(code))
+	hash, entry, exists := a.known(hashCode(code), now)
 	if !exists {
 		return nil, nil, "access"
 	}

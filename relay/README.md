@@ -55,6 +55,20 @@ docker compose up -d
 
 每个准入码每天、每月用了多少，记在 `/data/usage.json`。
 
+### 让自己的店铺生成和停用
+
+在 `.env` 里填 `RELAY_ADMIN_KEY`（至少 32 个字符，可以用 `openssl rand -hex 32` 生成），店铺就能通过 HTTPS 操作名单，不用登录服务器：
+
+```bash
+curl https://relay.example.com/v1/admin/codes -H "Authorization: Bearer $KEY" -d '{"name":"year","days":365,"count":50}'
+curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer $KEY" -d '{"codes":["XXXXX-XXXXX-XXXXX-XXXXX"]}'
+```
+
+- 第一条返回 `{"codes":[…]}`，一次最多 500 个，名字后面自动编号。
+- 第二条返回 `{"results":["off"]}`，正在用的马上断开；名单里没有的是 `unknown`。重复停用不会出错，没连上时放心重试。
+- 这把钥匙只能做这两件事，看不到谁在用、用了多少。不填就没有这两个地址。
+- 停用时只拿走这个码没用完的天数：后面续的码往前挪；停用的是最后一个，就回到前一个还没用完的码。
+
 ## 限制
 
 在 `.env` 里改，改完运行 `docker compose up -d`。
@@ -120,6 +134,7 @@ docker compose up -d
 | `GET /healthz` | 活着就返回 `ok` |
 | `GET /v1/control` | WebSocket，登录、谁在线、请求接通 |
 | `GET /v1/session` | WebSocket，凭一次性口令进来，和对方接在一起 |
+| `POST /v1/admin/codes`、`…/disable` | 店铺生成、停用准入码，设了 `RELAY_ADMIN_KEY` 才有 |
 
 细节见[同步设计文档](../docs/superpowers/specs/2026-12-23-cross-device-sync-design.md)的「自有中继」一节。
 
@@ -146,7 +161,7 @@ docker compose up -d --build
 
 Then open PastePlus → Settings → Sync → Sync Across Different Networks on one computer, choose Your Own Server, and enter the domain and access code. Your other computers follow automatically. To add a computer on another network, click Add Device, then Get a Code, and paste the whole code on the new computer.
 
-To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. The tables above list all limits and measured capacity.
+To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes and turn them off over HTTPS, as in the `curl` examples above. The tables above list all limits and measured capacity.
 
 If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month.
 
