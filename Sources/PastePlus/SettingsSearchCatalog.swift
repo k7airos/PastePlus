@@ -380,7 +380,7 @@ enum SettingsSearchCatalog {
                 id: "sync.relay",
                 section: .sync,
                 groupTitle: L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
-                title: SyncMarket.choices,
+                title: SyncMarket.officialAddress == nil ? L("自己的服务器", "Your Own Server") : L("早早集市和自己的服务器", "Zaozao Market and Your Own Server"),
                 summary: L("通过服务器同步，全程加密", "Sync through a server, fully encrypted"),
                 keywords: "market zaozao relay server self-host access invite entry code quota data 早早集市 集市 邀请码 入场码 流量 中继 中转 服务器 自建 自己搭 准入码 外网 异地 公司 不在同一 wifi",
                 targetID: "sync_relay"

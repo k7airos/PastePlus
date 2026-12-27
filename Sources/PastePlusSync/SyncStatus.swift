@@ -203,6 +203,8 @@ public struct SyncNearbyDevice: Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let platform: SyncPlatform
+
+    package init(id: String, name: String, platform: SyncPlatform) { (self.id, self.name, self.platform) = (id, name, platform) }
 }
 
 public enum SyncPairingFailure: Sendable, Equatable {

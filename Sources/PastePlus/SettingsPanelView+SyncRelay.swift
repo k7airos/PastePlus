@@ -2,251 +2,44 @@ import PastePlusCore
 import PastePlusSync
 import SwiftUI
 
-/// 「同步」页里的中继服务器：在一台设备上设置好就够了，其他设备自动跟上。
-struct SyncRelayCard: View {
-    let isEnabled: Bool
-    let isHighlighted: Bool
-    /// 换了语言要跟着重画。
-    let language: AppLanguage
-    let onLeave: () -> Void
-
-    @ObservedObject private var sync = SyncController.shared
-    @ObservedObject private var theme = PanelThemeController.shared
-    /// 没有在填的时候，选的是 `.none`。
-    @State private var draft = SyncMarketDraft(choice: .none)
+/// 开通、试用、换码：同步页上几处地方都能做，用的是同一份输入和同一句错误。
+@MainActor
+final class SyncMarketDesk: ObservableObject {
+    /// 正在填哪一种。没有在填时是 `.none`。
+    @Published var draft = SyncMarketDraft(choice: .none)
     /// 刚才那一次为什么没成。
-    @State private var error: String?
+    @Published private(set) var error: String?
     /// 正在问服务器行不行。
-    @State private var isAsking = false
+    @Published private(set) var isAsking = false
 
+    private var sync: SyncController { .shared }
     private var status: SyncRelayStatus { sync.status.relay }
-    private var current: SyncMarketDraft.Choice {
-        status.address.isEmpty ? .none : SyncMarket.isOfficial(status.address) ? .official : .own
-    }
-    private var isExpired: Bool { status.state == .failed(.expired) }
 
-    var body: some View {
-        let _ = theme.revision
-        SettingsGroup(
-            title: L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
-            footer: L(
-                "在一台电脑上设置好，其他电脑会自动跟上。内容全程加密，服务器看不到。",
-                "Set it up on one computer and the others follow. Everything is encrypted, so the server can't read it."
-            )
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
-                if current != .none {
-                    joined
-                    form(current)
-                } else if SyncMarket.officialAddress != nil {
-                    official
-                    form(.official)
-                }
-                // 官方的到期以后，也可以改用自己的服务器。
-                if current == .none || current == .official && isExpired {
-                    if current != .none || SyncMarket.officialAddress != nil { SettingsDivider() }
-                    own
-                    form(.own)
-                }
-            }
-        }
-        .id("sync_relay")
-        #if PASTEPLUS_DEBUG_TOOLS
-        .onReceive(NotificationCenter.default.publisher(for: .debugSyncPage)) { page in
-            switch page.userInfo?["market"] as? String {
-            case "official": edit(.official)
-            case "own": edit(.own)
-            case "trial": startTrial()
-            default: close()
-            }
-        }
-        #endif
-    }
-
-    // MARK: - 还没有用
-
-    private var official: some View {
-        row(SyncMarket.officialName, pitch, light: nil, isOfficial: true) {
-            if draft.choice != .official {
-                HStack(spacing: 8) {
-                    if status.isPaused {
-                        askButton(L("重新开启", "Turn Back On"), action: resume)
-                    } else {
-                        Button(L("输入开通码", "Enter Code")) { edit(.official) }
-                            .buttonStyle(CapsuleActionButtonStyle(isProminent: status.hasTried))
-                        if !status.hasTried { askButton(L("免费试用", "Free Trial"), action: startTrial) }
-                    }
-                }
-                .disabled(!isEnabled || isAsking)
-            }
-        }
-    }
-
-    /// 有电脑连不上时，说的就是它。
-    private var pitch: String {
-        if isEnabled, let device = sync.status.devices.first(where: { $0.connection == .offline }) {
-            return L("“\(device.name)”不在同一 Wi-Fi？用它就能连上", "Is “\(device.name)” on another network? This connects it")
-        }
-        return L("在哪都能连上，不用自己搭服务器", "Connects from anywhere, with no server to set up")
-    }
-
-    private var own: some View {
-        row(L("自己的服务器", "Your Own Server"), L("有服务器的话，可以自己搭一个，一直免费", "Host it yourself if you have a server. Always free"), light: nil, isOfficial: false) {
-            if draft.choice != .own {
-                Button(L("设置…", "Set Up…")) { edit(.own) }
-                    .buttonStyle(CapsuleActionButtonStyle())
-                    .disabled(!isEnabled || isAsking)
-            }
-        }
-    }
-
-    // MARK: - 正在用
-
-    @ViewBuilder
-    private var joined: some View {
-        row(SyncMarket.name(of: status), summary, light: light, isOfficial: current == .official) {
-            if draft.choice != current {
-                HStack(spacing: 8) {
-                    if let change {
-                        Button(change) { edit(current) }
-                            .buttonStyle(CapsuleActionButtonStyle(isProminent: isExpired))
-                    }
-                    Button(L("停用…", "Turn Off…"), action: onLeave)
-                        .buttonStyle(CapsuleActionButtonStyle())
-                }
-                .disabled(!isEnabled || isAsking)
-            }
-        }
-        if isEnabled, status.state == .online {
-            VStack(spacing: 6) {
-                if status.usage.dayLimit > 0 { share(L("今日流量", "Data today"), status.usage.day, of: status.usage.dayLimit) }
-                if status.usage.monthLimit > 0 { share(L("本月流量", "Data this month"), status.usage.month, of: status.usage.monthLimit) }
-            }
-            .padding(.leading, 66)
-            .padding(.trailing, 16)
-            .padding(.bottom, status.usage.dayLimit > 0 || status.usage.monthLimit > 0 ? 12 : 0)
-        }
-    }
-
-    /// 换码、续费的按钮上写什么。没有什么可换的就没有这个按钮。
-    private var change: String? {
-        if current == .own { return L("更改…", "Change…") }
-        if let plan = status.plan { return plan.isTrial ? L("开通…", "Get a Plan…") : L("续费…", "Renew…") }
-        return isRefused ? L("输入开通码", "Enter Code") : nil
-    }
-
-    private func row(
-        _ title: String, _ detail: String, light: SyncDeviceTile.Light?, isOfficial: Bool, @ViewBuilder actions: () -> some View
-    ) -> some View {
-        HStack(spacing: 12) {
-            SyncMarketTile(light: light, isOfficial: isOfficial)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(PanelDesign.bodyFont.weight(.medium))
-                    .foregroundStyle(PanelDesign.textPrimary)
-                Text(detail)
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textMuted)
-                    .lineSpacing(1.5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .contentTransition(.opacity)
-            }
-            Spacer(minLength: 8)
-            actions()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .opacity(isEnabled ? 1 : 0.5)
-        .background(isHighlighted ? PanelDesign.accent.opacity(0.08) : .clear)
-    }
-
-    private func share(_ title: String, _ used: Int64, of limit: Int64) -> some View {
-        // 服务器按 1024 进位设上限，照着显示才是整数。
-        let style = ByteCountFormatStyle(style: .memory, spellsOutZero: false, locale: AppLocalization.locale)
-        return HStack(spacing: 10) {
-            Text(title).fixedSize().frame(minWidth: 96, alignment: .leading)
-            ProgressView(value: min(1, Double(used) / Double(limit)))
-                .progressViewStyle(SyncProgressBarStyle(tint: used >= limit ? PanelDesign.warning : PanelDesign.accent))
-            Text("\(min(used, limit).formatted(style)) / \(limit.formatted(style))")
-                .monospacedDigit()
-                .frame(minWidth: 110, alignment: .trailing)
-        }
-        .font(PanelDesign.captionFont)
-        .foregroundStyle(PanelDesign.textMuted)
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: - 填开通码或地址
-
-    /// 写在它那一行的下面。没有在填时，只说刚才为什么没成。
-    @ViewBuilder
-    private func form(_ choice: SyncMarketDraft.Choice) -> some View {
-        if draft.choice == choice || draft.choice == .none && choice != .own && error != nil {
-            VStack(alignment: .leading, spacing: 10) {
-                if draft.choice == choice { SyncMarketFields(draft: $draft, onSubmit: save).disabled(isAsking) }
-                if let error {
-                    Text(error)
-                        .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if draft.choice == choice { buttons }
-            }
-            .padding(.leading, 66)
-            .padding(.trailing, 16)
-            .padding(.bottom, 14)
-        }
-    }
-
-    private var buttons: some View {
-        HStack(spacing: 8) {
-            if draft.choice == .own {
-                SyncMarketLink(title: L("搭建方法", "How to Set It Up"), url: SyncMarket.Page.hosting)
-            } else if let shop = SyncMarket.Page.shop {
-                SyncMarketLink(title: L("购买开通码", "Buy a Code"), url: shop)
-            }
-            Spacer(minLength: 0)
-            Button(L("取消", "Cancel"), action: close)
-                .buttonStyle(CapsuleActionButtonStyle())
-            askButton(draft.choice == .own ? L("保存", "Save") : L("开通", "Activate"), action: save)
-                .disabled(!draft.isComplete)
-        }
-        .disabled(isAsking)
-    }
-
-    /// 要等服务器回话的按钮。等的时候转圈，宽度不变。
-    private func askButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .opacity(isAsking ? 0 : 1)
-                .overlay { if isAsking { ProgressView().controlSize(.small) } }
-        }
-        .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
-    }
-
-    private func edit(_ choice: SyncMarketDraft.Choice) {
+    func edit(_ choice: SyncMarketDraft.Choice) {
+        let current: SyncMarketDraft.Choice = status.address.isEmpty ? .none : SyncMarket.isOfficial(status.address) ? .official : .own
         let settings = current == choice ? sync.relaySettings : nil
-        // 官方的只在码不对时留着，好让人改；续费要填的是新的。刚复制了一个就直接用它。
-        let code = choice == .own || isRefused && !isExpired ? settings?.code : nil
+        // 刚复制了一个开通码就直接用它。
         draft = SyncMarketDraft(
             choice: choice, address: choice == .own ? settings?.address ?? "" : "",
-            code: (choice == .official ? SyncMarket.copiedCode : nil) ?? code ?? ""
+            code: (choice == .official ? SyncMarket.copiedCode : settings?.code) ?? ""
         )
         error = nil
     }
 
-    private func save() {
+    func close() { (draft, error) = (SyncMarketDraft(choice: .none), nil) }
+
+    func save() {
         guard draft.isComplete else { return }
         guard let chosen = draft.settings else {
             error = SyncMarketDraft.invalidAddress
             return
         }
-        ask { await sync.useRelay(address: chosen.address, code: chosen.code) }
+        ask { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code) }
     }
 
-    private func startTrial() { ask { await sync.startTrial() } }
+    func startTrial() { ask { [sync] in await sync.startTrial() } }
 
-    private func resume() { ask { await sync.resumeRelay() } }
+    func resume() { ask { [sync] in await sync.resumeRelay() } }
 
     private func ask(_ question: @escaping () async -> SyncRelayStatus.Problem?) {
         guard !isAsking else { return }
@@ -258,133 +51,252 @@ struct SyncRelayCard: View {
         }
     }
 
-    private func close() { (draft, error) = (SyncMarketDraft(choice: .none), nil) }
-
-    /// 刚才那一次为什么没成。
     private func refusal(_ problem: SyncRelayStatus.Problem) -> String {
         switch problem {
-        case .unreachable: L("连不上服务器，请检查网络和地址，再试一次", "Can't reach the server. Check your network and the address, then try again")
+        case .unreachable: L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again")
         case .busy: L("服务器繁忙，请稍后再试", "The server is busy. Try again later")
         case .expired: L("这个码已经到期了", "This code has expired")
-        case .trialUnavailable: L("现在不能试用，请明天再试，或者直接输入开通码", "Trials aren't available right now. Try again tomorrow, or enter a code")
-        default: explain(problem)
-        }
-    }
-
-    // MARK: - 现在怎么样
-
-    /// 换一个码才能解决。
-    private var isRefused: Bool { [.failed(.accessDenied), .failed(.tooManyDevices), .failed(.expired)].contains(status.state) }
-
-    private var light: SyncDeviceTile.Light {
-        guard isEnabled, sync.status.hasNetwork else { return .off }
-        return switch status.state {
-        case .off, .connecting: .waiting
-        case .online: status.exhaustion == nil ? .on : .waiting
-        case .failed: .off
-        }
-    }
-
-    private var summary: String {
-        var lines = [explanation]
-        if isEnabled, !isExpired, status.state != .failed(.accessDenied), let plan = status.plan { lines.append(SyncMarket.describe(plan)) }
-        if current == .own { lines.append(status.address.replacingOccurrences(of: "https://", with: "")) }
-        return lines.joined(separator: "\n")
-    }
-
-    private var explanation: String {
-        guard isEnabled else { return L("同步已关闭", "Sync is off") }
-        guard sync.status.hasNetwork else { return L("这台电脑没有网络", "This computer is offline") }
-        switch status.state {
-        case .off, .connecting: return L("正在连接…", "Connecting…")
-        case .online:
-            switch status.exhaustion {
-            case .day: return L("今日流量已用完，图片和文件明天恢复，文字不受影响", "Today's data is used up. Images and files resume tomorrow. Text still syncs")
-            case .month: return L("本月流量已用完，图片和文件下个月恢复，文字不受影响", "This month's data is used up. Images and files resume next month. Text still syncs")
-            case .server: return L("服务器本月流量快用完了，暂时只传文字", "The server is almost out of data this month. Only text syncs for now")
-            case nil: break
-            }
-            let count = sync.status.devices.count { $0.connection == .relay }
-            if count == 0 { return L("已连接，需要时会自动使用", "Connected. Used automatically when needed") }
-            return L("\(count) 台设备正在使用", count == 1 ? "1 device is using it" : "\(count) devices are using it")
-        case let .failed(problem): return explain(problem)
-        }
-    }
-
-    private func explain(_ problem: SyncRelayStatus.Problem) -> String {
-        switch problem {
-        case .unreachable: L("连不上服务器，正在重试。同一 Wi-Fi 下不受影响", "Can't reach the server. Retrying. Devices on the same network aren't affected")
-        case .accessDenied, .unknownInvite, .trialUnavailable:
-            draft.choice == .official || current == .official
-                ? L("开通码不对，或者已经停用", "The code is wrong or no longer valid")
-                : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
-        case .tooManyDevices: L("用这个码在线的设备太多了", "Too many devices are online with this code")
-        case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")
-        case .busy: L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon")
-        case .closed: L("服务器本月流量已用完，下个月恢复。同一 Wi-Fi 下不受影响", "The server is out of data until next month. Devices on the same network aren't affected")
-        case .expired:
-            L("\(status.plan.map(SyncMarket.describe) ?? L("已到期", "Expired"))，同一 Wi-Fi 下照常同步",
-              "\(status.plan.map(SyncMarket.describe) ?? L("已到期", "Expired")). Sync still works on the same network")
+        case .trialUnavailable: L("现在不能试用，请明天再试，或者输入开通码", "Trials aren't available right now. Try again tomorrow, or enter a code")
+        default: SyncMarket.explain(problem, isOfficial: draft.choice != .own)
         }
     }
 }
 
-/// 给不在同一 Wi-Fi 的电脑一个连接码，在那边输入就能加入。
-struct SyncInviteSection: View {
-    /// 换了语言要跟着重画。
-    let language: AppLanguage
+extension SyncMarket {
+    /// 要用户自己处理的问题，一句话说完。
+    static func explain(_ problem: SyncRelayStatus.Problem, isOfficial: Bool) -> String {
+        switch problem {
+        case .unreachable: L("连不上服务器，正在重试", "Can't reach the server. Retrying")
+        case .accessDenied, .unknownInvite, .trialUnavailable:
+            isOfficial ? L("开通码不对，或者已经停用", "The code is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
+        case .tooManyDevices: L("用这个码在线的设备太多了", "Too many devices are online with this code")
+        case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")
+        case .busy: L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon")
+        case .closed: L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month")
+        case .expired: L("已到期，续上就能接着用", "Expired. Renew to keep using it")
+        }
+    }
 
-    @ObservedObject private var sync = SyncController.shared
+    /// 流量用完时说清楚哪些还能用。
+    static func explain(_ exhaustion: SyncRelayStatus.Exhaustion) -> String {
+        switch exhaustion {
+        case .day: L("今天的流量用完了，文字照常，图片和文件明天恢复", "Today's data is used up. Text still syncs; images and files resume tomorrow")
+        case .month: L("本月的流量用完了，文字照常，图片和文件下个月恢复", "This month's data is used up. Text still syncs; images and files resume next month")
+        case .server: L("服务器流量快用完了，暂时只传文字", "The server is almost out of data. Only text syncs for now")
+        }
+    }
+}
+
+/// 开通用的按钮和输入框。平时只有一两个按钮，点「输入开通码」才展开。
+struct SyncMarketJoin: View {
+    @ObservedObject var desk: SyncMarketDesk
+    let relay: SyncRelayStatus
+    /// 已经在用，这次是续费或者换码。
+    var isRenewing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if desk.draft.choice == .none { choices } else { entry }
+            if let error = desk.error {
+                Text(error)
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+            }
+        }
+        .disabled(desk.isAsking)
+    }
+
+    private var choices: some View {
+        HStack(spacing: 8) {
+            if relay.isPaused {
+                askButton(L("重新开启", "Turn Back On"), action: desk.resume)
+            } else if !relay.hasTried, !isRenewing {
+                askButton(L("免费试用", "Free Trial"), action: desk.startTrial)
+            }
+            Button(L("输入开通码", "Enter Code")) { desk.edit(.official) }
+                .buttonStyle(CapsuleActionButtonStyle(isProminent: relay.hasTried && !relay.isPaused || isRenewing))
+        }
+    }
+
+    private var entry: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SyncMarketFields(draft: $desk.draft, onSubmit: desk.save)
+            HStack(spacing: 8) {
+                if desk.draft.choice == .own {
+                    SyncMarketLink(title: L("搭建方法", "How to Set It Up"), url: SyncMarket.Page.hosting)
+                } else if let shop = SyncMarket.Page.shop {
+                    SyncMarketLink(title: L("去购买", "Buy a Code"), url: shop)
+                }
+                Spacer(minLength: 0)
+                Button(L("取消", "Cancel"), action: desk.close)
+                    .buttonStyle(CapsuleActionButtonStyle())
+                askButton(L("开通", "Activate"), action: desk.save)
+                    .disabled(!desk.draft.isComplete)
+            }
+        }
+    }
+
+    /// 要等服务器回话的按钮。等的时候转圈，宽度不变。
+    private func askButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .opacity(desk.isAsking ? 0 : 1)
+                .overlay { if desk.isAsking { ProgressView().controlSize(.small) } }
+        }
+        .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+    }
+}
+
+// MARK: - 图标和三环
+
+/// 早早集市的图标，外面的三环是今天的流量、本月的流量和期限各还剩多少。
+struct SyncMarketRings: View {
+    let gauges: [SyncMarket.Gauge]
+    let isOfficial: Bool
+    var tint: Color?
+    var diameter: CGFloat = 60
+    /// 正在连接：最外圈有一段在转。
+    var isBusy = false
+
     @ObservedObject private var theme = PanelThemeController.shared
-    @State private var didCopy = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isPanelVisible) private var isPanelVisible
+    @State private var isFilled = false
+
+    private static let width: CGFloat = 4
+    private static let step: CGFloat = 5.5
 
     var body: some View {
         let _ = theme.revision
-        if let open = sync.status.invite {
-            HStack(spacing: 10) {
-                Text(open.invite.text(omitting: SyncMarket.officialAddress))
-                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
+        ZStack {
+            Circle().fill(PanelDesign.settingsGroup)
+            if gauges.isEmpty {
+                Circle().strokeBorder(PanelDesign.textDim.opacity(0.35), lineWidth: Self.width)
+            }
+            ForEach(Array(gauges.enumerated()), id: \.element.id) { index, gauge in
+                ring(gauge).padding(CGFloat(index) * Self.step)
+                    .animation(reduceMotion ? nil : .spring(duration: 0.9, bounce: 0.15).delay(Double(index) * 0.12), value: isFilled)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: gauge)
+            }
+            if isBusy {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: !isPanelVisible || reduceMotion)) { context in
+                    Circle().inset(by: Self.width / 2).trim(from: 0, to: 0.22)
+                        .stroke(PanelDesign.accent, style: StrokeStyle(lineWidth: Self.width, lineCap: .round))
+                        .rotationEffect(.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) / 1.1 * 360))
+                }
+            }
+            Image(appSymbol: isOfficial ? "storefront" : "server.rack", pointSize: diameter * 0.24)
+                .foregroundStyle(tint ?? PanelDesign.textPrimary)
+        }
+        .frame(width: diameter, height: diameter)
+        .onAppear { isFilled = true }
+        .accessibilityHidden(true)
+    }
+
+    private func ring(_ gauge: SyncMarket.Gauge) -> some View {
+        let color = gauge.isLow ? PanelDesign.warning : gauge.color
+        return ZStack {
+            Circle().inset(by: Self.width / 2).stroke(color.opacity(0.2), lineWidth: Self.width)
+            Circle().inset(by: Self.width / 2)
+                .trim(from: 0, to: isFilled ? gauge.left : 0)
+                .stroke(color, style: StrokeStyle(lineWidth: Self.width, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .opacity(gauge.left > 0 ? 1 : 0)
+        }
+    }
+}
+
+/// 点开早早集市看到的小卡片：三环各是多少，续费和停用也在这里。
+struct SyncMarketDetail: View {
+    @ObservedObject var sync: SyncController
+    @ObservedObject var desk: SyncMarketDesk
+    let onLeave: () -> Void
+
+    private var relay: SyncRelayStatus { sync.status.relay }
+    private var isOfficial: Bool { SyncMarket.isOfficial(relay.address) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(SyncMarket.name(of: relay))
+                    .font(PanelDesign.bodyFont.weight(.semibold))
                     .foregroundStyle(PanelDesign.textPrimary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .textSelection(.enabled)
-                Spacer(minLength: 8)
-                Button(didCopy ? L("已复制", "Copied") : L("复制", "Copy")) { copy(open.invite) }
-                    .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+                if relay.plan?.isTrial == true {
+                    Text(L("试用中", "Trial"))
+                        .font(PanelDesign.captionFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                }
+                Spacer(minLength: 0)
             }
-            note(L(
-                "在另一台电脑上点“加入已有的设备”，填上它。24 小时内有效，只能用一次，别发给别人。",
-                "On the other computer, click Join Existing Devices and enter it. It works once within 24 hours. Don't share it."
-            ))
-        } else if sync.status.relay.state == .online {
-            HStack(spacing: 10) {
-                note(L("不在同一 Wi-Fi？用连接码添加，不用两台都在手边。", "On another network? Use a connection code. You don't need both computers at hand."))
-                Spacer(minLength: 8)
-                Button(L("生成连接码", "Get a Code"), action: sync.createInvite)
-                    .buttonStyle(CapsuleActionButtonStyle())
+            if let note {
+                Text(note)
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        } else if sync.status.relay.address.isEmpty {
-            note(L(
-                "不在同一 Wi-Fi 的话，先设置好下面的“不在同一 Wi-Fi 也能同步”。",
-                "On another network? First set up “Sync Across Different Networks” below."
-            ))
+            VStack(spacing: 8) {
+                ForEach(SyncMarket.gauges(of: relay)) { gauge in
+                    HStack(spacing: 8) {
+                        Circle().fill(gauge.isLow ? PanelDesign.warning : gauge.color).frame(width: 8, height: 8)
+                        Text(gauge.title).foregroundStyle(PanelDesign.textSecondary)
+                        Spacer(minLength: 8)
+                        Text(gauge.text).foregroundStyle(PanelDesign.textPrimary).monospacedDigit().contentTransition(.numericText())
+                    }
+                    .font(PanelDesign.bodyFont)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            if desk.draft.choice != .none || desk.error != nil {
+                SyncMarketJoin(desk: desk, relay: relay, isRenewing: true)
+            } else {
+                HStack(spacing: 8) {
+                    Button(L("停用", "Turn Off"), action: onLeave)
+                        .buttonStyle(.plain)
+                        .font(PanelDesign.labelFont)
+                        .foregroundStyle(PanelDesign.textMuted)
+                    Spacer(minLength: 8)
+                    if let change {
+                        Button(change) { desk.edit(isOfficial ? .official : .own) }
+                            .buttonStyle(CapsuleActionButtonStyle(isProminent: isOfficial))
+                    }
+                }
+            }
         }
+        .padding(16)
+        .frame(width: 272)
+        .syncPopover()
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundStyle(PanelDesign.textMuted)
-            .fixedSize(horizontal: false, vertical: true)
+    /// 一切正常时什么也不说。
+    private var note: String? {
+        if case let .failed(problem) = relay.state { return SyncMarket.explain(problem, isOfficial: isOfficial) }
+        if let exhaustion = relay.exhaustion { return SyncMarket.explain(exhaustion) }
+        return isOfficial ? nil : relay.address.replacingOccurrences(of: "https://", with: "")
     }
 
-    private func copy(_ invite: SyncInvite) {
-        guard ClipboardCoordinator.shared.writeSecret(invite.text(omitting: SyncMarket.officialAddress)) else { return }
-        didCopy = true
-        Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            didCopy = false
+    private var change: String? {
+        guard isOfficial else { return L("更改…", "Change…") }
+        if let plan = relay.plan { return plan.isTrial ? L("开通", "Get a Plan") : L("续费", "Renew") }
+        if case .failed = relay.state { return L("输入开通码", "Enter Code") }
+        return nil
+    }
+}
+
+extension View {
+    /// 设备和集市点开后的小卡片。往外多铺一圈，箭头也是同样的底色。
+    /// 深色主题里阴影看不清，底色提亮一级，和后面的卡片分开。
+    func syncPopover() -> some View {
+        background {
+            ZStack {
+                PanelDesign.bgElevated
+                if PanelDesign.isDark { PanelDesign.bgHighlight }
+            }
+            .padding(-40)
         }
+        .appColorScheme()
     }
 }
 
@@ -440,33 +352,6 @@ struct SyncMarketFields: View {
                 )
             }
         }
-    }
-}
-
-/// 集市的图标，和设备的图标是一套：底色加右下角的灯。
-struct SyncMarketTile: View {
-    let light: SyncDeviceTile.Light?
-    let isOfficial: Bool
-
-    @ObservedObject private var theme = PanelThemeController.shared
-
-    var body: some View {
-        let _ = theme.revision
-        AppIcon(
-            systemName: isOfficial ? "storefront" : "server.rack", size: .custom(pointSize: 17, containerSize: 38, corner: 11),
-            style: .badge(PanelDesign.accent)
-        )
-        .saturation(light == .off ? 0.25 : 1)
-        .overlay(alignment: .bottomTrailing) {
-            if let light {
-                Circle()
-                    .fill(light.color)
-                    .frame(width: 9, height: 9)
-                    .overlay(Circle().stroke(PanelDesign.settingsGroup, lineWidth: 1.5))
-                    .offset(x: 2.5, y: 2.5)
-            }
-        }
-        .accessibilityHidden(true)
     }
 }
 

@@ -46,6 +46,8 @@ extension ControlPlaneRouter {
         case "sync.answer":
             guard let request = sync.status.joinRequests.first else { return missing("request") }
             sync.answer(request, approves: params["approves"]?.boolValue ?? true)
+        case "sync.nearby":
+            sync.debugNearby((params["names"]?.arrayValue ?? []).compactMap(\.stringValue).map { .init(id: $0, name: $0, platform: $0.contains("PC") ? .windows : .mac) })
         case "sync.host":
             sync.openPairingWindow()
         case "sync.pair":
@@ -67,7 +69,8 @@ extension ControlPlaneRouter {
         case "sync.page":
             // 代替点按，把设置页切到某个样子，用来截图。
             NotificationCenter.default.post(name: .debugSyncPage, object: nil, userInfo: [
-                "joins": params["joins"]?.boolValue ?? false, "showsRecoveryCode": params["showsRecoveryCode"]?.boolValue ?? false,
+                "step": params["step"]?.stringValue as Any, "more": params["more"]?.boolValue ?? false, "showsMarket": params["showsMarket"]?.boolValue ?? false,
+                "showsRecoveryCode": params["showsRecoveryCode"]?.boolValue ?? false,
                 "market": params["market"]?.stringValue as Any, "usesRecoveryCode": params["usesRecoveryCode"]?.boolValue ?? false,
                 "edits": params["edits"]?.stringValue as Any, "name": params["name"]?.stringValue ?? ""
             ])

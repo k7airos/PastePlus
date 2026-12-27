@@ -140,7 +140,7 @@ final class SyncController: ObservableObject {
     }
 
     /// 「系统设置 → 通用 → 关于」里的电脑名称。
-    private static var computerName: String {
+    static var computerName: String {
         SCDynamicStoreCopyComputerName(nil, nil) as String? ?? Host.current().localizedName ?? "Mac"
     }
 
@@ -557,9 +557,31 @@ final class SyncController: ObservableObject {
 
     var receivedDirectory: URL? { engine?.receivedDirectory }
 
+    #if PASTEPLUS_DEBUG_TOOLS
+    /// 隔离运行时找不到附近的电脑，放一台假的进来看样子。
+    func debugNearby(_ devices: [SyncNearbyDevice]) { nearby = devices }
+    #endif
+
     func createSpace() {
         turnOn()
         withEngine { $0.createSpace() }
+    }
+
+    /// 等另一台电脑来，同时也找它：两台都这样做，点哪一台都行。已经有设备的只能等，免得两组混在一起。
+    func meetAnotherComputer() {
+        turnOn()
+        withEngine { [weak self] engine in
+            engine.createSpace()
+            engine.openPairingWindow()
+            if self?.status.devices.isEmpty == true { engine.browseForNearbyDevices(true) }
+        }
+    }
+
+    /// 不加了。给出去的连接码也作废。
+    func stopMeeting() {
+        engine?.browseForNearbyDevices(false)
+        engine?.withdrawInvite()
+        engine?.cancelPairing()
     }
 
     var relaySettings: SyncRelaySettings? { engine?.relaySettings }

@@ -8,9 +8,10 @@ struct SyncPulse {
     let isOutgoing: Bool
 }
 
-/// 「我的设备」：左边是这台电脑，右边是其他设备，中间的线就是它们之间的连接。
+/// 同步页的主画面：左边是这台电脑，右边是其他设备，中间的线就是它们之间的连接，经过早早集市的会穿过它。
 struct SyncDeviceMap: View {
     @ObservedObject var sync: SyncController
+    @ObservedObject var desk: SyncMarketDesk
     let isEnabled: Bool
     /// 正在改名字、换颜色的那台。
     let editedDevice: String?
@@ -20,12 +21,24 @@ struct SyncDeviceMap: View {
     let onDone: () -> Void
     let onCancel: () -> Void
     let onRemove: (SyncDeviceStatus) -> Void
+    /// 正在找另一台电脑。
+    let isSearching: Bool
+    /// 有电脑连不上、又还没有用早早集市时，在线上画出一个空位。
+    let suggestsMarket: Bool
+    @Binding var showsMarket: Bool
+    let onSuggestion: () -> Void
+    /// 没有时不显示「添加电脑」。
+    let onAdd: (() -> Void)?
+    let onLeaveMarket: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isPanelVisible) private var isPanelVisible
     @State private var pulses: [Pulse] = []
     /// 连线画到了，或者有内容送到，数字就加一，图标随之荡开一圈。
     @State private var arrivals: [String: Int] = [:]
+
+    /// 每有一份内容经过早早集市就加一，它随之跳一下。
+    @State private var passes = 0
 
     private struct Pulse: Identifiable {
         let id = UUID()
@@ -34,64 +47,155 @@ struct SyncDeviceMap: View {
 
     /// 还没有其他设备时，右边留一个空位。
     private static let vacancy = "vacancy"
+    private static let stop: CGFloat = 60
 
     private var status: SyncStatus { sync.status }
 
     var body: some View {
-        HStack(spacing: 72) {
-            own.frame(width: 134)
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(status.devices) { device in
-                    other(device).transition(.opacity)
-                }
-                if status.devices.isEmpty { vacancy.transition(.opacity) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: isPaired ? .top : .center, spacing: showsStop ? 132 : isPaired ? 96 : 72) {
+            own.frame(width: 126)
+            if isPaired { vacancy.transition(.opacity) } else { others }
         }
-        .padding(.leading, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.leading, isPaired ? 16 : 8)
         .padding(.trailing, 16)
         .padding(.vertical, 20)
+        .frame(minHeight: showsStop ? 176 : nil)
+
         .backgroundPreferenceValue(SyncTileBounds.self) { tiles in
+            GeometryReader { proxy in lines(tiles.mapValues { proxy[$0] }, in: proxy.size) }
+                .accessibilityHidden(true)
+        }
+        .overlayPreferenceValue(SyncTileBounds.self) { tiles in
             GeometryReader { proxy in
-                if let own = tiles[status.deviceID].map({ proxy[$0] }) {
-                    ForEach(status.devices) { device in
-                        if let tile = tiles[device.id].map({ proxy[$0] }) {
-                            let curve = SyncCurve(from: own, to: tile)
-                            SyncLinkLine(
-                                curve: curve, width: proxy.size.width, state: device.connection, isMoving: isPanelVisible && !reduceMotion,
-                                colors: [color(status.deviceColor), color(device.color)]
-                            ) { arrivals[device.id, default: 0] += 1 }
-                            ForEach(pulses.filter { $0.content.deviceID == device.id }) { pulse in
-                                SyncPulseDot(
-                                    curve: curve, isOutgoing: pulse.content.isOutgoing,
-                                    color: color(pulse.content.isOutgoing ? status.deviceColor : device.color)
-                                ) { finish(pulse) }
-                            }
-                            if isEnabled, device.connection == .relay {
-                                SyncMarketStop(isOfficial: SyncMarket.isOfficial(status.relay.address), isSlow: device.slowness != nil)
-                                    .position(curve.point(at: 0.5))
-                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
-                            }
-                        }
-                    }
-                    if status.devices.isEmpty, let tile = tiles[Self.vacancy].map({ proxy[$0] }) {
-                        SyncLinkLine(
-                            curve: SyncCurve(from: own, to: tile), width: proxy.size.width, state: isWaiting ? .connecting : .offline,
-                            isMoving: isPanelVisible && !reduceMotion, colors: []
-                        ) {}
-                    }
+                if let place = place(tiles.mapValues { proxy[$0] }, in: proxy.size) {
+                    stop
+                        .position(x: place.midX, y: place.midY)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.55, bounce: 0.25), value: place)
+                        .transition(arrival)
                 }
             }
-            .accessibilityHidden(true)
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: sync.nearby.map(\.id))
         .onReceive(sync.pulses) { pulse in
             guard isPanelVisible, !reduceMotion else { return }
             pulses.append(Pulse(content: pulse))
+            guard status.devices.contains(where: { $0.id == pulse.deviceID && $0.connection == .relay }) else { return }
+            Task {
+                // 走到一半正好经过它。
+                try? await Task.sleep(for: .milliseconds(320))
+                passes += 1
+            }
         }
         .onChange(of: isPanelVisible) { _, isVisible in
             if !isVisible { pulses = [] }
         }
     }
+
+    /// 只有这台电脑：另一个空位和它左右对称。
+    private var isPaired: Bool { status.devices.isEmpty && !(isSearching && !sync.nearby.isEmpty) }
+
+    private var others: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(status.devices) { device in
+                other(device).transition(.opacity)
+            }
+            if status.devices.isEmpty {
+                ForEach(sync.nearby) { found($0).transition(arrival) }
+            } else if let onAdd {
+                add(onAdd)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var arrival: AnyTransition { reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity) }
+
+    // MARK: - 连线
+
+    @ViewBuilder
+    private func lines(_ tiles: [String: CGRect], in size: CGSize) -> some View {
+        let stop = place(tiles, in: size)
+        if let own = tiles[status.deviceID] {
+            ForEach(status.devices) { device in
+                if let tile = tiles[device.id] {
+                    let isRelayed = device.connection == .relay || suggestsMarket && device.connection == .offline
+                    let curve = SyncCurve(from: own, to: tile, through: isRelayed ? stop : nil)
+                    SyncLinkLine(
+                        curve: curve, width: size.width, state: isEnabled ? device.connection : .offline, isMoving: isPanelVisible && !reduceMotion,
+                        colors: [color(status.deviceColor), color(device.color)]
+                    ) { arrivals[device.id, default: 0] += 1 }
+                        // 换了一条路，就从这台电脑重新画过去。
+                        .id("\(device.id) \(isRelayed)")
+                    ForEach(pulses.filter { $0.content.deviceID == device.id }) { pulse in
+                        SyncPulseDot(
+                            curve: curve, isOutgoing: pulse.content.isOutgoing, color: color(pulse.content.isOutgoing ? status.deviceColor : device.color)
+                        ) { finish(pulse) }
+                    }
+                    if isEnabled, let symbol = Self.symbol(of: device.connection) {
+                        SyncRouteBadge(symbol: symbol)
+                            .position(curve.point(at: 0.5))
+                            .transition(arrival)
+                    }
+                }
+            }
+            if status.devices.isEmpty {
+                ForEach(isSearching && !sync.nearby.isEmpty ? sync.nearby.map(\.id) : [Self.vacancy], id: \.self) { id in
+                    if let tile = tiles[id] {
+                        SyncLinkLine(
+                            curve: SyncCurve(from: own, to: tile, through: isMarketInUse ? stop : nil), width: size.width,
+                            state: isWaiting ? .connecting : .offline, isMoving: isPanelVisible && !reduceMotion, colors: []
+                        ) {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// 不走服务器时，连线中间的小图标说明走的是哪种网络。
+    private static func symbol(of connection: SyncDeviceStatus.Connection) -> String? {
+        switch connection {
+        case .lan: "wifi"
+        case .tailscale: "point.3.connected.trianglepath.dotted"
+        case .other: "link"
+        case .relay, .connecting, .offline, .stopped: nil
+        }
+    }
+
+    // MARK: - 早早集市
+
+    private var showsStop: Bool { !status.relay.address.isEmpty || suggestsMarket }
+
+    /// 有设备正经过它。只有这台电脑时也站在线上，等另一台过来。
+    private var isMarketInUse: Bool {
+        suggestsMarket || status.devices.isEmpty || status.devices.contains { $0.connection == .relay }
+    }
+
+    /// 在用时站到连线上，平时退到下面。
+    private func place(_ tiles: [String: CGRect], in size: CGSize) -> CGRect? {
+        guard showsStop, let own = tiles[status.deviceID], let column = tiles.first(where: { $0.key != status.deviceID })?.value else { return nil }
+        let users = status.devices.filter { suggestsMarket ? $0.connection == .offline : $0.connection == .relay }.compactMap { tiles[$0.id]?.midY }
+        let line = users.isEmpty ? own.midY : (own.midY + users.reduce(0, +) / CGFloat(users.count)) / 2
+        let y = isMarketInUse ? line : max(own.midY + 62, size.height - Self.stop / 2 - 26)
+        return CGRect(x: (own.maxX + column.minX - Self.stop) / 2, y: y - Self.stop / 2, width: Self.stop, height: Self.stop)
+    }
+
+    private var stop: some View {
+        Button(action: suggestsMarket ? onSuggestion : { showsMarket = true }) {
+            SyncMarketStop(relay: status.relay, isEnabled: isEnabled, isInUse: isMarketInUse, isSuggestion: suggestsMarket, isSlow: isSlow, passes: passes)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .popover(isPresented: $showsMarket, arrowEdge: .bottom) {
+            SyncMarketDetail(sync: sync, desk: desk) {
+                showsMarket = false
+                onLeaveMarket()
+            }
+        }
+        .onChange(of: showsMarket) { _, isShown in if !isShown { desk.close() } }
+    }
+
+    private var isSlow: Bool { status.devices.contains { $0.connection == .relay && $0.slowness != nil } }
 
     private func finish(_ pulse: Pulse) {
         pulses.removeAll { $0.id == pulse.id }
@@ -103,24 +207,26 @@ struct SyncDeviceMap: View {
     /// 正等着另一台电脑来连，或者用恢复码加入后还在找。给出去的连接码没人用也算。
     private var isWaiting: Bool {
         if case .hosting = sync.pairing { return true }
-        if status.invite != nil { return true }
+        if status.invite != nil || isSearching { return true }
         return isEnabled && status.isLookingForDevices
     }
 
+    private var ownName: String { status.isConfigured ? status.deviceName : SyncController.computerName }
+
     private var own: some View {
-        device(status.deviceID, name: status.deviceName, color: status.deviceColor, onRemove: nil) { isLit in
+        device(status.deviceID, name: ownName, color: status.deviceColor, onRemove: nil) { isLit in
             VStack(spacing: 8) {
                 SyncDeviceTile(
-                    platform: .mac, color: color(status.deviceColor), light: isEnabled && status.hasNetwork ? .on : .off,
+                    platform: .mac, color: color(status.deviceColor), light: !status.isConfigured || isEnabled && status.hasNetwork ? .on : .off,
                     size: 44, arrivals: arrivals[status.deviceID] ?? 0
                 )
                 .scaleEffect(isLit && !reduceMotion ? 1.06 : 1)
                 .anchorPreference(key: SyncTileBounds.self, value: .bounds) { [status.deviceID: $0] }
                 VStack(spacing: 1) {
                     // 箭头不占位置，名字才能对准图标的正中。
-                    nameText(status.deviceName)
+                    nameText(ownName)
                         .truncationMode(.middle)
-                        .overlay(alignment: .trailing) { chevron(isLit).offset(x: 13) }
+                        .overlay(alignment: .trailing) { if status.isConfigured { chevron(isLit).offset(x: 13) } }
                         .padding(.horizontal, 13)
                     Text(status.hasNetwork ? L("这台电脑", "This computer") : L("没有网络", "No network"))
                         .font(PanelDesign.captionFont)
@@ -192,36 +298,72 @@ struct SyncDeviceMap: View {
             }
     }
 
-    private var vacancy: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(PanelDesign.textDim.opacity(0.6), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
-                .frame(width: 38, height: 38)
-                .overlay { Image(appSymbol: "laptopcomputer", pointSize: 16).foregroundStyle(PanelDesign.textDim) }
-                .anchorPreference(key: SyncTileBounds.self, value: .bounds) { [Self.vacancy: $0] }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(isWaiting ? L("正在等另一台电脑", "Waiting for another computer") : L("还没有其他设备", "No other devices yet"))
-                    .font(PanelDesign.bodyFont.weight(.medium))
+    /// 附近找到的电脑，点一下就连。
+    private func found(_ device: SyncNearbyDevice) -> some View {
+        Button { sync.pair(withNearby: device.id) } label: {
+            HStack(spacing: 12) {
+                SyncDeviceTile(platform: device.platform, color: PanelDesign.accent, light: .waiting)
+                    .anchorPreference(key: SyncTileBounds.self, value: .bounds) { [device.id: $0] }
+                nameText(device.name)
+                Spacer(minLength: 8)
+                Text(L("连接", "Connect"))
+                    .font(PanelDesign.labelFont)
+                    .foregroundStyle(PanelDesign.accentForeground)
+                    .padding(.horizontal, 12)
+                    .frame(height: PanelDesign.controlHeightStandard)
+                    .background(PanelChromeShape(role: .control).fill(PanelDesign.accent))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+    }
+
+    private func emptyTile(_ symbol: String, size: CGFloat = 38) -> some View {
+        RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
+            .strokeBorder(PanelDesign.textDim.opacity(0.6), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+            .frame(width: size, height: size)
+            .overlay { Image(appSymbol: symbol, pointSize: size * 0.42).foregroundStyle(PanelDesign.textDim) }
+    }
+
+    private func add(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                emptyTile("plus")
+                Text(L("添加电脑", "Add a Computer"))
+                    .font(PanelDesign.bodyFont)
                     .foregroundStyle(PanelDesign.textSecondary)
-                if !isWaiting {
-                    Text(L("点“添加设备”，再到另一台电脑上加入", "Click Add Device, then join from the other computer"))
-                        .font(PanelDesign.captionFont)
-                        .foregroundStyle(PanelDesign.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+    }
+
+    private var vacancy: some View {
+        VStack(spacing: 8) {
+            emptyTile("laptopcomputer", size: 44)
+                .overlay { if isWaiting { SyncSearchWaves(isMoving: isPanelVisible && !reduceMotion) } }
+                .anchorPreference(key: SyncTileBounds.self, value: .bounds) { [Self.vacancy: $0] }
+            VStack(spacing: 1) {
+                Text(L("另一台电脑", "Another computer"))
+                    .font(PanelDesign.bodyFont.weight(.medium))
+                    .foregroundStyle(PanelDesign.textMuted)
+                Text(isWaiting ? L("正在等它…", "Waiting…") : " ")
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .contentTransition(.opacity)
             }
         }
-        .frame(minHeight: 44)
+        .frame(width: 126)
     }
 
     static func describe(_ device: SyncDeviceStatus, market: SyncRelayStatus, now: Date) -> String {
         switch device.connection {
-        case .lan: return L("已连接 · 同一 Wi-Fi", "Connected · Same network")
-        case .tailscale: return L("已连接 · Tailscale", "Connected · Tailscale")
-        case .relay:
-            let name = SyncMarket.name(of: market)
-            let place = L("已连接 · \(name)", "Connected · \(name)")
-            return device.slowness.map { "\(place)\n\(SyncMarket.explain($0))" } ?? place
+        // 走的是哪条路，连线上已经画出来了。
+        case .lan: return L("同一 Wi-Fi", "Same Wi-Fi")
+        case .tailscale: return "Tailscale"
+        case .relay: return device.slowness.map(SyncMarket.explain) ?? L("通过\(SyncMarket.name(of: market))", "Through \(SyncMarket.name(of: market))")
         case .other: return L("已连接", "Connected")
         case .connecting: return L("正在连接…", "Connecting…")
         case .stopped: return L("那边关了同步，或者退出了 PastePlus", "Sync is off there, or PastePlus isn't running")
@@ -244,18 +386,119 @@ private struct SyncTileBounds: PreferenceKey {
     }
 }
 
-/// 连线中间的图标：这两台电脑经过服务器连接。传得慢时变成警告色。
-private struct SyncMarketStop: View {
-    let isOfficial: Bool
-    let isSlow: Bool
+/// 直连时连线中间的小图标。
+private struct SyncRouteBadge: View {
+    let symbol: String
 
     var body: some View {
-        let tint = isSlow ? PanelDesign.warning : PanelDesign.textSecondary
-        Image(appSymbol: isOfficial ? "storefront" : "server.rack", pointSize: 11)
-            .foregroundStyle(tint)
+        Image(appSymbol: symbol, pointSize: 11)
+            .foregroundStyle(PanelDesign.textSecondary)
             .frame(width: 24, height: 24)
             .background(Circle().fill(PanelDesign.settingsGroup))
-            .overlay(Circle().strokeBorder(tint.opacity(0.45), lineWidth: 1.2))
+            .overlay(Circle().strokeBorder(PanelDesign.textSecondary.opacity(0.35), lineWidth: 1))
+    }
+}
+
+/// 早早集市站在两台电脑之间：三环是流量和期限，内容经过时跳一下。还没有用时是一个虚线空位。
+private struct SyncMarketStop: View {
+    let relay: SyncRelayStatus
+    let isEnabled: Bool
+    let isInUse: Bool
+    let isSuggestion: Bool
+    let isSlow: Bool
+    let passes: Int
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+
+    private var hasProblem: Bool {
+        if case .failed = relay.state { return true }
+        return relay.exhaustion != nil
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            icon
+                .frame(width: 60, height: 60)
+                .scaleEffect(isHovering && !reduceMotion ? 1.06 : 1)
+                .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : passes) { view, scale in
+                    view.scaleEffect(scale)
+                } keyframes: { _ in
+                    SpringKeyframe(1.1, duration: 0.14)
+                    SpringKeyframe(1, duration: 0.4, spring: .bouncy)
+                }
+        }
+        .overlay(alignment: .bottom) {
+            Text(isSuggestion ? SyncMarket.officialName : SyncMarket.name(of: relay))
+                .font(PanelDesign.captionFont)
+                .foregroundStyle(PanelDesign.textMuted)
+                .lineLimit(1)
+                .fixedSize()
+                .offset(y: 18)
+        }
+        .contentShape(Circle())
+        .onHover { isHovering = $0 }
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.3), value: isHovering)
+        .help(isSuggestion ? L("用它就能连上", "Use it to connect") : L("查看流量和期限", "See data and time left"))
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if isSuggestion {
+            Circle().fill(PanelDesign.settingsGroup)
+                .overlay(Circle().strokeBorder(PanelDesign.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4])))
+                .overlay { Image(appSymbol: "storefront", pointSize: 18).foregroundStyle(PanelDesign.accent) }
+                .overlay(alignment: .bottomTrailing) {
+                    Image(appSymbol: "plus", pointSize: 10)
+                        .foregroundStyle(PanelDesign.accentForeground)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(PanelDesign.accent))
+                }
+                .padding(4)
+        } else {
+            SyncMarketRings(
+                gauges: isEnabled ? SyncMarket.gauges(of: relay) : [], isOfficial: SyncMarket.isOfficial(relay.address),
+                tint: isSlow ? PanelDesign.warning : hasProblem ? PanelDesign.textMuted : nil, isBusy: isEnabled && relay.state == .connecting
+            )
+            .saturation(!isEnabled || hasProblem ? 0.35 : 1)
+            // 待命时淡一些，但底色不透，免得连线透出来。
+            .opacity(isInUse || hasProblem ? 1 : 0.75)
+            .overlay(alignment: .topTrailing) {
+                if isEnabled, hasProblem {
+                    Image(appSymbol: "exclamationmark.circle.fill", pointSize: 15)
+                        .foregroundStyle(PanelDesign.warning)
+                        .background(Circle().fill(PanelDesign.settingsGroup))
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+        }
+    }
+
+    private var label: String {
+        guard !isSuggestion else { return SyncMarket.officialName }
+        return ([SyncMarket.name(of: relay)] + SyncMarket.gauges(of: relay).map { "\($0.title) \($0.text)" }).joined(separator: "，")
+    }
+}
+
+/// 正在找另一台电脑：一圈一圈荡开。
+private struct SyncSearchWaves: View {
+    let isMoving: Bool
+
+    var body: some View {
+        if isMoving {
+            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                let time = context.date.timeIntervalSinceReferenceDate / 2
+                ForEach(0..<2, id: \.self) { index in
+                    let progress = (time + Double(index) / 2).truncatingRemainder(dividingBy: 1)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(PanelDesign.accent, lineWidth: 1.5)
+                        .scaleEffect(1 + progress * 0.6)
+                        .opacity((1 - progress) * 0.55)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -343,14 +586,16 @@ struct SyncRipple: View {
     }
 }
 
-/// 两台设备之间的连线，两头都是水平的。
+/// 两台设备之间的连线，两头都是水平的。经过早早集市时分成两段，从它两边进出。
 private struct SyncCurve: Shape {
     var start: CGPoint
     var end: CGPoint
+    private var stop: CGRect?
 
-    init(from own: CGRect, to other: CGRect) {
+    init(from own: CGRect, to other: CGRect, through stop: CGRect? = nil) {
         start = CGPoint(x: own.maxX + 9, y: own.midY)
         end = CGPoint(x: other.minX - 9, y: other.midY)
+        self.stop = stop
     }
 
     var animatableData: AnimatablePair<CGPoint.AnimatableData, CGPoint.AnimatableData> {
@@ -358,19 +603,28 @@ private struct SyncCurve: Shape {
         set { (start.animatableData, end.animatableData) = (newValue.first, newValue.second) }
     }
 
-    private var middle: CGFloat { (start.x + end.x) / 2 }
+    private var pieces: [(CGPoint, CGPoint)] {
+        guard let stop else { return [(start, end)] }
+        return [(start, CGPoint(x: stop.minX - 4, y: stop.midY)), (CGPoint(x: stop.maxX + 4, y: stop.midY), end)]
+    }
 
     func path(in _: CGRect) -> Path {
         Path { path in
-            path.move(to: start)
-            path.addCurve(to: end, control1: CGPoint(x: middle, y: start.y), control2: CGPoint(x: middle, y: end.y))
+            for (from, to) in pieces {
+                let middle = (from.x + to.x) / 2
+                path.move(to: from)
+                path.addCurve(to: to, control1: CGPoint(x: middle, y: from.y), control2: CGPoint(x: middle, y: to.y))
+            }
         }
     }
 
     func point(at progress: CGFloat) -> CGPoint {
-        let (t, u) = (progress, 1 - progress)
+        let pieces = pieces
+        let scaled = progress * CGFloat(pieces.count), index = min(pieces.count - 1, Int(scaled))
+        let (from, to) = pieces[index], middle = (from.x + to.x) / 2
+        let t = scaled - CGFloat(index), u = 1 - t
         let (a, b, c, d) = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
-        return CGPoint(x: a * start.x + (b + c) * middle + d * end.x, y: (a + b) * start.y + (c + d) * end.y)
+        return CGPoint(x: a * from.x + (b + c) * middle + d * to.x, y: (a + b) * from.y + (c + d) * to.y)
     }
 }
 
@@ -509,14 +763,6 @@ struct SyncDeviceEditor: View {
         }
         .padding(16)
         .frame(width: 244)
-        // 往外多铺一圈，箭头也是同样的底色。深色主题里阴影看不清，底色提亮一级，和后面的卡片分开。
-        .background {
-            ZStack {
-                PanelDesign.bgElevated
-                if PanelDesign.isDark { PanelDesign.bgHighlight }
-            }
-            .padding(-40)
-        }
-        .appColorScheme()
+        .syncPopover()
     }
 }

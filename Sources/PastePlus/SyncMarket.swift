@@ -1,6 +1,7 @@
 import Foundation
 import PastePlusCore
 import PastePlusSync
+import SwiftUI
 
 /// 中继服务器在界面上怎么说。官方的叫「早早集市」，用户自己架的叫「自己的服务器」。
 ///
@@ -16,11 +17,6 @@ enum SyncMarket {
 
     static var officialName: String { L("早早集市", "Zaozao Market") }
 
-    /// 现在能选的服务器。
-    static var choices: String {
-        officialAddress == nil ? L("自己的服务器", "Your Own Server") : L("早早集市或自己的服务器", "Zaozao Market or Your Own Server")
-    }
-
     /// 还能用多久。
     static func describe(_ plan: SyncRelayPlan) -> String {
         if plan.isOver { return plan.isTrial ? L("试用已结束", "Trial ended") : L("已到期", "Expired") }
@@ -33,6 +29,64 @@ enum SyncMarket {
             return L("用到 \(date)", "Good until \(date)")
         }
         return days > 1 ? L("还有 \(days) 天到期", "\(days) days left") : L("还有不到 1 天到期", "Less than a day left")
+    }
+
+    /// 图标外面的一圈：今天、本月、期限，各还剩多少。
+    struct Gauge: Identifiable, Equatable {
+        enum Kind: Hashable { case day, month, time }
+
+        let id: Kind
+        /// 还剩几成，0 到 1。
+        let left: Double
+        /// 还剩多少，写成字。
+        let text: String
+
+        var isLow: Bool { left <= 0.1 }
+        var title: String {
+            switch id {
+            case .day: L("今天还能传", "Left today")
+            case .month: L("本月还能传", "Left this month")
+            case .time: L("还能用", "Time left")
+            }
+        }
+        var color: Color {
+            switch id {
+            case .day: ClipboardGroupColors.color(4)
+            case .month: ClipboardGroupColors.color(2)
+            case .time: ClipboardGroupColors.color(0)
+            }
+        }
+    }
+
+    /// 从外到内。没有上限的不画。
+    static func gauges(of relay: SyncRelayStatus) -> [Gauge] {
+        // 服务器按 1024 进位设上限，照着显示才是整数。
+        let style = ByteCountFormatStyle(style: .memory, spellsOutZero: false, locale: AppLocalization.locale)
+        var gauges: [Gauge] = []
+        func add(_ kind: Gauge.Kind, _ used: Int64, of limit: Int64) {
+            guard limit > 0 else { return }
+            let left = max(0, limit - used)
+            gauges.append(Gauge(id: kind, left: Double(left) / Double(limit), text: left.formatted(style)))
+        }
+        add(.day, relay.usage.day, of: relay.usage.dayLimit)
+        add(.month, relay.usage.month, of: relay.usage.monthLimit)
+        if let plan = relay.plan {
+            gauges.append(Gauge(id: .time, left: timeLeft(plan), text: remaining(plan)))
+        } else if isOfficial(relay.address), relay.state == .online {
+            gauges.append(Gauge(id: .time, left: 1, text: L("一直有效", "No end date")))
+        }
+        return gauges
+    }
+
+    /// 买来的平时是满的，最后 30 天才开始变短；试用从 14 天算起。
+    static func timeLeft(_ plan: SyncRelayPlan, now: Date = Date()) -> Double {
+        min(1, max(0, plan.end.timeIntervalSince(now) / 86400 / (plan.isTrial ? 14 : 30)))
+    }
+
+    private static func remaining(_ plan: SyncRelayPlan) -> String {
+        if plan.isOver { return L("已到期", "Expired") }
+        let days = Int((plan.end.timeIntervalSinceNow / 86400).rounded(.up))
+        return days > 1 ? L("\(days) 天", "\(days) days") : L("不到 1 天", "Less than a day")
     }
 
     /// 剪贴板上刚好是一个开通码，例如刚从订单里复制的。
