@@ -37,11 +37,8 @@ public sealed class SyncMarketTests
     {
         string[] texts =
         [
-            .. Enum.GetValues<SyncRelayState>().Except([SyncRelayState.Off, .. Answers]).Select(state => SyncMarket.Describe(Relay(state), true, true, 0)),
-            .. Enum.GetValues<SyncRelayExhaustion>().Select(exhaustion => SyncMarket.Describe(Relay(SyncRelayState.Online, exhaustion), true, true, 1)),
-            SyncMarket.Describe(Relay(SyncRelayState.Online), true, true, 2),
-            SyncMarket.Describe(Relay(SyncRelayState.Online), true, false, 0),
-            SyncMarket.Describe(Relay(SyncRelayState.Online), false, true, 0),
+            .. Enum.GetValues<SyncRelayState>().Except([SyncRelayState.Off, SyncRelayState.Online, .. Answers]).Select(state => SyncMarket.Explain(state, isOfficial: true)),
+            .. Enum.GetValues<SyncRelayExhaustion>().Select(SyncMarket.Explain),
         ];
         Assert.Equal(texts.Length, texts.Distinct().Count());
         Assert.DoesNotContain(texts, string.IsNullOrWhiteSpace);
@@ -81,14 +78,6 @@ public sealed class SyncMarketTests
         var plan = new SyncRelayPlan(new DateTimeOffset(new DateTime(2099, 3, 5, 12, 0, 0, DateTimeKind.Local)).ToUnixTimeSeconds());
         using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("用到 2099 年 3 月 5 日", SyncMarket.Describe(plan));
         using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.Equal("Good until Mar 5, 2099", SyncMarket.Describe(plan));
-        // 到期以后，这一句就是状态本身，不用再说一遍。
-        var ended = Relay(SyncRelayState.Expired) with { Plan = new SyncRelayPlan(1, IsTrial: true) };
-        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("试用已结束，同一 Wi-Fi 下照常同步\nrelay.example.com", SyncMarket.Summary(ended, true, true, 0));
-        // 退款后码被停用：不再写还能用到哪天。
-        var refunded = Relay(SyncRelayState.AccessDenied) with { Address = SyncMarket.OfficialAddress, Plan = new SyncRelayPlan(4_000_000_000) };
-        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.Equal("开通码不对，或者已经停用", SyncMarket.Summary(refunded, true, true, 0));
-        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans))
-            Assert.Equal("已连接，需要时会自动使用\n用到 2099 年 3 月 5 日\nrelay.example.com", SyncMarket.Summary(Relay(SyncRelayState.Online) with { Plan = plan }, true, true, 0));
     }
 
     /// <summary>刚从订单里复制的开通码，打开输入框就已经填好。别的文字不能填进去。</summary>
@@ -110,9 +99,36 @@ public sealed class SyncMarketTests
     public void MistypedConnectionCodesAreNotAddresses(string text, bool looksLikeInvite) => Assert.Equal(looksLikeInvite, SyncMarket.LooksLikeInvite(text));
 
     [Theory]
-    [InlineData(0, 200L << 20, "0 KB / 200 MB")]
-    [InlineData(1, 3L << 30, "1 KB / 3 GB")]
-    [InlineData(300L << 20, 200L << 20, "200 MB / 200 MB")]
-    [InlineData(12_900_000, 1536L << 20, "12.3 MB / 1.5 GB")]
-    public void SharesAreRoundNumbers(long used, long limit, string text) => Assert.Equal(text, SyncMarket.Share(used, limit));
+    [InlineData(0, "0 KB")]
+    [InlineData(1, "1 KB")]
+    [InlineData(200L << 20, "200 MB")]
+    [InlineData(12_900_000, "12.3 MB")]
+    [InlineData(1536L << 20, "1.5 GB")]
+    public void BytesAreRoundNumbers(long bytes, string text) => Assert.Equal(text, SyncMarket.Bytes(bytes));
+
+    /// <summary>三环画的是还剩多少：试用按 14 天算，买来的到最后 30 天才变短。</summary>
+    [Theory]
+    [InlineData(14, true, 1)]
+    [InlineData(7, true, 0.5)]
+    [InlineData(-1, true, 0)]
+    [InlineData(365, false, 1)]
+    [InlineData(15, false, 0.5)]
+    public void TimeRingShrinks(int days, bool isTrial, double left)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(2_000_000_000);
+        Assert.Equal(left, SyncMarket.TimeLeft(new SyncRelayPlan(now.AddDays(days).ToUnixTimeSeconds(), isTrial), now), 3);
+    }
+
+    [Fact]
+    public void RingsShowWhatIsLeft()
+    {
+        using var _ = WithResolvedLanguage(ResolvedAppLanguage.ZhHans);
+        var usage = new SyncRelayUsage(Day: 150L << 20, DayLimit: 200L << 20, Month: 4L << 30, MonthLimit: 3L << 30);
+        var gauges = SyncMarket.Gauges(new(SyncRelayState.Online, SyncMarket.OfficialAddress!, "", usage, null));
+        Assert.Equal(["50 MB", "0 KB", "一直有效"], gauges.Select(gauge => gauge.Text));
+        Assert.Equal([0.25, 0, 1], gauges.Select(gauge => gauge.Left));
+        Assert.Equal([false, true, false], gauges.Select(gauge => gauge.IsLow));
+        // 自己的服务器没有设上限，就没有环。
+        Assert.Empty(SyncMarket.Gauges(new(SyncRelayState.Online, "https://relay.example.com", "", new SyncRelayUsage(), null)));
+    }
 }

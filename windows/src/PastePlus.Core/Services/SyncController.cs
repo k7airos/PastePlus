@@ -643,6 +643,25 @@ public sealed class SyncController
         WithEngine(engine => engine.CreateSpace());
     }
 
+    /// <summary>等另一台电脑来，同时也找它：两台都这样做，点哪一台都行。已经有设备的只能等，免得两组混在一起。</summary>
+    public void MeetAnotherComputer()
+    {
+        CreateSpace();
+        WithEngine(engine =>
+        {
+            engine.OpenPairingWindow();
+            if (Status.Devices.Count == 0) engine.BrowseForNearbyDevices(true);
+        });
+    }
+
+    /// <summary>不加了。给出去的连接码也作废。</summary>
+    public void StopMeeting()
+    {
+        _engine?.BrowseForNearbyDevices(false);
+        _engine?.WithdrawInvite();
+        _engine?.CancelPairing();
+    }
+
     public Task<SyncRelaySettings?> RelaySettingsAsync() => _engine?.RelaySettingsAsync() ?? Task.FromResult<SyncRelaySettings?>(null);
 
     /// <summary>先问过服务器，它说行才保存。</summary>
@@ -665,8 +684,6 @@ public sealed class SyncController
 
     /// <summary>给不在同一 Wi-Fi 的电脑一个连接码。要先连着服务器。</summary>
     public void CreateInvite() => _engine?.CreateInvite();
-
-    public void WithdrawInvite() => _engine?.WithdrawInvite();
 
     public void JoinWith(SyncInvite invite)
     {
@@ -711,8 +728,6 @@ public sealed class SyncController
     }
 
     public void Remove(string deviceId) => _engine?.Remove(deviceId);
-
-    public void OpenPairingWindow() => _engine?.OpenPairingWindow();
 
     public void CancelPairing() => _engine?.CancelPairing();
 
