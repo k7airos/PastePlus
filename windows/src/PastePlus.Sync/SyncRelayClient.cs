@@ -108,7 +108,9 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         _failures = 0;
         Drop();
         (Name, Usage, Exhaustion, Plan) = ("", new SyncRelayUsage(), null, null);
-        if (_address is null) Set(SyncRelayState.Off); else Connect();
+        // 上一份设置连不连得上，和这一份没有关系。
+        Set(_address is null ? SyncRelayState.Off : SyncRelayState.Connecting);
+        Connect();
     }
 
     /// <summary>网络变了或刚唤醒：原来的连接多半已经不通，直接换一条。</summary>
@@ -226,11 +228,11 @@ internal sealed class SyncRelayClient(SyncQueue queue)
             SyncRelayState.Closed => 1800,
             _ => Delays[Math.Min(_failures, Delays.Length) - 1],
         };
-        // 偶尔断一下不用说，连着几次都不行才算有问题。
-        if (problem is { } reason && (reason != SyncRelayState.Unreachable || _failures >= 3)) Set(reason);
-        else if (State == SyncRelayState.Online) Set(SyncRelayState.Connecting);
         // 服务器重启后，不要让所有设备在同一刻涌回来。
         _retry = queue.PostDelayed(delay * (0.7 + Random.Shared.NextDouble() * 0.6), Connect);
+        // 偶尔断一下不用说，连着几次都不行才算有问题。放在最后：听到的人可能马上换一个中继，那时就不用再重试了。
+        if (problem is { } reason && (reason != SyncRelayState.Unreachable || _failures >= 3)) Set(reason);
+        else if (State == SyncRelayState.Online) Set(SyncRelayState.Connecting);
     }
 
     // MARK: 收发
@@ -326,6 +328,12 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                 Learn(message.Plan);
                 Learn(message.Quota);
                 Lose(message.Problem);
+                // 不认这个卡号了，剩多少、用到什么时候都不作数。
+                if (message.Problem == SyncRelayState.AccessDenied)
+                {
+                    (Plan, Usage) = (null, new());
+                    OnChange?.Invoke();
+                }
                 break;
         }
     }

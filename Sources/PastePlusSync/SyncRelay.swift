@@ -88,6 +88,8 @@ public struct SyncRelayStatus: Sendable, Equatable {
         case trialUnavailable
         /// 没有这个连接码。
         case unknownInvite
+        /// 已经在用的共享卡，不能拿来给另一张续费。只在续费时有。
+        case alreadyUsed
 
         /// 中继说的原因。被本机的另一条连接顶替，或者以后新增的原因，是 nil。
         init?(reason: String?) {
@@ -100,6 +102,7 @@ public struct SyncRelayStatus: Sendable, Equatable {
             case "expired": self = .expired
             case "trial": self = .trialUnavailable
             case "invite": self = .unknownInvite
+            case "used": self = .alreadyUsed
             default: return nil
             }
         }
@@ -217,8 +220,10 @@ package struct SyncRelayMessage: Codable, Sendable {
     var name: String?
     var quota: SyncRelayStatus.Usage?
     var slow: String?
-    /// 续费时，原来用的准入码。
+    /// 原来用的准入码。是试用的话，没用完的天数会接上。
     var previous: String?
+    /// 用户说了要给原来那个续费。买来的只有这样才会接上：它可能是朋友的，两张并成一张就分不开了。
+    var renews: Bool?
     var plan: SyncRelayPlan?
 
     init(type: String) { self.type = type }

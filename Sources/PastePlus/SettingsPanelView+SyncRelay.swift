@@ -18,12 +18,19 @@ final class SyncMarketDesk: ObservableObject {
     func edit(_ choice: SyncMarketDraft.Choice) {
         let current: SyncMarketDraft.Choice = status.address.isEmpty ? .none : SyncMarket.isOfficial(status.address) ? .official : .own
         let settings = current == choice ? sync.relaySettings : nil
-        // 刚复制了一个卡号就直接用它。
+        // 刚复制了一个卡号就直接用它。复制的是现在这张的话，是要发给朋友。
+        let copied = SyncMarket.copiedCode.flatMap { $0 == settings?.code ? nil : $0 }
         draft = SyncMarketDraft(
             choice: choice, address: choice == .own ? settings?.address ?? "" : "",
-            code: (choice == .official ? SyncMarket.copiedCode : settings?.code) ?? ""
+            code: (choice == .official ? copied : settings?.code) ?? "", purpose: choice == .official && current == .official ? purpose : nil
         )
         error = nil
+    }
+
+    /// 位置满了的，多半是要另买一张自己用。
+    private var purpose: SyncMarketDraft.Purpose? {
+        guard status.plan?.isTrial == false, status.state != .failed(.accessDenied) else { return nil }
+        return status.state == .failed(.tooManyDevices) ? .replace : .renew
     }
 
     func close() { (draft, error) = (SyncMarketDraft(choice: .none), nil) }
@@ -34,7 +41,8 @@ final class SyncMarketDesk: ObservableObject {
             error = SyncMarketDraft.invalidAddress
             return
         }
-        ask { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code) }
+        let isRenewal = draft.purpose == .renew
+        ask { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code, isRenewal: isRenewal) }
     }
 
     func startTrial() { ask { [sync] in await sync.startTrial() } }
@@ -56,15 +64,31 @@ final class SyncMarketDesk: ObservableObject {
         case .unreachable: L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again")
         case .busy: L("服务器繁忙，请稍后再试", "The server is busy. Try again later")
         case .expired: L("这张卡已经到期了", "This pass has expired")
-        case .trialUnavailable: L("现在不能试用，请明天再试，或者用共享卡", "Trials aren't available right now. Try again tomorrow, or use a pass")
+        case .trialUnavailable: L("现在不能试用，请过几天再试，或者用共享卡", "Trials aren't available right now. Try again in a few days, or use a pass")
         default: SyncMarket.explain(problem, isOfficial: draft.choice != .own)
         }
     }
 }
 
 extension SyncMarket {
+    /// 现在有什么不对，一句话说完。一切正常时是 nil。
+    static func trouble(of relay: SyncRelayStatus) -> String? {
+        let isTrial = relay.plan?.isTrial == true
+        if case let .failed(problem) = relay.state { return explain(problem, isOfficial: isOfficial(relay.address), isTrial: isTrial) }
+        return relay.state == .online ? relay.exhaustion.map { explain($0, isTrial: isTrial) } : nil
+    }
+
+    /// 要换一张卡或者续费才能接着用。
+    static func needsPass(_ relay: SyncRelayStatus) -> Bool {
+        switch relay.state {
+        case .failed(.accessDenied), .failed(.expired), .failed(.tooManyDevices): true
+        case .failed(.closed): relay.plan?.isTrial == true
+        default: false
+        }
+    }
+
     /// 要用户自己处理的问题，一句话说完。
-    static func explain(_ problem: SyncRelayStatus.Problem, isOfficial: Bool) -> String {
+    static func explain(_ problem: SyncRelayStatus.Problem, isOfficial: Bool, isTrial: Bool = false) -> String {
         switch problem {
         case .unreachable: L("连不上服务器，正在重试", "Can't reach the server. Retrying")
         case .accessDenied, .unknownInvite, .trialUnavailable:
@@ -74,17 +98,22 @@ extension SyncMarket {
                 : L("服务器上的位置满了，有电脑下线就会自动连上", "The server is full. It connects once another computer goes offline")
         case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")
         case .busy: L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon")
-        case .closed: L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month")
+        case .closed:
+            isTrial ? L("免费试用的流量这个月用完了，用共享卡马上就能恢复", "Free trials are out of data this month. A pass gets you back right away")
+                : L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month")
         case .expired: L("已到期，续上就能接着用", "Expired. Renew to keep using it")
+        case .alreadyUsed: L("这张卡已经在用了，不能拿来续费", "This pass is already in use, so it can't renew another one")
         }
     }
 
     /// 流量用完时说清楚哪些还能用。
-    static func explain(_ exhaustion: SyncRelayStatus.Exhaustion) -> String {
+    static func explain(_ exhaustion: SyncRelayStatus.Exhaustion, isTrial: Bool = false) -> String {
         switch exhaustion {
         case .day: L("今天的流量用完了，文字照常，图片和文件明天恢复", "Today's data is used up. Text still syncs; images and files resume tomorrow")
         case .month: L("本月的流量用完了，文字照常，图片和文件下个月恢复", "This month's data is used up. Text still syncs; images and files resume next month")
-        case .server: L("服务器流量快用完了，暂时只传文字", "The server is almost out of data. Only text syncs for now")
+        case .server:
+            isTrial ? L("免费试用的流量快用完了，暂时只传文字", "Free trials are almost out of data. Only text syncs for now")
+                : L("服务器流量快用完了，暂时只传文字", "The server is almost out of data. Only text syncs for now")
         }
     }
 }
@@ -124,9 +153,10 @@ struct SyncMarketJoin: View {
 
     private var entry: some View {
         VStack(alignment: .leading, spacing: 10) {
+            SyncMarketPurposePicker(draft: $desk.draft)
             SyncMarketFields(draft: $desk.draft, onSubmit: desk.save)
             if desk.draft.choice == .official {
-                Text(L("一张卡 \(SyncMarket.officialSeats) 台电脑同时用，可以分给朋友", "One pass covers \(SyncMarket.officialSeats) computers at a time. Share it with friends"))
+                Text(desk.draft.promise(replacing: relay.plan))
                     .font(PanelDesign.captionFont)
                     .foregroundStyle(PanelDesign.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -194,8 +224,11 @@ struct SyncMarketDetail: View {
                 .allowsHitTesting(!isEditing)
                 .accessibilityHidden(isEditing)
             if isEditing {
-                entry.transition(reduceMotion ? .opacity : .offset(x: 24).combined(with: .opacity))
+                entry($desk.draft, note: desk.error ?? (isOfficial ? desk.draft.promise(replacing: relay.plan) : nil), isError: desk.error != nil)
+                    .transition(reduceMotion ? .opacity : .offset(x: 24).combined(with: .opacity))
             }
+            // 弹出以后高度就定了，先按填卡号那一页留好位置，说明留两行。
+            entry(.constant(.init(choice: isOfficial ? .official : .own, purpose: isOfficial ? .renew : nil)), note: "\n").hidden()
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: isEditing)
         .padding(Self.padding)
@@ -221,6 +254,7 @@ struct SyncMarketDetail: View {
             if !gauges.isEmpty {
                 HStack(alignment: .top, spacing: 8) { ForEach(gauges) { figure($0) } }
             }
+            Spacer(minLength: 0)
             HStack(spacing: 8) {
                 button(L("停用", "Turn Off"), isAlone: change == nil, action: onLeave)
                 if let change { button(change) { desk.edit(isOfficial ? .official : .own) } }
@@ -246,10 +280,14 @@ struct SyncMarketDetail: View {
 
     // MARK: 填卡号
 
-    private var entry: some View {
+    private func entry(_ draft: Binding<SyncMarketDraft>, note: String?, isError: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                title(isOfficial ? change ?? L("输入卡号", "Enter Pass") : L("更改服务器", "Change Server"))
+                if draft.wrappedValue.purpose != nil {
+                    SyncMarketPurposePicker(draft: draft)
+                } else {
+                    title(isOfficial ? change ?? L("输入卡号", "Enter Pass") : L("更改服务器", "Change Server"))
+                }
                 Spacer(minLength: 0)
                 if !isOfficial {
                     link(L("搭建方法", "How to Set It Up")) { NSWorkspace.shared.open(SyncMarket.Page.hosting) }
@@ -257,17 +295,13 @@ struct SyncMarketDetail: View {
                     link(L("买共享卡", "Buy a Pass")) { NSWorkspace.shared.open(shop) }
                 }
             }
-            SyncMarketFields(draft: $desk.draft, isStacked: true, onSubmit: desk.save)
-            if let error = desk.error {
-                caption(error, color: PanelDesign.danger)
-            } else if isOfficial {
-                caption(L("没用完的天数会接在后面", "Unused days are added on top"))
-            }
+            SyncMarketFields(draft: draft, isStacked: true, onSubmit: desk.save)
+            if let note { caption(note, color: isError ? PanelDesign.danger : PanelDesign.textMuted) }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 button(L("取消", "Cancel"), action: desk.close)
                 button(isOfficial ? L("开通", "Activate") : L("保存", "Save"), isProminent: true, action: desk.save)
-                    .disabled(!desk.draft.isComplete)
+                    .disabled(!draft.wrappedValue.isComplete)
             }
         }
         .disabled(desk.isAsking)
@@ -361,8 +395,7 @@ struct SyncMarketDetail: View {
 
     /// 一切正常时什么也不说。
     private var note: String? {
-        if case let .failed(problem) = relay.state { return SyncMarket.explain(problem, isOfficial: isOfficial) }
-        if let exhaustion = relay.exhaustion { return SyncMarket.explain(exhaustion) }
+        if let trouble = SyncMarket.trouble(of: relay) { return trouble }
         return isOfficial ? nil : relay.address.replacingOccurrences(of: "https://", with: "")
     }
 
@@ -385,17 +418,32 @@ extension View {
             }
             .padding(-40)
         }
+        .background(PopoverAppearance())
         .appColorScheme()
     }
+}
+
+/// 系统给弹出框用的是配透光背景的外观，换了底色以后，输入框里的提示字会淡得看不见。换回和面板一样的。
+private struct PopoverAppearance: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() { window?.contentView?.appearance = PanelTheme.nsAppearance }
+    }
+
+    func makeNSView(context _: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context _: Context) { view.viewDidMoveToWindow() }
 }
 
 /// 正在填的集市，加入同步时和设置里用的是同一份。
 struct SyncMarketDraft: Equatable {
     enum Choice: Hashable { case none, official, own }
+    /// 已经在用一张买来的卡，新填的这一张是给它续费，还是换掉它。
+    enum Purpose: Hashable { case renew, replace }
 
     var choice: Choice
     var address = ""
     var code = ""
+    /// 用的是试用，或者还没有开通时不用问。
+    var purpose: Purpose?
 
     var isComplete: Bool {
         func isFilled(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -408,8 +456,33 @@ struct SyncMarketDraft: Equatable {
         return address.map { ($0, code.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
+    /// 开通以后会怎么样。
+    func promise(replacing plan: SyncRelayPlan?) -> String {
+        switch purpose {
+        case .renew: L("天数加到现在这张，一起用的人也能接着用", "Adds its days to the pass you all use")
+        case .replace: L("自己的电脑都换成新卡，原来那张不变", "Moves your computers. The old pass stays")
+        case nil:
+            plan?.isTrial == true ? L("试用没用完的天数会接在后面", "Unused trial days are added on top")
+                : L("一张卡 \(SyncMarket.officialSeats) 台电脑同时用，可以分给朋友", "One pass covers \(SyncMarket.officialSeats) computers. Share it with friends")
+        }
+    }
+
     static var invalidAddress: String {
         L("服务器地址不对，要以 https 开头。家里的服务器可以用 http。", "Invalid server address. Use an https address; http is only allowed on your own network.")
+    }
+}
+
+/// 续费会把两张卡并成一张，以后分不开，所以要先问清楚。不用问的时候什么也没有。
+struct SyncMarketPurposePicker: View {
+    @Binding var draft: SyncMarketDraft
+
+    var body: some View {
+        if let purpose = draft.purpose {
+            SettingsSegmentedPicker(
+                selection: Binding { purpose } set: { draft.purpose = $0 },
+                options: [.init(value: .renew, title: L("续费", "Renew")), .init(value: .replace, title: L("换一张", "Switch"))]
+            )
+        }
     }
 }
 

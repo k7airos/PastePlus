@@ -59,6 +59,20 @@ func (b *bucket) take(n int) time.Duration {
 	return time.Duration(-b.tokens / b.rate * float64(time.Second))
 }
 
+// allow 够才拿，不够就算了，也不欠着。
+func (b *bucket) allow(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rate)
+	b.last = now
+	if b.tokens < float64(n) {
+		return false
+	}
+	b.tokens -= float64(n)
+	return true
+}
+
 func (b *bucket) setRate(perSecond, burst int64) {
 	b.mu.Lock()
 	b.rate, b.burst = float64(perSecond), float64(burst)
@@ -189,6 +203,15 @@ func (c *counters) add(key string, limit int) bool {
 	return true
 }
 
+// trim 记的来源多过 most 时全部忘掉，从头数。
+func (c *counters) trim(most int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.m) > most {
+		c.m = nil
+	}
+}
+
 func (c *counters) done(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -309,15 +332,20 @@ func (m *meter) usage() serverUsage {
 	return serverUsage{m.since, m.bytes.Load(), m.trials.Load()}
 }
 
-// isLow 只剩最后 5%：留给文字，不再传大内容。
-func (m *meter) isLow() bool { return m.limit > 0 && m.bytes.Load() >= m.limit/100*95 }
+// lowAt 用到百分之几时，剩下的都留给文字，不再传大内容。
+const lowAt = 95
+
+func (m *meter) isLow() bool { return m.limit > 0 && m.bytes.Load() >= m.limit/100*lowAt }
 
 func (m *meter) isEmpty() bool { return m.limit > 0 && m.bytes.Load() >= m.limit }
 
-// isTrialShareUsed 免费试用的那一份用完了：试用的不再传大内容，也不再开新的试用。文字照常。
-func (m *meter) isTrialShareUsed() bool {
-	return m.limit > 0 && m.trials.Load() >= m.limit/100*trialShare
+// isTrialLow 免费试用的那一份快用完了：试用的只传文字，也不再开新的试用。
+func (m *meter) isTrialLow() bool {
+	return m.limit > 0 && m.trials.Load() >= m.limit/100*trialShare/100*lowAt
 }
+
+// isTrialEmpty 用完了：试用的全部断开，到下个月再来。付费的不受影响。
+func (m *meter) isTrialEmpty() bool { return m.limit > 0 && m.trials.Load() >= m.limit/100*trialShare }
 
 // pace 看一份大内容是被哪一头拖慢的，好告诉用户该怎么办。
 //

@@ -109,9 +109,9 @@ public sealed partial class SettingsWindow
         problem.Foreground = Palette.Brush(_palette.Warning);
         part.OnRefresh(() =>
         {
-            var relay = _sync.Status.Relay;
-            problem.Visibility = SyncMarket.HasFailed(relay) ? Visibility.Visible : Visibility.Collapsed;
-            if (SyncMarket.HasFailed(relay)) problem.Text = SyncMarket.Explain(relay.State, SyncMarket.IsOfficial(relay.Address));
+            var trouble = SyncMarket.Trouble(_sync.Status.Relay);
+            problem.Visibility = trouble is null ? Visibility.Collapsed : Visibility.Visible;
+            problem.Text = trouble ?? "";
         });
         return new StackPanel
         {

@@ -71,7 +71,7 @@ async Task RunAsync(JsonObject command)
         case "create": engine!.CreateSpace(); break;
         case "join": engine!.JoinSpace(Text("code")!, Text("relay") is { } relay ? (relay, Text("access")!) : null); break;
         case "relay": engine!.SetRelay(Text("relay")!, Text("access")!); break;
-        case "use": Send("use", new() { ["reason"] = (await engine!.UseRelayAsync(Text("relay")!, Text("access")!))?.ToString() }); break;
+        case "use": Send("use", new() { ["reason"] = (await engine!.UseRelayAsync(Text("relay")!, Text("access")!, command["renews"]?.GetValue<bool>() == true))?.ToString() }); break;
         case "trial": Send("trial", new() { ["reason"] = (await engine!.StartTrialAsync(Text("relay")!))?.ToString() }); break;
         case "invite": engine!.CreateInvite(); break;
         case "enter": engine!.JoinWith(SyncInvite.Parse(Text("code")!, relay: null)!); break;

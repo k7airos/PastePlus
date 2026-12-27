@@ -456,7 +456,7 @@ func TestAccessList(t *testing.T) {
 	one.expect("ready")
 	account, _, _ := b.server.accounts.find(code, "", time.Now())
 	account.charge(2 << 20)
-	if account.spent() != "quota" {
+	if account.spent(false) != "quota" || account.spent(true) != "" {
 		t.Fatal("quota from the list is not used")
 	}
 	// 重启不会把用掉的额度还回来。
@@ -465,11 +465,11 @@ func TestAccessList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if found, _, _ := again.find(code, "", time.Now()); found.spent() != "quota" {
+	if found, _, _ := again.find(code, "", time.Now()); found.spent(false) != "quota" {
 		t.Fatal("usage was lost")
 	}
 	again.settle(time.Now().AddDate(0, 0, 1))
-	if found, _, _ := again.find(code, "", time.Now()); found.spent() != "" {
+	if found, _, _ := again.find(code, "", time.Now()); found.spent(false) != "" {
 		t.Fatal("a new day should start from zero")
 	}
 	// 改坏了就继续用原来的。
@@ -505,7 +505,7 @@ func TestSourceKey(t *testing.T) {
 	}
 	s := &server{config: &config{trustProxy: true}}
 	r := &http.Request{RemoteAddr: "127.0.0.1:1", Header: http.Header{"X-Forwarded-For": {"1.1.1.1, 203.0.113.7"}}}
-	if got := s.source(r); got != "203.0.113.7" {
+	if got := sourceKey(s.origin(r)); got != "203.0.113.7" {
 		t.Error(got)
 	}
 }
@@ -562,7 +562,7 @@ func TestLeavingDoesNotOpenTheGate(t *testing.T) {
 	b.server.accounts.mu.Lock()
 	defer b.server.accounts.mu.Unlock()
 	for _, account := range b.server.accounts.byName {
-		if account.used == 0 {
+		if account.quota().Day == 0 {
 			t.Fatal("traffic was not counted")
 		}
 	}
@@ -581,12 +581,12 @@ func TestMonthlyShare(t *testing.T) {
 	a.settle(first.AddDate(0, 0, 1))
 	account, _, _ = a.find(c.code, "", time.Now())
 	account.charge(1 << 20)
-	if account.spent() != "month" || account.quota().Month != 3<<20 || account.quota().Day != 1<<20 {
-		t.Fatal(account.spent(), *account.quota())
+	if account.spent(false) != "month" || account.quota().Month != 3<<20 || account.quota().Day != 1<<20 {
+		t.Fatal(account.spent(false), *account.quota())
 	}
 	a.settle(first.AddDate(0, 1, 0))
 	account, _, _ = a.find(c.code, "", time.Now())
-	if account.spent() != "" || account.quota().Month != 0 {
+	if account.spent(false) != "" || account.quota().Month != 0 {
 		t.Fatal("a new month should start from zero", *account.quota())
 	}
 	if a.months[first.Format("2006-01")]["shared"] != 3<<20 {

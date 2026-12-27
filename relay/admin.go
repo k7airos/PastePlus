@@ -8,14 +8,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// 给店铺用的接口：成批生成准入码，退款后停用。设了 -admin-key 才有。
+// 给店铺用的接口：成批生成准入码，退款后停用。设了 -admin-key 才有，设了 -admin-from 就只有那几个地址看得到。
 // 这把钥匙只能做这两件事，查不到谁在用、用了多少，更看不到内容。
 
 const (
@@ -42,14 +44,19 @@ type adminResult struct {
 func (s *server) serveAdmin(handle func(adminRequest) (adminResult, error)) http.HandlerFunc {
 	expected := sha256.Sum256([]byte(s.config.adminKey))
 	return func(w http.ResponseWriter, r *http.Request) {
-		source, release, ok := s.admit(w, r)
+		address, _ := parseAddress(s.origin(r))
+		if from := s.config.adminFrom; len(from) > 0 && !slices.ContainsFunc(from, func(range_ netip.Prefix) bool { return range_.Contains(address) }) {
+			http.NotFound(w, r)
+			return
+		}
+		source, release, ok := s.admit(w, r, &s.adminFailures)
 		if !ok {
 			return
 		}
 		defer release()
 		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if got := sha256.Sum256([]byte(key)); subtle.ConstantTimeCompare(got[:], expected[:]) != 1 {
-			s.failures.add(source)
+			s.adminFailures.add(source)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -130,12 +137,25 @@ func (a *accounts) edit(change func(*codeFile) error) error {
 	if err := a.reload(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if problem := a.saveIfUrgent(); problem != "" {
-		return errors.New("usage not saved")
+	return a.save(nil)
+}
+
+// parsePrefixes 读 -admin-from：逗号分开的地址，或 203.0.113.0/24 这样的一段。
+func parsePrefixes(text string) (prefixes []netip.Prefix, err error) {
+	for part := range strings.SplitSeq(text, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(part)
+		if address, isAddress := netip.ParseAddr(part); isAddress == nil {
+			prefix, err = address.Prefix(address.BitLen())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("-admin-from: %q is neither an address nor a range", part)
+		}
+		prefixes = append(prefixes, prefix)
 	}
-	return nil
+	return prefixes, nil
 }
 
 // editCodes 命令行和接口可能同时改名单，先占住它所在的文件夹再读，免得后写的盖掉先写的。

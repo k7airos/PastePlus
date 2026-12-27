@@ -69,7 +69,7 @@ func variable(name string) string {
 
 func serve(arguments []string) error {
 	c := &config{pairWait: 12 * time.Second, controlIdle: 90 * time.Second, sessionIdle: 90 * time.Second, writeWait: 45 * time.Second}
-	var listen, certificate, key, certificates, directory string
+	var listen, certificate, key, certificates, directory, adminFrom string
 	var memoryMB, perAddress int64
 	flags := flag.NewFlagSet("pasteplus-relay", flag.ExitOnError)
 	text(flags, &listen, "listen", ":8080", "address to listen on")
@@ -81,6 +81,7 @@ func serve(arguments []string) error {
 	text(flags, &c.codesFile, "codes", "", "access list, one code per user (see: pasteplus-relay code)")
 	text(flags, &c.code, "code", "", "a single access code shared by all your devices")
 	text(flags, &c.adminKey, "admin-key", "", "lets a shop create codes and turn them off over HTTPS; at least 32 characters, empty for off")
+	text(flags, &adminFrom, "admin-from", "", "addresses that may use -admin-key, separated by commas, for example 203.0.113.7 or 203.0.113.0/24; everyone else gets 404, empty for anyone")
 	toggle(flags, &c.open, "open", "let anyone in without a code; quotas then apply per address")
 	text(flags, &c.usageFile, "usage", "", "file that keeps daily and monthly traffic per code")
 	toggle(flags, &c.trustProxy, "trust-proxy", "take the client address from X-Forwarded-For")
@@ -117,6 +118,10 @@ func serve(arguments []string) error {
 	}
 	if c.adminKey != "" && (len(c.adminKey) < minAdminKey || c.codesFile == "" || c.usageFile == "") {
 		return fmt.Errorf("-admin-key must have at least %d characters and needs -codes and -usage", minAdminKey)
+	}
+	var err error
+	if c.adminFrom, err = parsePrefixes(adminFrom); err != nil {
+		return err
 	}
 	if c.memory < 96<<20 {
 		return errors.New("at least 96 MB of memory is needed")
@@ -184,7 +189,7 @@ func automaticTLS(folder, directory, host string) *tls.Config {
 }
 
 func newWebServer(s *server) *http.Server {
-	return &http.Server{
+	web := &http.Server{
 		Handler:           s.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       10 * time.Second,
@@ -196,6 +201,9 @@ func newWebServer(s *server) *http.Server {
 		// 握手失败之类的日志里带着来源地址，不记。
 		ErrorLog: log.New(discard{}, "", 0),
 	}
+	// 普通请求答完就断开，不留着占位置。WebSocket 不受影响。
+	web.SetKeepAlivesEnabled(false)
+	return web
 }
 
 type discard struct{}

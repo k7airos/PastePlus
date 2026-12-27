@@ -238,12 +238,7 @@ struct SyncSettingsView: View {
         let relay = sync.status.relay
         if let wait = sync.status.joinWaits.first { return .waiting(L("到“\(wait.name)”上点“同意”就好", "Click Allow on “\(wait.name)”")) }
         if isAlone { return sync.status.isLookingForDevices ? .waiting(L("正在找其他电脑，请确认它们开着", "Looking for your other computers. Make sure they're on")) : nil }
-        let isOfficial = SyncMarket.isOfficial(relay.address)
-        if case let .failed(problem) = relay.state, [.accessDenied, .expired, .tooManyDevices].contains(problem) {
-            return .market(SyncMarket.explain(problem, isOfficial: isOfficial))
-        }
-        if case let .failed(problem) = relay.state { return .note(SyncMarket.explain(problem, isOfficial: isOfficial)) }
-        if relay.state == .online, let exhaustion = relay.exhaustion { return .note(SyncMarket.explain(exhaustion)) }
+        if let trouble = SyncMarket.trouble(of: relay) { return SyncMarket.needsPass(relay) ? .market(trouble) : .note(trouble) }
         if relay.address.isEmpty, SyncMarket.officialAddress != nil, let device = sync.status.devices.first(where: { $0.connection == .offline }) {
             return .unreachable(device.name)
         }

@@ -134,6 +134,8 @@ public final class SyncEngine: @unchecked Sendable {
     var inviteKey: SyncSpaceKey?
     /// 用了这个连接码的电脑。
     var inviteGuest: String?
+    /// 正拿着连接码敲门的，按连接编号记。
+    var guests: Set<Int> = []
 
     private var nextLinkNumber = 0
     private var housekeeping: DispatchSourceTimer?

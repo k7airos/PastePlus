@@ -33,8 +33,10 @@ public sealed partial class SyncEngine
     // MARK: 设置
 
     /// <summary>换上一个中继之前先问过它：填错一个字就存下来的话，所有电脑会一起断开。</summary>
+    /// <param name="isRenewal">给现在用的这张共享卡续费，天数接在后面，一起用它的人也接着用。不是的话，原来那张不受影响。</param>
     /// <returns>不能用的原因。能用时是 null，已经换好，其他设备会自动跟上。</returns>
-    public Task<SyncRelayState?> UseRelayAsync(string address, string code) => SignAsync(new SyncRelayMessage("redeem", Access: code), address);
+    public Task<SyncRelayState?> UseRelayAsync(string address, string code, bool isRenewal = false) =>
+        SignAsync(new SyncRelayMessage("redeem", Access: code, Renews: isRenewal ? true : null), address);
 
     /// <summary>开始免费试用。准入码由中继发，用户不用填。</summary>
     public Task<SyncRelayState?> StartTrialAsync(string address) => SignAsync(new SyncRelayMessage("trial"), address);
@@ -42,7 +44,6 @@ public sealed partial class SyncEngine
     private async Task<SyncRelayState?> SignAsync(SyncRelayMessage question, string address)
     {
         if (SyncRelayAddress.Parse(address) is not { } server) return SyncRelayState.Unreachable;
-        // 续费时，原来那个没用完的天数接在后面。
         var old = await Queue.InvokeAsync(() => Vault.Relay).ConfigureAwait(false);
         if (old is not null && SyncRelayAddress.Parse(old.Address) == server) question = question with { Previous = old.Code };
         var (answer, problem) = await SyncRelayErrand.RunAsync(question, server).ConfigureAwait(false);

@@ -116,6 +116,8 @@ public enum SyncRelayState
     TrialUnavailable,
     /// <summary>没有这个连接码。只在用连接码加入时有。</summary>
     UnknownInvite,
+    /// <summary>已经在用的共享卡，不能拿来给另一张续费。只在续费时有。</summary>
+    AlreadyUsed,
 }
 
 /// <summary>哪一份流量用完了。文字照常，大内容要等它恢复或直连。</summary>
@@ -192,9 +194,11 @@ internal sealed record SyncRelayMessage(
     string? Name = null,
     SyncRelayUsage? Quota = null,
     string? Slow = null,
-    // 续费时，原来用的准入码。
+    // 原来用的准入码。是试用的话，没用完的天数会接上。
     string? Previous = null,
-    SyncRelayPlan? Plan = null)
+    SyncRelayPlan? Plan = null,
+    // 用户说了要给原来那个续费。买来的只有这样才会接上：它可能是朋友的，两张并成一张就分不开了。
+    bool? Renews = null)
 {
     /// <summary>中继说的原因。被本机的另一条连接顶替，或者以后新增的原因，是 null。</summary>
     [JsonIgnore]
@@ -208,6 +212,7 @@ internal sealed record SyncRelayMessage(
         "expired" => SyncRelayState.Expired,
         "trial" => SyncRelayState.TrialUnavailable,
         "invite" => SyncRelayState.UnknownInvite,
+        "used" => SyncRelayState.AlreadyUsed,
         _ => null,
     };
 }

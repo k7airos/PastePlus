@@ -74,13 +74,12 @@ func TestTrial(t *testing.T) {
 	// 重启以后还认得，到期以后说得出是到期。
 	s.reopen().expect(code, after(now, 13), 1, "")
 	s.expect(code, after(now, 14), 0, "expired")
-	// 每个来源、每天都有上限，第二天重新算。
-	for range trialsPerSource - 1 {
+	// 一个来源在一次试用的时间里、所有人在一天里，都有上限。
+	for range trialsPerSource {
 		if _, _, refusal := s.trial("203.0.113.7", now); refusal != "" {
 			t.Fatal(refusal)
 		}
 	}
-	s.trialSources["203.0.113.7"] = trialsPerSource
 	if _, _, refusal := s.trial("203.0.113.7", now); refusal != "trial" {
 		t.Fatal(refusal)
 	}
@@ -91,13 +90,20 @@ func TestTrial(t *testing.T) {
 		t.Fatal(refusal)
 	}
 	s.settle(after(now, 1))
-	if _, _, refusal := s.trial("203.0.113.7", after(now, 1)); refusal != "" {
+	if _, _, refusal := s.trial("d", after(now, 1)); refusal != "" {
 		t.Fatal(refusal)
 	}
+	if _, _, refusal := s.trial("203.0.113.7", after(now, 13)); refusal != "trial" {
+		t.Fatal(refusal)
+	}
+	s.settle(after(now, 14))
+	if _, _, refusal := s.trial("203.0.113.7", after(now, 14)); refusal != "" || len(s.trialSources) != 2 {
+		t.Fatal(refusal, s.trialSources)
+	}
 	// 到期很久的不再记着。
-	s.settle(after(now, 14+planMemory+2))
-	if len(s.plans) != 0 {
-		t.Fatal(s.plans)
+	s.settle(after(now, 2*14+planMemory+2))
+	if len(s.plans) != 0 || len(s.trialSources) != 0 {
+		t.Fatal(s.plans, s.trialSources)
 	}
 	s.config.trialDays = 0
 	if _, _, refusal := s.trial("e", now); refusal != "trial" {
@@ -111,11 +117,11 @@ func TestCodesCountFromTheFirstUse(t *testing.T) {
 	s := openShop(t, list...)
 	// 在店里放了两个月才卖出去。
 	now := after(time.Now().Truncate(time.Second), 60)
-	if term, refusal := s.redeem(year, "", now); refusal != "" || term.Until != now.Unix()+365*daySeconds || term.Trial {
+	if term, refusal := s.redeem(year, "", false, now); refusal != "" || term.Until != now.Unix()+365*daySeconds || term.Trial {
 		t.Fatal(term, refusal)
 	}
 	// 再查一次、重启一次，都不会重新计时。
-	s.reopen().redeem(year, "", after(now, 5))
+	s.reopen().redeem(year, "", false, after(now, 5))
 	s.expect(year, after(now, 5), 360, "")
 	s.expect(year, after(now, 365), 0, "expired")
 	// 到期很久也记着，否则忘了它用过，就又能从头用一遍。
@@ -123,7 +129,7 @@ func TestCodesCountFromTheFirstUse(t *testing.T) {
 	s.expect(year, after(now, 800), -435, "expired")
 	// 没有先查，直接登录的，也从这时开始计时。
 	s.expect(second, now, 365, "")
-	if _, refusal := s.redeem("AAAAA-AAAAA-AAAAA-AAAAA", year, now); refusal != "access" {
+	if _, refusal := s.redeem("AAAAA-AAAAA-AAAAA-AAAAA", year, true, now); refusal != "access" {
 		t.Fatal(refusal)
 	}
 	// 退款后停用。
@@ -144,7 +150,7 @@ func TestRenewing(t *testing.T) {
 	trial, _, _ := s.trial("203.0.113.7", now)
 	// 试用没用完的 10 天接在后面。
 	now = after(now, 4)
-	if term, _ := s.redeem(first, trial, now); term.Until != now.Unix()+40*daySeconds || term.Trial {
+	if term, _ := s.redeem(first, trial, false, now); term.Until != now.Unix()+40*daySeconds || term.Trial {
 		t.Fatal(term)
 	}
 	// 其他电脑手里还是试用码，照样进得来，算的也是新的那一份。
@@ -152,22 +158,26 @@ func TestRenewing(t *testing.T) {
 	if refusal != "" || account.name != "a" || term.Trial {
 		t.Fatal(account.name, term, refusal)
 	}
-	// 已经连着的那台，隔一会儿就知道续了费，到原来的期限也不会被断开。
-	if _, refusal := s.redeem(second, first, now); refusal != "" {
+	// 已经连着的那台要重新登录，拿的还是旧码，到原来的期限也不会被断开。
+	if _, refusal := s.redeem(second, first, true, now); refusal != "" {
 		t.Fatal(refusal)
 	}
-	s.review(after(now, 41))
-	if account.refused() != "" || account.plan().Until != now.Unix()+405*daySeconds {
-		t.Fatal(account.refused(), account.plan())
+	if account.refused() != "moved" {
+		t.Fatal(account.refused())
 	}
+	s.expect(first, after(now, 41), 364, "")
 	s.reopen().expect(trial, now, 405, "")
+	// 没收到回话又来问一遍，不会多接一段，也不会说已经用过了。
+	if term, refusal := s.redeem(second, first, true, now); refusal != "" || term.Until != now.Unix()+405*daySeconds {
+		t.Fatal(term, refusal)
+	}
 	// 没有期限的不并，那可能是很多人共用的。
-	if term, refusal := s.redeem(forever, second, now); term != nil || refusal != "" {
+	if term, refusal := s.redeem(forever, second, true, now); term != nil || refusal != "" {
 		t.Fatal(term, refusal)
 	}
 	s.expect(second, now, 405, "")
 	trial, _, _ = s.trial("203.0.113.8", now)
-	s.redeem(second, trial, now)
+	s.redeem(second, trial, false, now)
 	s.expect(second, now, 405, "")
 	s.expect(trial, now, 14, "")
 }
@@ -274,15 +284,17 @@ func TestTrialAndRenewalOverTheWire(t *testing.T) {
 	if ready := one.expect("ready"); !ready.Plan.Trial {
 		t.Fatalf("%+v", ready)
 	}
-	// 另一台电脑上续了费，这台心跳时就知道。
+	// 另一台电脑上续了费，这台马上重新登录，手里还是试用码也进得来。
 	paid := b.ask(message{Type: "redeem", Access: code, Previous: trial.Access})
 	if paid.Type != "redeemed" || paid.Plan.Trial || paid.Plan.Until < trial.Plan.Until+365*daySeconds-5 {
 		t.Fatalf("%+v", paid)
 	}
-	b.server.accounts.review(time.Now())
-	one.ws.WriteJSON(message{Type: "ping"})
-	if pong := one.expect0("pong"); pong.Plan == nil || *pong.Plan != *paid.Plan {
-		t.Fatalf("%+v", pong)
+	if m := one.expect0("denied"); m.Reason != "moved" {
+		t.Fatalf("%+v", m)
+	}
+	one = b.login(trial.Access, b.host, newTag(), key)
+	if ready := one.expect("ready"); *ready.Plan != *paid.Plan {
+		t.Fatalf("%+v", ready)
 	}
 	one.ws.WriteJSON(message{Type: "ping"})
 	if pong := one.expect0("pong"); pong.Plan != nil {
@@ -339,16 +351,18 @@ func TestTrialsShareOnePartOfTheTraffic(t *testing.T) {
 	free, other := pair(trial)
 	send(free, other, "bulk")
 	meter := b.server.meter
-	if used := meter.trials.Load(); used != 2000 {
+	used := meter.trials.Load()
+	if used < 2000 || used > 2500 {
 		t.Fatal("in and out should both count", used)
 	}
 	customer, laptop := pair(paid)
 	send(customer, laptop, "bulk")
-	if meter.trials.Load() != 2000 {
+	if meter.trials.Load() != used {
 		t.Fatal("only trials count")
 	}
 
-	meter.trials.Store(300_000_000)
+	// 快用完时先停大内容，剩下的留给文字。
+	meter.trials.Store(285_000_000)
 	free.ws.WriteJSON(message{Type: "open", ID: "1", Device: other.tag, Kind: "bulk"})
 	if m := free.expect("refused"); m.Reason != "closed" {
 		t.Fatal(m)
@@ -359,26 +373,45 @@ func TestTrialsShareOnePartOfTheTraffic(t *testing.T) {
 	send(free, other, "main")
 	send(customer, laptop, "bulk")
 
+	// 用完了就全部断开，不能靠传文字的连接接着用。付费的照常。
+	left, _ := b.connect(free, other, "main")
+	meter.trials.Store(300_000_000)
+	for left.WriteMessage(websocket.BinaryMessage, make([]byte, 1000)) == nil {
+		time.Sleep(time.Millisecond)
+	}
+	free.ws.WriteJSON(message{Type: "open", ID: "1", Device: other.tag, Kind: "main"})
+	if m := free.expect("refused"); m.Reason != "closed" {
+		t.Fatal(m)
+	}
+	b.server.expel()
+	if m := free.expect("denied"); m.Reason != "closed" {
+		t.Fatal(m)
+	}
+	if m := b.login(trial, b.host, newTag(), newKey()).expect("denied"); m.Reason != "closed" || !m.Plan.Trial {
+		t.Fatal(m)
+	}
+	send(customer, laptop, "bulk")
+
 	// 重启不会忘，下个月从头算。
 	b.server.accounts.settle(time.Now())
 	again := newMeter(1_000_000_000, 1, time.Now())
 	newAccounts(b.server.config, again)
-	if !again.isTrialShareUsed() {
+	if !again.isTrialEmpty() {
 		t.Fatal("a restart forgot the trials")
 	}
 	again.roll(time.Now().AddDate(0, 1, 0))
-	if again.isTrialShareUsed() {
+	if again.isTrialLow() {
 		t.Fatal("a new month should start from zero")
 	}
 
-	// 付了钱马上恢复，不用重新连接。
+	// 付了钱马上恢复，手里还是试用码的电脑也一样。
 	code := newCode()
 	writeFile(codes, codeFile{[]codeEntry{{Name: "paid", Hash: hashCode(paid), Days: 365}, {Name: "new", Hash: hashCode(code), Days: 365}}})
 	os.Chtimes(codes, time.Now(), time.Now().Add(time.Minute))
 	if m := b.ask(message{Type: "redeem", Access: code, Previous: trial}); m.Type != "redeemed" {
 		t.Fatal(m)
 	}
-	b.server.accounts.reload()
+	free, other = pair(trial)
 	send(free, other, "bulk")
 }
 

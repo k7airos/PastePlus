@@ -25,10 +25,12 @@ extension SyncEngine {
     // MARK: - 设置
 
     /// 换上一个中继之前先问过它：填错一个字就存下来的话，所有电脑会一起断开。
+    /// - Parameter isRenewal: 给现在用的这张共享卡续费，天数接在后面，一起用它的人也接着用。不是的话，原来那张不受影响。
     /// - Returns: 不能用的原因。能用时已经换好，其他设备会自动跟上。
-    public func useRelay(address: String, code: String) async -> SyncRelayStatus.Problem? {
+    public func useRelay(address: String, code: String, isRenewal: Bool = false) async -> SyncRelayStatus.Problem? {
         var question = SyncRelayMessage(type: "redeem")
         question.access = code
+        if isRenewal { question.renews = true }
         return await sign(question, at: address)
     }
 
@@ -42,7 +44,6 @@ extension SyncEngine {
             queue.async { [self] in
                 guard let server = SyncRelayAddress(userInput: address) else { return continuation.resume(returning: .unreachable) }
                 var question = question
-                // 续费时，原来那个没用完的天数接在后面。
                 if let old = vault.relay, SyncRelayAddress(userInput: old.address) == server { question.previous = old.code }
                 SyncRelayErrand.run(question, at: server, on: queue) { [weak self] result in
                     guard let self else { return continuation.resume(returning: .unreachable) }

@@ -9,6 +9,7 @@ extension SyncRelayTests {
         ("trial beats a refunded code", trialBeatsARefundedCode),
         ("both click connect", bothClickConnect),
         ("renewal", renewalReachesEveryDevice),
+        ("another pass", anotherPassIsNotARenewal),
         ("expiry", expiryIsExplainedOnce),
         ("connection code", connectionCodeAddsADevice),
         ("used connection code", connectionCodeWorksOnce),
@@ -19,6 +20,7 @@ extension SyncRelayTests {
     static let hostedWindowsTests: [(String, @Sendable (String, String) async throws -> Void)] = [
         ("windows trial", windowsStartsATrial),
         ("windows brings a paid code", windowsBringsAPaidCode),
+        ("windows follows a trial after a refund", windowsFollowsATrialAfterARefund),
         ("windows joins with a connection code", windowsJoinsWithAConnectionCode),
         ("windows gives a connection code", windowsGivesAConnectionCode),
     ]
@@ -170,7 +172,8 @@ extension SyncRelayTests {
         expectNil(await a.engine.useRelay(address: shop.relay.address, code: code))
         await a.expect("登录中继") { $0.status.relay.state == .online }
         try shop.refund(code)
-        await a.expect("停用了", within: 20) { $0.status.relay.state == .failed(.accessDenied) }
+        // 界面上不能还写着能用多少天。
+        await a.expect("停用了", within: 20) { $0.status.relay.state == .failed(.accessDenied) && $0.status.relay.plan == nil && $0.status.relay.usage.deviceLimit == 0 }
         expectNil(await b.engine.startTrial(at: shop.relay.address))
         await b.expect("登录中继") { $0.status.relay.state == .online }
         let trial = b.engine.relaySettings!.code
@@ -222,10 +225,44 @@ extension SyncRelayTests {
         expectNil(await b.engine.useRelay(address: shop.relay.address, code: code))
         await waitUntil("两台都知道", within: 20) { [a, b].allSatisfy { days($0.status.relay.plan) == 379 && $0.status.relay.state == .online } }
         expectTrue(!a.status.relay.plan!.isTrial)
-        expectEqual(a.engine.relaySettings?.code, code)
+        await expectRelayed(a, b)
+        // 手里还是试用码也已经能用，重新连上以后才换成新的卡号。
+        await waitUntil("换成新的卡号") { a.engine.relaySettings?.code == code }
+        let text = try await a.copy("续费以后")
+        await b.expect("收到") { $0.clipboard == text }
+    }
+
+    /// 用着朋友的卡，自己又买了一张：说了是续费才接上，不然两张各是各的。
+    private static func anotherPassIsNotARenewal(_ program: String) async throws {
+        let shop = try await Shop(program)
+        let a = try device("甲"), b = try device("乙"), friend = try device("朋友")
+        defer { [a, b, friend].forEach { $0.shutDown() }; shop.close() }
+        let shared = try shop.sell(days: 100), mine = try shop.sell(days: 30), third = try shop.sell(days: 60)
+        for each in [a, friend] {
+            await each.createSpace()
+            expectNil(await each.engine.useRelay(address: shop.relay.address, code: shared))
+            await each.expect("登录中继") { $0.status.relay.state == .online && days($0.status.relay.plan) == 100 }
+        }
+        try await connect(b, to: a)
+        await expectRelayed(a, b)
+        func bothUse(_ code: String, _ left: Int) async {
+            await waitUntil("两台都换了", within: 20) {
+                [a, b].allSatisfy { $0.engine.relaySettings?.code == code && $0.status.relay.state == .online && days($0.status.relay.plan) == left }
+            }
+        }
+        expectNil(await a.engine.useRelay(address: shop.relay.address, code: mine))
+        await bothUse(mine, 30)
+        // 朋友那张没有多出天数，也没有断过。
+        expectTrue(friend.status.relay.state == .online && days(friend.status.relay.plan) == 100)
+        // 已经在用的不能拿来续费，填成自己这一张也不行，原来的照样用。
+        for used in [shared, mine] { expectEqual(await b.engine.useRelay(address: shop.relay.address, code: used, isRenewal: true), .alreadyUsed) }
+        await bothUse(mine, 30)
+        expectNil(await b.engine.useRelay(address: shop.relay.address, code: third, isRenewal: true))
+        await bothUse(third, 90)
         await expectRelayed(a, b)
         let text = try await a.copy("续费以后")
         await b.expect("收到") { $0.clipboard == text }
+        expectTrue(friend.status.relay.state == .online && days(friend.status.relay.plan) == 100)
     }
 
     /// 快到期和到期各说一次，重启也不重复；续费以后接着用。
@@ -414,7 +451,8 @@ extension SyncRelayTests {
         try await shop.shorten(to: -5)
         await pc.expect("知道到期了", within: 30) { $0.status?.relay == "Expired" && $0.notices.contains { $0.text == "RelayPlan" } }
         let another = try shop.sell(days: 30)
-        expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": another]).reason, nil)
+        expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": code, "renews": true]).reason, "AlreadyUsed")
+        expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": another, "renews": true]).reason, nil)
         await pc.expect("续费以后恢复") { $0.status?.relay == "Online" }
         mac.engine.refreshConnections()
         await expectRelayed(mac, pc)
@@ -438,6 +476,29 @@ extension SyncRelayTests {
         pc.run("enter", ["code": mac.status.invite!.invite.text(omitting: nil)])
         await waitUntil("都用买来的", within: 20) { mac.engine.relaySettings?.code == code && pc.now.status?.plan?.trial == false }
         await expectRelayed(mac, pc)
+    }
+
+    /// PC 上买来的已经退款，再加入正在试用的 Mac：不能抱着用不了的那张不放。
+    private static func windowsFollowsATrialAfterARefund(_ program: String, _ windows: String) async throws {
+        let shop = try await Shop(program)
+        let mac = try device("Mac"), pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)
+        defer { mac.shutDown(); pc.shutDown(); shop.close() }
+        await pc.expect("启动") { $0.status?.id != nil }
+        pc.run("create")
+        let code = try shop.sell(days: 365)
+        expectEqual(await pc.ask("use", ["relay": shop.relay.address, "access": code]).reason, nil)
+        await pc.expect("登录中继") { $0.status?.relay == "Online" && $0.status?.plan != nil }
+        try shop.refund(code)
+        await pc.expect("停用了", within: 20) { $0.status?.relay == "AccessDenied" && $0.status?.plan == nil }
+        await mac.createSpace()
+        expectNil(await mac.engine.startTrial(at: shop.relay.address))
+        await mac.expect("登录中继") { $0.status.relay.state == .online }
+        mac.engine.createInvite()
+        await mac.expect("有了连接码") { $0.status.invite != nil }
+        pc.run("enter", ["code": mac.status.invite!.invite.text(omitting: nil)])
+        await pc.expect("换用试用", within: 20) { $0.status?.relay == "Online" && $0.status?.plan?.trial == true }
+        await expectRelayed(mac, pc)
+        expectTrue(mac.status.relay.plan?.isTrial == true)
     }
 
     private static func windowsJoinsWithAConnectionCode(_ program: String, _ windows: String) async throws {

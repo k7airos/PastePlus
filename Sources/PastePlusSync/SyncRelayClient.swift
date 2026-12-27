@@ -86,8 +86,10 @@ final class SyncRelayClient: @unchecked Sendable {
         address = new.flatMap { SyncRelayAddress(userInput: $0.address) }
         failures = 0
         drop()
+        // 上一份设置连不连得上，和这一份没有关系。先换状态，听到的人才不会把两份混在一起。
+        state = address == nil ? .off : .connecting
         (name, usage, exhaustion, plan) = ("", .init(), nil, nil)
-        if address == nil { state = .off } else { connect() }
+        connect()
     }
 
     /// 网络变了或刚唤醒：原来的连接多半已经不通，直接换一条。
@@ -146,12 +148,12 @@ final class SyncRelayClient: @unchecked Sendable {
         case .closed: 1800
         default: [1, 2, 5, 10, 30][min(failures, 5) - 1]
         }
-        // 偶尔断一下不用说，连着几次都不行才算有问题。
-        if let problem, problem != .unreachable || failures >= 3 { state = .failed(problem) } else if state == .online { state = .connecting }
         let work = DispatchWorkItem { [weak self] in self?.connect() }
         retry = work
         // 服务器重启后，不要让所有设备在同一刻涌回来。
         queue.asyncAfter(deadline: .now() + delay * .random(in: 0.7...1.3), execute: work)
+        // 偶尔断一下不用说，连着几次都不行才算有问题。放在最后：听到的人可能马上换一个中继，那时就不用再重试了。
+        if let problem, problem != .unreachable || failures >= 3 { state = .failed(problem) } else if state == .online { state = .connecting }
     }
 
     static func open(_ address: SyncRelayAddress, _ path: String, token: String? = nil) -> NWConnection? {
@@ -255,7 +257,10 @@ final class SyncRelayClient: @unchecked Sendable {
             log?("relay denied: \(message.reason ?? "?")")
             if let plan = message.plan { self.plan = plan }
             learn(message.quota)
-            lose(.init(reason: message.reason))
+            let problem = SyncRelayStatus.Problem(reason: message.reason)
+            lose(problem)
+            // 不认这个卡号了，剩多少、用到什么时候都不作数。
+            if problem == .accessDenied { (plan, usage) = (nil, .init()) }
         default: break
         }
     }

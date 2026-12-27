@@ -36,8 +36,8 @@ func TestRefundsTakeBackOnlyTheirOwnDays(t *testing.T) {
 	open := func() (*shop, string) {
 		s := openShop(t, codeEntry{Name: "a", Hash: hashCode(first), Days: 30}, codeEntry{Name: "b", Hash: hashCode(second), Days: 365}, codeEntry{Name: "c", Hash: hashCode(third), Days: 30})
 		trial, _, _ := s.trial("203.0.113.7", now)
-		s.redeem(first, trial, now)  // 试用 14 天，接 30 天
-		s.redeem(second, first, now) // 再接 365 天
+		s.redeem(first, trial, false, now) // 试用 14 天，接 30 天
+		s.redeem(second, first, true, now) // 再接 365 天
 		s.expect(second, now, 409, "")
 		return s, trial
 	}
@@ -53,7 +53,7 @@ func TestRefundsTakeBackOnlyTheirOwnDays(t *testing.T) {
 	s = s.reopen()
 	s.refund(second, after(now, 11))
 	s.expect(second, after(now, 11), 33, "")
-	if term, refusal := s.redeem(third, second, after(now, 11)); refusal != "" || term.Until != now.Unix()+74*daySeconds {
+	if term, refusal := s.redeem(third, second, true, after(now, 11)); refusal != "" || term.Until != now.Unix()+74*daySeconds {
 		t.Fatal(term, refusal)
 	}
 	s.expect(first, after(now, 11), 63, "")
@@ -76,7 +76,7 @@ func TestRefundsTakeBackOnlyTheirOwnDays(t *testing.T) {
 
 	// 没有别的可用：直接停掉。没用过的也一样。
 	s = openShop(t, codeEntry{Name: "a", Hash: hashCode(first), Days: 30}, codeEntry{Name: "b", Hash: hashCode(second), Days: 30})
-	s.redeem(first, "", now)
+	s.redeem(first, "", false, now)
 	for _, code := range []string{first, second} {
 		s.refund(code, now)
 		if _, refusal := s.left(code, now); refusal != "access" {

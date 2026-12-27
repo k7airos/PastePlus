@@ -17,8 +17,14 @@ public sealed partial class SettingsWindow
 {
     private enum MarketChoice { None, Official, Own }
 
-    /// <summary>正在填哪个集市，以及打开编辑那一刻的地址和码；没有在填时为 null。</summary>
-    private (MarketChoice Choice, string Address, string Code)? _syncMarketDraft;
+    /// <summary>正在填哪个集市，以及打开编辑那一刻的地址和码。</summary>
+    /// <param name="AsksPurpose">已经在用一张买来的卡，要问新填的这一张是给它续费，还是换掉它。</param>
+    private sealed record MarketDraft(MarketChoice Choice, string Address, string Code, bool AsksPurpose);
+
+    /// <summary>没有在填时为 null。</summary>
+    private MarketDraft? _syncMarketDraft;
+    /// <summary>续费会把两张卡并成一张，以后分不开，所以要用户选了才算。</summary>
+    private bool _syncMarketRenews;
     /// <summary>刚才那一次为什么没成。</summary>
     private string? _syncMarketError;
     /// <summary>正在问服务器行不行。</summary>
@@ -68,7 +74,8 @@ public sealed partial class SettingsWindow
             if (_syncMarketIsAsking || !fields.IsComplete) return;
             if (fields.Settings is { } chosen)
             {
-                AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code));
+                var isRenewal = _syncMarketRenews;
+                AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code, isRenewal));
                 return;
             }
             _syncMarketError = SyncMarketFields.InvalidAddress;
@@ -76,7 +83,7 @@ public sealed partial class SettingsWindow
         }
     }
 
-    private StackPanel BuildSyncMarketForm(SyncPart form, (MarketChoice Choice, string Address, string Code) draft)
+    private StackPanel BuildSyncMarketForm(SyncPart form, MarketDraft draft)
     {
         var fields = new SyncMarketFields(draft.Address, draft.Code);
         fields.Show(draft.Choice);
@@ -85,11 +92,14 @@ public sealed partial class SettingsWindow
         if (draft.Choice == MarketChoice.Own) help = SyncMarketLink(L("搭建方法", "How to Set It Up"), SyncMarket.HostingPage);
         else if (SyncMarket.ShopPage is { } shop) help = SyncMarketLink(L("买共享卡", "Buy a Pass"), shop);
         help.HorizontalAlignment = HorizontalAlignment.Left;
-        var content = new StackPanel { Spacing = 10, Children = { fields.Element } };
+        var content = new StackPanel { Spacing = 10 };
+        var promise = SyncDetail("");
+        if (draft.AsksPurpose) content.Children.Add(BuildSyncMarketPurpose(form, promise));
+        content.Children.Add(fields.Element);
         if (draft.Choice == MarketChoice.Official)
         {
-            content.Children.Add(SyncDetail(L($"一张卡 {SyncMarket.OfficialSeats} 台电脑同时用，可以分给朋友",
-                $"One pass covers {SyncMarket.OfficialSeats} computers at a time. Share it with friends")));
+            promise.Text = SyncMarketPromise(draft);
+            content.Children.Add(promise);
         }
         content.Children.Add(SyncLine(help, Buttons(
             SyncMarketButton(form, L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)),
@@ -138,9 +148,7 @@ public sealed partial class SettingsWindow
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         var content = new StackPanel { Spacing = 12, Children = { relay.Plan?.IsTrial == true ? SyncLine(name, SyncDetail(L("试用中", "Trial"))) : name } };
         // 一切正常时什么也不说。
-        var note = SyncMarket.HasFailed(relay) ? SyncMarket.Explain(relay.State, isOfficial)
-            : relay.Exhaustion is { } exhaustion ? SyncMarket.Explain(exhaustion)
-            : isOfficial ? null : relay.Address.Replace("https://", "", StringComparison.Ordinal);
+        var note = SyncMarket.Trouble(relay) ?? (isOfficial ? null : relay.Address.Replace("https://", "", StringComparison.Ordinal));
         if (note is not null) content.Children.Add(SyncDetail(note));
 
         if (SyncMarket.Seats(relay) is { } seats) content.Children.Add(BuildSyncSeats(seats, isShareable));
@@ -180,16 +188,17 @@ public sealed partial class SettingsWindow
     }
 
     /// <summary>小卡片里填卡号的那一页。</summary>
-    private Grid BuildSyncMarketEntry(SyncPart part, (MarketChoice Choice, string Address, string Code) draft, double height)
+    private Grid BuildSyncMarketEntry(SyncPart part, MarketDraft draft, double height)
     {
         var isOfficial = draft.Choice == MarketChoice.Official;
         var fields = new SyncMarketFields(draft.Address, draft.Code, isStacked: true);
         fields.Show(draft.Choice);
         var save = BindSyncMarketFields(part, fields, draft.Choice);
-        var title = Label(isOfficial ? SyncMarketChange() ?? L("输入卡号", "Enter Pass") : L("更改服务器", "Change Server"), 13, _palette.TextPrimary, FontWeights.SemiBold);
+        var hint = SyncDetail(SyncMarketPromise(draft));
+        FrameworkElement title = draft.AsksPurpose ? BuildSyncMarketPurpose(part, hint)
+            : Label(isOfficial ? SyncMarketChange() ?? L("输入卡号", "Enter Pass") : L("更改服务器", "Change Server"), 13, _palette.TextPrimary, FontWeights.SemiBold);
         var link = !isOfficial ? SyncTextLink(L("搭建方法", "How to Set It Up"), () => ExternalLinks.Open(new Uri(SyncMarket.HostingPage)))
             : SyncMarket.ShopPage is { } shop ? SyncTextLink(L("买共享卡", "Buy a Pass"), () => ExternalLinks.Open(new Uri(shop))) : null;
-        var hint = SyncDetail(L("没用完的天数会接在后面", "Unused days are added on top"));
         var error = SyncErrorText();
         error.Margin = new Thickness(0);
         part.OnRefresh(() =>
@@ -212,6 +221,21 @@ public sealed partial class SettingsWindow
             },
         };
     }
+
+    /// <summary>新填的这一张是给现在这张续费，还是换掉它。选了以后，下面的说明跟着变。</summary>
+    private Border BuildSyncMarketPurpose(SyncPart part, TextBlock promise)
+    {
+        var picker = Segmented([L("续费", "Renew"), L("换一张", "Switch")], _syncMarketRenews ? 0 : 1, index =>
+        {
+            _syncMarketRenews = index == 0;
+            promise.Text = SyncMarket.Promise(_syncMarketRenews, plan: null);
+        });
+        picker.HorizontalAlignment = HorizontalAlignment.Left;
+        part.OnRefresh(() => picker.IsHitTestVisible = !_syncMarketIsAsking);
+        return picker;
+    }
+
+    private string SyncMarketPromise(MarketDraft draft) => SyncMarket.Promise(draft.AsksPurpose ? _syncMarketRenews : null, _sync.Status.Relay.Plan);
 
     /// <summary>底下的按钮一样宽，占满一行。</summary>
     private static Grid SyncButtonPair(params FrameworkElement[] buttons)
@@ -344,15 +368,17 @@ public sealed partial class SettingsWindow
             var relay = _sync.Status.Relay;
             var isCurrent = relay.Address.Length > 0 && SyncMarket.IsOfficial(relay.Address) == (choice == MarketChoice.Official);
             var settings = isCurrent ? await _sync.RelaySettingsAsync() : null;
-            // 刚复制了一个卡号就直接用它。
-            var code = choice == MarketChoice.Own ? settings?.Code : SyncMarket.CodeIn(await _sync.CopiedTextAsync());
+            // 刚复制了一个卡号就直接用它。复制的是现在这张的话，是要发给朋友。
+            var code = choice == MarketChoice.Own ? settings?.Code : SyncMarket.CodeIn(await _sync.CopiedTextAsync()) is { } copied && copied != settings?.Code ? copied : null;
             if (_closed || _renderSync is null) return;
-            ShowSyncMarketEditor((choice, choice == MarketChoice.Own ? settings?.Address ?? "" : "", code ?? ""));
+            var suggestion = isCurrent && choice == MarketChoice.Official ? SyncMarket.SuggestsRenewal(relay) : null;
+            _syncMarketRenews = suggestion == true;
+            ShowSyncMarketEditor(new MarketDraft(choice, choice == MarketChoice.Own ? settings?.Address ?? "" : "", code ?? "", AsksPurpose: suggestion is not null));
         }
         catch (Exception error) { Log.Error("读取集市设置失败", error); }
     }
 
-    private void ShowSyncMarketEditor((MarketChoice, string, string)? draft)
+    private void ShowSyncMarketEditor(MarketDraft? draft)
     {
         (_syncMarketDraft, _syncMarketError) = (draft, null);
         _renderSync?.Invoke();

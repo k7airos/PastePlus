@@ -47,13 +47,20 @@ docker compose up -d
 | `-daily-mb`、`-monthly-mb`、`-devices` | 单独给它定流量和台数，不写就用服务器的默认值 |
 | `-disable 准入码` | 停用一个 |
 
-准入码只显示一次，名单里只存它的哈希。名单改了以后 10 秒内生效，不用重启；停用或到期的会立刻断开。换新码时在 PastePlus 里直接填新的，原来没用完的天数会接在后面。名单格式：
+准入码只显示一次，名单里只存它的哈希。名单改了以后 10 秒内生效，不用重启；停用或到期的会立刻断开。名单格式：
 
 ```json
 { "codes": [ { "name": "zhang", "hash": "…", "dailyMB": 200, "monthlyMB": 3072, "rateKBps": 2048, "devices": 8, "days": 90, "disabled": false } ] }
 ```
 
 每个准入码每天、每月用了多少，记在 `/data/usage.json`。
+
+**续费和换一张是两回事。** 在 PastePlus 里填新码时要选：
+
+- **续费**：新码的天数接在现在这个后面，用着旧码的人不用动，也接着用。只能拿没有用过的码来续。
+- **换一张**：只有自己的电脑换过去，原来那个不变，天数也不会少。和朋友合用一个、自己又另要一个时选它。
+
+试用不用选，没用完的天数直接接上。
 
 ### 让自己的店铺生成和停用
 
@@ -67,6 +74,7 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 - 第一条返回 `{"codes":[…]}`，一次最多 500 个，名字后面自动编号。
 - 第二条返回 `{"results":["off"]}`，正在用的马上断开；名单里没有的是 `unknown`。重复停用不会出错，没连上时放心重试。
 - 这把钥匙只能做这两件事，看不到谁在用、用了多少。不填就没有这两个地址。
+- 店铺的地址固定的话，再填上 `RELAY_ADMIN_FROM`，例如 `203.0.113.7`，也可以写一段，用逗号分开。其他地方来的一律看到 404，钥匙泄露了也用不了。
 - 停用时只拿走这个码没用完的天数：后面续的码往前挪；停用的是最后一个，就回到前一个还没用完的码。
 
 ## 限制
@@ -75,7 +83,7 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 
 | 设置 | 默认 | 意思 |
 | --- | --- | --- |
-| `RELAY_DAILY_MB` | 1024 | 每个准入码每天的流量，用完后文字照常，大内容要等第二天。0 不限 |
+| `RELAY_DAILY_MB` | 1024 | 每个准入码每天的流量，用完后只传文字，大内容要等第二天。0 不限 |
 | `RELAY_MONTHLY_MB` | 0 | 每个准入码每个自然月的流量，用完后同上，等下个月。0 不限 |
 | `RELAY_SERVER_MONTHLY_GB` | 0 | **整台服务器**每个计费周期的流量，见下一节。0 不限 |
 | `RELAY_SERVER_MONTHLY_DAY` | 1 | 服务商每月几号重新计算流量，1 到 28 |
@@ -89,6 +97,10 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 
 中继看不懂内容，所以「单次最大多少」由 PastePlus 自己遵守；改过的客户端绕得开这一条，绕不开每日流量、速度和同时传几份。
 
+流量按线路上真实收发的字节算，心跳、空消息和很碎的小消息都算在内。额度用完后，文字还能再用额度的一成（至少 16 MB），平常打字复制远远用不完；连这些也用完了，这个准入码就要等到额度恢复。
+
+同一个来源地址最多同时 128 条连接，一分钟最多新开 256 条，登录失败 20 次后 10 分钟内不再理它。很多人从同一个出口上网时，用 `-per-address` 加大。
+
 ## 别用超每月流量
 
 云服务器多半按月给流量，用完就停机或者加钱。把 `RELAY_SERVER_MONTHLY_GB` 设成套餐的九成左右，中继会自己停在前面：
@@ -96,6 +108,7 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 - **按进出加起来算。** 转发 1 GB 文件，收进来 1 GB、发出去 1 GB，一共记 2 GB 多一点，加密、协议和网络包头的开销也算在内。只对发出去的流量收费的服务商，可以把数字翻倍。
 - **用到 95%**：对所有人停掉图片和文件，只传文字。
 - **用到 100%**：断开所有设备，界面上写明「下个月自动恢复」。设备大约每半小时才再来问一次，几乎不耗流量。
+- 免费试用加起来最多用掉这里的 30%：快用完时试用的人只传文字，用完后断开试用的，到计费日恢复，买了码的不受影响。
 - 用量记在 `/data/usage.json`，每分钟存一次，重启不会清零。
 - 它只数中继自己的流量。同一台服务器上还有别的程序时，要给它们留出余量。
 
@@ -161,9 +174,11 @@ docker compose up -d --build
 
 Then open PastePlus → Settings → Sync → Sync Across Different Networks on one computer, choose Your Own Server, and enter the domain and access code. Your other computers follow automatically. To add a computer on another network, click Add Device, then Get a Code, and paste the whole code on the new computer.
 
-To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes and turn them off over HTTPS, as in the `curl` examples above. The tables above list all limits and measured capacity.
+To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes and turn them off over HTTPS, as in the `curl` examples above. Set `RELAY_ADMIN_FROM` to your shop's address as well, and everyone else gets 404. The tables above list all limits and measured capacity.
 
-If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month.
+If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month. Traffic is counted as bytes on the wire, pings included. Once a code's quota is used up, text may use another 10% (at least 16 MB).
+
+When someone enters a new code in PastePlus, they choose Renew or Switch. Renew adds the days to the current code, so everyone sharing it keeps going, and only takes a code nobody has used yet. Switch moves their own computers and leaves the old code as it is.
 
 In PastePlus, the access code is called an invite code.
 

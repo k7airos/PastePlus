@@ -588,7 +588,9 @@ final class SyncController: ObservableObject {
 
     /// 先问过服务器，它说行才保存。
     /// - Returns: 没有成功的原因。
-    func useRelay(address: String, code: String) async -> SyncRelayStatus.Problem? { await engine?.useRelay(address: address, code: code) }
+    func useRelay(address: String, code: String, isRenewal: Bool = false) async -> SyncRelayStatus.Problem? {
+        await engine?.useRelay(address: address, code: code, isRenewal: isRenewal)
+    }
 
     func startTrial() async -> SyncRelayStatus.Problem? {
         guard let address = SyncMarket.officialAddress else { return .trialUnavailable }

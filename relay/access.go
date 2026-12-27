@@ -112,17 +112,26 @@ func readCodes(path string) (codeFile, error) {
 	return file, nil
 }
 
-func writeFile(path string, value any) error {
+func encode(value any) ([]byte, error) {
 	data, err := json.MarshalIndent(value, "", "  ")
+	return append(data, '\n'), err
+}
+
+func writeFile(path string, value any) error {
+	data, err := encode(value)
 	if err != nil {
 		return err
 	}
+	return writeData(path, data)
+}
+
+func writeData(path string, data []byte) error {
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".relay-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temporary.Name())
-	if _, err = temporary.Write(append(data, '\n')); err == nil {
+	if _, err = temporary.Write(data); err == nil {
 		err = temporary.Sync()
 	}
 	if closed := temporary.Close(); err == nil {
@@ -148,7 +157,7 @@ type account struct {
 	limits accountLimits
 	// 用到什么时候。没有期限的是 nil。
 	term *term
-	// 不能再用的原因：access 是停用了，expired 是到期了。空的表示能用。
+	// 不能再用的原因：access 是停用了，expired 是到期了，moved 是续费或退款后换成了另一份额度，重新登录就好。空的表示能用。
 	refusal string
 	used    int64
 	// 这个月里，今天以前用掉的。
@@ -157,9 +166,12 @@ type account struct {
 	mains   int
 	bulks   int
 	pending int
-	// 传大内容的速度，这份额度下的所有设备一起算。
-	bulkRate *bucket
+	// 传大内容的速度，这份额度下的所有设备一起算。平时连接的也是。
+	bulkRate, mainRate *bucket
 }
+
+// minTextReserve 额度定得很小时，也给文字留够用的。
+const minTextReserve = 16 << 20
 
 type accountLimits struct {
 	daily, monthly, rate int64
@@ -173,13 +185,21 @@ func (a *account) charge(n int) {
 }
 
 // spent 是哪一份额度用完了：quota 是今天的，month 是这个月的，空的表示都还有。
-func (a *account) spent() string {
+//
+// 用完以后文字照常，但只再留十分之一。不封顶的话，拿平时连接搬文件的人能一直搬到整台服务器的流量用光。
+func (a *account) spent(isText bool) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	isOver := func(used, limit int64) bool {
+		if limit > 0 && isText {
+			limit += max(limit/10, minTextReserve)
+		}
+		return limit > 0 && used >= limit
+	}
 	switch {
-	case a.limits.monthly > 0 && a.before+a.used >= a.limits.monthly:
+	case isOver(a.before+a.used, a.limits.monthly):
 		return "month"
-	case a.limits.daily > 0 && a.used >= a.limits.daily:
+	case isOver(a.used, a.limits.daily):
 		return "quota"
 	}
 	return ""
@@ -249,6 +269,9 @@ type accounts struct {
 	config *config
 	meter  *meter
 
+	// 存盘时占着，一次只写一份。要和 mu 一起拿的话，先拿它。
+	saving sync.Mutex
+
 	mu       sync.Mutex
 	byName   map[string]*account
 	byHash   map[string]codeEntry
@@ -256,16 +279,14 @@ type accounts struct {
 	day      string
 	months   map[string]map[string]int64
 	plans    map[string]*plan
-	// 刚有人开通，要马上存盘。
-	isUrgent bool
-	// 今天各个来源开了几次试用。
-	trialSources map[string]int
+	// 各个来源开过几次试用。
+	trialSources map[string]sourceTrials
 }
 
 func newAccounts(config *config, meter *meter) (*accounts, error) {
 	a := &accounts{
 		config: config, meter: meter, byName: map[string]*account{}, byHash: map[string]codeEntry{}, months: map[string]map[string]int64{},
-		plans: map[string]*plan{}, trialSources: map[string]int{},
+		plans: map[string]*plan{}, trialSources: map[string]sourceTrials{},
 	}
 	a.day = time.Now().Format(time.DateOnly)
 	if config.usageFile != "" {
@@ -308,7 +329,7 @@ func (a *accounts) named(name string) *account {
 	if found := a.byName[name]; found != nil {
 		return found
 	}
-	created := &account{name: name, bulkRate: newBucket(0, 0), before: a.months[a.day[:7]][name]}
+	created := &account{name: name, bulkRate: newBucket(0, 0), mainRate: newBucket(mainRate*mainShare, mainBurst*mainShare), before: a.months[a.day[:7]][name]}
 	created.apply(a.config.defaults(), nil, "")
 	a.byName[name] = created
 	return created
@@ -356,7 +377,7 @@ func (a *accounts) readList(now time.Time) error {
 	return nil
 }
 
-// review 重新看一遍正在用的准入码：停用了、到期了，或者改了上限。
+// review 重新看一遍正在用的准入码：停用了、到期了、换成了别的，或者改了上限。
 func (a *accounts) review(now time.Time) {
 	for _, account := range a.byName {
 		if account.hash == "" {
@@ -368,7 +389,11 @@ func (a *accounts) review(now time.Time) {
 			continue
 		}
 		term, refusal := a.term(hash, entry, now), ""
-		if term.isOver(now) {
+		switch {
+		case entry.Name != account.name:
+			// 还连在原来那份额度上的要重新登录。两份都留着的话，位置和流量就翻倍了。
+			refusal = "moved"
+		case term.isOver(now):
 			refusal = "expired"
 		}
 		account.apply(a.limits(entry), term, refusal)
@@ -394,30 +419,35 @@ func (a *accounts) limits(entry codeEntry) accountLimits {
 
 // find 认出准入码，不能用时说明原因。开放模式下不看准入码，按来源地址算额度。
 func (a *accounts) find(code, source string, now time.Time) (*account, *term, string) {
+	found, term, fresh, refusal := a.recognize(code, source, now)
+	if fresh != nil && a.save(fresh) != nil {
+		return nil, nil, "busy"
+	}
+	return found, term, refusal
+}
+
+func (a *accounts) recognize(code, source string, now time.Time) (*account, *term, *plan, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.config.open {
 		name := "ip:" + source
 		if a.byName[name] == nil && len(a.byName) >= openAccounts {
-			return nil, nil, "access"
+			return nil, nil, nil, "access"
 		}
-		return a.named(name), nil, ""
+		return a.named(name), nil, nil, ""
 	}
 	hash, entry, exists := a.known(hashCode(code), now)
 	if !exists {
-		return nil, nil, "access"
+		return nil, nil, nil, "access"
 	}
 	term := a.term(hash, entry, now)
 	if term.isOver(now) {
-		return nil, term, "expired"
-	}
-	if problem := a.saveIfUrgent(); problem != "" {
-		return nil, nil, problem
+		return nil, term, nil, "expired"
 	}
 	found := a.named(entry.Name)
 	found.hash = hash
 	found.apply(a.limits(entry), term, "")
-	return found, term, ""
+	return found, term, a.unsaved(hash), ""
 }
 
 // archive 把一天的用量并进它所在的月份。
@@ -437,6 +467,11 @@ func (a *accounts) archive(day string, used map[string]int64) {
 
 // settle 换日时清零，并把用量存盘。
 func (a *accounts) settle(now time.Time) error {
+	a.roll(now)
+	return a.save(nil)
+}
+
+func (a *accounts) roll(now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	today := now.Format(time.DateOnly)
@@ -463,14 +498,47 @@ func (a *accounts) settle(now time.Time) error {
 		a.forget(now)
 	}
 	a.meter.roll(now)
-	return a.save()
 }
 
-// save 把用量和期限存盘，调用前要持有锁。
-func (a *accounts) save() error {
+// save 把用量和期限存盘。在锁里只抄一份，写盘在锁外：硬盘慢的时候，要登录的人不用跟着等。
+//
+// 刚开通的马上存盘，中继这时重启也不会忘；存不进去就不算开通，过一会儿可以再来。fresh 就是正等着的那一份，
+// 排队时要是已经被别人一起存好了，就不用再写。定时存的没有它。
+func (a *accounts) save(fresh *plan) error {
 	if a.config.usageFile == "" {
 		return nil
 	}
+	a.saving.Lock()
+	defer a.saving.Unlock()
+	a.mu.Lock()
+	if fresh != nil && !fresh.isUnsaved {
+		a.mu.Unlock()
+		return nil
+	}
+	data, err := encode(a.snapshot())
+	var changed []*plan
+	for _, plan := range a.plans {
+		if plan.isUnsaved {
+			changed = append(changed, plan)
+			plan.isUnsaved = false
+		}
+	}
+	a.mu.Unlock()
+	if err == nil {
+		err = writeData(a.config.usageFile, data)
+	}
+	if err != nil {
+		a.mu.Lock()
+		for _, plan := range changed {
+			plan.isUnsaved = true
+		}
+		a.mu.Unlock()
+	}
+	return err
+}
+
+// snapshot 是要存盘的内容，调用前要持有锁。
+func (a *accounts) snapshot() usage {
 	server := a.meter.usage()
 	saved := usage{Day: a.day, Today: map[string]int64{}, Months: a.months, Server: &server, Plans: a.plans}
 	for name, account := range a.byName {
@@ -481,5 +549,5 @@ func (a *accounts) save() error {
 		}
 		account.mu.Unlock()
 	}
-	return writeFile(a.config.usageFile, saved)
+	return saved
 }

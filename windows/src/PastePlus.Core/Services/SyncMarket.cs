@@ -145,12 +145,20 @@ public static partial class SyncMarket
         SyncRelayState.Unreachable => L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again"),
         SyncRelayState.Busy => L("服务器繁忙，请稍后再试", "The server is busy. Try again later"),
         SyncRelayState.Expired => L("这张卡已经到期了", "This pass has expired"),
-        SyncRelayState.TrialUnavailable => L("现在不能试用，请明天再试，或者用共享卡", "Trials aren't available right now. Try again tomorrow, or use a pass"),
+        SyncRelayState.TrialUnavailable => L("现在不能试用，请过几天再试，或者用共享卡", "Trials aren't available right now. Try again in a few days, or use a pass"),
         _ => Explain(problem, isOfficial),
     };
 
+    /// <summary>现在有什么不对，一句话说完。一切正常时是 null。</summary>
+    public static string? Trouble(SyncRelayStatus relay)
+    {
+        var isTrial = relay.Plan is { IsTrial: true };
+        if (HasFailed(relay)) return Explain(relay.State, IsOfficial(relay.Address), isTrial);
+        return relay is { State: SyncRelayState.Online, Exhaustion: { } exhaustion } ? Explain(exhaustion, isTrial) : null;
+    }
+
     /// <summary>要用户自己处理的问题，一句话说完。</summary>
-    public static string Explain(SyncRelayState problem, bool isOfficial) => problem switch
+    public static string Explain(SyncRelayState problem, bool isOfficial, bool isTrial = false) => problem switch
     {
         SyncRelayState.Unreachable => L("连不上服务器，正在重试", "Can't reach the server. Retrying"),
         SyncRelayState.AccessDenied or SyncRelayState.UnknownInvite or SyncRelayState.TrialUnavailable => isOfficial
@@ -160,24 +168,47 @@ public static partial class SyncMarket
             : L("服务器上的位置满了，有电脑下线就会自动连上", "The server is full. It connects once another computer goes offline"),
         SyncRelayState.Incompatible => L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ"),
         SyncRelayState.Busy => L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon"),
-        SyncRelayState.Closed => L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month"),
+        SyncRelayState.Closed => isTrial
+            ? L("免费试用的流量这个月用完了，用共享卡马上就能恢复", "Free trials are out of data this month. A pass gets you back right away")
+            : L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month"),
         SyncRelayState.Expired => L("已到期，续上就能接着用", "Expired. Renew to keep using it"),
+        SyncRelayState.AlreadyUsed => L("这张卡已经在用了，不能拿来续费", "This pass is already in use, so it can't renew another one"),
         _ => L("正在连接…", "Connecting…"),
     };
 
     /// <summary>流量用完时说清楚哪些还能用。</summary>
-    public static string Explain(SyncRelayExhaustion exhaustion) => exhaustion switch
+    public static string Explain(SyncRelayExhaustion exhaustion, bool isTrial = false) => exhaustion switch
     {
         SyncRelayExhaustion.Day => L("今天的流量用完了，文字照常，图片和文件明天恢复", "Today's data is used up. Text still syncs; images and files resume tomorrow"),
         SyncRelayExhaustion.Month => L("本月的流量用完了，文字照常，图片和文件下个月恢复", "This month's data is used up. Text still syncs; images and files resume next month"),
-        _ => L("服务器流量快用完了，暂时只传文字", "The server is almost out of data. Only text syncs for now"),
+        _ => isTrial
+            ? L("免费试用的流量快用完了，暂时只传文字", "Free trials are almost out of data. Only text syncs for now")
+            : L("服务器流量快用完了，暂时只传文字", "The server is almost out of data. Only text syncs for now"),
     };
 
     /// <summary>出了问题，正常用不了。</summary>
     public static bool HasFailed(SyncRelayStatus relay) => relay.State is not (SyncRelayState.Off or SyncRelayState.Connecting or SyncRelayState.Online);
 
-    /// <summary>要用户换码、续费才能接着用。</summary>
-    public static bool NeedsAttention(SyncRelayStatus relay) => relay.State is SyncRelayState.AccessDenied or SyncRelayState.TooManyDevices or SyncRelayState.Expired;
+    /// <summary>要换一张卡或者续费才能接着用。</summary>
+    public static bool NeedsPass(SyncRelayStatus relay) =>
+        relay.State is SyncRelayState.AccessDenied or SyncRelayState.TooManyDevices or SyncRelayState.Expired || relay is { State: SyncRelayState.Closed, Plan.IsTrial: true };
+
+    /// <summary>
+    /// 新填的这一张先当作续费，还是当作另买一张。不用问时是 null：用的是试用，或者还没有开通。
+    /// 位置满了的，多半是要另买一张自己用。
+    /// </summary>
+    public static bool? SuggestsRenewal(SyncRelayStatus relay) =>
+        relay.Plan is { IsTrial: false } && relay.State != SyncRelayState.AccessDenied ? relay.State != SyncRelayState.TooManyDevices : null;
+
+    /// <summary>开通以后会怎么样。</summary>
+    /// <param name="isRenewal">续费，或者换掉现在这张。不用问时是 null。</param>
+    public static string Promise(bool? isRenewal, SyncRelayPlan? plan) => isRenewal switch
+    {
+        true => L("天数加到现在这张，一起用的人也能接着用", "Adds its days to the pass you all use"),
+        false => L("自己的电脑都换成新卡，原来那张不变", "Moves your computers. The old pass stays"),
+        null when plan is { IsTrial: true } => L("试用没用完的天数会接在后面", "Unused trial days are added on top"),
+        null => L($"一张卡 {OfficialSeats} 台电脑同时用，可以分给朋友", $"One pass covers {OfficialSeats} computers. Share it with friends"),
+    };
 
     /// <summary>传得慢的时候告诉用户慢在哪里、要不要管。</summary>
     public static string Explain(SyncSlowness slowness) => slowness switch

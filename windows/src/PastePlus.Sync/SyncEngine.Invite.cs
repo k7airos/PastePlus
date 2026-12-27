@@ -14,6 +14,8 @@ public sealed partial class SyncEngine
     private SyncSpaceKey? _inviteKey;
     /// <summary>用了这个连接码的电脑。</summary>
     private string? _inviteGuest;
+    /// <summary>正拿着连接码敲门的，按连接编号记。</summary>
+    private readonly HashSet<int> _guests = [];
 
     // MARK: 给出连接码
 
@@ -62,9 +64,11 @@ public sealed partial class SyncEngine
     /// <summary>拿着连接码的电脑来了。</summary>
     private void AdmitGuest(SyncRelayDial dial)
     {
-        if (!_isRunning || _inviteKey is not { } inviteKey) return;
+        // 拿着连接码的人可以一直来敲门，同时只应付这么几个。
+        if (!_isRunning || _inviteKey is not { } inviteKey || _guests.Count >= 3) return;
         var link = new SyncLink(MakeLinkNumber(), dial, inviteKey, isInitiator: false, Vault.Identity, Queue);
         _links[link.Number] = link;
+        _guests.Add(link.Number);
         SyncDeviceRecord? guest = null;
         link.OnFrame = (_, frame) =>
         {
@@ -98,6 +102,7 @@ public sealed partial class SyncEngine
         link.OnClose = (_, reason) =>
         {
             _links.Remove(link.Number);
+            _guests.Remove(link.Number);
             Log($"guest #{link.Number} left: {reason}");
         };
         Start(link);

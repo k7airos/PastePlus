@@ -6,7 +6,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
-(cd relay && go build -o "$folder/pasteplus-relay" . && go vet ./... && go test -race .)
+(cd relay && go build -o "$folder/pasteplus-relay" . && go vet ./...)
+# 和下面的编译同时跑，省一半时间。
+(cd relay && go test -race .) & tests=$!
 windows=()
 if command -v dotnet >/dev/null; then
   dotnet build windows/tools/PastePlus.SyncPeer --nologo -v q
@@ -15,3 +17,4 @@ fi
 swift build --product PastePlusCoreBehaviorTests
 "$(swift build --show-bin-path)/PastePlusCoreBehaviorTests" --sync-relay "$folder/pasteplus-relay" \
   ${windows[@]+"${windows[@]}"} ${1:+--only "$@"}
+wait "$tests"

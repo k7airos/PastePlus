@@ -666,8 +666,8 @@ public sealed class SyncController
 
     /// <summary>先问过服务器，它说行才保存。</summary>
     /// <returns>没有成功的原因。</returns>
-    public Task<SyncRelayState?> UseRelayAsync(string address, string code) =>
-        _engine?.UseRelayAsync(address, code) ?? Task.FromResult<SyncRelayState?>(SyncRelayState.Unreachable);
+    public Task<SyncRelayState?> UseRelayAsync(string address, string code, bool isRenewal = false) =>
+        _engine?.UseRelayAsync(address, code, isRenewal) ?? Task.FromResult<SyncRelayState?>(SyncRelayState.Unreachable);
 
     public Task<SyncRelayState?> StartTrialAsync() =>
         _engine is { } engine && SyncMarket.OfficialAddress is { } address ? engine.StartTrialAsync(address) : Task.FromResult<SyncRelayState?>(SyncRelayState.TrialUnavailable);

@@ -31,7 +31,7 @@ public sealed class SyncMarketTests
     }
 
     /// <summary>只在问服务器行不行时才会听到的回答，不会一直是这个状态。</summary>
-    private static readonly SyncRelayState[] Answers = [SyncRelayState.TrialUnavailable, SyncRelayState.UnknownInvite];
+    private static readonly SyncRelayState[] Answers = [SyncRelayState.TrialUnavailable, SyncRelayState.UnknownInvite, SyncRelayState.AlreadyUsed];
 
     [Fact]
     public void EveryStateIsExplainedDifferently()
@@ -39,7 +39,8 @@ public sealed class SyncMarketTests
         string[] texts =
         [
             .. Enum.GetValues<SyncRelayState>().Except([SyncRelayState.Off, SyncRelayState.Online, .. Answers]).Select(state => SyncMarket.Explain(state, isOfficial: true)),
-            .. Enum.GetValues<SyncRelayExhaustion>().Select(SyncMarket.Explain),
+            .. Enum.GetValues<SyncRelayExhaustion>().Select(exhaustion => SyncMarket.Explain(exhaustion)),
+            SyncMarket.Explain(SyncRelayState.Closed, isOfficial: true, isTrial: true), SyncMarket.Explain(SyncRelayExhaustion.Server, isTrial: true),
         ];
         Assert.Equal(texts.Length, texts.Distinct().Count());
         Assert.DoesNotContain(texts, string.IsNullOrWhiteSpace);
@@ -57,6 +58,28 @@ public sealed class SyncMarketTests
         Assert.Equal(refusals.Length, refusals.Distinct().Count());
         Assert.DoesNotContain(refusals, text => text.Contains("重试", StringComparison.Ordinal));
         Assert.Contains(isOfficial ? "卡号" : "邀请码", SyncMarket.Refuse(SyncRelayState.AccessDenied, isOfficial));
+    }
+
+    /// <summary>两张并成一张以后分不开，所以只有在用买来的卡时才问；位置满了的，先当作要另买一张。</summary>
+    [Fact]
+    public void AsksWhetherToRenewOnlyWhenAPassIsInUse()
+    {
+        using var _ = WithResolvedLanguage(ResolvedAppLanguage.ZhHans);
+        static SyncRelayStatus With(SyncRelayState state, SyncRelayPlan? plan) => Relay(state) with { Plan = plan };
+        var (paid, trial) = (new SyncRelayPlan(DateTimeOffset.UtcNow.AddDays(9).ToUnixTimeSeconds()), new SyncRelayPlan(DateTimeOffset.UtcNow.AddDays(9).ToUnixTimeSeconds(), IsTrial: true));
+        Assert.True(SyncMarket.SuggestsRenewal(With(SyncRelayState.Online, paid)));
+        Assert.True(SyncMarket.SuggestsRenewal(With(SyncRelayState.Expired, paid)));
+        Assert.False(SyncMarket.SuggestsRenewal(With(SyncRelayState.TooManyDevices, paid)));
+        Assert.Null(SyncMarket.SuggestsRenewal(With(SyncRelayState.AccessDenied, paid)));
+        Assert.Null(SyncMarket.SuggestsRenewal(With(SyncRelayState.Online, trial)));
+        Assert.Null(SyncMarket.SuggestsRenewal(With(SyncRelayState.Online, null)));
+        string[] promises = [SyncMarket.Promise(true, paid), SyncMarket.Promise(false, paid), SyncMarket.Promise(null, trial), SyncMarket.Promise(null, null)];
+        Assert.Equal(4, promises.Distinct().Count());
+        // 免费试用的那一份用完了，自己买一张就能恢复；整台服务器用完了就只能等。
+        Assert.True(SyncMarket.NeedsPass(With(SyncRelayState.Closed, trial)));
+        Assert.False(SyncMarket.NeedsPass(With(SyncRelayState.Closed, paid)));
+        Assert.Contains("免费试用", SyncMarket.Trouble(With(SyncRelayState.Closed, trial)), StringComparison.Ordinal);
+        Assert.Null(SyncMarket.Trouble(With(SyncRelayState.Online, paid)));
     }
 
     [Theory]

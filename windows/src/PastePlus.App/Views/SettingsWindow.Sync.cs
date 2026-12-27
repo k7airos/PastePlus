@@ -279,8 +279,7 @@ public sealed partial class SettingsWindow
             if (status.JoinWaits.Count > 0) return (SyncGuide.Waiting, L($"到「{status.JoinWaits[0].Name}」上点「同意」就好", $"Click Allow on “{status.JoinWaits[0].Name}”"));
             if (IsSyncAlone) return status.IsLookingForDevices ? (SyncGuide.Waiting, L("正在找其他电脑，请确认它们开着", "Looking for your other computers. Make sure they're on")) : null;
             var relay = status.Relay;
-            if (SyncMarket.HasFailed(relay)) return (SyncMarket.NeedsAttention(relay) ? SyncGuide.Market : SyncGuide.Note, SyncMarket.Explain(relay.State, SyncMarket.IsOfficial(relay.Address)));
-            if (relay is { State: SyncRelayState.Online, Exhaustion: { } exhaustion }) return (SyncGuide.Note, SyncMarket.Explain(exhaustion));
+            if (SyncMarket.Trouble(relay) is { } trouble) return (SyncMarket.NeedsPass(relay) ? SyncGuide.Market : SyncGuide.Note, trouble);
             return relay.Address.Length == 0 && SyncMarket.OfficialAddress is not null && status.Devices.FirstOrDefault(device => device.Connection == SyncConnection.Offline) is { } device
                 ? (SyncGuide.Unreachable, device.Name) : null;
         }

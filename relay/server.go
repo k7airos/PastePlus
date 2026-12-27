@@ -26,8 +26,10 @@ type config struct {
 	codesFile string
 	// 店铺用它生成和停用准入码，空的就没有这个接口。
 	adminKey string
-	code     string
-	open     bool
+	// 这个接口只给哪些地址用，空的不限。
+	adminFrom []netip.Prefix
+	code      string
+	open      bool
 
 	usageFile  string
 	trustProxy bool
@@ -57,20 +59,27 @@ const (
 	protocolVersion = 1
 	// 登录时一次最多报几个空间：现在的一把钥匙，加上 16 把还没过期的旧钥匙。
 	maxSpaces = 17
-	// 控制消息都很短，最长的是登录。
+	// 控制消息都很短，最长的是登录。登录以后的更短。
 	maxControl = 8 << 10
+	maxRequest = 1 << 10
 	// 一条数据消息的长度上限。只是限制一帧的声明长度，中继从不把整条消息放进内存。
 	maxMessage = 4 << 20
 
-	mainsPerAccount    = 128
+	mainsPerAccount    = 16
 	bulksPerAccount    = 4
 	pendingPerAccount  = 16
 	devicesPerSpace    = 32
 	controlQueueLength = 128
 
 	// 用连接码加入时，两台电脑只交换几 KB，几秒就完。多留一些，但不能拿来传别的。
-	pairingBytes = 256 << 10
+	pairingBytes = 64 << 10
 	pairingTime  = time.Minute
+	// 拿着同一个连接码的，最多几台同时在加入；一共可以连着敲几次门，之后隔多少秒才能再敲一次。
+	guestsPerInvite = 3
+	knocks          = 6
+	knockPause      = 60
+	// 每分钟最多记这么多个来源开了几条连接。
+	arrivalSources = 50_000
 )
 
 type spaceKey [32]byte
@@ -87,8 +96,10 @@ type server struct {
 	accounts *accounts
 	guard    *memoryGuard
 	meter    *meter
-	failures failures
-	perAddr  counters
+	// 猜错太多次的来源。店铺的钥匙分开记：谁猜准入码猜错了，都不该把店铺挡在外面。
+	failures, adminFailures failures
+	// 每个来源现在开着几条，最近一分钟新开了几条。
+	perAddr, arrivals counters
 
 	bandwidth *bucket
 	maxConns  int64
@@ -161,6 +172,7 @@ func (s *server) run(ctx context.Context) {
 			}
 			s.expel()
 			if tick++; tick%6 == 0 {
+				s.arrivals.trim(0)
 				if err := s.accounts.settle(now); err != nil {
 					log.Printf("usage not saved: %v", err)
 				}
@@ -181,9 +193,14 @@ func (s *server) report() {
 		trials, float64(s.meter.trials.Load())/1e9, paid)
 }
 
-// isLow 剩下的流量要留给别人，这份额度先不传大内容。
+// isLow 剩下的流量要留给文字，这份额度先不传大内容。
 func (s *server) isLow(account *account) bool {
-	return s.meter.isLow() || (account.isTrial() && s.meter.isTrialShareUsed())
+	return s.meter.isLow() || (account.isTrial() && s.meter.isTrialLow())
+}
+
+// isClosed 整台服务器的流量用完了，或者它是试用，而试用的那一份用完了。
+func (s *server) isClosed(account *account) bool {
+	return s.meter.isEmpty() || (account.isTrial() && s.meter.isTrialEmpty())
 }
 
 // shed 随机断开一半正在传的大内容，把内存让出来。客户端会续传，不会丢东西。
@@ -204,11 +221,10 @@ func (s *server) shed() {
 	log.Printf("memory is nearly full, closed %d bulk sessions", len(bulks))
 }
 
-// expel 断开准入码已经停用或到期的设备。整台服务器这个月的流量用完时，断开所有人。
+// expel 断开准入码已经停用、到期或者换了的设备。流量用完时，断开用这一份的所有人。
 func (s *server) expel() {
-	isClosed := s.meter.isEmpty()
 	refusal := func(account *account) string {
-		if isClosed {
+		if s.isClosed(account) {
 			return "closed"
 		}
 		return account.refused()
@@ -254,18 +270,17 @@ func (s *server) shutDown() {
 	}
 }
 
-// source 是用来计数的来源地址。IPv6 一个家庭通常有一整段，按 /56 算。
-func (s *server) source(r *http.Request) string {
-	text := r.RemoteAddr
+// origin 是对方的地址，可能带着端口。
+func (s *server) origin(r *http.Request) string {
 	if s.config.trustProxy {
 		// 只信最靠近我们的反向代理写的那一个，前面的可以随便伪造。
 		forwarded := r.Header.Values("X-Forwarded-For")
 		if len(forwarded) > 0 {
 			parts := strings.Split(forwarded[len(forwarded)-1], ",")
-			text = strings.TrimSpace(parts[len(parts)-1])
+			return strings.TrimSpace(parts[len(parts)-1])
 		}
 	}
-	return sourceKey(text)
+	return r.RemoteAddr
 }
 
 // hostName 去掉端口：签名里只写主机名，反向代理换了端口也不受影响。
@@ -276,15 +291,20 @@ func hostName(text string) string {
 	return strings.ToLower(strings.Trim(text, "[]"))
 }
 
-func sourceKey(text string) string {
+func parseAddress(text string) (netip.Addr, bool) {
 	if host, _, err := net.SplitHostPort(text); err == nil {
 		text = host
 	}
 	address, err := netip.ParseAddr(text)
-	if err != nil {
+	return address.Unmap().WithZone(""), err == nil
+}
+
+// sourceKey 是用来计数的来源。IPv6 一个家庭通常有一整段，按 /56 算。
+func sourceKey(text string) string {
+	address, isValid := parseAddress(text)
+	if !isValid {
 		return "unknown"
 	}
-	address = address.Unmap().WithZone("")
 	if address.Is6() {
 		prefix, _ := address.Prefix(56)
 		return prefix.String()
@@ -292,19 +312,39 @@ func sourceKey(text string) string {
 	return address.String()
 }
 
+// welcome 给一个来源占一条连接。一分钟里新开的也有上限：光是握手就要好几 KB，反复连、反复断也很费流量。
+func (s *server) welcome(source string) bool {
+	if source == "" {
+		return true
+	}
+	if !s.perAddr.add(source, s.config.perAddress) {
+		return false
+	}
+	s.arrivals.trim(arrivalSources)
+	if !s.arrivals.add(source, 2*s.config.perAddress) {
+		s.perAddr.done(source)
+		return false
+	}
+	return true
+}
+
 // admit 在升级成 WebSocket 之前检查。通过时返回来源和用完要调用的函数。
-func (s *server) admit(w http.ResponseWriter, r *http.Request) (string, func(), bool) {
-	source := s.source(r)
+func (s *server) admit(w http.ResponseWriter, r *http.Request, failures *failures) (string, func(), bool) {
+	source := sourceKey(s.origin(r))
 	if s.guard.at(noConnections) {
 		w.Header().Set("Retry-After", "30")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return "", nil, false
 	}
-	if s.failures.blocked(source) {
+	if failures.blocked(source) {
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return "", nil, false
 	}
-	if !s.perAddr.add(source, s.config.perAddress) {
+	// 没有反向代理的，接受连接时就数过了。
+	if !s.config.trustProxy {
+		return source, func() {}, true
+	}
+	if !s.welcome(source) {
 		http.Error(w, "too many connections", http.StatusTooManyRequests)
 		return "", nil, false
 	}
@@ -337,8 +377,9 @@ type message struct {
 	Kind   string `json:"kind,omitempty"`
 	Token  string `json:"token,omitempty"`
 	Reason string `json:"reason,omitempty"`
-	// 续费时，原来用的准入码。
+	// 原来用的准入码。Renews 是用户说了要给它续费，见 accounts.redeem。
 	Previous string `json:"previous,omitempty"`
+	Renews   bool   `json:"renews,omitempty"`
 	Plan     *term  `json:"plan,omitempty"`
 
 	Spaces  []spaceClaim `json:"spaces,omitempty"`
@@ -391,6 +432,9 @@ type control struct {
 	rate    *bucket
 	// 它登记的连接码的代号。由 server.mu 保护。
 	invite string
+	// 拿着这个连接码来敲门的次数，和正在加入的有几台。每敲一次，这台电脑就要多开一条连接。
+	knocks *bucket
+	guests atomic.Int32
 }
 
 // send 不等待：对方来不及收控制消息，说明连接已经不行了，断开让它重连。
@@ -434,7 +478,7 @@ func isTag(text string) bool {
 }
 
 func (s *server) serveControl(w http.ResponseWriter, r *http.Request) {
-	source, release, ok := s.admit(w, r)
+	source, release, ok := s.admit(w, r, &s.failures)
 	if !ok {
 		return
 	}
@@ -503,7 +547,11 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		finish(result(message{Type: "redeemed", Access: code, Plan: term}, refusal))
 		return
 	case "redeem":
-		term, refusal := s.accounts.redeem(login.Access, login.Previous, time.Now())
+		term, refusal := s.accounts.redeem(login.Access, login.Previous, login.Renews, time.Now())
+		if refusal == "" {
+			// 还连在原来那份额度上的，马上换过来。
+			s.expel()
+		}
 		finish(result(message{Type: "redeemed", Plan: term}, refusal))
 		return
 	case "meet":
@@ -516,11 +564,18 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		return
 	}
 	account, term, refusal := s.accounts.find(login.Access, source, time.Now())
+	if refusal == "" && s.isClosed(account) {
+		refusal = "closed"
+	}
 	if refusal != "" {
 		finish(message{Type: "denied", Reason: refusal, Plan: term})
 		return
 	}
-	c := &control{ws: ws, account: account, out: make(chan message, controlQueueLength), done: make(chan struct{}), rate: newBucket(10, 60)}
+	ws.SetReadLimit(maxRequest)
+	c := &control{
+		ws: ws, account: account, out: make(chan message, controlQueueLength), done: make(chan struct{}), rate: newBucket(1, 120),
+		knocks: newBucket(1, knocks*knockPause),
+	}
 	claimed := map[spaceKey]bool{}
 	for _, claim := range login.Spaces {
 		key, err1 := hex.DecodeString(claim.Key)
@@ -724,28 +779,17 @@ func (s *server) arrange(session *session, account *account, find func() ([2]sea
 	switch {
 	case account.refused() != "":
 		return tokens, "access"
-	case isBulk && s.isLow(account):
+	case s.isClosed(account), isBulk && s.isLow(account):
 		return tokens, "closed"
-	case isBulk && account.spent() != "":
-		return tokens, account.spent()
+	case account.spent(!isBulk) != "":
+		return tokens, account.spent(!isBulk)
 	case isBulk && s.guard.at(noBulk), s.guard.at(noConnections):
 		return tokens, "busy"
 	}
-	account.mu.Lock()
-	isFull := account.pending >= pendingPerAccount || (isBulk && account.bulks >= bulksPerAccount) || (!isBulk && account.mains >= mainsPerAccount)
-	if !isFull {
-		account.pending++
-		if isBulk {
-			account.bulks++
-		} else {
-			account.mains++
-		}
-	}
-	account.mu.Unlock()
-	if isFull {
+	session.server, session.account, session.met, session.gone = s, account, make(chan struct{}), make(chan struct{})
+	if !session.reserve() {
 		return tokens, "busy"
 	}
-	session.server, session.account, session.met, session.gone = s, account, make(chan struct{}), make(chan struct{})
 	if isBulk && s.bulks.Add(1) > s.maxBulks {
 		session.release()
 		return tokens, "busy"
@@ -758,6 +802,7 @@ func (s *server) arrange(session *session, account *account, find func() ([2]sea
 		return tokens, "offline"
 	}
 	session.seats = seats
+	session.mu.Lock()
 	session.timer = time.AfterFunc(s.config.pairWait, func() {
 		select {
 		case <-session.met:
@@ -765,6 +810,7 @@ func (s *server) arrange(session *session, account *account, find func() ([2]sea
 			session.close(closePolicy, "timeout")
 		}
 	})
+	session.mu.Unlock()
 	s.sessions[session] = struct{}{}
 	for side := range tokens {
 		raw := make([]byte, 24)
@@ -816,7 +862,7 @@ func (s *server) meet(id string) (token, refusal string) {
 	if host == nil {
 		return "", "invite"
 	}
-	tokens, refusal := s.arrange(&session{isPairing: true}, host.account, func() ([2]seatOwner, bool) {
+	tokens, refusal := s.arrange(&session{host: host}, host.account, func() ([2]seatOwner, bool) {
 		return [2]seatOwner{{}, {control: host}}, s.invites[id] == host
 	})
 	if refusal != "" {

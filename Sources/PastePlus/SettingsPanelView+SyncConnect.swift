@@ -114,8 +114,8 @@ struct SyncConnectPanel: View {
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
                 }
-                if case let .failed(problem) = relay.state {
-                    Text(SyncMarket.explain(problem, isOfficial: SyncMarket.isOfficial(relay.address)))
+                if let trouble = SyncMarket.trouble(of: relay) {
+                    Text(trouble)
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.warning)
                 }

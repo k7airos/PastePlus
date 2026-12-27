@@ -54,9 +54,11 @@ extension SyncEngine {
 
     /// 拿着连接码的电脑来了。
     func admitGuest(_ connection: NWConnection) {
-        guard isRunning, let inviteKey else { return }
+        // 拿着连接码的人可以一直来敲门，同时只应付这么几个。
+        guard isRunning, let inviteKey, guests.count < 3 else { return }
         let link = SyncLink(number: makeLinkNumber(), relayed: connection, key: inviteKey, isInitiator: false, identity: vault.identity, queue: queue)
         links[link.number] = link
+        guests.insert(link.number)
         var guest: SyncDeviceRecord?
         link.onFrame = { [weak self] link, frame in
             guard let self else { return }
@@ -84,6 +86,7 @@ extension SyncEngine {
         }
         link.onClose = { [weak self] link, reason in
             self?.links[link.number] = nil
+            self?.guests.remove(link.number)
             self?.log("guest #\(link.number) left: \(reason)")
         }
         link.start(timeout: configuration.timing.handshake)
