@@ -6,12 +6,12 @@ import PastePlusSync
 ///
 /// 除了品牌名，都用大白话，不打比方。代码里的 market 就是中继服务器。
 enum SyncMarket {
-    /// 官方集市的地址。定下来之前是空的，界面上只有「自己的服务器」。
+    /// 官方集市的地址。换服务器时把域名指过去就行，不用改这里。空着的话，界面上只有「自己的服务器」。
     static let officialAddress: String? = {
         #if PASTEPLUS_DEBUG_TOOLS
         if let address = ProcessInfo.processInfo.environment["PASTEPLUS_MARKET"] { return SyncRelayAddress(userInput: address)?.text }
         #endif
-        return nil
+        return SyncRelayAddress(userInput: "relay.akang.store")?.text
     }()
 
     static var officialName: String { L("早早集市", "Zaozao Market") }
@@ -74,12 +74,12 @@ enum SyncMarket {
         private static let files = "https://github.com/k7airos/PastePlus/blob/main"
         static var security: URL { URL(string: files + L("/docs/sync-security.md", "/docs/sync-security.en.md"))! }
         static var hosting: URL { URL(string: files + L("/relay/README.md", "/relay/README.md#english"))! }
-        /// 买开通码的网页。定下来之前是空的，界面上不出现「购买」。
-        static let shop: URL? = {
+        /// 买开通码的网页。空着的话，界面上不出现「购买」。
+        static var shop: URL? {
             #if PASTEPLUS_DEBUG_TOOLS
             if let address = ProcessInfo.processInfo.environment["PASTEPLUS_SHOP"] { return URL(string: address) }
             #endif
-            return nil
-        }()
+            return URL(string: "https://akang.store" + L("/sync/", "/en/sync/"))
+        }
     }
 }

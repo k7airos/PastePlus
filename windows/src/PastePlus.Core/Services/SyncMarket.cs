@@ -18,11 +18,11 @@ public static partial class SyncMarket
     public static string SecurityPage => Files + L("/docs/sync-security.md", "/docs/sync-security.en.md");
     public static string HostingPage => Files + L("/relay/README.md", "/relay/README.md#english");
 
-    /// <summary>官方集市的地址。定下来之前是空的，界面上只有「自己的服务器」。</summary>
-    public static string? OfficialAddress { get; internal set; }
+    /// <summary>官方集市的地址。换服务器时把域名指过去就行，不用改这里。空着的话，界面上只有「自己的服务器」。</summary>
+    public static string? OfficialAddress { get; internal set; } = "https://relay.akang.store";
 
-    /// <summary>买开通码的网页。定下来之前是空的，界面上不出现「购买」。</summary>
-    public static string? ShopPage { get; internal set; }
+    /// <summary>买开通码的网页。空着的话，界面上不出现「购买」。</summary>
+    public static string? ShopPage => "https://akang.store" + L("/sync/", "/en/sync/");
 
     public static string OfficialName => L("早早集市", "Zaozao Market");
 

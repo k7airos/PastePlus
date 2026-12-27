@@ -21,6 +21,14 @@ public sealed class SyncMarketTests
         Assert.False(SyncMarket.IsOfficial(""));
     }
 
+    /// <summary>写法和引擎存下来的不一样的话，用着官方的也会显示成「自己的服务器」。</summary>
+    [Fact]
+    public void TheOfficialAddressIsWrittenTheWayTheEngineKeepsIt()
+    {
+        Assert.Equal(SyncMarket.OfficialAddress, SyncRelayAddress.Parse(SyncMarket.OfficialAddress!)?.Text);
+        Assert.Equal(SyncMarket.OfficialName, SyncMarket.NameOf(new(SyncRelayState.Online, SyncMarket.OfficialAddress!, "内测集市", new SyncRelayUsage(), null)));
+    }
+
     /// <summary>只在问服务器行不行时才会听到的回答，不会一直是这个状态。</summary>
     private static readonly SyncRelayState[] Answers = [SyncRelayState.TrialUnavailable, SyncRelayState.UnknownInvite];
 
