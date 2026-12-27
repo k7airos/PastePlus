@@ -186,7 +186,7 @@ internal sealed class SyncDeviceMap
         _vacantLine.Update(isConnected: false, isConnecting: isPaired && isWaiting, ownColor, ownColor);
         _waves.IsMoving = isPaired && isWaiting && Animates;
         _stop.Update(
-            status.Relay, isOn, showsStop, suggestsMarket, isInUse: IsMarketInUse,
+            status, isOn, showsStop, suggestsMarket, isInUse: IsMarketInUse,
             isSlow: status.Devices.Any(device => device is { Connection: SyncConnection.Relay, Slowness: not null }));
         RefreshTimes();
         // 换了一条路，但大小没有变，线也要重新摆。
@@ -371,8 +371,8 @@ internal sealed class SyncDeviceMap
             var ownMiddle = own.Top + own.Height / 2;
             var users = _status.Devices.Where(IsRelayed).Select(device => places[device.Id].Top + places[device.Id].Height / 2).ToArray();
             var line = users.Length == 0 ? ownMiddle : (ownMiddle + users.Average()) / 2;
-            var middle = IsMarketInUse ? line : Math.Max(ownMiddle + 62, Element.ActualHeight - SyncMarketStop.Side / 2 - 26);
-            stop = new Rect((own.Right + places.Values.First().Left - SyncMarketStop.Side) / 2, middle - SyncMarketStop.Side / 2, SyncMarketStop.Side, SyncMarketStop.Side);
+            var middle = IsMarketInUse ? line : Math.Max(ownMiddle + 62, Element.ActualHeight - SyncPassCard.Height / 2 - 26);
+            stop = new Rect((own.Right + places.Values.First().Left - SyncPassCard.Width) / 2, middle - SyncPassCard.Height / 2, SyncPassCard.Width, SyncPassCard.Height);
             _stop.Place(new Point(stop.Value.X, stop.Value.Y));
         }
         foreach (var (id, row) in _rows)
@@ -550,14 +550,12 @@ internal sealed class SyncSearchWaves
     }
 }
 
-/// <summary>早早集市站在两台电脑之间：三环是流量和期限，内容经过时跳一下。还没有用时是一个虚线空位。</summary>
+/// <summary>早早集市的共享卡站在两台电脑之间，内容经过时跳一下。还没有用时是一个虚线空位。</summary>
 internal sealed class SyncMarketStop
 {
-    public const double Side = 60;
-
     private readonly Palette _palette;
     private readonly bool _animates;
-    private readonly SyncMarketRings _rings;
+    private readonly SyncPassCard _card;
     private readonly Grid _suggestion;
     private readonly Border _alert;
     private readonly TextBlock _name;
@@ -568,18 +566,21 @@ internal sealed class SyncMarketStop
     public SyncMarketStop(Palette palette, bool animates)
     {
         (_palette, _animates) = (palette, animates);
-        _rings = new SyncMarketRings(palette, animates);
+        _card = new SyncPassCard(palette, animates);
         var surface = Palette.Brush(Palette.OpaqueComposite(palette.BgElevated, palette.BgBase));
         _suggestion = new Grid
         {
-            Margin = new Thickness(4),
             Children =
             {
-                new Ellipse { Fill = surface, Stroke = Palette.Brush(palette.Accent, 0.7), StrokeThickness = 1.5, StrokeDashArray = [2.7, 2.7] },
-                Centered(Glyph(Icons.Market, 18, palette.Accent)),
+                new Rectangle
+                {
+                    RadiusX = SyncPassCard.Corner(palette), RadiusY = SyncPassCard.Corner(palette), Fill = surface,
+                    Stroke = Palette.Brush(palette.Accent, 0.7), StrokeThickness = 1.5, StrokeDashArray = [2.7, 2.7],
+                },
+                Centered(Glyph(Icons.Market, 20, palette.Accent)),
                 new Border
                 {
-                    Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Palette.Brush(palette.Accent),
+                    Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Palette.Brush(palette.Accent), Margin = new Thickness(0, 0, -5, -5),
                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Child = Centered(Glyph(SyncDeviceMap.PlusGlyph, 9, palette.AccentForeground)),
                 },
             },
@@ -587,35 +588,39 @@ internal sealed class SyncMarketStop
         _alert = new Border
         {
             Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Palette.Brush(palette.Warning), BorderBrush = surface, BorderThickness = new Thickness(1.5),
+            Margin = new Thickness(0, -6, -6, 0),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Child = Centered(Label("!", 11, palette.BgBase, FontWeights.Bold)),
         };
         var icon = new Grid
         {
-            Width = Side, Height = Side, RenderTransform = _scale, RenderTransformOrigin = new Point(0.5, 0.5), Children = { _rings.Element, _suggestion, _alert },
+            Width = SyncPassCard.Width, Height = SyncPassCard.Height, RenderTransform = _scale, RenderTransformOrigin = new Point(0.5, 0.5), Children = { _card.Element, _suggestion, _alert },
         };
         _name = Label("", 11, palette.TextMuted, FontWeights.Medium);
         (_name.HorizontalAlignment, _name.Margin) = (HorizontalAlignment.Center, new Thickness(-30, 4, -30, 0));
-        Element = PlainButton(palette, new StackPanel { Width = Side, Children = { icon, _name } });
+        Element = PlainButton(palette, new StackPanel { Width = SyncPassCard.Width, Children = { icon, _name } });
         Element.RenderTransform = _position;
         Element.Visibility = Visibility.Collapsed;
-        Element.PointerEntered += (_, _) => Raise(1.06);
-        Element.PointerExited += (_, _) => Raise(1);
-        Element.Unloaded += (_, _) => _rings.IsBusy = false;
+        // 光标移上去，卡片朝着它倾斜。
+        Element.PointerEntered += (_, _) => _card.Stir();
+        Element.PointerMoved += (_, args) => _card.Lean(args.GetCurrentPoint(icon).Position);
+        Element.PointerExited += (_, _) => _card.Lean(null);
+        Element.Unloaded += (_, _) => _card.IsBusy = false;
     }
 
     public Button Element { get; }
 
     public bool IsShown { get; private set; }
 
-    public void Update(SyncRelayStatus relay, bool isOn, bool isShown, bool isSuggestion, bool isInUse, bool isSlow)
+    public void Update(SyncStatus status, bool isOn, bool isShown, bool isSuggestion, bool isInUse, bool isSlow)
     {
+        var relay = status.Relay;
         IsShown = isShown;
         Element.Visibility = isShown ? Visibility.Visible : Visibility.Collapsed;
         if (!isShown)
         {
             // 下次出现时直接在该在的地方，不从旧位置滑过去。
             _place = null;
-            _rings.IsBusy = false;
+            _card.IsBusy = false;
             return;
         }
         var hasProblem = !isSuggestion && (SyncMarket.HasFailed(relay) || relay.Exhaustion is not null);
@@ -623,15 +628,17 @@ internal sealed class SyncMarketStop
         var gauges = isSuggestion ? [] : SyncMarket.Gauges(relay);
         _name.Text = name;
         _suggestion.Visibility = isSuggestion ? Visibility.Visible : Visibility.Collapsed;
-        _rings.Element.Visibility = isSuggestion ? Visibility.Collapsed : Visibility.Visible;
+        _card.Element.Visibility = isSuggestion ? Visibility.Collapsed : Visibility.Visible;
         _alert.Visibility = isOn && hasProblem ? Visibility.Visible : Visibility.Collapsed;
-        _rings.Update(isOn ? gauges : [], SyncMarket.IsOfficial(relay.Address), isSlow ? _palette.Warning : hasProblem ? _palette.TextMuted : _palette.TextPrimary, isPale: !isOn || hasProblem);
-        _rings.IsBusy = isOn && !isSuggestion && relay.State == SyncRelayState.Connecting;
+        var colors = (relay.OnlineDevices ?? []).Select(id => Palette.GroupColor(status.Devices.FirstOrDefault(device => device.Id == id)?.Color ?? status.DeviceColor)).ToArray();
+        _card.Update(relay, colors, isOn, isSlow ? _palette.Warning : hasProblem ? _palette.TextMuted : _palette.TextPrimary, isPale: !isOn || SyncMarket.HasFailed(relay));
+        _card.IsBusy = isOn && !isSuggestion && relay.State == SyncRelayState.Connecting;
         // 待命时淡一些，但底色不透，免得连线透出来。
-        _rings.Element.Opacity = isInUse || hasProblem ? 1 : 0.75;
+        _card.Element.Opacity = isInUse || hasProblem ? 1 : 0.8;
         Element.IsEnabled = isOn;
-        AutomationProperties.SetName(Element, string.Join(L("，", ", "), gauges.Select(gauge => $"{gauge.Title} {gauge.Text}").Prepend(name)));
-        ToolTipService.SetToolTip(Element, isSuggestion ? L("用它就能连上", "Use it to connect") : L("查看流量和期限", "See data and time left"));
+        AutomationProperties.SetName(Element, string.Join(L("，", ", "), 
+            gauges.Select(gauge => $"{gauge.Title} {gauge.Text}").Prepend(isSuggestion ? null : SyncMarket.Seats(relay)?.Text).Prepend(name).OfType<string>()));
+        ToolTipService.SetToolTip(Element, isSuggestion ? L("用它就能连上", "Use it to connect") : L("看看谁在用、还剩多少", "See who's using it and what's left"));
     }
 
     public void Place(Point corner)
@@ -647,14 +654,8 @@ internal sealed class SyncMarketStop
     /// <summary>内容走到一半正好经过它。</summary>
     public void Bounce()
     {
-        foreach (var property in new[] { "ScaleX", "ScaleY" }) Motion.Through(_scale, property, (0.3, 1), (0.44, 1.1), (0.8, 1));
-    }
-
-    private void Raise(double scale)
-    {
-        if (!_animates) return;
-        Motion.To(_scale, "ScaleX", scale, 0.18);
-        Motion.To(_scale, "ScaleY", scale, 0.18);
+        foreach (var property in new[] { "ScaleX", "ScaleY" }) Motion.Through(_scale, property, (0.3, 1), (0.44, 1.08), (0.8, 1));
+        _card.Stir(delay: 0.3);
     }
 
     private static FrameworkElement Centered(FrameworkElement element)
@@ -664,98 +665,153 @@ internal sealed class SyncMarketStop
     }
 }
 
-/// <summary>早早集市的图标，外面的三环是今天的流量、本月的流量和期限各还剩多少。</summary>
-internal sealed class SyncMarketRings
+/// <summary>
+/// 早早集市的共享卡：水位是流量还剩多少，格子是几台电脑在用，右上角是还能用几天（mac SyncPassCard）。
+/// 光标移上去会跟着倾斜，内容经过时水面晃一下。
+/// </summary>
+internal sealed class SyncPassCard
 {
-    private const double Side = SyncMarketStop.Side;
-    private const double Width = 4;
-    private const double Step = 5.5;
+    public const double Width = 92;
+    public const double Height = 60;
+    /// <summary>一个波有多宽。水面比卡片宽出两个波，往左挪也不会露出头。</summary>
+    private const double Wave = 76;
 
     private readonly Palette _palette;
     private readonly bool _animates;
-    private readonly Grid _rings = new();
+    private readonly Border _face;
     private readonly FontIcon _glyph;
-    private readonly ProgressRing _busy;
-    private readonly Dictionary<SyncMarket.GaugeKind, double> _shown = [];
-    private (string Gauges, bool IsPale)? _drawn;
+    private readonly TextBlock _time;
+    private readonly TextBlock _count;
+    private readonly StackPanel _seats = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+    private readonly Grid _water;
+    private readonly (Path Path, TranslateTransform Drift)[] _waves;
+    private readonly TranslateTransform _level = new() { Y = Height };
+    private readonly PlaneProjection _lean = new();
+    private Storyboard? _flowing;
+    private double _shownLevel;
+    private string? _drawn;
 
-    public SyncMarketRings(Palette palette, bool animates)
+    public SyncPassCard(Palette palette, bool animates)
     {
         (_palette, _animates) = (palette, animates);
-        _glyph = Glyph(Icons.Market, Side * 0.24, palette.TextPrimary);
-        (_glyph.HorizontalAlignment, _glyph.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
-        _busy = new ProgressRing { Width = Side, Height = Side, MinWidth = 0, MinHeight = 0, IsActive = false, Foreground = Palette.Brush(palette.Accent) };
-        Element = new Grid
+        _glyph = Glyph(Icons.Market, 13, palette.TextPrimary);
+        (_glyph.HorizontalAlignment, _glyph.VerticalAlignment) = (HorizontalAlignment.Left, VerticalAlignment.Top);
+        _time = Label("", 10, palette.TextSecondary, FontWeights.SemiBold);
+        (_time.HorizontalAlignment, _time.VerticalAlignment, _time.MaxWidth) = (HorizontalAlignment.Right, VerticalAlignment.Top, Width - 38);
+        _count = Label("", 11, palette.TextPrimary, FontWeights.SemiBold);
+        _seats.VerticalAlignment = _count.VerticalAlignment = VerticalAlignment.Bottom;
+        _waves = [Surface(0.4), Surface(0)];
+        _water = new Grid { RenderTransform = _level, Children = { _waves[0].Path, _waves[1].Path } };
+        _face = new Border
         {
-            Width = Side, Height = Side,
-            Children = { new Ellipse { Fill = Palette.Brush(Palette.OpaqueComposite(palette.BgElevated, palette.BgBase)) }, _rings, _busy, _glyph },
+            CornerRadius = new CornerRadius(Corner(palette)), BorderThickness = new Thickness(1), Background = Palette.Brush(Palette.OpaqueComposite(palette.BgElevated, palette.BgBase)),
+            Child = new Grid
+            {
+                // 水面画得比卡片大，多出来的裁掉。
+                Clip = new RectangleGeometry { Rect = new Rect(0, 0, Width, Height) },
+                Children = { _water, new Grid { Margin = new Thickness(9, 8, 9, 8), Children = { _glyph, _time, _seats, _count } } },
+            },
         };
+        Element = new Grid { Width = Width, Height = Height, Projection = _lean, Children = { _face } };
         // 数字写在按钮的名字里。
         AutomationProperties.SetAccessibilityView(Element, AccessibilityView.Raw);
     }
 
     public Grid Element { get; }
 
-    /// <summary>正在连接：最外圈在转。</summary>
+    public static double Corner(Palette palette) => Math.Min(12, palette.ControlCorner * 1.5);
+
+    /// <summary>正在连接：水面一直晃。</summary>
     public bool IsBusy
     {
         set
         {
-            _busy.IsActive = value;
-            _busy.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            if (value == _flowing is not null) return;
+            _flowing?.Stop();
+            _flowing = null;
+            if (!value || !_animates) return;
+            _flowing = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
+            foreach (var (index, wave) in _waves.Index())
+            {
+                var animation = new DoubleAnimation { From = 0, To = -Wave, Duration = new Duration(TimeSpan.FromSeconds(index == 0 ? 1.6 : 1.2)), RepeatBehavior = RepeatBehavior.Forever };
+                Storyboard.SetTarget(animation, wave.Drift);
+                Storyboard.SetTargetProperty(animation, "X");
+                _flowing.Children.Add(animation);
+            }
+            _flowing.Begin();
         }
     }
 
-    public void Update(IReadOnlyList<SyncMarket.Gauge> gauges, bool isOfficial, Color tint, bool isPale)
+    public void Update(SyncRelayStatus relay, IReadOnlyList<Color> colors, bool isOn, Color tint, bool isPale)
     {
-        _glyph.Glyph = isOfficial ? Icons.Market : Icons.Storage;
+        var left = isOn ? SyncMarket.DataLeft(relay) : null;
+        var isLow = left <= 0.1;
+        Color Shade(Color color) => isPale ? SyncDeviceTile.Fade(color) : color;
+        _glyph.Glyph = SyncMarket.IsOfficial(relay.Address) ? Icons.Market : Icons.Storage;
         _glyph.Foreground = Palette.Brush(tint);
-        var drawn = (string.Join('|', gauges.Select(gauge => $"{gauge.Kind} {gauge.Left:0.000}")), isPale);
+        var time = isOn ? SyncMarket.Gauges(relay).FirstOrDefault(gauge => gauge.Kind == SyncMarket.GaugeKind.Time) : null;
+        _time.Text = time?.Text ?? "";
+        _time.Foreground = Palette.Brush(time?.IsLow == true ? _palette.Warning : _palette.TextSecondary);
+        _face.BorderBrush = isLow ? Palette.Brush(_palette.Warning, 0.7) : Palette.Brush(_palette.TextSecondary, 0.28);
+
+        var water = Shade(isLow ? _palette.Warning : _palette.Accent);
+        (_waves[0].Path.Fill, _waves[1].Path.Fill) = (Palette.Brush(water, 0.16), Palette.Brush(water, 0.24));
+        // 满的时候也留出一点，看得见水面。
+        var level = left is { } share ? 0.06 + share * 0.86 : isOn && relay.State == SyncRelayState.Connecting ? 0.32 : 0;
+        if (Math.Abs(level - _shownLevel) > 0.001)
+        {
+            var isFirst = _shownLevel == 0;
+            _shownLevel = level;
+            Motion.To(_level, "Y", Height * (1 - level), _animates ? 0.8 : 0);
+            if (isFirst) Stir();
+        }
+
+        var seats = SyncMarket.Seats(relay);
+        _count.Text = seats is { FitsOnCard: false } ? $"{seats.Used}/{seats.Limit}" : "";
+        var drawn = $"{seats?.Used}/{seats?.Limit} {isOn} {isPale} {string.Join(',', colors)}";
         if (_drawn == drawn) return;
         _drawn = drawn;
-        _rings.Children.Clear();
-        if (gauges.Count == 0) _rings.Children.Add(Track(0, Palette.Brush(_palette.TextDim, 0.35)));
-        for (var index = 0; index < gauges.Count; index++)
+        _seats.Children.Clear();
+        if (seats is not { FitsOnCard: true }) return;
+        var width = Math.Min(14, (Width - 20 - 4 * (seats.Limit - 1)) / seats.Limit);
+        for (var index = 0; index < seats.Limit; index++)
         {
-            var gauge = gauges[index];
-            var color = gauge.IsLow ? _palette.Warning : Palette.GroupColor(gauge.Color);
-            if (isPale) color = SyncDeviceTile.Fade(color);
-            _rings.Children.Add(Track(index, Palette.Brush(color, 0.2)));
-            if (gauge.Left > 0) _rings.Children.Add(Arc(index, color, gauge.Left, _shown.GetValueOrDefault(gauge.Kind)));
-            _shown[gauge.Kind] = gauge.Left;
+            var isTaken = isOn && index < seats.Used;
+            _seats.Children.Add(new Border
+            {
+                Width = width, Height = 10, CornerRadius = new CornerRadius(Math.Min(3, _palette.ControlCorner)), BorderThickness = new Thickness(isTaken ? 0 : 1),
+                BorderBrush = Palette.Brush(_palette.TextSecondary, 0.55),
+                Background = isTaken ? Palette.Brush(Shade(index < colors.Count ? colors[index] : _palette.TextSecondary)) : null,
+            });
         }
     }
 
-    private static Ellipse Track(int index, Brush stroke) => new() { Margin = new Thickness(index * Step), Stroke = stroke, StrokeThickness = Width };
-
-    /// <summary>从正上方顺时针画一段。虚线的一段就是要画的长度，让它从头往前挪，看起来就是转过去的。</summary>
-    private Path Arc(int index, Color color, double left, double from)
+    /// <summary>水面晃一下，慢慢停住。</summary>
+    public void Stir(double delay = 0)
     {
-        var radius = (Side - Width) / 2 - index * Step;
-        var (center, size) = (Side / 2, new Size(radius, radius));
-        ArcSegment Half(double y) => new() { Point = new Point(center, y), Size = size, SweepDirection = SweepDirection.Clockwise };
-        var circle = 2 * Math.PI * radius / Width;
-        var path = new Path
+        if (!_animates || _flowing is not null) return;
+        foreach (var (index, wave) in _waves.Index()) Motion.To(wave.Drift, "X", -Wave, 1.8 + index * 0.5, from: 0, delay: delay);
+    }
+
+    /// <param name="pointer">光标在卡片上的位置，移开后是 null。</param>
+    public void Lean(Point? pointer)
+    {
+        if (!_animates) return;
+        Motion.To(_lean, "RotationY", pointer is { } x ? (0.5 - x.X / Width) * 18 : 0, 0.18);
+        Motion.To(_lean, "RotationX", pointer is { } y ? (y.Y / Height - 0.5) * 18 : 0, 0.18);
+    }
+
+    private static (Path, TranslateTransform) Surface(double shift)
+    {
+        const double swell = 1.8;
+        var figure = new PathFigure { StartPoint = new Point(0, Height * 2), IsClosed = true, IsFilled = true };
+        for (var x = 0.0; x <= Wave * 3; x += 4)
         {
-            Stroke = Palette.Brush(color), StrokeThickness = Width, StrokeDashCap = PenLineCap.Round,
-            // 空的那段比一圈还长，免得又绕回来。
-            StrokeDashArray = [circle * left, circle * 2],
-            Data = new PathGeometry
-            {
-                Figures = { new PathFigure { StartPoint = new Point(center, center - radius), IsClosed = false, IsFilled = false, Segments = { Half(center + radius), Half(center - radius) } } },
-            },
-        };
-        if (!_animates || from == left) return path;
-        var animation = new DoubleAnimation
-        {
-            From = circle * (left - from), To = 0, Duration = new Duration(TimeSpan.FromSeconds(from == 0 ? 0.9 : 0.6)), BeginTime = TimeSpan.FromSeconds(from == 0 ? index * 0.12 : 0),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true,
-        };
-        if (from == 0) path.StrokeDashOffset = circle * left;
-        Storyboard.SetTarget(animation, path);
-        Storyboard.SetTargetProperty(animation, "StrokeDashOffset");
-        new Storyboard { Children = { animation } }.Begin();
-        return path;
+            figure.Segments.Add(new LineSegment { Point = new Point(x, Math.Sin((x / Wave + shift) * 2 * Math.PI) * swell) });
+        }
+        figure.Segments.Add(new LineSegment { Point = new Point(Wave * 3, Height * 2) });
+        var drift = new TranslateTransform();
+        return (new Path { Data = new PathGeometry { Figures = { figure } }, RenderTransform = drift }, drift);
     }
 }
 

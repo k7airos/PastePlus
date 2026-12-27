@@ -189,7 +189,10 @@ func (a *account) spent() string {
 func (a *account) quota() *quota {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return &quota{Day: a.used, DayLimit: a.limits.daily, Month: a.before + a.used, MonthLimit: a.limits.monthly}
+	return &quota{
+		Day: a.used, DayLimit: a.limits.daily, Month: a.before + a.used, MonthLimit: a.limits.monthly,
+		Devices: a.devices, DeviceLimit: a.limits.devices,
+	}
 }
 
 func (a *account) refused() string {

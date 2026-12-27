@@ -634,7 +634,7 @@ public sealed class SyncController
     /// <summary>复制恢复码、连接码，不进历史，也不发给其他设备。</summary>
     public bool CopySecret(string code) => _clipboard.TryWriteSecret(code);
 
-    /// <summary>剪贴板上现在的文字，用来认出刚复制的连接码和开通码。</summary>
+    /// <summary>剪贴板上现在的文字，用来认出刚复制的连接码和共享卡。</summary>
     public Task<string?> CopiedTextAsync() => _history.CurrentTextAsync();
 
     public void CreateSpace()
@@ -672,7 +672,7 @@ public sealed class SyncController
     public Task<SyncRelayState?> StartTrialAsync() =>
         _engine is { } engine && SyncMarket.OfficialAddress is { } address ? engine.StartTrialAsync(address) : Task.FromResult<SyncRelayState?>(SyncRelayState.TrialUnavailable);
 
-    /// <summary>停用，其他设备也跟着停用。官方的留着开通码，之后点一下就能重新开启。</summary>
+    /// <summary>停用，其他设备也跟着停用。官方的留着共享卡，之后点一下就能重新开启。</summary>
     public async Task LeaveRelayAsync()
     {
         var code = SyncMarket.IsOfficial(Status.Relay.Address) ? (await RelaySettingsAsync())?.Code : null;

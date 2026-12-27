@@ -11,7 +11,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
     /// 各种事件共用一个类型，没有的字段就是空的。
     struct Event: Decodable {
         let event: String
-        var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason, relay: String?
+        var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason, relay, online: String?
         var requests, waits: [Joining]?
         var quota, invite: String?
         var plan: Plan?

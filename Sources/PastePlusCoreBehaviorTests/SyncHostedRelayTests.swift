@@ -1,7 +1,7 @@
 import Foundation
 import PastePlusSync
 
-/// 代管的中继：免费试用、开通码、到期，以及不在同一个网络时用连接码添加电脑。
+/// 代管的中继：免费试用、共享卡、到期，以及不在同一个网络时用连接码添加电脑。
 extension SyncRelayTests {
     static let hostedTests: [(String, @Sendable (String) async throws -> Void)] = [
         ("trial", trialStartsWithoutACode),
@@ -43,7 +43,7 @@ extension SyncRelayTests {
             try? FileManager.default.removeItem(at: folder)
         }
 
-        /// 和店主一样，用命令行生成一个开通码。
+        /// 和店主一样，用命令行生成一张共享卡。
         func sell(days: Int) throws -> String {
             let process = Process(), output = Pipe()
             process.executableURL = URL(fileURLWithPath: program)
@@ -55,7 +55,7 @@ extension SyncRelayTests {
             return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        /// 退款：停用一个开通码。
+        /// 退款：停用一张共享卡。
         func refund(_ code: String) throws {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: program)
@@ -131,7 +131,7 @@ extension SyncRelayTests {
         [a, b].forEach { $0.engine.confirmPairing(matches: true) }
     }
 
-    /// 一台买了开通码，另一台点了试用，然后才凑到一起：不管谁加入谁，都用买来的那个。退款以后两台都断开。
+    /// 一台买了共享卡，另一台点了试用，然后才凑到一起：不管谁加入谁，都用买来的那个。退款以后两台都断开。
     private static func paidCodeBeatsATrial(_ program: String) async throws {
         let shop = try await Shop(program)
         defer { shop.close() }
@@ -253,7 +253,7 @@ extension SyncRelayTests {
         let code = try shop.sell(days: 30)
         expectNil(await a.engine.useRelay(address: shop.relay.address, code: code))
         await a.expect("续费以后恢复") { $0.status.relay.state == .online && days($0.status.relay.plan) == 30 }
-        // 另一台连不上中继，听不到新的开通码。旧的那个照样有效，它下次再试就进得去。
+        // 另一台连不上中继，听不到新的共享卡。旧的那个照样有效，它下次再试就进得去。
         b.engine.refreshConnections()
         await expectRelayed(a, b)
         await b.expect("换成新的") { $0.status.relay.plan == a.status.relay.plan }
@@ -421,7 +421,7 @@ extension SyncRelayTests {
         await waitUntil("Mac 也换成新的") { mac.engine.relaySettings?.code == another }
     }
 
-    /// PC 上买过开通码，再用连接码加入正在试用的 Mac：Mac 也换成买来的。
+    /// PC 上买过共享卡，再用连接码加入正在试用的 Mac：Mac 也换成买来的。
     private static func windowsBringsAPaidCode(_ program: String, _ windows: String) async throws {
         let shop = try await Shop(program)
         let mac = try device("Mac"), pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)

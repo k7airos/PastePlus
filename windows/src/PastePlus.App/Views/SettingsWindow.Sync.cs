@@ -316,7 +316,7 @@ public sealed partial class SettingsWindow
         return label;
     }
 
-    // ───────────── 用恢复码加入 ─────────────
+    // ───────────── 用备用钥匙加入 ─────────────
 
     private StackPanel BuildSyncRecoveryJoin()
     {
@@ -327,7 +327,7 @@ public sealed partial class SettingsWindow
     private StackPanel BuildSyncRecoveryCodeForm(TextBlock error)
     {
         var code = new TextBox { PlaceholderText = "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12 };
-        AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
+        AutomationProperties.SetName(code, L("备用钥匙", "Spare Key"));
         var address = new TextBox { PlaceholderText = L("另一台的地址（同一 Wi-Fi 可以不填）", "Address of the other computer (optional on the same network)") };
         AutomationProperties.SetName(address, L("另一台的地址", "Address of the other computer"));
         var market = new SyncMarketFields("", "");
@@ -362,8 +362,8 @@ public sealed partial class SettingsWindow
             catch (SyncCodeException problem)
             {
                 ShowSyncError(error, problem.Error == SyncCodeError.WrongLength
-                    ? L("恢复码应该有 32 个字符，请检查有没有漏掉。", "A recovery code has 32 characters. Check if some are missing.")
-                    : L("恢复码不对，请逐字核对。", "This recovery code isn't valid. Check it character by character."));
+                    ? L("备用钥匙应该有 32 个字符，请检查有没有漏掉。", "A spare key has 32 characters. Check if some are missing.")
+                    : L("备用钥匙不对，请逐字核对。", "This spare key isn't valid. Check it character by character."));
             }
         }
         var join = ActionButton(L("加入", "Join"), accent: true, Join);
@@ -382,8 +382,8 @@ public sealed partial class SettingsWindow
         var question = Label(L("连接方式", "Connect through"), 13, _palette.TextSecondary);
         question.VerticalAlignment = VerticalAlignment.Center;
         return Group(
-            L("用恢复码加入", "Join with a Recovery Code"),
-            L("恢复码在已经同步的电脑上，「设置 › 同步 › 更多」里。", "Find it on a computer that already syncs, in Settings › Sync › More."),
+            L("用备用钥匙加入", "Join with the Spare Key"),
+            L("备用钥匙在已经同步的电脑上，「设置 › 同步 › 更多」里。", "Find it on a computer that already syncs, in Settings › Sync › More."),
             new StackPanel { Spacing = 10, Padding = new Thickness(16), Children = { code, address, SyncLine(question, picker), market.Element, SyncLine(note, Buttons(cancel, join)) } });
     }
 
@@ -414,7 +414,7 @@ public sealed partial class SettingsWindow
             Add(issue switch
             {
                 SyncIssue.Removed => L("这台电脑已被其他设备移出同步。需要的话可以重新加入。", "This computer was removed from sync by another device. You can join again."),
-                SyncIssue.OutdatedCode => L("这个恢复码已经换过了，请在其他设备上查看新的恢复码。", "This recovery code has been replaced. Get the new one from another device."),
+                SyncIssue.OutdatedCode => L("这把备用钥匙已经换过了，请在其他设备上查看新的。", "This spare key has been replaced. Get the new one from another device."),
                 SyncIssue.Declined => L("另一台电脑没有同意加入。需要的话，过一分钟再试。", "The other computer declined. You can try again in a minute."),
                 SyncIssue.CannotSave => L("同步信息没能保存到这台电脑上，正在重试。现在退出 PastePlus 的话，可能要重新加入。",
                     "Sync details couldn't be saved on this computer. Retrying. If you quit PastePlus now, you may have to join again."),
@@ -438,8 +438,8 @@ public sealed partial class SettingsWindow
 
     private void ConfirmRemoving(SyncDeviceStatus device) => ConfirmIrreversible(
         L($"移除「{device.Name}」？", $"Remove “{device.Name}”?"),
-        L("它会收不到之后的内容，恢复码也会更换。已经同步到它上面的内容收不回来。",
-          "It won't receive anything new, and the recovery code will change. Content already synced to it can't be taken back."),
+        L("它会收不到之后的内容，备用钥匙也会更换。已经同步到它上面的内容收不回来。",
+          "It won't receive anything new, and the spare key will change. Content already synced to it can't be taken back."),
         L("移除", "Remove"),
         () => _sync.Remove(device.Id));
 
@@ -635,7 +635,7 @@ public sealed partial class SettingsWindow
         code.IsTextSelectionEnabled = true;
         code.Margin = new Thickness(16, 0, 16, 10);
         code.Visibility = Visibility.Collapsed;
-        AutomationProperties.SetName(code, L("恢复码", "Recovery Code"));
+        AutomationProperties.SetName(code, L("备用钥匙", "Spare Key"));
 
         Button show = null!, copy = null!;
         show = ActionButton(L("显示", "Show"), accent: false, async () =>
@@ -660,7 +660,7 @@ public sealed partial class SettingsWindow
             }
             catch (Exception error) { Log.Error("复制恢复码失败", error); }
         });
-        var row = Row(L("恢复码", "Recovery Code"), L("新电脑用它也能加入，请像密码一样保管", "Lets a new computer join. Keep it like a password"), Buttons(show, copy));
+        var row = Row(L("备用钥匙", "Spare Key"), L("连接码用不了时，新电脑用它加入。只给自己用，不要给别人", "For when connection codes won't work. Keep it to yourself"), Buttons(show, copy));
         return new StackPanel { Children = { row, code } };
     }
 
@@ -669,7 +669,7 @@ public sealed partial class SettingsWindow
         ActionButton(L("退出…", "Leave…"), accent: false, () => ConfirmIrreversible(
             L("退出同步？", "Leave sync?"),
             _sync.Status.Devices.Count == 0
-                ? L("这是唯一的设备，退出后恢复码作废。", "This is the only device, so the recovery code will stop working.")
+                ? L("这是唯一的设备，退出后备用钥匙作废。", "This is the only device, so the spare key will stop working.")
                 : L("这台电脑会忘掉同步密钥和设备名单，其他设备之间照常同步。",
                     "This computer will forget the sync key and device list. Other devices keep syncing with each other."),
             L("退出同步", "Leave Sync"),

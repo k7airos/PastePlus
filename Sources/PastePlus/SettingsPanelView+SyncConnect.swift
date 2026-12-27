@@ -127,7 +127,7 @@ struct SyncConnectPanel: View {
                 Spacer(minLength: 8)
                 Menu {
                     Button(L("用自己的服务器…", "Use Your Own Server…")) { desk.edit(.own) }.disabled(!relay.address.isEmpty)
-                    if isAlone { Button(L("用恢复码加入…", "Join with a Recovery Code…"), action: onRecoveryCode) }
+                    if isAlone { Button(L("用备用钥匙加入…", "Join with the Spare Key…"), action: onRecoveryCode) }
                 } label: {
                     Text(L("其他方式", "Other Ways"))
                 }

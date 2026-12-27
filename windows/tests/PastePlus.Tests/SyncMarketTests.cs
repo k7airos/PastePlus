@@ -55,7 +55,7 @@ public sealed class SyncMarketTests
             .Select(state => SyncMarket.Refuse(state, isOfficial)).ToArray();
         Assert.Equal(refusals.Length, refusals.Distinct().Count());
         Assert.DoesNotContain(refusals, text => text.Contains("重试", StringComparison.Ordinal));
-        Assert.Contains(isOfficial ? "开通码" : "邀请码", SyncMarket.Refuse(SyncRelayState.AccessDenied, isOfficial));
+        Assert.Contains(isOfficial ? "卡号" : "邀请码", SyncMarket.Refuse(SyncRelayState.AccessDenied, isOfficial));
     }
 
     [Theory]
@@ -80,14 +80,14 @@ public sealed class SyncMarketTests
         using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.Equal("Good until Mar 5, 2099", SyncMarket.Describe(plan));
     }
 
-    /// <summary>刚从订单里复制的开通码，打开输入框就已经填好。别的文字不能填进去。</summary>
+    /// <summary>刚从订单里复制的共享卡卡号，打开输入框就已经填好。别的文字不能填进去。</summary>
     [Theory]
     [InlineData(" k7m2p-9qxrt-4hd8w-abcde\r\n", "K7M2P-9QXRT-4HD8W-ABCDE")]
     [InlineData("K7M2P-9QXRT", null)]
-    [InlineData("开通码 K7M2P-9QXRT-4HD8W-ABCDE", null)]
+    [InlineData("卡号 K7M2P-9QXRT-4HD8W-ABCDE", null)]
     [InlineData("", null)]
     [InlineData(null, null)]
-    public void CopiedActivationCodesAreRecognised(string? copied, string? code) => Assert.Equal(code, SyncMarket.CodeIn(copied));
+    public void CopiedPassesAreRecognised(string? copied, string? code) => Assert.Equal(code, SyncMarket.CodeIn(copied));
 
     /// <summary>抄错的连接码要说是连接码不对，而不是地址不对。电脑的名字和地址不算。</summary>
     [Theory]
@@ -106,21 +106,21 @@ public sealed class SyncMarketTests
     [InlineData(1536L << 20, "1.5 GB")]
     public void BytesAreRoundNumbers(long bytes, string text) => Assert.Equal(text, SyncMarket.Bytes(bytes));
 
-    /// <summary>三环画的是还剩多少：试用按 14 天算，买来的到最后 30 天才变短。</summary>
+    /// <summary>期限还剩几成：试用按 14 天算，买来的到最后 30 天才变短。</summary>
     [Theory]
     [InlineData(14, true, 1)]
     [InlineData(7, true, 0.5)]
     [InlineData(-1, true, 0)]
     [InlineData(365, false, 1)]
     [InlineData(15, false, 0.5)]
-    public void TimeRingShrinks(int days, bool isTrial, double left)
+    public void TimeLeftShrinks(int days, bool isTrial, double left)
     {
         var now = DateTimeOffset.FromUnixTimeSeconds(2_000_000_000);
         Assert.Equal(left, SyncMarket.TimeLeft(new SyncRelayPlan(now.AddDays(days).ToUnixTimeSeconds(), isTrial), now), 3);
     }
 
     [Fact]
-    public void RingsShowWhatIsLeft()
+    public void GaugesShowWhatIsLeft()
     {
         using var _ = WithResolvedLanguage(ResolvedAppLanguage.ZhHans);
         var usage = new SyncRelayUsage(Day: 150L << 20, DayLimit: 200L << 20, Month: 4L << 30, MonthLimit: 3L << 30);
@@ -128,7 +128,28 @@ public sealed class SyncMarketTests
         Assert.Equal(["50 MB", "0 KB", "一直有效"], gauges.Select(gauge => gauge.Text));
         Assert.Equal([0.25, 0, 1], gauges.Select(gauge => gauge.Left));
         Assert.Equal([false, true, false], gauges.Select(gauge => gauge.IsLow));
-        // 自己的服务器没有设上限，就没有环。
+        // 卡片上的水位看先用完的那个。
+        Assert.Equal(0, SyncMarket.DataLeft(new(SyncRelayState.Online, SyncMarket.OfficialAddress!, "", usage, null)));
+        // 自己的服务器没有设上限，就不列。
+        Assert.Null(SyncMarket.DataLeft(new(SyncRelayState.Online, "https://relay.example.com", "", new SyncRelayUsage(), null)));
         Assert.Empty(SyncMarket.Gauges(new(SyncRelayState.Online, "https://relay.example.com", "", new SyncRelayUsage(), null)));
+    }
+
+    /// <summary>一张卡分给朋友：分得清几台是自己的。断线以后听到的数目不算数，进不来时知道是满了。</summary>
+    [Theory]
+    [InlineData(SyncRelayState.Online, 2, 3, 1, false, "3 / 4 台在用")]
+    [InlineData(SyncRelayState.Online, 1, 4, 3, true, "4 / 4 台在用")]
+    [InlineData(SyncRelayState.Connecting, 0, 3, 0, false, "0 / 4 台在用")]
+    [InlineData(SyncRelayState.TooManyDevices, 0, 4, 4, true, "4 / 4 台在用")]
+    public void SeatsTellOwnComputersFromOthers(SyncRelayState state, int mine, int online, int others, bool isFull, string text)
+    {
+        using var _ = WithResolvedLanguage(ResolvedAppLanguage.ZhHans);
+        var relay = new SyncRelayStatus(state, SyncMarket.OfficialAddress!, Usage: new(Devices: online, DeviceLimit: 4), OnlineDevices: [.. Enumerable.Range(0, mine).Select(id => $"{id}")]);
+        var seats = SyncMarket.Seats(relay)!;
+        Assert.Equal((mine, others, isFull, text), (seats.Mine.Count, seats.Others, seats.IsFull, seats.Text));
+        // 旧的服务器不说上限。
+        Assert.Null(SyncMarket.Seats(relay with { Usage = new() }));
+        // 内容一样就是没有变，不用重画。
+        Assert.Equal(relay, relay with { OnlineDevices = [.. relay.OnlineDevices!] });
     }
 }

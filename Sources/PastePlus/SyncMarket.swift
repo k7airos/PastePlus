@@ -31,7 +31,38 @@ enum SyncMarket {
         return days > 1 ? L("还有 \(days) 天到期", "\(days) days left") : L("还有不到 1 天到期", "Less than a day left")
     }
 
-    /// 图标外面的一圈：今天、本月、期限，各还剩多少。
+    /// 官方的一张共享卡能让几台电脑同时用，买之前就要说清楚。真正算数的是服务器说的。
+    static let officialSeats = 4
+
+    /// 共享卡上的位置：几台是自己的，几台是朋友的，还空着几个。
+    struct Seats: Equatable {
+        /// 自己的设备的编号，这一台在最前面。
+        let mine: [String]
+        let others: Int
+        let limit: Int
+
+        var used: Int { mine.count + others }
+        var isFull: Bool { used >= limit }
+        /// 太多了就只写数字，不画出来。
+        var fitsOnCard: Bool { limit <= 6 }
+        var text: String { L("\(used) / \(limit) 台在用", "\(used) of \(limit) in use") }
+    }
+
+    /// 服务器没有说上限时是 nil。
+    static func seats(of relay: SyncRelayStatus) -> Seats? {
+        guard relay.usage.deviceLimit > 0 else { return nil }
+        // 断线以后，之前听到的数目就不算数了。
+        let isKnown = relay.state == .online || relay.state == .failed(.tooManyDevices)
+        let used = isKnown ? min(relay.usage.devices, relay.usage.deviceLimit) : 0
+        return Seats(mine: relay.onlineDevices, others: max(0, used - relay.onlineDevices.count), limit: relay.usage.deviceLimit)
+    }
+
+    /// 流量还剩几成。今天和本月的，看先用完的那个。没有上限时是 nil。
+    static func dataLeft(of relay: SyncRelayStatus) -> Double? {
+        gauges(of: relay).filter { $0.id != .time }.map(\.left).min()
+    }
+
+    /// 今天、本月、期限，各还剩多少。
     struct Gauge: Identifiable, Equatable {
         enum Kind: Hashable { case day, month, time }
 
@@ -49,16 +80,9 @@ enum SyncMarket {
             case .time: L("还能用", "Time left")
             }
         }
-        var color: Color {
-            switch id {
-            case .day: ClipboardGroupColors.color(4)
-            case .month: ClipboardGroupColors.color(2)
-            case .time: ClipboardGroupColors.color(0)
-            }
-        }
     }
 
-    /// 从外到内。没有上限的不画。
+    /// 没有上限的不列。
     static func gauges(of relay: SyncRelayStatus) -> [Gauge] {
         // 服务器按 1024 进位设上限，照着显示才是整数。
         let style = ByteCountFormatStyle(style: .memory, spellsOutZero: false, locale: AppLocalization.locale)
@@ -89,7 +113,7 @@ enum SyncMarket {
         return days > 1 ? L("\(days) 天", "\(days) days") : L("不到 1 天", "Less than a day")
     }
 
-    /// 剪贴板上刚好是一个开通码，例如刚从订单里复制的。
+    /// 剪贴板上刚好是一个共享卡卡号，例如刚从订单里复制的。
     @MainActor
     static var copiedCode: String? {
         ClipboardCoordinator.shared.pasteboard.string(forType: .string)?
@@ -128,7 +152,7 @@ enum SyncMarket {
         private static let files = "https://github.com/k7airos/PastePlus/blob/main"
         static var security: URL { URL(string: files + L("/docs/sync-security.md", "/docs/sync-security.en.md"))! }
         static var hosting: URL { URL(string: files + L("/relay/README.md", "/relay/README.md#english"))! }
-        /// 买开通码的网页。空着的话，界面上不出现「购买」。
+        /// 买共享卡的网页。空着的话，界面上不出现「购买」。
         static var shop: URL? {
             #if PASTEPLUS_DEBUG_TOOLS
             if let address = ProcessInfo.processInfo.environment["PASTEPLUS_SHOP"] { return URL(string: address) }

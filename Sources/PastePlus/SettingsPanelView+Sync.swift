@@ -293,13 +293,13 @@ struct SyncSettingsView: View {
             ? L("正在连接…", "Connecting…") : L("其他电脑都不在线", "Other computers are offline")
     }
 
-    // MARK: - 用恢复码加入
+    // MARK: - 用备用钥匙加入
 
     private var recoveryJoin: some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsGroup(
-                title: L("用恢复码加入", "Join with a Recovery Code"),
-                footer: L("恢复码在已经同步的电脑上，“设置 → 同步 → 更多”里。", "Find it on a computer that already syncs, in Settings → Sync → More.")
+                title: L("用备用钥匙加入", "Join with the Spare Key"),
+                footer: L("备用钥匙在已经同步的电脑上，“设置 → 同步 → 更多”里。", "Find it on a computer that already syncs, in Settings → Sync → More.")
             ) {
                 VStack(alignment: .leading, spacing: 10) {
                     PanelTextField(
@@ -363,9 +363,9 @@ struct SyncSettingsView: View {
             try sync.joinSpace(recoveryCode: recoveryCode, address: endpoint, relay: relay)
             (recoveryCode, market) = ("", SyncMarketDraft(choice: .none))
         } catch SyncSpaceKey.CodeError.wrongLength {
-            inputError = L("恢复码应该有 32 个字符，请检查有没有漏掉。", "A recovery code has 32 characters. Check if some are missing.")
+            inputError = L("备用钥匙应该有 32 个字符，请检查有没有漏掉。", "A spare key has 32 characters. Check if some are missing.")
         } catch {
-            inputError = L("恢复码不对，请逐字核对。", "This recovery code isn't valid. Check it character by character.")
+            inputError = L("备用钥匙不对，请逐字核对。", "This spare key isn't valid. Check it character by character.")
         }
     }
 
@@ -396,7 +396,7 @@ struct SyncSettingsView: View {
             case .removed:
                 warning(L("这台电脑已被其他设备移出同步。需要的话可以重新加入。", "This computer was removed from sync by another device. You can join again."))
             case .outdatedCode:
-                warning(L("这个恢复码已经换过了，请在其他设备上查看新的恢复码。", "This recovery code has been replaced. Get the new one from another device."))
+                warning(L("这把备用钥匙已经换过了，请在其他设备上查看新的。", "This spare key has been replaced. Get the new one from another device."))
             case .declined:
                 warning(L("另一台电脑没有同意加入。需要的话，过一分钟再试。", "The other computer declined. You can try again in a minute."))
             case .cannotListen:
@@ -447,8 +447,8 @@ struct SyncSettingsView: View {
     private func confirmRemoval(id: String, name: String) {
         ask(
             L("移除“\(name)”？", "Remove “\(name)”?"),
-            L("它会收不到之后的内容，恢复码也会更换。已经同步到它上面的内容收不回来。",
-              "It won't receive anything new, and the recovery code will change. Content already synced to it can't be taken back."),
+            L("它会收不到之后的内容，备用钥匙也会更换。已经同步到它上面的内容收不回来。",
+              "It won't receive anything new, and the spare key will change. Content already synced to it can't be taken back."),
             action: L("移除", "Remove")
         ) { sync.remove(device: id) }
     }
@@ -591,8 +591,8 @@ struct SyncSettingsView: View {
     private var recovery: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsRow(
-                title: L("恢复码", "Recovery Code"),
-                detail: L("新电脑用它也能加入。请像密码一样保管", "Lets a new computer join. Keep it like a password"),
+                title: L("备用钥匙", "Spare Key"),
+                detail: L("连接码用不了时，新电脑用它加入。只给自己用，不要给别人", "For when connection codes won't work. Keep it to yourself"),
                 isHighlighted: highlightedTargetID == "sync_recovery"
             ) {
                 HStack(spacing: 8) {
@@ -642,7 +642,7 @@ struct SyncSettingsView: View {
         ask(
             L("退出同步？", "Leave sync?"),
             sync.status.devices.isEmpty
-                ? L("这是唯一的设备，退出后恢复码作废。", "This is the only device, so the recovery code will stop working.")
+                ? L("这是唯一的设备，退出后备用钥匙作废。", "This is the only device, so the spare key will stop working.")
                 : L("这台电脑会忘掉同步密钥和设备名单，其他设备之间照常同步。",
                     "This computer will forget the sync key and device list. Other devices keep syncing with each other."),
             action: L("退出", "Leave")

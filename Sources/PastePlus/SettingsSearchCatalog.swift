@@ -397,10 +397,10 @@ enum SettingsSearchCatalog {
             SettingsSearchEntry(
                 id: "sync.recovery",
                 section: .sync,
-                groupTitle: L("恢复码", "Recovery Code"),
-                title: L("查看恢复码与退出同步", "Recovery Code & Leaving Sync"),
-                summary: L("在新电脑上用恢复码直接加入", "Join from a new computer with the recovery code"),
-                keywords: "recovery code leave 恢复码 密钥 退出",
+                groupTitle: L("备用钥匙", "Spare Key"),
+                title: L("查看备用钥匙与退出同步", "Spare Key & Leaving Sync"),
+                summary: L("在新电脑上用备用钥匙直接加入", "Join from a new computer with the spare key"),
+                keywords: "spare key recovery code leave 备用钥匙 恢复码 密钥 退出",
                 targetID: "sync_recovery"
             ),
             SettingsSearchEntry(

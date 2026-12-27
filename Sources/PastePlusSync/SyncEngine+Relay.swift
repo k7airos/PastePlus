@@ -93,7 +93,7 @@ extension SyncEngine {
 
     /// 别的设备那里有一份更新的设置：跟上，再告诉其他设备。
     ///
-    /// 只有一种不跟：它是试用，本机用的是买来的开通码。两台各自开通过再凑到一起时，留下付过钱的那个。
+    /// 只有一种不跟：它是试用，本机用的是买来的共享卡。两台各自开通过再凑到一起时，留下付过钱的那个。
     func follow(_ theirs: SyncRelaySettings, from id: String?) {
         guard theirs.isValid, theirs.changedAt > vault.relay?.changedAt ?? 0 else { return }
         if var own = vault.relay, own.outranksTrials, theirs.isTrial, !theirs.address.isEmpty {
@@ -167,6 +167,9 @@ extension SyncEngine {
         status.state = relay.state
         status.name = relay.name
         status.usage = relay.usage
+        if relay.state == .online {
+            status.onlineDevices = [vault.identity.id] + vault.state.devices.map(\.id).filter { relay.key(for: $0) != nil }
+        }
         if relay.state == .online { status.exhaustion = relay.exhaustion }
         status.plan = relay.plan
         status.hasTried = vault.state.hasTried == true

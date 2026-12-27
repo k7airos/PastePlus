@@ -137,7 +137,9 @@ final class SyncRelayClient: @unchecked Sendable {
         drop()
         failures += 1
         let delay: TimeInterval = switch problem {
-        case .accessDenied, .incompatible, .tooManyDevices: 120
+        case .accessDenied, .incompatible: 120
+        // 说好了有电脑下线就自动连上，不能让人等太久。
+        case .tooManyDevices: 45
         // 多半正在另一台电脑上续费，刚到期时问得勤一些。
         case .expired: [60, 120, 300, 600][min(failures, 4) - 1]
         // 流量已经用完，来问的次数也要省着。
@@ -218,10 +220,12 @@ final class SyncRelayClient: @unchecked Sendable {
         case "join":
             guard let (space, tag) = place(message) else { return }
             present[space].insert(tag)
+            askUsage()
             onPresent?(setup.keys[space], tag)
         case "leave":
             guard let (space, tag) = place(message) else { return }
             present[space].remove(tag)
+            askUsage()
         case "pong":
             learn(message.quota)
             // 另一台电脑续了费。
@@ -250,6 +254,7 @@ final class SyncRelayClient: @unchecked Sendable {
         case "denied":
             log?("relay denied: \(message.reason ?? "?")")
             if let plan = message.plan { self.plan = plan }
+            learn(message.quota)
             lose(.init(reason: message.reason))
         default: break
         }
@@ -275,6 +280,9 @@ final class SyncRelayClient: @unchecked Sendable {
         return (space, tag)
     }
 
+    /// 心跳的回答里带着最新的用量和在线台数。
+    private func askUsage() { send(SyncRelayMessage(type: "ping")) }
+
     private func keepAlive() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + Self.pingInterval, repeating: Self.pingInterval, leeway: .seconds(2))
@@ -282,7 +290,7 @@ final class SyncRelayClient: @unchecked Sendable {
             guard let self else { return }
             // 上一次问的还没有回音。
             if SyncClock.now - self.lastHeard > Self.pingInterval * 1.8 { return self.lose(.unreachable) }
-            self.send(SyncRelayMessage(type: "ping"))
+            self.askUsage()
         }
         timer.resume()
         self.timer = timer

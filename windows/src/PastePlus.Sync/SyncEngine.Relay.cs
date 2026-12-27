@@ -19,7 +19,7 @@ internal sealed record SyncApproval(SyncLink Link, SyncHello Hello, SyncJoinRequ
 public sealed partial class SyncEngine
 {
     private readonly SyncRelayClient _relay;
-    /// <summary>别的设备带来的试用。本机用的是买来的开通码，正等服务器说它还能不能用。</summary>
+    /// <summary>别的设备带来的试用。本机用的是买来的共享卡，正等服务器说它还能不能用。</summary>
     private SyncRelaySettings? _heldTrial;
     private readonly Dictionary<string, double> _lastRelayedDial = [];
     /// <summary>想加入、正等着用户同意的设备。</summary>
@@ -87,7 +87,7 @@ public sealed partial class SyncEngine
     /// <summary>
     /// 别的设备那里有一份更新的设置：跟上，再告诉其他设备。
     ///
-    /// 只有一种不跟：它是试用，本机用的是买来的开通码。两台各自开通过再凑到一起时，留下付过钱的那个。
+    /// 只有一种不跟：它是试用，本机用的是买来的共享卡。两台各自开通过再凑到一起时，留下付过钱的那个。
     /// </summary>
     private void Follow(SyncRelaySettings theirs, string? id)
     {
@@ -174,7 +174,8 @@ public sealed partial class SyncEngine
 
     private SyncRelayStatus RelayStatus => new(
         _relay.State, Vault.Relay?.Address ?? "", _relay.Name, _relay.Usage, _relay.State == SyncRelayState.Online ? _relay.Exhaustion : null,
-        _relay.Plan, Vault.State.HasTried == true, Vault.Relay is { Address: "", Code.Length: > 0 });
+        _relay.Plan, Vault.State.HasTried == true, Vault.Relay is { Address: "", Code.Length: > 0 },
+        _relay.State == SyncRelayState.Online ? [Vault.Identity.Id, .. Vault.State.Devices.Select(device => device.Id).Where(id => _relay.KeyFor(id) is not null)] : []);
 
     // MARK: 接通
 

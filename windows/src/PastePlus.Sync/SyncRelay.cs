@@ -84,7 +84,7 @@ public sealed record SyncRelaySettings(
     [JsonPropertyName("trial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsTrial { get; init; }
 
-    /// <summary>买来的开通码，或者自己的服务器：别的电脑带来的试用不能把它换掉。</summary>
+    /// <summary>买来的共享卡，或者自己的服务器：别的电脑带来的试用不能把它换掉。</summary>
     [JsonIgnore]
     internal bool OutranksTrials => Address.Length > 0 && !IsTrial;
 
@@ -110,7 +110,7 @@ public enum SyncRelayState
     Busy,
     /// <summary>整台服务器这个月的流量用完了。</summary>
     Closed,
-    /// <summary>试用结束了，或者开通码到期了。</summary>
+    /// <summary>试用结束了，或者共享卡到期了。</summary>
     Expired,
     /// <summary>试用已经用过，或者这台服务器不提供。只在要试用时有。</summary>
     TrialUnavailable,
@@ -127,8 +127,9 @@ public enum SyncRelayExhaustion
     Server,
 }
 
-/// <summary>这个准入码用了多少字节。上限为 0 表示不限。</summary>
-public sealed record SyncRelayUsage(long Day = 0, long DayLimit = 0, long Month = 0, long MonthLimit = 0)
+/// <summary>这个准入码用了多少字节，有几台设备在线。上限为 0 表示不限，或者服务器没有说。</summary>
+/// <param name="Devices">用这个准入码的都算，包括分给别人的。</param>
+public sealed record SyncRelayUsage(long Day = 0, long DayLimit = 0, long Month = 0, long MonthLimit = 0, int Devices = 0, int DeviceLimit = 0)
 {
     [JsonIgnore]
     internal SyncRelayExhaustion? Exhaustion =>
@@ -139,9 +140,19 @@ public sealed record SyncRelayUsage(long Day = 0, long DayLimit = 0, long Month 
 /// <param name="Plan">用到什么时候。没有期限时是 null。</param>
 /// <param name="HasTried">这台电脑用过免费试用。</param>
 /// <param name="IsPaused">停用了，但准入码还留着，可以直接重新开启。</param>
+/// <param name="OnlineDevices">自己的设备里，正连着服务器的那几台，包括这一台。</param>
 public sealed record SyncRelayStatus(
     SyncRelayState State = SyncRelayState.Off, string Address = "", string Name = "", SyncRelayUsage? Usage = null, SyncRelayExhaustion? Exhaustion = null,
-    SyncRelayPlan? Plan = null, bool HasTried = false, bool IsPaused = false);
+    SyncRelayPlan? Plan = null, bool HasTried = false, bool IsPaused = false, IReadOnlyList<string>? OnlineDevices = null)
+{
+    // 列表默认按引用比较，内容一样也会当成变了。
+    public bool Equals(SyncRelayStatus? other) =>
+        other is not null && (State, Address, Name, Usage, Exhaustion, Plan, HasTried, IsPaused)
+            .Equals((other.State, other.Address, other.Name, other.Usage, other.Exhaustion, other.Plan, other.HasTried, other.IsPaused))
+        && (OnlineDevices ?? []).SequenceEqual(other.OnlineDevices ?? []);
+
+    public override int GetHashCode() => HashCode.Combine(State, Address, Name, Usage, Exhaustion, Plan);
+}
 
 /// <summary>准入码用到什么时候。</summary>
 /// <param name="Until">1970 年以来的秒数。</param>

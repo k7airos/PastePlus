@@ -21,7 +21,7 @@ public static partial class SyncMarket
     /// <summary>官方集市的地址。换服务器时把域名指过去就行，不用改这里。空着的话，界面上只有「自己的服务器」。</summary>
     public static string? OfficialAddress { get; internal set; } = "https://relay.akang.store";
 
-    /// <summary>买开通码的网页。空着的话，界面上不出现「购买」。</summary>
+    /// <summary>买共享卡的网页。空着的话，界面上不出现「购买」。</summary>
     public static string? ShopPage => "https://akang.store" + L("/sync/", "/en/sync/");
 
     public static string OfficialName => L("早早集市", "Zaozao Market");
@@ -38,7 +38,7 @@ public static partial class SyncMarket
         return relay.Name.Length == 0 || isPretending ? OwnName : relay.Name;
     }
 
-    /// <summary>剪贴板上刚好是一个开通码，例如刚从订单里复制的。</summary>
+    /// <summary>剪贴板上刚好是一张共享卡，例如刚从订单里复制的。</summary>
     public static string? CodeIn(string? text) => text?.Trim().ToUpperInvariant() is { } code && Code().IsMatch(code) ? code : null;
 
     [GeneratedRegex("^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$")]
@@ -60,7 +60,34 @@ public static partial class SyncMarket
         return L($"用到 {end.Year} 年 {end.Month} 月 {end.Day} 日", $"Good until {end.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)}");
     }
 
-    /// <summary>图标外面的一圈：今天、本月、期限，各还剩多少。</summary>
+    /// <summary>官方的一张共享卡能让几台电脑同时用，买之前就要说清楚。真正算数的是服务器说的。</summary>
+    public const int OfficialSeats = 4;
+
+    /// <summary>共享卡上的位置：几台是自己的，几台是朋友的，还空着几个。</summary>
+    /// <param name="Mine">自己的设备的编号，这一台在最前面。</param>
+    public sealed record Seating(IReadOnlyList<string> Mine, int Others, int Limit)
+    {
+        public int Used => Mine.Count + Others;
+        public bool IsFull => Used >= Limit;
+        /// <summary>太多了就只写数字，不画出来。</summary>
+        public bool FitsOnCard => Limit <= 6;
+        public string Text => L($"{Used} / {Limit} 台在用", $"{Used} of {Limit} in use");
+    }
+
+    /// <summary>服务器没有说上限时是 null。</summary>
+    public static Seating? Seats(SyncRelayStatus relay)
+    {
+        if (relay.Usage is not { DeviceLimit: > 0 } usage) return null;
+        // 断线以后，之前听到的数目就不算数了。
+        var used = relay.State is SyncRelayState.Online or SyncRelayState.TooManyDevices ? Math.Min(usage.Devices, usage.DeviceLimit) : 0;
+        var mine = relay.OnlineDevices ?? [];
+        return new Seating(mine, Math.Max(0, used - mine.Count), usage.DeviceLimit);
+    }
+
+    /// <summary>流量还剩几成。今天和本月的，看先用完的那个。没有上限时是 null。</summary>
+    public static double? DataLeft(SyncRelayStatus relay) => Gauges(relay).Where(gauge => gauge.Kind != GaugeKind.Time).Min(gauge => (double?)gauge.Left);
+
+    /// <summary>今天、本月、期限，各还剩多少。</summary>
     /// <param name="Left">还剩几成，0 到 1。</param>
     /// <param name="Text">还剩多少，写成字。</param>
     public sealed record Gauge(GaugeKind Kind, double Left, string Text)
@@ -73,14 +100,11 @@ public static partial class SyncMarket
             GaugeKind.Month => L("本月还能传", "Left this month"),
             _ => L("还能用", "Time left"),
         };
-
-        /// <summary>用哪种文件夹颜色。</summary>
-        public int Color => Kind switch { GaugeKind.Day => 4, GaugeKind.Month => 2, _ => 0 };
     }
 
     public enum GaugeKind { Day, Month, Time }
 
-    /// <summary>从外到内。没有上限的不画。</summary>
+    /// <summary>没有上限的不列。</summary>
     public static IReadOnlyList<Gauge> Gauges(SyncRelayStatus relay)
     {
         List<Gauge> gauges = [];
@@ -123,8 +147,8 @@ public static partial class SyncMarket
     {
         SyncRelayState.Unreachable => L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again"),
         SyncRelayState.Busy => L("服务器繁忙，请稍后再试", "The server is busy. Try again later"),
-        SyncRelayState.Expired => L("这个码已经到期了", "This code has expired"),
-        SyncRelayState.TrialUnavailable => L("现在不能试用，请明天再试，或者输入开通码", "Trials aren't available right now. Try again tomorrow, or enter a code"),
+        SyncRelayState.Expired => L("这张卡已经到期了", "This pass has expired"),
+        SyncRelayState.TrialUnavailable => L("现在不能试用，请明天再试，或者用共享卡", "Trials aren't available right now. Try again tomorrow, or use a pass"),
         _ => Explain(problem, isOfficial),
     };
 
@@ -133,8 +157,10 @@ public static partial class SyncMarket
     {
         SyncRelayState.Unreachable => L("连不上服务器，正在重试", "Can't reach the server. Retrying"),
         SyncRelayState.AccessDenied or SyncRelayState.UnknownInvite or SyncRelayState.TrialUnavailable => isOfficial
-            ? L("开通码不对，或者已经停用", "The code is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid"),
-        SyncRelayState.TooManyDevices => L("用这个码在线的设备太多了", "Too many devices are online with this code"),
+            ? L("卡号不对，或者已经停用", "The pass is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid"),
+        SyncRelayState.TooManyDevices => isOfficial
+            ? L("这张卡的位置满了，有电脑下线就会自动连上", "This pass is full. It connects once another computer goes offline")
+            : L("服务器上的位置满了，有电脑下线就会自动连上", "The server is full. It connects once another computer goes offline"),
         SyncRelayState.Incompatible => L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ"),
         SyncRelayState.Busy => L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon"),
         SyncRelayState.Closed => L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month"),

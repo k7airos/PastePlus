@@ -18,7 +18,7 @@ final class SyncMarketDesk: ObservableObject {
     func edit(_ choice: SyncMarketDraft.Choice) {
         let current: SyncMarketDraft.Choice = status.address.isEmpty ? .none : SyncMarket.isOfficial(status.address) ? .official : .own
         let settings = current == choice ? sync.relaySettings : nil
-        // 刚复制了一个开通码就直接用它。
+        // 刚复制了一个卡号就直接用它。
         draft = SyncMarketDraft(
             choice: choice, address: choice == .own ? settings?.address ?? "" : "",
             code: (choice == .official ? SyncMarket.copiedCode : settings?.code) ?? ""
@@ -55,8 +55,8 @@ final class SyncMarketDesk: ObservableObject {
         switch problem {
         case .unreachable: L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again")
         case .busy: L("服务器繁忙，请稍后再试", "The server is busy. Try again later")
-        case .expired: L("这个码已经到期了", "This code has expired")
-        case .trialUnavailable: L("现在不能试用，请明天再试，或者输入开通码", "Trials aren't available right now. Try again tomorrow, or enter a code")
+        case .expired: L("这张卡已经到期了", "This pass has expired")
+        case .trialUnavailable: L("现在不能试用，请明天再试，或者用共享卡", "Trials aren't available right now. Try again tomorrow, or use a pass")
         default: SyncMarket.explain(problem, isOfficial: draft.choice != .own)
         }
     }
@@ -68,8 +68,10 @@ extension SyncMarket {
         switch problem {
         case .unreachable: L("连不上服务器，正在重试", "Can't reach the server. Retrying")
         case .accessDenied, .unknownInvite, .trialUnavailable:
-            isOfficial ? L("开通码不对，或者已经停用", "The code is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
-        case .tooManyDevices: L("用这个码在线的设备太多了", "Too many devices are online with this code")
+            isOfficial ? L("卡号不对，或者已经停用", "The pass is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
+        case .tooManyDevices:
+            isOfficial ? L("这张卡的位置满了，有电脑下线就会自动连上", "This pass is full. It connects once another computer goes offline")
+                : L("服务器上的位置满了，有电脑下线就会自动连上", "The server is full. It connects once another computer goes offline")
         case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")
         case .busy: L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon")
         case .closed: L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month")
@@ -87,7 +89,7 @@ extension SyncMarket {
     }
 }
 
-/// 开通用的按钮和输入框。平时只有一两个按钮，点「输入开通码」才展开。
+/// 开通用的按钮和输入框。平时只有一两个按钮，点「我有共享卡」才展开。
 struct SyncMarketJoin: View {
     @ObservedObject var desk: SyncMarketDesk
     let relay: SyncRelayStatus
@@ -115,7 +117,7 @@ struct SyncMarketJoin: View {
             } else if !relay.hasTried, !isRenewing {
                 askButton(L("免费试用", "Free Trial"), action: desk.startTrial)
             }
-            Button(L("输入开通码", "Enter Code")) { desk.edit(.official) }
+            Button(isRenewing ? L("输入卡号", "Enter Pass") : L("我有共享卡", "I Have a Pass")) { desk.edit(.official) }
                 .buttonStyle(CapsuleActionButtonStyle(isProminent: relay.hasTried && !relay.isPaused || isRenewing))
         }
     }
@@ -123,11 +125,17 @@ struct SyncMarketJoin: View {
     private var entry: some View {
         VStack(alignment: .leading, spacing: 10) {
             SyncMarketFields(draft: $desk.draft, onSubmit: desk.save)
+            if desk.draft.choice == .official {
+                Text(L("一张卡 \(SyncMarket.officialSeats) 台电脑同时用，可以分给朋友", "One pass covers \(SyncMarket.officialSeats) computers at a time. Share it with friends"))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
                 if desk.draft.choice == .own {
                     SyncMarketLink(title: L("搭建方法", "How to Set It Up"), url: SyncMarket.Page.hosting)
                 } else if let shop = SyncMarket.Page.shop {
-                    SyncMarketLink(title: L("去购买", "Buy a Code"), url: shop)
+                    SyncMarketLink(title: L("买共享卡", "Buy a Pass"), url: shop)
                 }
                 Spacer(minLength: 0)
                 Button(L("取消", "Cancel"), action: desk.close)
@@ -149,103 +157,227 @@ struct SyncMarketJoin: View {
     }
 }
 
-// MARK: - 图标和三环
+// MARK: - 共享卡
 
-/// 早早集市的图标，外面的三环是今天的流量、本月的流量和期限各还剩多少。
-struct SyncMarketRings: View {
-    let gauges: [SyncMarket.Gauge]
-    let isOfficial: Bool
+/// 早早集市的共享卡：水位是流量还剩多少，格子是几台电脑在用，右上角是还能用几天。
+///
+/// 光标移上去会跟着倾斜，内容经过时水面晃一下。
+struct SyncPassCard: View {
+    static let size = CGSize(width: 92, height: 60)
+
+    let relay: SyncRelayStatus
+    /// 自己的几台设备的颜色，和 `Seats.mine` 一一对应。
+    let colors: [Color]
+    let isEnabled: Bool
     var tint: Color?
-    var diameter: CGFloat = 60
-    /// 正在连接：最外圈有一段在转。
-    var isBusy = false
+    /// 每有一份内容经过就加一。
+    var passes = 0
 
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isPanelVisible) private var isPanelVisible
     @State private var isFilled = false
+    @State private var stirred = Date.distantPast
+    @State private var isStirring = false
+    @State private var pointer: UnitPoint?
 
-    private static let width: CGFloat = 4
-    private static let step: CGFloat = 5.5
+    private var isOfficial: Bool { SyncMarket.isOfficial(relay.address) }
+    /// 正在连接时水面一直晃。
+    private var isBusy: Bool { isEnabled && relay.state == .connecting }
+    private var left: Double? { isEnabled ? SyncMarket.dataLeft(of: relay) : nil }
+    private var time: SyncMarket.Gauge? { isEnabled ? SyncMarket.gauges(of: relay).first { $0.id == .time } : nil }
 
     var body: some View {
         let _ = theme.revision
+        let shape = PanelChromeShape(role: .control, corner: 12)
         ZStack {
-            Circle().fill(PanelDesign.settingsGroup)
-            if gauges.isEmpty {
-                Circle().strokeBorder(PanelDesign.textDim.opacity(0.35), lineWidth: Self.width)
-            }
-            ForEach(Array(gauges.enumerated()), id: \.element.id) { index, gauge in
-                ring(gauge).padding(CGFloat(index) * Self.step)
-                    .animation(reduceMotion ? nil : .spring(duration: 0.9, bounce: 0.15).delay(Double(index) * 0.12), value: isFilled)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: gauge)
-            }
-            if isBusy {
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: !isPanelVisible || reduceMotion)) { context in
-                    Circle().inset(by: Self.width / 2).trim(from: 0, to: 0.22)
-                        .stroke(PanelDesign.accent, style: StrokeStyle(lineWidth: Self.width, lineCap: .round))
-                        .rotationEffect(.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) / 1.1 * 360))
+            shape.fill(PanelDesign.settingsGroup)
+            water.clipShape(shape)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Image(appSymbol: isOfficial ? "storefront" : "server.rack", pointSize: 13)
+                        .foregroundStyle(tint ?? PanelDesign.textPrimary)
+                    Spacer(minLength: 0)
+                    if let time {
+                        Text(time.text)
+                            .font(.system(size: 10, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(time.isLow ? PanelDesign.warning : PanelDesign.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .contentTransition(.numericText())
+                    }
                 }
+                Spacer(minLength: 0)
+                seats
             }
-            Image(appSymbol: isOfficial ? "storefront" : "server.rack", pointSize: diameter * 0.24)
-                .foregroundStyle(tint ?? PanelDesign.textPrimary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            if let pointer, !reduceMotion {
+                RadialGradient(colors: [.white.opacity(PanelDesign.isDark ? 0.16 : 0.5), .clear], center: pointer, startRadius: 0, endRadius: 56)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            shape.strokeBorder(isLow ? PanelDesign.warning.opacity(0.7) : PanelDesign.textSecondary.opacity(pointer == nil ? 0.28 : 0.5), lineWidth: 1)
         }
-        .frame(width: diameter, height: diameter)
-        .onAppear { isFilled = true }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .rotation3DEffect(.degrees(tilt.width), axis: (0, 1, 0), perspective: 0.6)
+        .rotation3DEffect(.degrees(tilt.height), axis: (1, 0, 0), perspective: 0.6)
+        .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.35), value: pointer)
+        .onContinuousHover { phase in
+            guard case let .active(place) = phase else { return pointer = nil }
+            if pointer == nil { stir() }
+            pointer = UnitPoint(x: place.x / Self.size.width, y: place.y / Self.size.height)
+        }
+        .onAppear {
+            isFilled = true
+            stir()
+        }
+        .onChange(of: passes) { stir() }
         .accessibilityHidden(true)
     }
 
-    private func ring(_ gauge: SyncMarket.Gauge) -> some View {
-        let color = gauge.isLow ? PanelDesign.warning : gauge.color
-        return ZStack {
-            Circle().inset(by: Self.width / 2).stroke(color.opacity(0.2), lineWidth: Self.width)
-            Circle().inset(by: Self.width / 2)
-                .trim(from: 0, to: isFilled ? gauge.left : 0)
-                .stroke(color, style: StrokeStyle(lineWidth: Self.width, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .opacity(gauge.left > 0 ? 1 : 0)
+    private var isLow: Bool { (left ?? 1) <= 0.1 }
+
+    /// 朝着光标的方向倾斜。
+    private var tilt: CGSize {
+        guard let pointer, !reduceMotion else { return .zero }
+        return CGSize(width: (pointer.x - 0.5) * 18, height: (0.5 - pointer.y) * 18)
+    }
+
+    @ViewBuilder
+    private var seats: some View {
+        if let seats = SyncMarket.seats(of: relay) {
+            if seats.fitsOnCard {
+                HStack(spacing: 4) {
+                    ForEach(0..<seats.limit, id: \.self) { index in
+                        let seat = PanelChromeShape(role: .control, corner: 3)
+                        ZStack {
+                            seat.strokeBorder(PanelDesign.textSecondary.opacity(0.55), lineWidth: 1)
+                            if isEnabled, index < seats.used {
+                                seat.fill(index < colors.count ? colors[index] : PanelDesign.textSecondary)
+                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.2).combined(with: .opacity))
+                            }
+                        }
+                        .frame(maxWidth: 15)
+                        .frame(height: 10)
+                    }
+                }
+                .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.4), value: seats)
+            } else {
+                Text(verbatim: "\(seats.used)/\(seats.limit)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(PanelDesign.textPrimary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var water: some View {
+        if left != nil || isBusy {
+            let color = isLow ? PanelDesign.warning : PanelDesign.accent
+            // 满的时候也留出一点，看得见水面。
+            let level = isFilled ? 0.06 + (left ?? 0.3) * 0.86 : 0
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: !(isStirring || isBusy) || !isPanelVisible || reduceMotion)) { context in
+                let age = context.date.timeIntervalSince(stirred)
+                let swell = reduceMotion ? 1 : isBusy ? 2.4 : 1.2 + 3 * exp(-1.6 * max(0, age))
+                let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) * 5
+                ZStack {
+                    SyncWater(level: level, phase: phase * 0.8 + 2, swell: swell).fill(color.opacity(0.16))
+                    SyncWater(level: level, phase: phase, swell: swell).fill(color.opacity(0.24))
+                }
+                .animation(reduceMotion ? nil : .spring(duration: 0.9, bounce: 0.2), value: level)
+            }
+        }
+    }
+
+    private func stir() {
+        guard !reduceMotion else { return }
+        stirred = Date()
+        isStirring = true
+        Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            if Date().timeIntervalSince(stirred) >= 2.5 { isStirring = false }
         }
     }
 }
 
-/// 点开早早集市看到的小卡片：三环各是多少，续费和停用也在这里。
+private struct SyncWater: Shape {
+    /// 占几成高。
+    var level: Double
+    let phase: Double
+    let swell: Double
+
+    var animatableData: Double {
+        get { level }
+        set { level = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            let top = rect.maxY - rect.height * level
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            for step in 0...24 {
+                let progress = Double(step) / 24
+                path.addLine(to: CGPoint(x: rect.minX + rect.width * progress, y: top + sin(progress * 2 * .pi * 1.2 + phase) * swell))
+            }
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.closeSubpath()
+        }
+    }
+}
+
+/// 点开早早集市看到的小卡片：谁在用这张卡、流量和期限各剩多少，续费和停用也在这里。
 struct SyncMarketDetail: View {
     @ObservedObject var sync: SyncController
     @ObservedObject var desk: SyncMarketDesk
     let onLeave: () -> Void
 
+    @State private var didCopy = false
+
     private var relay: SyncRelayStatus { sync.status.relay }
     private var isOfficial: Bool { SyncMarket.isOfficial(relay.address) }
+    /// 买来的才能分给别人。
+    private var isShareable: Bool { isOfficial && relay.state == .online && relay.plan?.isTrial != true }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(SyncMarket.name(of: relay))
-                    .font(PanelDesign.bodyFont.weight(.semibold))
-                    .foregroundStyle(PanelDesign.textPrimary)
-                    .lineLimit(1)
-                if relay.plan?.isTrial == true {
-                    Text(L("试用中", "Trial"))
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(isShareable ? L("\(SyncMarket.officialName)共享卡", "\(SyncMarket.officialName) Shared Pass") : SyncMarket.name(of: relay))
+                        .font(PanelDesign.bodyFont.weight(.semibold))
+                        .foregroundStyle(PanelDesign.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if relay.plan?.isTrial == true {
+                        Text(L("试用中", "Trial"))
+                            .font(PanelDesign.captionFont)
+                            .foregroundStyle(PanelDesign.textMuted)
+                    }
+                }
+                if let note {
+                    Text(note)
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 0)
             }
-            if let note {
-                Text(note)
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(spacing: 8) {
+            if let seats = SyncMarket.seats(of: relay) { row(of: seats) }
+            VStack(spacing: 10) {
                 ForEach(SyncMarket.gauges(of: relay)) { gauge in
-                    HStack(spacing: 8) {
-                        Circle().fill(gauge.isLow ? PanelDesign.warning : gauge.color).frame(width: 8, height: 8)
-                        Text(gauge.title).foregroundStyle(PanelDesign.textSecondary)
-                        Spacer(minLength: 8)
-                        Text(gauge.text).foregroundStyle(PanelDesign.textPrimary).monospacedDigit().contentTransition(.numericText())
+                    VStack(spacing: 5) {
+                        HStack(spacing: 8) {
+                            Text(gauge.title).foregroundStyle(PanelDesign.textSecondary)
+                            Spacer(minLength: 8)
+                            Text(gauge.text)
+                                .foregroundStyle(gauge.isLow ? PanelDesign.warning : PanelDesign.textPrimary)
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                        }
+                        .font(PanelDesign.bodyFont)
+                        if gauge.id != .time { bar(gauge) }
                     }
-                    .font(PanelDesign.bodyFont)
                     .accessibilityElement(children: .combine)
                 }
             }
@@ -258,6 +390,10 @@ struct SyncMarketDetail: View {
                         .font(PanelDesign.labelFont)
                         .foregroundStyle(PanelDesign.textMuted)
                     Spacer(minLength: 8)
+                    if isShareable {
+                        Button(didCopy ? L("已复制", "Copied") : L("复制卡号", "Copy Pass"), action: copy)
+                            .buttonStyle(CapsuleActionButtonStyle())
+                    }
                     if let change {
                         Button(change) { desk.edit(isOfficial ? .official : .own) }
                             .buttonStyle(CapsuleActionButtonStyle(isProminent: isOfficial))
@@ -266,8 +402,82 @@ struct SyncMarketDetail: View {
             }
         }
         .padding(16)
-        .frame(width: 272)
+        .frame(width: 280)
         .syncPopover()
+    }
+
+    /// 每个位置一格：自己的电脑、朋友的、空着的。
+    private func row(of seats: SyncMarket.Seats) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if seats.fitsOnCard {
+                HStack(spacing: 8) {
+                    ForEach(0..<seats.limit, id: \.self) { index in
+                        seat(index, of: seats).transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(duration: 0.4, bounce: 0.35), value: seats)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(seats.text).foregroundStyle(PanelDesign.textPrimary).monospacedDigit()
+                if seats.others > 0, !seats.mine.isEmpty {
+                    Text(L("其中 \(seats.others) 台是别人的", "\(seats.others) not yours")).foregroundStyle(PanelDesign.textMuted)
+                }
+            }
+            .font(PanelDesign.bodyFont)
+            if isShareable {
+                Text(seats.isFull ? L("位置满了，有电脑下线才能再加", "All spots are taken until a computer goes offline")
+                    : L("可以分给朋友，各用各的，互相看不到", "Share it with friends. You can't see each other's content"))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func seat(_ index: Int, of seats: SyncMarket.Seats) -> some View {
+        let side: CGFloat = 32
+        if index < seats.mine.count {
+            let device = sync.status.devices.first { $0.id == seats.mine[index] }
+            SyncDeviceTile(
+                platform: device?.platform ?? .mac, color: ClipboardGroupColors.color(device?.color ?? sync.status.deviceColor), light: .on, size: side
+            )
+            .help(device?.name ?? sync.status.deviceName)
+        } else if index < seats.used {
+            PanelChromeShape(role: .control, corner: side * 0.29)
+                .fill(PanelDesign.textMuted.opacity(0.18))
+                .frame(width: side, height: side)
+                .overlay { Image(appSymbol: "person.fill", pointSize: 13).foregroundStyle(PanelDesign.textSecondary) }
+                .help(L("别人的电脑", "Someone else's computer"))
+        } else {
+            PanelChromeShape(role: .control, corner: side * 0.29)
+                .strokeBorder(PanelDesign.textDim.opacity(0.6), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                .frame(width: side, height: side)
+                .help(L("空着", "Free"))
+        }
+    }
+
+    private func bar(_ gauge: SyncMarket.Gauge) -> some View {
+        Capsule().fill(PanelDesign.textDim.opacity(0.25))
+            .overlay {
+                GeometryReader { proxy in
+                    Capsule().fill(gauge.isLow ? PanelDesign.warning : PanelDesign.accent)
+                        .frame(width: max(gauge.left > 0 ? 4 : 0, proxy.size.width * gauge.left))
+                }
+            }
+            .frame(height: 4)
+            .animation(.smooth(duration: 0.6), value: gauge.left)
+            .accessibilityHidden(true)
+    }
+
+    private func copy() {
+        guard let code = sync.relaySettings?.code, ClipboardCoordinator.shared.writeSecret(code) else { return }
+        didCopy = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            didCopy = false
+        }
     }
 
     /// 一切正常时什么也不说。
@@ -279,8 +489,8 @@ struct SyncMarketDetail: View {
 
     private var change: String? {
         guard isOfficial else { return L("更改…", "Change…") }
-        if let plan = relay.plan { return plan.isTrial ? L("开通", "Get a Plan") : L("续费", "Renew") }
-        if case .failed = relay.state { return L("输入开通码", "Enter Code") }
+        if let plan = relay.plan { return plan.isTrial ? L("用共享卡", "Use a Pass") : L("续费", "Renew") }
+        if case .failed = relay.state { return L("输入卡号", "Enter Pass") }
         return nil
     }
 }
@@ -347,7 +557,7 @@ struct SyncMarketFields: View {
             }
             if draft.choice != .none {
                 PanelTextField(
-                    placeholder: draft.choice == .own ? L("邀请码", "Invite code") : L("开通码", "Activation code"), text: $draft.code,
+                    placeholder: draft.choice == .own ? L("邀请码", "Invite code") : L("共享卡卡号", "Shared Pass"), text: $draft.code,
                     width: draft.choice == .own ? PanelDesign.slotStandardWidth : nil, isMonospaced: true, onSubmit: onSubmit
                 )
             }

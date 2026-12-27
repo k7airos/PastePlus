@@ -78,6 +78,7 @@ enum SyncRelayTests {
         ("restart", devicesReturnAfterTheRelayRestarts),
         ("far away", distanceDoesNotBreakConnections),
         ("three devices", threeDevicesShareOneRelay),
+        ("one code for friends", friendsShareOneCode),
     ]
 
     private static let windowsTests: [(String, @Sendable (String, String) async throws -> Void)] = [
@@ -489,6 +490,29 @@ enum SyncRelayTests {
         }
     }
 
+    /// 一个码分给朋友：各连各的，只看得到一共几台在线。满了以后进不来的那台也说得清楚，空出来就能进。
+    private static func friendsShareOneCode(_ program: String) async throws {
+        let relay = try await SyncTestRelay(program, ["-devices", "3"])
+        let (a, b) = try await pair(relay)
+        let friend = try await host("朋友", relay)
+        defer { [a, b, friend].forEach { $0.shutDown() }; relay.stop() }
+        func online(_ status: SyncStatus) -> [Int] {
+            let relay = status.relay
+            return [relay.onlineDevices.count, relay.usage.devices, relay.usage.deviceLimit]
+        }
+        // 心跳 25 秒一次。自己的设备上下线时马上就问，朋友的要等下一次心跳。
+        await friend.expect("朋友看得到三台") { online($0.status) == [1, 3, 3] }
+        expectEqual(friend.status.devices.count, 0, "互相看不到是哪几台")
+        expectEqual(Set(a.status.relay.onlineDevices), [a.status.deviceID, b.status.deviceID])
+        let late = try device("晚来的")
+        defer { late.shutDown() }
+        await late.createSpace()
+        late.engine.setRelay(address: relay.address, code: SyncTestRelay.code)
+        await late.expect("满了") { $0.status.relay.state == .failed(.tooManyDevices) && online($0.status) == [0, 3, 3] }
+        b.engine.stop()
+        await a.expect("马上知道少了一台") { online($0.status) == [1, 2, 3] }
+    }
+
     // MARK: - 与 Windows 版
 
     private static func joinPC(_ pc: SyncWindowsPeer, to mac: SyncTestDevice, _ relay: SyncTestRelay) {
@@ -519,6 +543,7 @@ enum SyncRelayTests {
         let relay = try await SyncTestRelay(program)
         let (mac, pc) = try await pairWithWindows(relay, windows)
         defer { mac.shutDown(); pc.shutDown(); relay.stop() }
+        await pc.expect("知道几台在线") { $0.status?.online == "2 of 2/8" }
         let first = try await mac.copy("从 Mac 复制 🍎")
         await pc.expect("收到") { $0.clipboard == first }
         let second = await pc.copy("从 PC 复制 🪟")

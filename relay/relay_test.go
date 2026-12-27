@@ -239,13 +239,37 @@ func TestSignIn(t *testing.T) {
 	one := b.login("TESTCODE 0001", "relay.example.com", first, key)
 	one.expect("ready")
 	b.login("test-code-0001", "relay.example.com", newTag(), key).expect("ready")
-	if m := b.login("test-code-0001", "relay.example.com", newTag(), key).expect("denied"); m.Reason != "devices" {
-		t.Fatal(m)
+	if m := b.login("test-code-0001", "relay.example.com", newTag(), key).expect("denied"); m.Reason != "devices" || m.Quota.Devices != 2 || m.Quota.DeviceLimit != 2 {
+		t.Fatalf("%+v", m)
 	}
 	// 名额满了，同一台设备重连仍然进得来，旧的那条让位。
 	b.login("test-code-0001", "relay.example.com", first, key).expect("ready")
 	if m := one.expect("denied"); m.Reason != "replaced" {
 		t.Fatal(m)
+	}
+}
+
+// 一个码分给两个人用：各看各的，但都看得到一共几台在线。
+func TestEveryoneOnACodeSeesHowManyAreOnline(t *testing.T) {
+	b := startRelay(t, func(c *config) { c.devices = 4 })
+	mine, friends := newKey(), newKey()
+	one, ready := b.join(newTag(), mine)
+	if ready.Quota.Devices != 1 || ready.Quota.DeviceLimit != 4 {
+		t.Fatalf("%+v", ready.Quota)
+	}
+	b.join(newTag(), friends)
+	two, _ := b.join(newTag(), mine)
+	one.expect0("join")
+	one.ws.WriteJSON(message{Type: "ping"})
+	if m := one.expect0("pong"); m.Quota == nil || m.Quota.Devices != 3 {
+		t.Fatalf("%+v", m.Quota)
+	}
+	// 听到下线马上就问，数目已经是新的。
+	two.ws.Close()
+	one.expect0("leave")
+	one.ws.WriteJSON(message{Type: "ping"})
+	if m := one.expect0("pong"); m.Quota == nil || m.Quota.Devices != 2 {
+		t.Fatalf("%+v", m.Quota)
 	}
 }
 

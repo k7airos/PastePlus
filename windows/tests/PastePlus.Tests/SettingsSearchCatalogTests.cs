@@ -97,6 +97,7 @@ public class SettingsSearchCatalogTests
     [InlineData("tailscale", "sync")]
     [InlineData("局域网", "sync")]
     [InlineData("恢复码", "sync")]
+    [InlineData("备用钥匙", "sync")]
     [InlineData("pair device", "sync")]
     public void SearchMatchesMultiTokenCaseInsensitiveAcrossLanguages(string query, string expectedSectionId)
     {

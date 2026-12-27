@@ -47,7 +47,7 @@ struct SyncDeviceMap: View {
 
     /// 还没有其他设备时，右边留一个空位。
     private static let vacancy = "vacancy"
-    private static let stop: CGFloat = 60
+    private static let stop = SyncPassCard.size
 
     private var status: SyncStatus { sync.status }
 
@@ -176,13 +176,13 @@ struct SyncDeviceMap: View {
         guard showsStop, let own = tiles[status.deviceID], let column = tiles.first(where: { $0.key != status.deviceID })?.value else { return nil }
         let users = status.devices.filter { suggestsMarket ? $0.connection == .offline : $0.connection == .relay }.compactMap { tiles[$0.id]?.midY }
         let line = users.isEmpty ? own.midY : (own.midY + users.reduce(0, +) / CGFloat(users.count)) / 2
-        let y = isMarketInUse ? line : max(own.midY + 62, size.height - Self.stop / 2 - 26)
-        return CGRect(x: (own.maxX + column.minX - Self.stop) / 2, y: y - Self.stop / 2, width: Self.stop, height: Self.stop)
+        let y = isMarketInUse ? line : max(own.midY + 62, size.height - Self.stop.height / 2 - 26)
+        return CGRect(origin: CGPoint(x: (own.maxX + column.minX - Self.stop.width) / 2, y: y - Self.stop.height / 2), size: Self.stop)
     }
 
     private var stop: some View {
         Button(action: suggestsMarket ? onSuggestion : { showsMarket = true }) {
-            SyncMarketStop(relay: status.relay, isEnabled: isEnabled, isInUse: isMarketInUse, isSuggestion: suggestsMarket, isSlow: isSlow, passes: passes)
+            SyncMarketStop(status: status, isEnabled: isEnabled, isInUse: isMarketInUse, isSuggestion: suggestsMarket, isSlow: isSlow, passes: passes)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
@@ -399,9 +399,9 @@ private struct SyncRouteBadge: View {
     }
 }
 
-/// 早早集市站在两台电脑之间：三环是流量和期限，内容经过时跳一下。还没有用时是一个虚线空位。
+/// 早早集市的共享卡站在两台电脑之间，内容经过时跳一下。还没有用时是一个虚线空位。
 private struct SyncMarketStop: View {
-    let relay: SyncRelayStatus
+    let status: SyncStatus
     let isEnabled: Bool
     let isInUse: Bool
     let isSuggestion: Bool
@@ -409,75 +409,77 @@ private struct SyncMarketStop: View {
     let passes: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovering = false
 
+    private var relay: SyncRelayStatus { status.relay }
     private var hasProblem: Bool {
         if case .failed = relay.state { return true }
         return relay.exhaustion != nil
     }
 
     var body: some View {
-        VStack(spacing: 4) {
-            icon
-                .frame(width: 60, height: 60)
-                .scaleEffect(isHovering && !reduceMotion ? 1.06 : 1)
-                .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : passes) { view, scale in
-                    view.scaleEffect(scale)
-                } keyframes: { _ in
-                    SpringKeyframe(1.1, duration: 0.14)
-                    SpringKeyframe(1, duration: 0.4, spring: .bouncy)
-                }
-        }
-        .overlay(alignment: .bottom) {
-            Text(isSuggestion ? SyncMarket.officialName : SyncMarket.name(of: relay))
-                .font(PanelDesign.captionFont)
-                .foregroundStyle(PanelDesign.textMuted)
-                .lineLimit(1)
-                .fixedSize()
-                .offset(y: 18)
-        }
-        .contentShape(Circle())
-        .onHover { isHovering = $0 }
-        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.3), value: isHovering)
-        .help(isSuggestion ? L("用它就能连上", "Use it to connect") : L("查看流量和期限", "See data and time left"))
-        .accessibilityLabel(label)
+        icon
+            .frame(width: SyncPassCard.size.width, height: SyncPassCard.size.height)
+            .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : passes) { view, scale in
+                view.scaleEffect(scale)
+            } keyframes: { _ in
+                SpringKeyframe(1.08, duration: 0.14)
+                SpringKeyframe(1, duration: 0.4, spring: .bouncy)
+            }
+            .overlay(alignment: .bottom) {
+                Text(isSuggestion ? SyncMarket.officialName : SyncMarket.name(of: relay))
+                    .font(PanelDesign.captionFont)
+                    .foregroundStyle(PanelDesign.textMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .offset(y: 18)
+            }
+            .contentShape(Rectangle())
+            .help(isSuggestion ? L("用它就能连上", "Use it to connect") : L("看看谁在用、还剩多少", "See who's using it and what's left"))
+            .accessibilityLabel(label)
     }
 
     @ViewBuilder
     private var icon: some View {
         if isSuggestion {
-            Circle().fill(PanelDesign.settingsGroup)
-                .overlay(Circle().strokeBorder(PanelDesign.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4])))
-                .overlay { Image(appSymbol: "storefront", pointSize: 18).foregroundStyle(PanelDesign.accent) }
+            let shape = PanelChromeShape(role: .control, corner: 12)
+            shape.fill(PanelDesign.settingsGroup)
+                .overlay(shape.strokeBorder(PanelDesign.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4])))
+                .overlay { Image(appSymbol: "storefront", pointSize: 20).foregroundStyle(PanelDesign.accent) }
                 .overlay(alignment: .bottomTrailing) {
                     Image(appSymbol: "plus", pointSize: 10)
                         .foregroundStyle(PanelDesign.accentForeground)
                         .frame(width: 18, height: 18)
                         .background(Circle().fill(PanelDesign.accent))
+                        .offset(x: 5, y: 5)
                 }
-                .padding(4)
         } else {
-            SyncMarketRings(
-                gauges: isEnabled ? SyncMarket.gauges(of: relay) : [], isOfficial: SyncMarket.isOfficial(relay.address),
-                tint: isSlow ? PanelDesign.warning : hasProblem ? PanelDesign.textMuted : nil, isBusy: isEnabled && relay.state == .connecting
+            SyncPassCard(
+                relay: relay, colors: relay.onlineDevices.map(color), isEnabled: isEnabled,
+                tint: isSlow ? PanelDesign.warning : hasProblem ? PanelDesign.textMuted : nil, passes: passes
             )
-            .saturation(!isEnabled || hasProblem ? 0.35 : 1)
+            .saturation(!isEnabled || hasProblem && relay.exhaustion == nil ? 0.35 : 1)
             // 待命时淡一些，但底色不透，免得连线透出来。
-            .opacity(isInUse || hasProblem ? 1 : 0.75)
+            .opacity(isInUse || hasProblem ? 1 : 0.8)
             .overlay(alignment: .topTrailing) {
                 if isEnabled, hasProblem {
                     Image(appSymbol: "exclamationmark.circle.fill", pointSize: 15)
                         .foregroundStyle(PanelDesign.warning)
                         .background(Circle().fill(PanelDesign.settingsGroup))
+                        .offset(x: 6, y: -6)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
         }
     }
 
+    private func color(_ id: String) -> Color {
+        ClipboardGroupColors.color(status.devices.first { $0.id == id }?.color ?? status.deviceColor)
+    }
+
     private var label: String {
         guard !isSuggestion else { return SyncMarket.officialName }
-        return ([SyncMarket.name(of: relay)] + SyncMarket.gauges(of: relay).map { "\($0.title) \($0.text)" }).joined(separator: "，")
+        let gauges = SyncMarket.gauges(of: relay).map { "\($0.title) \($0.text)" }
+        return ([SyncMarket.name(of: relay)] + [SyncMarket.seats(of: relay)?.text].compactMap(\.self) + gauges).joined(separator: "，")
     }
 }
 

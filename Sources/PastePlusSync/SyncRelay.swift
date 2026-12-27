@@ -62,7 +62,7 @@ public struct SyncRelaySettings: Codable, Equatable, Sendable {
         set { trial = newValue ? true : nil }
     }
 
-    /// 买来的开通码，或者自己的服务器：别的电脑带来的试用不能把它换掉。
+    /// 买来的共享卡，或者自己的服务器：别的电脑带来的试用不能把它换掉。
     var outranksTrials: Bool { !address.isEmpty && !isTrial }
 
     var isValid: Bool { code.utf8.count <= 128 && address.utf8.count <= 300 && (address.isEmpty || SyncRelayAddress(userInput: address) != nil) }
@@ -82,7 +82,7 @@ public struct SyncRelayStatus: Sendable, Equatable {
         case busy
         /// 整台服务器这个月的流量用完了。
         case closed
-        /// 试用结束了，或者开通码到期了。
+        /// 试用结束了，或者共享卡到期了。
         case expired
         /// 试用已经用过，或者这台服务器不提供。
         case trialUnavailable
@@ -112,14 +112,30 @@ public struct SyncRelayStatus: Sendable, Equatable {
         case server
     }
 
-    /// 这个准入码用了多少字节。上限为 0 表示不限。
+    /// 这个准入码用了多少字节，有几台设备在线。上限为 0 表示不限，或者服务器没有说。
     public struct Usage: Codable, Sendable, Equatable {
         public var day: Int64 = 0
         public var dayLimit: Int64 = 0
         public var month: Int64 = 0
         public var monthLimit: Int64 = 0
+        /// 用这个准入码的都算，包括分给别人的。
+        public var devices = 0
+        public var deviceLimit = 0
 
         package init() {}
+
+        private enum CodingKeys: CodingKey { case day, dayLimit, month, monthLimit, devices, deviceLimit }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            day = try values.decode(Int64.self, forKey: .day)
+            dayLimit = try values.decode(Int64.self, forKey: .dayLimit)
+            month = try values.decode(Int64.self, forKey: .month)
+            monthLimit = try values.decode(Int64.self, forKey: .monthLimit)
+            // 旧的服务器不说这两样。
+            devices = try values.decodeIfPresent(Int.self, forKey: .devices) ?? 0
+            deviceLimit = try values.decodeIfPresent(Int.self, forKey: .deviceLimit) ?? 0
+        }
 
         var exhaustion: Exhaustion? { monthLimit > 0 && month >= monthLimit ? .month : dayLimit > 0 && day >= dayLimit ? .day : nil }
     }
@@ -134,6 +150,8 @@ public struct SyncRelayStatus: Sendable, Equatable {
     /// 架它的人给它起的名字，可能没有。
     public var name = ""
     public var usage = Usage()
+    /// 自己的设备里，正连着服务器的那几台，包括这一台。
+    public var onlineDevices: [String] = []
     public var exhaustion: Exhaustion?
     /// 用到什么时候。没有期限时是 nil。
     public var plan: SyncRelayPlan?

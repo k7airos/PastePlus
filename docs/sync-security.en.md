@@ -17,7 +17,7 @@ When your computers aren't on the same network, they can sync through a server. 
 
 The server stores no content, and it doesn't hold anything for computers that are offline. Whatever they miss is sent by your own computer once both are online.
 
-The server has no name, email or payment details, only your activation code. The shop knows who bought which code, but it can't see what you sync either.
+The server has no name, email or payment details, only your Shared Pass. The shop knows who bought which pass, but it can't see what you sync either.
 
 ## You don't need a server
 
@@ -29,8 +29,9 @@ Tools like Tailscale sometimes pass traffic through their own servers, which can
 
 - To add a device on the same network, you compare the same 6-digit number on both computers.
 - On different networks you use a connection code. It works once within 24 hours and only exists after you click Get a Code. The server never sees it and can't work it out. Don't share it while it's unused. If you sent it to the wrong person, click Cancel.
-- Even if your recovery code leaks, nobody can use it to join through the server until you allow it on a computer you already have.
-- Keep the recovery code as safe as a password. Someone who has it and can reach your home network can join without asking.
+- Sharing your pass with friends is fine. A pass only opens the server; pairing decides who syncs with whom. People on the same pass only see how many computers are using it.
+- Even if your spare key leaks, nobody can use it to join through the server until you allow it on a computer you already have.
+- Keep the spare key (formerly the recovery code) as safe as a password. Someone who has it and can reach your home network can join without asking.
 - A device you remove gets nothing new. What it already received can't be taken back.
 
 ## Don't take our word for it

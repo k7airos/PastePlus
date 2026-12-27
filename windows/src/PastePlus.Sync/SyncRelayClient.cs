@@ -217,7 +217,9 @@ internal sealed class SyncRelayClient(SyncQueue queue)
         _failures++;
         var delay = problem switch
         {
-            SyncRelayState.AccessDenied or SyncRelayState.Incompatible or SyncRelayState.TooManyDevices => 120,
+            SyncRelayState.AccessDenied or SyncRelayState.Incompatible => 120,
+            // 说好了有电脑下线就自动连上，不能让人等太久。
+            SyncRelayState.TooManyDevices => 45,
             // 多半正在另一台电脑上续费，刚到期时问得勤一些。
             SyncRelayState.Expired => new[] { 60, 120, 300, 600 }[Math.Min(_failures, 4) - 1],
             // 流量已经用完，来问的次数也要省着。
@@ -271,10 +273,12 @@ internal sealed class SyncRelayClient(SyncQueue queue)
                 break;
             case "join" when Place(message) is { } place:
                 _present[place.Space].Add(place.Tag);
+                AskUsage();
                 OnPresent?.Invoke(setup.Keys[place.Space], place.Tag);
                 break;
             case "leave" when Place(message) is { } place:
                 _present[place.Space].Remove(place.Tag);
+                AskUsage();
                 break;
             case "pong":
                 Learn(message.Quota);
@@ -320,6 +324,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
             case "denied":
                 Log?.Invoke($"relay denied: {message.Reason}");
                 Learn(message.Plan);
+                Learn(message.Quota);
                 Lose(message.Problem);
                 break;
         }
@@ -370,6 +375,9 @@ internal sealed class SyncRelayClient(SyncQueue queue)
     private (int Space, string Tag)? Place(SyncRelayMessage message) =>
         message is { Space: { } space, Device: { } tag } && space >= 0 && space < _present.Count ? (space, tag) : null;
 
+    /// <summary>心跳的回答里带着最新的用量和在线台数。</summary>
+    private void AskUsage() => Send(new SyncRelayMessage("ping"));
+
     private void KeepAlive(Connection connection) => queue.PostDelayed(PingInterval, () =>
     {
         if (_connection != connection) return;
@@ -379,7 +387,7 @@ internal sealed class SyncRelayClient(SyncQueue queue)
             Lose(SyncRelayState.Unreachable);
             return;
         }
-        Send(new SyncRelayMessage("ping"));
+        AskUsage();
         KeepAlive(connection);
     });
 

@@ -555,6 +555,7 @@ internal static class PanelControls
     /// <summary>Segoe Fluent Icons 字形，对应 mac 版用到的 Lucide 图标。</summary>
     public static class Icons
     {
+        public const string Person = "\uE77B"; // mac person.fill
         public const string BackToStart = "\uE892"; // mac arrow.left.to.line（回到最新记录）
         public const string Refresh = "";
         public const string Search = "";

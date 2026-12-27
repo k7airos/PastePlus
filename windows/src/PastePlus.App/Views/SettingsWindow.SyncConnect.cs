@@ -65,7 +65,7 @@ public sealed partial class SettingsWindow
         var menu = new MenuFlyout();
         var own = new MenuFlyoutItem { Text = L("用自己的服务器…", "Use Your Own Server…") };
         own.Click += (_, _) => EditSyncMarket(MarketChoice.Own);
-        var recovery = new MenuFlyoutItem { Text = L("用恢复码加入…", "Join with a Recovery Code…") };
+        var recovery = new MenuFlyoutItem { Text = L("用备用钥匙加入…", "Join with the Spare Key…") };
         recovery.Click += (_, _) =>
         {
             _syncUsesRecoveryCode = true;

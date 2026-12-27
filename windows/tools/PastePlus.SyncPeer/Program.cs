@@ -152,6 +152,7 @@ async Task ReadAsync(SyncEngine from)
                 {
                     ["id"] = status.DeviceId, ["name"] = status.DeviceName, ["color"] = status.DeviceColor, ["isConfigured"] = status.IsConfigured, ["port"] = status.Port,
                     ["relay"] = status.Relay.State.ToString(), ["quota"] = status.Relay.Exhaustion?.ToString(),
+                    ["online"] = $"{status.Relay.OnlineDevices?.Count ?? 0} of {status.Relay.Usage?.Devices}/{status.Relay.Usage?.DeviceLimit}",
                     ["plan"] = status.Relay.Plan is { } plan ? new JsonObject { ["until"] = plan.Until, ["trial"] = plan.IsTrial } : null,
                     ["invite"] = status.Invite?.Invite.Text(official: null),
                     ["requests"] = new JsonArray([.. status.JoinRequests.Select(item => new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["digits"] = item.Digits })]),

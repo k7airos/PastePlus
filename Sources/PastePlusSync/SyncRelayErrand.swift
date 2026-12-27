@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// 不登录，只和中继说一句话：要试用、查一个开通码、凭连接码找另一台电脑。说完就断开。
+/// 不登录，只和中继说一句话：要试用、查一张共享卡、凭连接码找另一台电脑。说完就断开。
 ///
 /// 只在引擎的队列上使用。
 final class SyncRelayErrand: @unchecked Sendable {

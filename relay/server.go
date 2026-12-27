@@ -358,6 +358,9 @@ type quota struct {
 	DayLimit   int64 `json:"dayLimit"`
 	Month      int64 `json:"month"`
 	MonthLimit int64 `json:"monthLimit"`
+	// 现在几台在线，最多几台。只有数目：同一个码可以分给朋友，别人的是哪几台不能说。
+	Devices     int `json:"devices"`
+	DeviceLimit int `json:"deviceLimit"`
 }
 
 type spaceClaim struct {
@@ -550,20 +553,25 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		}
 	}
 	if !hasRoom {
-		deny("devices")
+		finish(message{Type: "denied", Reason: "devices", Quota: account.quota()})
 		return
 	}
-	defer func() {
+	giveBack := func() {
 		account.mu.Lock()
 		account.devices--
 		account.mu.Unlock()
-	}()
+	}
 	if !s.enter(c) {
+		giveBack()
 		deny("busy")
 		return
 	}
-	defer s.leave(c)
-	defer c.close()
+	// 先让出位置再告诉同组的设备，它们马上来问几台在线时才是对的。
+	defer func() {
+		c.close()
+		giveBack()
+		s.leave(c)
+	}()
 	go c.write(s.config.writeWait)
 
 	ws.SetReadDeadline(time.Now().Add(s.config.controlIdle))
