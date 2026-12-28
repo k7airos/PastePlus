@@ -17,7 +17,7 @@ When your computers aren't on the same network, they can sync through a server. 
 
 The server stores no content, and it doesn't hold anything for computers that are offline. Whatever they miss is sent by your own computer once both are online.
 
-The server has no name, email or payment details, only your Shared Pass. The shop knows who bought which pass, but it can't see what you sync either.
+The server has no name, email or payment details, only your Net Pass. The shop knows who bought which pass, but it can't see what you sync either.
 
 ## You don't need a server
 

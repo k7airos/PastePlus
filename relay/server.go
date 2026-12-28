@@ -35,8 +35,8 @@ type config struct {
 	trustProxy bool
 
 	dailyMB, monthlyMB, rateKBps, devices int64
-	// 免费试用几天，0 表示不提供；一天最多开多少份。
-	trialDays, trialsPerDay int64
+	// 免费试用几天，0 表示不提供；一天最多开多少份，同时最多有多少份在用。
+	trialDays, trialsPerDay, trialsMax int64
 	// 给这台中继起的名字，设备上会显示。
 	name string
 	// 整台服务器一个计费周期的流量，进出都算。
@@ -187,10 +187,10 @@ func (s *server) report() {
 	s.mu.Lock()
 	controls, sessions := len(s.controls), len(s.sessions)
 	s.mu.Unlock()
-	trials, paid := s.accounts.count(time.Now())
-	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB trials=%d (%.1fGB) plans=%d",
+	trials, paid, seats := s.accounts.count(time.Now())
+	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB trials=%d (%.1fGB, %d/%d places) plans=%d",
 		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9,
-		trials, float64(s.meter.trials.Load())/1e9, paid)
+		trials, float64(s.meter.trials.Load())/1e9, seats, s.config.trialsMax, paid)
 }
 
 // isLow 剩下的流量要留给文字，这份额度先不传大内容。

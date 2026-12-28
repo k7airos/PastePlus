@@ -444,6 +444,9 @@ func (a *accounts) recognize(code, source string, now time.Time) (*account, *ter
 	if term.isOver(now) {
 		return nil, term, nil, "expired"
 	}
+	if plan := a.plans[hash]; plan != nil && plan.Trial {
+		plan.Seen = now.Unix()
+	}
 	found := a.named(entry.Name)
 	found.hash = hash
 	found.apply(a.limits(entry), term, "")
@@ -474,6 +477,7 @@ func (a *accounts) settle(now time.Time) error {
 func (a *accounts) roll(now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.seeTrials(now)
 	today := now.Format(time.DateOnly)
 	if today != a.day {
 		finished := map[string]int64{}

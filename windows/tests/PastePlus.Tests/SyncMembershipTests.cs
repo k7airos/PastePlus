@@ -104,6 +104,24 @@ public class SyncMembershipTests
         await d.Until("丁也得知自己被移除", now => !now.Status.IsConfigured);
     }
 
+    /// <summary>测试版里保存的上网卡，换成正式版以后要原样读得出来。这段是第一个测试版写进加密文件的样子，不能跟着代码改。</summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(",\"trial\":true", true)]
+    public async Task SavedPassSurvivesUpdates(string extra, bool isTrial)
+    {
+        using var bench = new SyncTestBench();
+        var a = (await bench.SpaceAsync(["甲"]))[0];
+        a.Engine.Stop();
+        var (key, seed) = (Convert.ToBase64String(Enumerable.Repeat((byte)7, 32).ToArray()), Convert.ToBase64String(Enumerable.Repeat((byte)8, 19).ToArray()));
+        a.Secrets.Write(System.Text.Encoding.UTF8.GetBytes(
+            $$$"""{"deviceId":"{{{a.Id}}}","privateKey":"{{{key}}}","seed":"{{{seed}}}","retired":[],"relay":{"url":"https://relay.akang.store","code":"K7M2Q-9XRTB-4HNWE-6PZDC","at":1798300000000{{{extra}}}}}"""));
+        await a.RestartAsync();
+        Assert.NotNull(a.Engine.Vault.Space);
+        var saved = a.Engine.Vault.Relay!;
+        Assert.Equal(("https://relay.akang.store", "K7M2Q-9XRTB-4HNWE-6PZDC", isTrial), (saved.Address, saved.Code, saved.IsTrial));
+    }
+
     /// <summary>换过很多次钥匙以后，旧的只留最近几把：每次握手都要逐把试。</summary>
     [Fact]
     public async Task RetiredKeysAreLimited()

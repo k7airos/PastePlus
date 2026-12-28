@@ -108,6 +108,7 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 - **按进出加起来算。** 转发 1 GB 文件，收进来 1 GB、发出去 1 GB，一共记 2 GB 多一点，加密、协议和网络包头的开销也算在内。只对发出去的流量收费的服务商，可以把数字翻倍。
 - **用到 95%**：对所有人停掉图片和文件，只传文字。
 - **用到 100%**：断开所有设备，界面上写明「下个月自动恢复」。设备大约每半小时才再来问一次，几乎不耗流量。
+- 免费试用（`RELAY_TRIAL_DAYS`）同时最多 100 份、一天最多新开 30 份，用 `RELAY_TRIALS_MAX` 和 `RELAY_TRIALS_PER_DAY` 改。到期、换成买来的码，或者 3 天没有人用，名额就空出来。
 - 免费试用加起来最多用掉这里的 30%：快用完时试用的人只传文字，用完后断开试用的，到计费日恢复，买了码的不受影响。
 - 用量记在 `/data/usage.json`，每分钟存一次，重启不会清零。
 - 它只数中继自己的流量。同一台服务器上还有别的程序时，要给它们留出余量。
@@ -176,7 +177,7 @@ Then open PastePlus → Settings → Sync → Sync Across Different Networks on 
 
 To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes and turn them off over HTTPS, as in the `curl` examples above. Set `RELAY_ADMIN_FROM` to your shop's address as well, and everyone else gets 404. The tables above list all limits and measured capacity.
 
-If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month. Traffic is counted as bytes on the wire, pings included. Once a code's quota is used up, text may use another 10% (at least 16 MB).
+If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month. Traffic is counted as bytes on the wire, pings included. Once a code's quota is used up, text may use another 10% (at least 16 MB). If you offer free trials with `RELAY_TRIAL_DAYS`, at most 100 are in use at the same time and 30 start per day; change that with `RELAY_TRIALS_MAX` and `RELAY_TRIALS_PER_DAY`. A trial that ends, turns into a paid code or sits unused for 3 days makes room for the next one.
 
 When someone enters a new code in PastePlus, they choose Renew or Switch. Renew adds the days to the current code, so everyone sharing it keeps going, and only takes a code nobody has used yet. Switch moves their own computers and leaves the old code as it is.
 

@@ -86,7 +86,7 @@ func TestTrial(t *testing.T) {
 	for _, source := range []string{"a", "b", "c"} {
 		s.trial(source, now)
 	}
-	if _, _, refusal := s.trial("d", now); refusal != "busy" {
+	if _, _, refusal := s.trial("d", now); refusal != "full" {
 		t.Fatal(refusal)
 	}
 	s.settle(after(now, 1))
@@ -109,6 +109,52 @@ func TestTrial(t *testing.T) {
 	if _, _, refusal := s.trial("e", now); refusal != "trial" {
 		t.Fatal(refusal)
 	}
+}
+
+// 同时在用的试用有名额。到期、换成上网卡、连着三天没有人用，都会空出来；没有人用的那份自己还能用到期。
+func TestTrialPlaces(t *testing.T) {
+	paid := newCode()
+	s := openShop(t, codeEntry{Name: "a", Hash: hashCode(paid), Days: 30})
+	s.config.trialsMax = 3
+	now := time.Now().Truncate(time.Second)
+	start := func(source string, day int, want string) string {
+		t.Helper()
+		code, _, refusal := s.trial(source, after(now, day))
+		if refusal != want {
+			t.Fatalf("%q, want %q", refusal, want)
+		}
+		return code
+	}
+	online, idle, buyer := start("a", 0, ""), start("b", 0, ""), start("c", 0, "")
+	start("d", 0, "full")
+	// 满了的那次不算他试过，买了卡的不受影响。
+	if s.trialSources["d"].count != 0 {
+		t.Fatal(s.trialSources)
+	}
+	if _, refusal := s.redeem(paid, buyer, false, now); refusal != "" {
+		t.Fatal(refusal)
+	}
+	fourth := start("d", 0, "")
+	start("e", 0, "full")
+
+	// 一台电脑一直连着，中间没有再登录过；另一份第 2 天还用过；还有一份再也没有人用。
+	account, _, _ := s.find(online, "", now)
+	account.devices = 1
+	s.settle(after(now, 2))
+	s.expect(fourth, after(now, 2), 12, "")
+	s.find(fourth, "", after(now, 2))
+	start("e", 2, "full")
+	s.settle(after(now, 3))
+	start("e", 3, "")
+	start("f", 3, "full")
+	// 重启以后也记得谁在用。
+	s.settle(after(now, 3))
+	s.reopen()
+	start("f", 3, "full")
+	// 让出名额的那份回来，照样能用到期。
+	s.expect(idle, after(now, 13), 1, "")
+	s.config.trialsMax = 0
+	start("f", 3, "")
 }
 
 func TestCodesCountFromTheFirstUse(t *testing.T) {

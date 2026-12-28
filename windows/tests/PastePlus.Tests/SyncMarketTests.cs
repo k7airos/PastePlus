@@ -31,7 +31,7 @@ public sealed class SyncMarketTests
     }
 
     /// <summary>只在问服务器行不行时才会听到的回答，不会一直是这个状态。</summary>
-    private static readonly SyncRelayState[] Answers = [SyncRelayState.TrialUnavailable, SyncRelayState.UnknownInvite, SyncRelayState.AlreadyUsed];
+    private static readonly SyncRelayState[] Answers = [SyncRelayState.TrialUnavailable, SyncRelayState.TrialsFull, SyncRelayState.UnknownInvite, SyncRelayState.AlreadyUsed];
 
     [Fact]
     public void EveryStateIsExplainedDifferently()
@@ -104,7 +104,7 @@ public sealed class SyncMarketTests
         using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.Equal("Good until Mar 5, 2099", SyncMarket.Describe(plan));
     }
 
-    /// <summary>刚从订单里复制的共享卡卡号，打开输入框就已经填好。别的文字不能填进去。</summary>
+    /// <summary>刚从订单里复制的上网卡卡号，打开输入框就已经填好。别的文字不能填进去。</summary>
     [Theory]
     [InlineData(" k7m2p-9qxrt-4hd8w-abcde\r\n", "K7M2P-9QXRT-4HD8W-ABCDE")]
     [InlineData("K7M2P-9QXRT", null)]

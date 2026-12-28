@@ -194,7 +194,7 @@ struct SyncDeviceMap: View {
         Button(action: suggestsMarket ? onSuggestion : { showsMarket = true }) {
             EmptyView()
         }
-        .buttonStyle(SyncMarketStop(relay: status.relay, isEnabled: isEnabled, isOpen: showsMarket, isActive: !isStopAside && status.relay.state == .online, isSuggestion: suggestsMarket, isSlow: isSlow, passes: passes))
+        .buttonStyle(SyncMarketStop(relay: status.relay, isEnabled: isEnabled, isOpen: showsMarket, isActive: !isStopAside && status.relay.state == .online, isSuggestion: suggestsMarket, isSlow: isSlow, hasTicket: desk.hasNewTicket && !showsMarket, passes: passes))
         .disabled(!isEnabled)
         .popover(isPresented: $showsMarket, arrowEdge: .bottom) {
             SyncMarketDetail(sync: sync, desk: desk) {
@@ -422,6 +422,8 @@ private struct SyncMarketStop: ButtonStyle {
     let isActive: Bool
     let isSuggestion: Bool
     let isSlow: Bool
+    /// 刚出的票还没有看过，在下面露出一截。
+    let hasTicket: Bool
     let passes: Int
 
     func makeBody(configuration: Configuration) -> some View { Icon(stop: self, isPressed: configuration.isPressed) }
@@ -454,6 +456,10 @@ private struct SyncMarketStop: ButtonStyle {
             }
             .frame(width: SyncMarketStop.side, height: SyncMarketStop.side)
             .overlay { SyncRipple(color: PanelDesign.accent, corner: SyncMarketStop.side / 2, trigger: stop.passes, isEnabled: stop.isActive) }
+            .background(alignment: .bottom) {
+                if stop.hasTicket { SyncTicket.Stub().offset(y: 16).transition(reduceMotion ? .opacity : .offset(y: -18)) }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.5).delay(0.4), value: stop.hasTicket)
             .overlay(alignment: .topTrailing) {
                 if stop.needsAttention {
                     Circle().fill(PanelDesign.warning)

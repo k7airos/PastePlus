@@ -10,6 +10,8 @@ const (
 	daySeconds = 24 * 3600
 	// 同一个来源最多开几次试用，过了一个试用的长度再重新数。只记在内存里，地址不落盘。
 	trialsPerSource = 5
+	// 试用连着几天没有电脑连上来，名额就让给别人。它自己还能接着用到期。
+	trialSeatDays = 3
 	// 到期的试用再记多少天。记着才说得出「试用到期了」，而不是「准入码不对」。
 	planMemory = 30
 	// 记用量时，试用码的名字都以它开头。
@@ -27,6 +29,8 @@ type plan struct {
 	Next string `json:"next,omitempty"`
 	// 退款停用了，天数已经扣掉。
 	Off bool `json:"off,omitempty"`
+	// 试用最近一次有电脑连着是什么时候。
+	Seen int64 `json:"seen,omitempty"`
 
 	// 改过以后还没有存盘。
 	isUnsaved bool
@@ -221,8 +225,8 @@ func (a *accounts) offer(source string, now time.Time) (string, *plan, string) {
 			today++
 		}
 	}
-	if today >= a.config.trialsPerDay {
-		return "", nil, "busy"
+	if today >= a.config.trialsPerDay || a.config.trialsMax > 0 && a.trialSeats(now) >= a.config.trialsMax {
+		return "", nil, "full"
 	}
 	code := newCode()
 	hash := hashCode(code)
@@ -231,6 +235,27 @@ func (a *accounts) offer(source string, now time.Time) (string, *plan, string) {
 	tried.count++
 	a.trialSources[source] = tried
 	return code, plan, ""
+}
+
+// trialSeats 是占着名额的试用有多少份。换成上网卡的、到期的、好几天没有人用的都不算。调用前要持有锁。
+func (a *accounts) trialSeats(now time.Time) int64 {
+	var seats int64
+	for _, plan := range a.plans {
+		last := max(plan.Seen, plan.Until-a.config.trialDays*daySeconds)
+		if plan.Trial && plan.Next == "" && plan.Until > now.Unix() && now.Unix()-last < trialSeatDays*daySeconds {
+			seats++
+		}
+	}
+	return seats
+}
+
+// seeTrials 记下哪些试用正有电脑连着。一直不关机的电脑不会重新登录，要定时看。调用前要持有锁。
+func (a *accounts) seeTrials(now time.Time) {
+	for _, plan := range a.plans {
+		if account := a.byName[plan.Name]; plan.Trial && account != nil && !account.isIdle() {
+			plan.Seen = now.Unix()
+		}
+	}
 }
 
 // forget 每天清一次早就到期的。还在名单里的不能清：忘了它用过，就又可以从头用一遍。
@@ -258,8 +283,8 @@ func (a *accounts) mergeTrials() {
 	}
 }
 
-// count 现在有多少份试用和付费的在有效期里。
-func (a *accounts) count(now time.Time) (trials, paid int) {
+// count 现在有多少份试用和付费的在有效期里，占着名额的试用又有多少。
+func (a *accounts) count(now time.Time) (trials, paid int, seats int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, plan := range a.plans {
@@ -271,5 +296,5 @@ func (a *accounts) count(now time.Time) (trials, paid int) {
 			paid++
 		}
 	}
-	return trials, paid
+	return trials, paid, a.trialSeats(now)
 }

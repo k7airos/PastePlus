@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -160,14 +159,11 @@ func parsePrefixes(text string) (prefixes []netip.Prefix, err error) {
 
 // editCodes 命令行和接口可能同时改名单，先占住它所在的文件夹再读，免得后写的盖掉先写的。
 func editCodes(path string, change func(*codeFile) error) error {
-	folder, err := os.Open(filepath.Dir(path))
+	unlock, err := lockFolder(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	defer folder.Close()
-	if err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
+	defer unlock()
 	file, err := readCodes(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

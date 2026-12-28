@@ -8,7 +8,7 @@ namespace PastePlus.Core.Services;
 /// <summary>
 /// 中继服务器在界面上怎么说（mac SyncMarket.swift）。官方的叫「早早集市」，用户自己架的叫「自己的服务器」。
 ///
-/// 除了品牌名，都用大白话，不打比方。代码里的 market 就是中继服务器。
+/// 都用大白话。打的比方只有一个：早早集市是个真的集市，在这里同步就像去网吧上网，所以有上网卡和几号机。代码里的 market 就是中继服务器。
 /// </summary>
 public static partial class SyncMarket
 {
@@ -21,7 +21,7 @@ public static partial class SyncMarket
     /// <summary>官方集市的地址。换服务器时把域名指过去就行，不用改这里。空着的话，界面上只有「自己的服务器」。</summary>
     public static string? OfficialAddress { get; internal set; } = "https://relay.akang.store";
 
-    /// <summary>买共享卡的网页。空着的话，界面上不出现「购买」。</summary>
+    /// <summary>买上网卡的网页。空着的话，界面上不出现「购买」。</summary>
     public static string? ShopPage => "https://akang.store" + L("/sync/", "/en/sync/");
 
     public static string OfficialName => L("早早集市", "Z-Market");
@@ -38,7 +38,7 @@ public static partial class SyncMarket
         return relay.Name.Length == 0 || isPretending ? OwnName : relay.Name;
     }
 
-    /// <summary>剪贴板上刚好是一张共享卡，例如刚从订单里复制的。</summary>
+    /// <summary>剪贴板上刚好是一张上网卡，例如刚从订单里复制的。</summary>
     public static string? CodeIn(string? text) => text?.Trim().ToUpperInvariant() is { } code && Code().IsMatch(code) ? code : null;
 
     [GeneratedRegex("^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$")]
@@ -60,10 +60,10 @@ public static partial class SyncMarket
         return L($"用到 {end.Year} 年 {end.Month} 月 {end.Day} 日", $"Good until {end.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)}");
     }
 
-    /// <summary>官方的一张共享卡能让几台电脑同时用，买之前就要说清楚。真正算数的是服务器说的。</summary>
+    /// <summary>官方的一张上网卡能让几台电脑同时用，买之前就要说清楚。真正算数的是服务器说的。</summary>
     public const int OfficialSeats = 4;
 
-    /// <summary>共享卡上的位置：几台是自己的，几台是朋友的，还空着几个。</summary>
+    /// <summary>上网卡上的位置：几台是自己的，几台是朋友的，还空着几个。</summary>
     /// <param name="Mine">自己的设备的编号，这一台在最前面。</param>
     public sealed record Seating(IReadOnlyList<string> Mine, int Others, int Limit)
     {
@@ -145,7 +145,8 @@ public static partial class SyncMarket
         SyncRelayState.Unreachable => L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again"),
         SyncRelayState.Busy => L("服务器繁忙，请稍后再试", "The server is busy. Try again later"),
         SyncRelayState.Expired => L("这张卡已经到期了", "This pass has expired"),
-        SyncRelayState.TrialUnavailable => L("现在不能试用，请过几天再试，或者用共享卡", "Trials aren't available right now. Try again in a few days, or use a pass"),
+        SyncRelayState.TrialUnavailable => L("现在不能试用，请过几天再试，或者用上网卡", "Trials aren't available right now. Try again in a few days, or use a pass"),
+        SyncRelayState.TrialsFull => L("免费试用的名额满了，请过几天再来，或者用上网卡", "All free trial spots are taken. Try again in a few days, or use a pass"),
         _ => Explain(problem, isOfficial),
     };
 
@@ -161,7 +162,7 @@ public static partial class SyncMarket
     public static string Explain(SyncRelayState problem, bool isOfficial, bool isTrial = false) => problem switch
     {
         SyncRelayState.Unreachable => L("连不上服务器，正在重试", "Can't reach the server. Retrying"),
-        SyncRelayState.AccessDenied or SyncRelayState.UnknownInvite or SyncRelayState.TrialUnavailable => isOfficial
+        SyncRelayState.AccessDenied or SyncRelayState.UnknownInvite or SyncRelayState.TrialUnavailable or SyncRelayState.TrialsFull => isOfficial
             ? L("卡号不对，或者已经停用", "The pass is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid"),
         SyncRelayState.TooManyDevices => isOfficial
             ? L("这张卡的位置满了，有电脑下线就会自动连上", "This pass is full. It connects once another computer goes offline")
@@ -169,7 +170,7 @@ public static partial class SyncMarket
         SyncRelayState.Incompatible => L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ"),
         SyncRelayState.Busy => L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon"),
         SyncRelayState.Closed => isTrial
-            ? L("免费试用的流量这个月用完了，用共享卡马上就能恢复", "Free trials are out of data this month. A pass gets you back right away")
+            ? L("免费试用的流量这个月用完了，用上网卡马上就能恢复", "Free trials are out of data this month. A pass gets you back right away")
             : L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month"),
         SyncRelayState.Expired => L("已到期，续上就能接着用", "Expired. Renew to keep using it"),
         SyncRelayState.AlreadyUsed => L("这张卡已经在用了，不能拿来续费", "This pass is already in use, so it can't renew another one"),

@@ -70,6 +70,15 @@ struct SyncSettingsView: View {
             // 另一台凭连接码进来了，或者这台加入了那一组。
             if new > old { (chosenStep, usesRecoveryCode) = (nil, false) }
         }
+        .onChange(of: desk.hasNewTicket) { _, isNew in
+            // 正在添加电脑时不弹出来挡住下一步，图标下面会露出一截票，点开再看。
+            guard isNew, step == nil, !showsMarket else { return }
+            Task {
+                // 等图标在线上站好。
+                try? await Task.sleep(for: .milliseconds(600))
+                if desk.hasNewTicket, step == nil, isPanelVisible { showsMarket = true }
+            }
+        }
         .onChange(of: highlightedTargetID, initial: true) { _, target in
             if ["sync_recovery", "sync_network"].contains(target) { showsMore = true }
         }

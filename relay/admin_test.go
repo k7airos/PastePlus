@@ -83,7 +83,7 @@ func TestRefundsTakeBackOnlyTheirOwnDays(t *testing.T) {
 			t.Fatal(refusal)
 		}
 	}
-	if _, paid := s.count(now); paid != 0 {
+	if _, paid, _ := s.count(now); paid != 0 {
 		t.Fatal(paid)
 	}
 }

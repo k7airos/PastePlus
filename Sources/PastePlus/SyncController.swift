@@ -597,7 +597,7 @@ final class SyncController: ObservableObject {
         return await engine?.startTrial(at: address)
     }
 
-    /// 停用，其他设备也跟着停用。官方的留着共享卡，之后点一下就能重新开启。
+    /// 停用，其他设备也跟着停用。官方的留着上网卡，之后点一下就能重新开启。
     func leaveRelay() { setRelay(address: "", code: SyncMarket.isOfficial(status.relay.address) ? relaySettings?.code ?? "" : "") }
 
     func resumeRelay() async -> SyncRelayStatus.Problem? {

@@ -9,7 +9,9 @@ param(
     [Parameter(Mandatory)] [string] $Data,
     # 编译好的 PastePlus.SyncPeer.dll
     [Parameter(Mandatory)] [string] $Peer,
-    [Parameter(Mandatory)] [string] $Out
+    [Parameter(Mandatory)] [string] $Out,
+    # 编译好的中继（relay/）。不给就不看经过服务器同步的界面。
+    [string] $Relay
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -856,7 +858,38 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
     $log -split "`n" | Where-Object { $_ -match '同步' } | Select-Object -Last 60 | Out-Host
     Assert ($log -notmatch '\[ERROR\]') '日志里没有错误'
 
-    # 13. 另一台把这台移出同步
+    # 13. 经过自己的服务器：填上地址，图标站到线上，点开是一张四联票。官方的只差名字，不在这里连，免得占用线上的试用名额。
+    if ($Relay) {
+        $codes = Join-Path $work 'relay-codes.json'
+        $access = (& $Relay code -file $codes -name ci -devices 4 -days 365 -daily-mb 200 -monthly-mb 3072).Trim()
+        $server = Start-Process $Relay -PassThru -WindowStyle Hidden -ArgumentList '-listen', '127.0.0.1:45711', '-host', '127.0.0.1:45711', '-codes', $codes, '-usage', (Join-Path $work 'relay-usage.json')
+        try {
+            Show-SyncPage
+            Press '^更多，已收起$'
+            Press '^设置…$'
+            Wait-Briefly 600
+            Scroll-Page -120
+            $byProcess = New-Object System.Windows.Automation.PropertyCondition($UIA::ProcessIdProperty, $script:app.Id)
+            $edits = @($UIA::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $byProcess) | Where-Object { $_.Current.Name -match $settings } | ForEach-Object {
+                $_.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
+            } | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -Last 2)
+            Assert ($edits.Count -eq 2) '有地址和邀请码两个输入框'
+            foreach ($pair in @(@($edits[0], 'http://127.0.0.1:45711'), @($edits[1], $access))) {
+                $pair[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($pair[1])
+            }
+            Snap '31-sync-server-form'
+            Press '^开通$'
+            Scroll-Page 120
+            [void](Require-Element $settings '^自己的服务器，\d / 4 台在用' '连上了自己的服务器' 20000)
+            Snap '31-sync-server'
+            Press '^自己的服务器，'
+            [void](Require-Element '.' '^4 号机$' '点开是四联票')
+            Snap '31-sync-ticket'
+            [SyncInput]::Chord(0x1B)
+        } finally { Stop-Process $server -Force -ErrorAction SilentlyContinue }
+    }
+
+    # 14. 另一台把这台移出同步
     Show-SyncPage
     Send-Peer @{ do = 'remove'; id = $script:peerStatus.devices[0].id }
     [void](Require-Element $settings '已被其他设备移出同步|was removed from sync' '被移出后有提示')

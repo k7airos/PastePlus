@@ -5,7 +5,7 @@ import SwiftUI
 
 /// 中继服务器在界面上怎么说。官方的叫「早早集市」，用户自己架的叫「自己的服务器」。
 ///
-/// 除了品牌名，都用大白话，不打比方。代码里的 market 就是中继服务器。
+/// 都用大白话。打的比方只有一个：早早集市是个真的集市，在这里同步就像去网吧上网，所以有上网卡和几号机。代码里的 market 就是中继服务器。
 enum SyncMarket {
     /// 官方集市的地址。换服务器时把域名指过去就行，不用改这里。空着的话，界面上只有「自己的服务器」。
     static let officialAddress: String? = {
@@ -31,10 +31,10 @@ enum SyncMarket {
         return days > 1 ? L("还有 \(days) 天到期", "\(days) days left") : L("还有不到 1 天到期", "Less than a day left")
     }
 
-    /// 官方的一张共享卡能让几台电脑同时用，买之前就要说清楚。真正算数的是服务器说的。
+    /// 官方的一张上网卡能让几台电脑同时用，买之前就要说清楚。真正算数的是服务器说的。
     static let officialSeats = 4
 
-    /// 共享卡上的位置：几台是自己的，几台是朋友的，还空着几个。
+    /// 上网卡上的位置：几台是自己的，几台是朋友的，还空着几个。
     struct Seats: Equatable {
         /// 自己的设备的编号，这一台在最前面。
         let mine: [String]
@@ -108,7 +108,7 @@ enum SyncMarket {
         return days > 1 ? L("\(days) 天", "\(days) days") : L("不到 1 天", "Under a day")
     }
 
-    /// 剪贴板上刚好是一个共享卡卡号，例如刚从订单里复制的。
+    /// 剪贴板上刚好是一个上网卡卡号，例如刚从订单里复制的。
     @MainActor
     static var copiedCode: String? {
         ClipboardCoordinator.shared.pasteboard.string(forType: .string)?
@@ -147,7 +147,7 @@ enum SyncMarket {
         private static let files = "https://github.com/k7airos/PastePlus/blob/main"
         static var security: URL { URL(string: files + L("/docs/sync-security.md", "/docs/sync-security.en.md"))! }
         static var hosting: URL { URL(string: files + L("/relay/README.md", "/relay/README.md#english"))! }
-        /// 买共享卡的网页。空着的话，界面上不出现「购买」。
+        /// 买上网卡的网页。空着的话，界面上不出现「购买」。
         static var shop: URL? {
             #if PASTEPLUS_DEBUG_TOOLS
             if let address = ProcessInfo.processInfo.environment["PASTEPLUS_SHOP"] { return URL(string: address) }

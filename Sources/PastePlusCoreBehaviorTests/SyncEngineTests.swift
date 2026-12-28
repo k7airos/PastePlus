@@ -30,6 +30,7 @@ enum SyncEngineTests {
         ("cheating joiner", cheatingJoinerIsCutOff),
         ("strangers", strangersGetNothing),
         ("recovery code", recoveryCodeJoinsEveryDevice),
+        ("saved pass", savedPassSurvivesUpdates),
         ("indirect devices", changesReachIndirectDevices),
         ("colors", devicesAgreeOnColors),
         ("states", connectionStatesAreAccurate),
@@ -669,6 +670,24 @@ enum SyncEngineTests {
                 connection.cancel()
                 continuation.resume(returning: data ?? Data())
             }
+        }
+    }
+
+    /// 测试版里保存的上网卡，换成正式版以后要原样读得出来。下面这段是第一个测试版写进钥匙串的样子，不能跟着代码改。
+    private static func savedPassSurvivesUpdates() async throws {
+        let key = Data(repeating: 7, count: 32).base64EncodedString(), seed = Data(repeating: 8, count: 19).base64EncodedString()
+        for (extra, isTrial) in [("", false), (#","trial":true"#, true)] {
+            let a = try SyncTestDevice("甲")
+            defer { a.shutDown() }
+            await a.createSpace()
+            a.engine.stop()
+            let id = a.status.deviceID
+            try a.secrets.write(Data(#"{"deviceID":"\#(id)","privateKey":"\#(key)","seed":"\#(seed)","retired":[],"relay":{"url":"https://relay.akang.store","code":"K7M2Q-9XRTB-4HNWE-6PZDC","at":1798300000000\#(extra)}}"#.utf8))
+            try await a.restart()
+            expectEqual(a.engine.relaySettings?.address, "https://relay.akang.store")
+            expectEqual(a.engine.relaySettings?.code, "K7M2Q-9XRTB-4HNWE-6PZDC")
+            expectEqual(a.engine.relaySettings?.isTrial, isTrial)
+            expectTrue(a.status.isConfigured)
         }
     }
 

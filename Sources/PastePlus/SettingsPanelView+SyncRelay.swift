@@ -11,6 +11,8 @@ final class SyncMarketDesk: ObservableObject {
     @Published private(set) var error: String?
     /// 正在问服务器行不行。
     @Published private(set) var isAsking = false
+    /// 刚开通或者续上，那张票还没有打印给用户看过。
+    @Published var hasNewTicket = false
 
     private var sync: SyncController { .shared }
     private var status: SyncRelayStatus { sync.status.relay }
@@ -42,20 +44,27 @@ final class SyncMarketDesk: ObservableObject {
             return
         }
         let isRenewal = draft.purpose == .renew
-        ask { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code, isRenewal: isRenewal) }
+        ask(printsTicket: draft.choice == .official) { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code, isRenewal: isRenewal) }
     }
 
-    func startTrial() { ask { [sync] in await sync.startTrial() } }
+    func startTrial() { ask(printsTicket: true) { [sync] in await sync.startTrial() } }
 
     func resume() { ask { [sync] in await sync.resumeRelay() } }
 
-    private func ask(_ question: @escaping () async -> SyncRelayStatus.Problem?) {
+    private func ask(printsTicket: Bool = false, _ question: @escaping () async -> SyncRelayStatus.Problem?) {
         guard !isAsking else { return }
         (isAsking, error) = (true, nil)
         Task {
             let problem = await question()
             isAsking = false
-            if let problem { error = refusal(problem) } else { close() }
+            if let problem {
+                error = refusal(problem)
+            } else {
+                hasNewTicket = printsTicket
+                // 小卡片还停在填卡号那一页时，先把旧票收起来。
+                if printsTicket { try? await Task.sleep(for: .milliseconds(30)) }
+                close()
+            }
         }
     }
 
@@ -64,7 +73,8 @@ final class SyncMarketDesk: ObservableObject {
         case .unreachable: L("连不上服务器，请检查网络，再试一次", "Can't reach the server. Check your network and try again")
         case .busy: L("服务器繁忙，请稍后再试", "The server is busy. Try again later")
         case .expired: L("这张卡已经到期了", "This pass has expired")
-        case .trialUnavailable: L("现在不能试用，请过几天再试，或者用共享卡", "Trials aren't available right now. Try again in a few days, or use a pass")
+        case .trialUnavailable: L("现在不能试用，请过几天再试，或者用上网卡", "Trials aren't available right now. Try again in a few days, or use a pass")
+        case .trialsFull: L("免费试用的名额满了，请过几天再来，或者用上网卡", "All free trial spots are taken. Try again in a few days, or use a pass")
         default: SyncMarket.explain(problem, isOfficial: draft.choice != .own)
         }
     }
@@ -91,7 +101,7 @@ extension SyncMarket {
     static func explain(_ problem: SyncRelayStatus.Problem, isOfficial: Bool, isTrial: Bool = false) -> String {
         switch problem {
         case .unreachable: L("连不上服务器，正在重试", "Can't reach the server. Retrying")
-        case .accessDenied, .unknownInvite, .trialUnavailable:
+        case .accessDenied, .unknownInvite, .trialUnavailable, .trialsFull:
             isOfficial ? L("卡号不对，或者已经停用", "The pass is wrong or no longer valid") : L("邀请码不对，或者已经失效", "The invite code is wrong or no longer valid")
         case .tooManyDevices:
             isOfficial ? L("这张卡的位置满了，有电脑下线就会自动连上", "This pass is full. It connects once another computer goes offline")
@@ -99,7 +109,7 @@ extension SyncMarket {
         case .incompatible: L("服务器地址不对，或者版本不一致", "The server address is wrong, or the versions differ")
         case .busy: L("服务器繁忙，稍后自动重试", "The server is busy. Trying again soon")
         case .closed:
-            isTrial ? L("免费试用的流量这个月用完了，用共享卡马上就能恢复", "Free trials are out of data this month. A pass gets you back right away")
+            isTrial ? L("免费试用的流量这个月用完了，用上网卡马上就能恢复", "Free trials are out of data this month. A pass gets you back right away")
                 : L("服务器本月流量已用完，下个月恢复", "The server is out of data until next month")
         case .expired: L("已到期，续上就能接着用", "Expired. Renew to keep using it")
         case .alreadyUsed: L("这张卡已经在用了，不能拿来续费", "This pass is already in use, so it can't renew another one")
@@ -118,7 +128,7 @@ extension SyncMarket {
     }
 }
 
-/// 开通用的按钮和输入框。平时只有一两个按钮，点「我有共享卡」才展开。
+/// 开通用的按钮和输入框。平时只有一两个按钮，点「我有上网卡」才展开。
 struct SyncMarketJoin: View {
     @ObservedObject var desk: SyncMarketDesk
     let relay: SyncRelayStatus
@@ -146,7 +156,7 @@ struct SyncMarketJoin: View {
             } else if !relay.hasTried, !isRenewing {
                 askButton(L("免费试用", "Free Trial"), action: desk.startTrial)
             }
-            Button(isRenewing ? L("输入卡号", "Enter Pass") : L("我有共享卡", "I Have a Pass")) { desk.edit(.official) }
+            Button(isRenewing ? L("输入卡号", "Enter Pass") : L("我有上网卡", "I Have a Pass")) { desk.edit(.official) }
                 .buttonStyle(CapsuleActionButtonStyle(isProminent: relay.hasTried && !relay.isPaused || isRenewing))
         }
     }
@@ -165,7 +175,7 @@ struct SyncMarketJoin: View {
                 if desk.draft.choice == .own {
                     SyncMarketLink(title: L("搭建方法", "How to Set It Up"), url: SyncMarket.Page.hosting)
                 } else if let shop = SyncMarket.Page.shop {
-                    SyncMarketLink(title: L("买共享卡", "Buy a Pass"), url: shop)
+                    SyncMarketLink(title: L("买上网卡", "Buy a Pass"), url: shop)
                 }
                 Spacer(minLength: 0)
                 Button(L("取消", "Cancel"), action: desk.close)
@@ -194,7 +204,7 @@ private struct SyncAskLabel: View {
     }
 }
 
-// MARK: - 共享卡
+// MARK: - 上网卡
 
 /// 点开早早集市看到的小卡片：谁在用这张卡、流量和期限各剩多少，续费和停用也在这里。
 ///
@@ -206,6 +216,13 @@ struct SyncMarketDetail: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didCopy = false
+    /// 票走出来了多少。新开通的从 0 开始。
+    @State private var printed: Double
+
+    init(sync: SyncController, desk: SyncMarketDesk, onLeave: @escaping () -> Void) {
+        (self.sync, self.desk, self.onLeave) = (sync, desk, onLeave)
+        _printed = State(initialValue: desk.hasNewTicket ? 0 : 1)
+    }
 
     private static let width: CGFloat = 280
     private static let padding: CGFloat = 16
@@ -231,6 +248,8 @@ struct SyncMarketDetail: View {
             entry(.constant(.init(choice: isOfficial ? .official : .own, purpose: isOfficial ? .renew : nil)), note: "\n").hidden()
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: isEditing)
+        // 在这里续的费：先把旧的收起来，换回来时打一张新的。
+        .onChange(of: desk.hasNewTicket) { _, isNew in if isNew { printed = 0 } }
         .padding(Self.padding)
         .frame(width: Self.width)
         .fixedSize(horizontal: false, vertical: true)
@@ -240,20 +259,9 @@ struct SyncMarketDetail: View {
     // MARK: 平时
 
     private var overview: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    title(isShareable ? L("\(SyncMarket.officialName)共享卡", "\(SyncMarket.officialName) Shared Pass") : SyncMarket.name(of: relay))
-                    Spacer(minLength: 0)
-                    if relay.plan?.isTrial == true { caption(L("试用中", "Trial")) }
-                }
-                if let note { caption(note) }
-            }
-            if let seats = SyncMarket.seats(of: relay) { row(of: seats) }
-            let gauges = SyncMarket.gauges(of: relay)
-            if !gauges.isEmpty {
-                HStack(alignment: .top, spacing: 8) { ForEach(gauges) { figure($0) } }
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            ticket
+            if let seats = SyncMarket.seats(of: relay) { count(of: seats) }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 button(L("停用", "Turn Off"), isAlone: change == nil, action: onLeave)
@@ -262,20 +270,82 @@ struct SyncMarketDetail: View {
         }
     }
 
+    /// 刚开通或者续上的，从出票口里打出来；平时就挂在那里。
+    private dynamic var ticket: ViewPart<some View> {
+        ViewPart {
+            let seats = SyncMarket.seats(of: relay).flatMap { $0.fitsInRow ? $0 : nil }
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(SyncTicket.slot)
+                    .overlay { Capsule().strokeBorder(PanelDesign.textMuted.opacity(PanelDesign.isDark ? 0.45 : 0), lineWidth: 1) }
+                    .frame(height: 8)
+                    .accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    ticketFace
+                        .background(SyncTicket.Piece(notches: seats == nil ? [] : [.bottomLeading, .bottomTrailing], teeth: seats == nil ? 22 : 0).fill(SyncTicket.paper))
+                    if let seats { stubs(of: seats) }
+                }
+                .compositingGroup()
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+                .padding(.horizontal, 6)
+                .modifier(SyncTicket.Feed(time: printed))
+                .opacity(reduceMotion ? printed : 1)
+                // 只裁掉出票口以上的，影子和撕起来的那条要露在外面。
+                .mask(alignment: .top) { Rectangle().padding(.horizontal, -20).padding(.bottom, -20) }
+                .padding(.top, -4)
+            }
+            .onChange(of: isTicketReady, initial: true) { _, isReady in if isReady { printTicket() } }
+        }
+    }
+
+    private var ticketFace: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(isOfficial ? L("\(SyncMarket.officialName)上网卡", "\(SyncMarket.officialName) Net Pass") : SyncMarket.name(of: relay))
+                        .font(.system(size: 15, weight: .bold))
+                    Spacer(minLength: 0)
+                    if relay.plan?.isTrial == true { caption(L("试用", "Trial"), color: SyncTicket.faded) }
+                }
+                .lineLimit(1)
+                if let note { caption(note, color: SyncTicket.faded) }
+            }
+            let gauges = SyncMarket.gauges(of: relay)
+            if !gauges.isEmpty {
+                SyncTicket.Cut()
+                HStack(alignment: .top, spacing: 8) { ForEach(gauges) { figure($0) } }
+            }
+        }
+        .foregroundStyle(SyncTicket.ink)
+        .padding(.horizontal, 12)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+    }
+
     /// 上面小字说是什么，下面大字是还剩多少。
     private func figure(_ gauge: SyncMarket.Gauge) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            caption(gauge.title)
+            caption(gauge.title, color: SyncTicket.faded)
             Text(gauge.text)
                 .font(.system(size: 15, weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(gauge.isLow ? PanelDesign.warning : PanelDesign.textPrimary)
+                .foregroundStyle(gauge.isLow ? SyncTicket.warning : SyncTicket.ink)
                 .contentTransition(.numericText())
         }
         .lineLimit(1)
         .minimumScaleFactor(0.7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    private var isTicketReady: Bool { desk.hasNewTicket && !isEditing && relay.state != .connecting }
+
+    private func printTicket() {
+        desk.hasNewTicket = false
+        guard printed == 0 else { return }
+        // 等小卡片弹好，或者从填卡号那一页换回来，再开始走纸。
+        let feed: Animation = reduceMotion ? .easeOut(duration: 0.2) : .linear(duration: SyncTicket.Feed.duration)
+        withAnimation(feed.delay(0.3)) { printed = 1 }
     }
 
     // MARK: 填卡号
@@ -292,7 +362,7 @@ struct SyncMarketDetail: View {
                 if !isOfficial {
                     link(L("搭建方法", "How to Set It Up")) { NSWorkspace.shared.open(SyncMarket.Page.hosting) }
                 } else if let shop = SyncMarket.Page.shop {
-                    link(L("买共享卡", "Buy a Pass")) { NSWorkspace.shared.open(shop) }
+                    link(L("买上网卡", "Buy a Pass")) { NSWorkspace.shared.open(shop) }
                 }
             }
             SyncMarketFields(draft: draft, isStacked: true, onSubmit: desk.save)
@@ -334,36 +404,56 @@ struct SyncMarketDetail: View {
         .buttonStyle(CapsuleActionButtonStyle(isProminent: isProminent))
     }
 
-    /// 每个位置一格：自己的电脑、朋友的、空着的。
-    private func row(of seats: SyncMarket.Seats) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if seats.fitsInRow {
-                HStack(spacing: 8) {
-                    ForEach(0..<seats.limit, id: \.self) { index in
-                        seat(index, of: seats).transition(.scale.combined(with: .opacity))
-                    }
+    /// 一条撕条是一个位子：自己的电脑、朋友的、空着的。
+    private func stubs(of seats: SyncMarket.Seats) -> some View {
+        HStack(spacing: 0) {
+            ForEach(0..<seats.limit, id: \.self) { index in
+                let isTorn = didCopy && index == seats.used
+                VStack(spacing: 6) {
+                    Text(L("\(index + 1) 号机", "Seat \(index + 1)"))
+                        .font(PanelDesign.captionFont.weight(.medium))
+                        .foregroundStyle(index < seats.used ? SyncTicket.ink : SyncTicket.faded)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    seat(index, of: seats).transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
-                .animation(.spring(duration: 0.4, bounce: 0.35), value: seats)
+                .padding(.top, 9)
+                .padding(.bottom, 13)
+                .frame(maxWidth: .infinity)
+                .background {
+                    SyncTicket.Piece(notches: Set([index == 0 ? .topLeading : nil, index == seats.limit - 1 ? .topTrailing : nil].compactMap(\.self)), teeth: seats.limit > 4 ? 4 : 6)
+                        .fill(SyncTicket.paper)
+                }
+                .overlay(alignment: .leading) { if index > 0 { SyncTicket.Cut(isVertical: true).padding(.bottom, 5) } }
+                // 把卡号给朋友，就像撕下一条给他。
+                .rotationEffect(.degrees(isTorn && !reduceMotion ? 6 : 0), anchor: .top)
+                .offset(x: isTorn && !reduceMotion ? 2 : 0, y: isTorn && !reduceMotion ? 6 : 0)
+                .animation(.spring(duration: 0.35, bounce: 0.25), value: isTorn)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(seats.text).foregroundStyle(PanelDesign.textPrimary).monospacedDigit()
-                if seats.others > 0, !seats.mine.isEmpty {
-                    Text(L("\(seats.others) 台是别人的", "\(seats.others) not yours")).foregroundStyle(PanelDesign.textMuted)
-                }
-                Spacer(minLength: 0)
-                if isShareable {
-                    link(didCopy ? L("已复制", "Copied") : L("复制卡号", "Copy Pass"), action: copy)
-                        .help(L("发给朋友就能一起用，互相看不到内容", "Send it to a friend to share. You can't see each other's content"))
-                }
-            }
-            .font(PanelDesign.bodyFont)
-            .lineLimit(1)
         }
+        .overlay(alignment: .top) { SyncTicket.Cut().padding(.horizontal, 6) }
+        .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.35), value: seats)
+    }
+
+    private func count(of seats: SyncMarket.Seats) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(seats.text).foregroundStyle(PanelDesign.textPrimary).monospacedDigit()
+            if seats.others > 0, !seats.mine.isEmpty {
+                Text(L("\(seats.others) 台是别人的", "\(seats.others) not yours")).foregroundStyle(PanelDesign.textMuted)
+            }
+            Spacer(minLength: 0)
+            if isShareable {
+                link(didCopy ? L("已复制", "Copied") : L("复制卡号", "Copy Pass"), action: copy)
+                    .help(L("发给朋友就能一起用，互相看不到内容", "Send it to a friend to share. You can't see each other's content"))
+            }
+        }
+        .font(PanelDesign.bodyFont)
+        .lineLimit(1)
     }
 
     @ViewBuilder
     private func seat(_ index: Int, of seats: SyncMarket.Seats) -> some View {
-        let side: CGFloat = 32
+        let side: CGFloat = 30
         if index < seats.mine.count {
             let device = sync.status.devices.first { $0.id == seats.mine[index] }
             SyncDeviceTile(
@@ -371,14 +461,14 @@ struct SyncMarketDetail: View {
             )
             .help(device?.name ?? sync.status.deviceName)
         } else if index < seats.used {
-            PanelChromeShape(role: .control, corner: side * 0.29)
-                .fill(PanelDesign.textMuted.opacity(0.18))
+            RoundedRectangle(cornerRadius: side * 0.29, style: .continuous)
+                .fill(SyncTicket.ink.opacity(0.1))
                 .frame(width: side, height: side)
-                .overlay { Image(appSymbol: "person.fill", pointSize: 13).foregroundStyle(PanelDesign.textSecondary) }
+                .overlay { Image(appSymbol: "person.fill", pointSize: 13).foregroundStyle(SyncTicket.faded) }
                 .help(L("别人的电脑", "Someone else's computer"))
         } else {
-            PanelChromeShape(role: .control, corner: side * 0.29)
-                .strokeBorder(PanelDesign.textDim.opacity(0.6), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+            Image(appSymbol: "desktopcomputer", pointSize: 15)
+                .foregroundStyle(SyncTicket.faded.opacity(0.45))
                 .frame(width: side, height: side)
                 .help(L("空着", "Free"))
         }
@@ -401,7 +491,7 @@ struct SyncMarketDetail: View {
 
     private var change: String? {
         guard isOfficial else { return L("更改…", "Change…") }
-        if let plan = relay.plan { return plan.isTrial ? L("用共享卡", "Use a Pass") : L("续费", "Renew") }
+        if let plan = relay.plan { return plan.isTrial ? L("用上网卡", "Use a Pass") : L("续费", "Renew") }
         if case .failed = relay.state { return L("输入卡号", "Enter Pass") }
         return nil
     }
@@ -512,7 +602,7 @@ struct SyncMarketFields: View {
             }
             if draft.choice != .none {
                 PanelTextField(
-                    placeholder: draft.choice == .own ? L("邀请码", "Invite code") : L("共享卡卡号", "Shared Pass"), text: $draft.code,
+                    placeholder: draft.choice == .own ? L("邀请码", "Invite code") : L("上网卡卡号", "Net Pass"), text: $draft.code,
                     width: draft.choice == .own && !isStacked ? PanelDesign.slotStandardWidth : nil, isMonospaced: true, onSubmit: onSubmit
                 )
             }

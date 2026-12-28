@@ -84,7 +84,7 @@ public sealed record SyncRelaySettings(
     [JsonPropertyName("trial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsTrial { get; init; }
 
-    /// <summary>买来的共享卡，或者自己的服务器：别的电脑带来的试用不能把它换掉。</summary>
+    /// <summary>买来的上网卡，或者自己的服务器：别的电脑带来的试用不能把它换掉。</summary>
     [JsonIgnore]
     internal bool OutranksTrials => Address.Length > 0 && !IsTrial;
 
@@ -110,13 +110,15 @@ public enum SyncRelayState
     Busy,
     /// <summary>整台服务器这个月的流量用完了。</summary>
     Closed,
-    /// <summary>试用结束了，或者共享卡到期了。</summary>
+    /// <summary>试用结束了，或者上网卡到期了。</summary>
     Expired,
     /// <summary>试用已经用过，或者这台服务器不提供。只在要试用时有。</summary>
     TrialUnavailable,
+    /// <summary>免费试用的名额满了，过几天会空出来。只在要试用时有。</summary>
+    TrialsFull,
     /// <summary>没有这个连接码。只在用连接码加入时有。</summary>
     UnknownInvite,
-    /// <summary>已经在用的共享卡，不能拿来给另一张续费。只在续费时有。</summary>
+    /// <summary>已经在用的上网卡，不能拿来给另一张续费。只在续费时有。</summary>
     AlreadyUsed,
 }
 
@@ -211,6 +213,7 @@ internal sealed record SyncRelayMessage(
         "closed" => SyncRelayState.Closed,
         "expired" => SyncRelayState.Expired,
         "trial" => SyncRelayState.TrialUnavailable,
+        "full" => SyncRelayState.TrialsFull,
         "invite" => SyncRelayState.UnknownInvite,
         "used" => SyncRelayState.AlreadyUsed,
         _ => null,

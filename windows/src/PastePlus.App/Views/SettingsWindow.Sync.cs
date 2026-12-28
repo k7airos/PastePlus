@@ -112,6 +112,7 @@ public sealed partial class SettingsWindow
         };
         EventHandler<AppSettings> onSettings = (_, _) => onChanged(null, EventArgs.Empty);
         EventHandler<SyncPulse> onCarried = (_, pulse) => map?.Show(pulse);
+        _openSyncMarket = () => map?.OpenMarket();
         _sync.Changed += onChanged;
         _settings.Changed += onSettings;
         _sync.Carried += onCarried;
@@ -128,7 +129,7 @@ public sealed partial class SettingsWindow
             _syncUsesRecoveryCode = _syncShowsMore = false;
             if (_sync.Pairing is not SyncPairingState.Hosting) _syncChosenStep = null;
             (_syncMarketDraft, _syncMarketError) = (null, null);
-            _renderSync = null;
+            (_renderSync, _openSyncMarket) = (null, null);
             if (_sync.Pairing is SyncPairingState.Finished) _sync.CancelPairing();
         };
         Refresh();
@@ -155,6 +156,7 @@ public sealed partial class SettingsWindow
             isWaiting: _sync.Pairing is SyncPairingState.Hosting || _sync.Status.Invite is not null || CurrentSyncStep == SyncStep.Nearby || IsSyncOn && _sync.Status.IsLookingForDevices,
             nearby: CurrentSyncStep == SyncStep.Nearby ? _sync.Nearby : [],
             suggestsMarket: CurrentSyncGuide is (SyncGuide.Unreachable, _),
+            hasTicket: _syncHasNewTicket && _renderSyncDetail is null,
             canAdd: CurrentSyncStep is null && !IsSyncPairing));
         RepeatWhileShown(devices.Element, TimeSpan.FromSeconds(30), devices.RefreshTimes);
 

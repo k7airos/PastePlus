@@ -106,7 +106,7 @@ internal sealed class SyncDeviceMap
         _stop.Element.Click += (_, _) =>
         {
             if (_suggestsMarket) _actions.Suggestion();
-            else _stop.Show(_actions.Market());
+            else OpenMarket();
         };
 
         _layout = new Grid();
@@ -132,12 +132,17 @@ internal sealed class SyncDeviceMap
 
     public Grid Element { get; }
 
+    public void OpenMarket()
+    {
+        if (_stop.IsShown) _stop.Show(_actions.Market());
+    }
+
     /// <param name="isOn">这台电脑开着同步。还没有开始时也算。</param>
     /// <param name="isWaiting">正等着另一台电脑来连，或者用恢复码加入后还在找。</param>
     /// <param name="nearby">正在找时，附近找到的电脑。</param>
     /// <param name="suggestsMarket">有电脑连不上、又还没有用早早集市，在线上画出一个空位。</param>
     /// <param name="canAdd">显示「添加电脑」。</param>
-    public void Update(SyncStatus status, bool isOn, bool isWaiting, IReadOnlyList<SyncNearbyDevice> nearby, bool suggestsMarket, bool canAdd)
+    public void Update(SyncStatus status, bool isOn, bool isWaiting, IReadOnlyList<SyncNearbyDevice> nearby, bool suggestsMarket, bool hasTicket, bool canAdd)
     {
         (_status, _isOn, _suggestsMarket) = (status, isOn, suggestsMarket);
         var ownColor = Palette.GroupColor(status.DeviceColor);
@@ -186,7 +191,7 @@ internal sealed class SyncDeviceMap
         _waves.IsMoving = isPaired && isWaiting && Animates;
         _stop.Update(
             status, isOn, showsStop, suggestsMarket, isActive: !IsStopAside && status.Relay.State == SyncRelayState.Online,
-            isSlow: status.Devices.Any(device => device is { Connection: SyncConnection.Relay, Slowness: not null }));
+            isSlow: status.Devices.Any(device => device is { Connection: SyncConnection.Relay, Slowness: not null }), hasTicket);
         RefreshTimes();
         // 换了一条路，但大小没有变，线也要重新摆。
         PlaceLines();
@@ -570,6 +575,11 @@ internal sealed class SyncMarketStop
     private readonly ProgressRing _busy;
     private readonly FontIcon _glyph;
     private readonly Ellipse _dot;
+    /// <summary>刚出的票还没有看过，在下面露出一截。</summary>
+    private readonly Grid _ticket = SyncTicket.Stub();
+    private readonly TranslateTransform _ticketPosition = new() { Y = TicketIn };
+    private const double TicketIn = 4;
+    private const double TicketOut = 22;
     private readonly ScaleTransform _scale = new();
     private readonly ScaleTransform _raise = new();
     private readonly TranslateTransform _position = new();
@@ -592,13 +602,14 @@ internal sealed class SyncMarketStop
             Width = 10, Height = 10, Fill = Palette.Brush(palette.Warning), Stroke = surface, StrokeThickness = 1.5,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed,
         };
+        (_ticket.HorizontalAlignment, _ticket.VerticalAlignment, _ticket.RenderTransform, _ticket.Visibility) = (HorizontalAlignment.Center, VerticalAlignment.Top, _ticketPosition, Visibility.Collapsed);
         var center = new Point(0.5, 0.5);
         var icon = new Grid
         {
             Width = Side, Height = Side, RenderTransform = _scale, RenderTransformOrigin = center,
             Children =
             {
-                new Grid { RenderTransform = _raise, RenderTransformOrigin = center, Children = { new Ellipse { Fill = surface }, _tint, _outline, _busy, _glyph, _dot } },
+                new Grid { RenderTransform = _raise, RenderTransformOrigin = center, Children = { _ticket, new Ellipse { Fill = surface }, _tint, _outline, _busy, _glyph, _dot } },
             },
         };
         Element = PlainButton(palette, icon);
@@ -623,7 +634,7 @@ internal sealed class SyncMarketStop
         detail.ShowAt(Element);
     }
 
-    public void Update(SyncStatus status, bool isOn, bool isShown, bool isSuggestion, bool isActive, bool isSlow)
+    public void Update(SyncStatus status, bool isOn, bool isShown, bool isSuggestion, bool isActive, bool isSlow, bool hasTicket)
     {
         var relay = status.Relay;
         IsShown = isShown;
@@ -638,6 +649,12 @@ internal sealed class SyncMarketStop
         var gauges = isSuggestion ? [] : SyncMarket.Gauges(relay);
         // 平时不打扰，要人处理时才亮一个点。
         var needsAttention = isOn && !isSuggestion && (SyncMarket.HasFailed(relay) || relay.Exhaustion is not null || gauges.Any(gauge => gauge.IsLow));
+        if (hasTicket != (_ticket.Visibility == Visibility.Visible))
+        {
+            _ticket.Visibility = hasTicket ? Visibility.Visible : Visibility.Collapsed;
+            _ticketPosition.Y = TicketIn;
+            if (hasTicket) Motion.To(_ticketPosition, "Y", TicketOut, _animates ? 0.5 : 0);
+        }
         _dot.Visibility = needsAttention ? Visibility.Visible : Visibility.Collapsed;
         _glyph.Glyph = isSuggestion || SyncMarket.IsOfficial(relay.Address) ? Icons.Market : Icons.Storage;
         _color = !isOn ? _palette.TextMuted : isSlow ? _palette.Warning : isActive || isSuggestion ? _palette.Accent : _palette.TextSecondary;

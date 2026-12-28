@@ -25,7 +25,7 @@ extension SyncEngine {
     // MARK: - 设置
 
     /// 换上一个中继之前先问过它：填错一个字就存下来的话，所有电脑会一起断开。
-    /// - Parameter isRenewal: 给现在用的这张共享卡续费，天数接在后面，一起用它的人也接着用。不是的话，原来那张不受影响。
+    /// - Parameter isRenewal: 给现在用的这张上网卡续费，天数接在后面，一起用它的人也接着用。不是的话，原来那张不受影响。
     /// - Returns: 不能用的原因。能用时已经换好，其他设备会自动跟上。
     public func useRelay(address: String, code: String, isRenewal: Bool = false) async -> SyncRelayStatus.Problem? {
         var question = SyncRelayMessage(type: "redeem")
@@ -94,7 +94,7 @@ extension SyncEngine {
 
     /// 别的设备那里有一份更新的设置：跟上，再告诉其他设备。
     ///
-    /// 只有一种不跟：它是试用，本机用的是买来的共享卡。两台各自开通过再凑到一起时，留下付过钱的那个。
+    /// 只有一种不跟：它是试用，本机用的是买来的上网卡。两台各自开通过再凑到一起时，留下付过钱的那个。
     func follow(_ theirs: SyncRelaySettings, from id: String?) {
         guard theirs.isValid, theirs.changedAt > vault.relay?.changedAt ?? 0 else { return }
         if var own = vault.relay, own.outranksTrials, theirs.isTrial, !theirs.address.isEmpty {

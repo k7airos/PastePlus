@@ -1,7 +1,7 @@
 import Foundation
 import PastePlusSync
 
-/// 代管的中继：免费试用、共享卡、到期，以及不在同一个网络时用连接码添加电脑。
+/// 代管的中继：免费试用、上网卡、到期，以及不在同一个网络时用连接码添加电脑。
 extension SyncRelayTests {
     static let hostedTests: [(String, @Sendable (String) async throws -> Void)] = [
         ("trial", trialStartsWithoutACode),
@@ -19,6 +19,7 @@ extension SyncRelayTests {
 
     static let hostedWindowsTests: [(String, @Sendable (String, String) async throws -> Void)] = [
         ("windows trial", windowsStartsATrial),
+        ("windows finds trials full", windowsFindsTrialsFull),
         ("windows brings a paid code", windowsBringsAPaidCode),
         ("windows follows a trial after a refund", windowsFollowsATrialAfterARefund),
         ("windows joins with a connection code", windowsJoinsWithAConnectionCode),
@@ -31,13 +32,13 @@ extension SyncRelayTests {
         let folder: URL
         private let program: String
 
-        init(_ program: String) async throws {
+        init(_ program: String, extra: [String] = []) async throws {
             self.program = program
             folder = try SyncRelayTests.folder()
             try Data(#"{"codes":[]}"#.utf8).write(to: folder.appendingPathComponent("codes.json"))
             relay = try await SyncTestRelay(program, [
                 "-trial-days", "14", "-codes", folder.appendingPathComponent("codes.json").path, "-usage", folder.appendingPathComponent("usage.json").path,
-            ])
+            ] + extra)
         }
 
         func close() {
@@ -45,7 +46,7 @@ extension SyncRelayTests {
             try? FileManager.default.removeItem(at: folder)
         }
 
-        /// 和店主一样，用命令行生成一张共享卡。
+        /// 和店主一样，用命令行生成一张上网卡。
         func sell(days: Int) throws -> String {
             let process = Process(), output = Pipe()
             process.executableURL = URL(fileURLWithPath: program)
@@ -57,7 +58,7 @@ extension SyncRelayTests {
             return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        /// 退款：停用一张共享卡。
+        /// 退款：停用一张上网卡。
         func refund(_ code: String) throws {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: program)
@@ -133,7 +134,7 @@ extension SyncRelayTests {
         [a, b].forEach { $0.engine.confirmPairing(matches: true) }
     }
 
-    /// 一台买了共享卡，另一台点了试用，然后才凑到一起：不管谁加入谁，都用买来的那个。退款以后两台都断开。
+    /// 一台买了上网卡，另一台点了试用，然后才凑到一起：不管谁加入谁，都用买来的那个。退款以后两台都断开。
     private static func paidCodeBeatsATrial(_ program: String) async throws {
         let shop = try await Shop(program)
         defer { shop.close() }
@@ -290,7 +291,7 @@ extension SyncRelayTests {
         let code = try shop.sell(days: 30)
         expectNil(await a.engine.useRelay(address: shop.relay.address, code: code))
         await a.expect("续费以后恢复") { $0.status.relay.state == .online && days($0.status.relay.plan) == 30 }
-        // 另一台连不上中继，听不到新的共享卡。旧的那个照样有效，它下次再试就进得去。
+        // 另一台连不上中继，听不到新的上网卡。旧的那个照样有效，它下次再试就进得去。
         b.engine.refreshConnections()
         await expectRelayed(a, b)
         await b.expect("换成新的") { $0.status.relay.plan == a.status.relay.plan }
@@ -459,7 +460,25 @@ extension SyncRelayTests {
         await waitUntil("Mac 也换成新的") { mac.engine.relaySettings?.code == another }
     }
 
-    /// PC 上买过共享卡，再用连接码加入正在试用的 Mac：Mac 也换成买来的。
+    /// 只有一个名额，已经有人在用：两种电脑都说得出是满了，也不算试过。那一份换成上网卡以后，名额就空出来。
+    private static func windowsFindsTrialsFull(_ program: String, _ windows: String) async throws {
+        let shop = try await Shop(program, extra: ["-trials-max", "1"])
+        let first = try device("先来的"), mac = try device("Mac"), pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)
+        defer { [first, mac].forEach { $0.shutDown() }; pc.shutDown(); shop.close() }
+        await pc.expect("启动") { $0.status?.id != nil }
+        pc.run("create")
+        await first.createSpace()
+        await mac.createSpace()
+        expectNil(await first.engine.startTrial(at: shop.relay.address))
+        expectEqual(await mac.engine.startTrial(at: shop.relay.address), .trialsFull)
+        expectEqual(await pc.ask("trial", ["relay": shop.relay.address]).reason, "TrialsFull")
+        expectTrue(!mac.status.relay.hasTried && mac.engine.relaySettings == nil)
+        expectNil(await first.engine.useRelay(address: shop.relay.address, code: try shop.sell(days: 30)))
+        expectEqual(await pc.ask("trial", ["relay": shop.relay.address]).reason, nil)
+        await pc.expect("开始试用") { $0.status?.relay == "Online" && $0.status?.plan?.trial == true }
+    }
+
+    /// PC 上买过上网卡，再用连接码加入正在试用的 Mac：Mac 也换成买来的。
     private static func windowsBringsAPaidCode(_ program: String, _ windows: String) async throws {
         let shop = try await Shop(program)
         let mac = try device("Mac"), pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)

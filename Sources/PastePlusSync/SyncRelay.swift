@@ -62,7 +62,7 @@ public struct SyncRelaySettings: Codable, Equatable, Sendable {
         set { trial = newValue ? true : nil }
     }
 
-    /// 买来的共享卡，或者自己的服务器：别的电脑带来的试用不能把它换掉。
+    /// 买来的上网卡，或者自己的服务器：别的电脑带来的试用不能把它换掉。
     var outranksTrials: Bool { !address.isEmpty && !isTrial }
 
     var isValid: Bool { code.utf8.count <= 128 && address.utf8.count <= 300 && (address.isEmpty || SyncRelayAddress(userInput: address) != nil) }
@@ -82,13 +82,15 @@ public struct SyncRelayStatus: Sendable, Equatable {
         case busy
         /// 整台服务器这个月的流量用完了。
         case closed
-        /// 试用结束了，或者共享卡到期了。
+        /// 试用结束了，或者上网卡到期了。
         case expired
         /// 试用已经用过，或者这台服务器不提供。
         case trialUnavailable
+        /// 免费试用的名额满了，过几天会空出来。只在要试用时有。
+        case trialsFull
         /// 没有这个连接码。
         case unknownInvite
-        /// 已经在用的共享卡，不能拿来给另一张续费。只在续费时有。
+        /// 已经在用的上网卡，不能拿来给另一张续费。只在续费时有。
         case alreadyUsed
 
         /// 中继说的原因。被本机的另一条连接顶替，或者以后新增的原因，是 nil。
@@ -101,6 +103,7 @@ public struct SyncRelayStatus: Sendable, Equatable {
             case "closed": self = .closed
             case "expired": self = .expired
             case "trial": self = .trialUnavailable
+            case "full": self = .trialsFull
             case "invite": self = .unknownInvite
             case "used": self = .alreadyUsed
             default: return nil

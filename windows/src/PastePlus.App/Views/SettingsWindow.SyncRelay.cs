@@ -8,11 +8,12 @@ using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
 using PastePlus.Sync;
+using Windows.Foundation;
 using static PastePlus.App.Views.PanelControls;
 
 namespace PastePlus.App.Views;
 
-/// <summary>「同步」页里的集市（中继服务器）：开通、共享卡的小卡片，以及新设备经过它加入时的核对（mac SettingsPanelView+SyncRelay.swift）。</summary>
+/// <summary>「同步」页里的集市（中继服务器）：开通、上网卡的小卡片，以及新设备经过它加入时的核对（mac SettingsPanelView+SyncRelay.swift）。</summary>
 public sealed partial class SettingsWindow
 {
     private enum MarketChoice { None, Official, Own }
@@ -30,7 +31,7 @@ public sealed partial class SettingsWindow
     /// <summary>正在问服务器行不行。</summary>
     private bool _syncMarketIsAsking;
 
-    /// <summary>开通用的按钮和输入框。平时只有一两个按钮，点「我有共享卡」才展开。</summary>
+    /// <summary>开通用的按钮和输入框。平时只有一两个按钮，点「我有上网卡」才展开。</summary>
     /// <param name="isRenewing">已经在用，这次是续费或者换码。</param>
     private StackPanel BuildSyncMarketJoin(SyncPart part, bool isRenewing = false)
     {
@@ -53,10 +54,10 @@ public sealed partial class SettingsWindow
     private StackPanel BuildSyncMarketChoices(SyncPart part, bool isRenewing)
     {
         var relay = _sync.Status.Relay;
-        var enter = SyncMarketButton(part, isRenewing ? L("输入卡号", "Enter Pass") : L("我有共享卡", "I Have a Pass"), accent: relay.HasTried && !relay.IsPaused || isRenewing, () => EditSyncMarket(MarketChoice.Official));
+        var enter = SyncMarketButton(part, isRenewing ? L("输入卡号", "Enter Pass") : L("我有上网卡", "I Have a Pass"), accent: relay.HasTried && !relay.IsPaused || isRenewing, () => EditSyncMarket(MarketChoice.Official));
         if (relay.IsPaused) return Buttons(SyncAskButton(part, L("重新开启", "Turn Back On"), () => AskSyncMarket(isOfficial: true, _sync.ResumeRelayAsync)), enter);
         return relay.HasTried || isRenewing ? Buttons(enter)
-            : Buttons(SyncAskButton(part, L("免费试用", "Free Trial"), () => AskSyncMarket(isOfficial: true, _sync.StartTrialAsync)), enter);
+            : Buttons(SyncAskButton(part, L("免费试用", "Free Trial"), () => AskSyncMarket(isOfficial: true, _sync.StartTrialAsync, printsTicket: true)), enter);
     }
 
     /// <summary>回车就保存，等服务器回话时不能改。返回的是保存。</summary>
@@ -75,7 +76,7 @@ public sealed partial class SettingsWindow
             if (fields.Settings is { } chosen)
             {
                 var isRenewal = _syncMarketRenews;
-                AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code, isRenewal));
+                AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code, isRenewal), printsTicket: choice == MarketChoice.Official);
                 return;
             }
             _syncMarketError = SyncMarketFields.InvalidAddress;
@@ -90,7 +91,7 @@ public sealed partial class SettingsWindow
         var save = BindSyncMarketFields(form, fields, draft.Choice);
         FrameworkElement help = new Border();
         if (draft.Choice == MarketChoice.Own) help = SyncMarketLink(L("搭建方法", "How to Set It Up"), SyncMarket.HostingPage);
-        else if (SyncMarket.ShopPage is { } shop) help = SyncMarketLink(L("买共享卡", "Buy a Pass"), shop);
+        else if (SyncMarket.ShopPage is { } shop) help = SyncMarketLink(L("买上网卡", "Buy a Pass"), shop);
         help.HorizontalAlignment = HorizontalAlignment.Left;
         var content = new StackPanel { Spacing = 10 };
         var promise = SyncDetail("");
@@ -143,29 +144,12 @@ public sealed partial class SettingsWindow
         var isOfficial = SyncMarket.IsOfficial(relay.Address);
         // 买来的才能分给别人。
         var isShareable = isOfficial && relay.State == SyncRelayState.Online && relay.Plan?.IsTrial != true;
-        var title = isShareable ? L($"{SyncMarket.OfficialName}共享卡", $"{SyncMarket.OfficialName} Shared Pass") : SyncMarket.NameOf(relay);
-        var name = Label(title, 13, _palette.TextPrimary, FontWeights.SemiBold);
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        var content = new StackPanel { Spacing = 12, Children = { relay.Plan?.IsTrial == true ? SyncLine(name, SyncDetail(L("试用中", "Trial"))) : name } };
-        // 一切正常时什么也不说。
-        var note = SyncMarket.Trouble(relay) ?? (isOfficial ? null : relay.Address.Replace("https://", "", StringComparison.Ordinal));
-        if (note is not null) content.Children.Add(SyncDetail(note));
-
-        if (SyncMarket.Seats(relay) is { } seats) content.Children.Add(BuildSyncSeats(seats, isShareable));
-        // 上面小字说是什么，下面大字是还剩多少。
-        if (SyncMarket.Gauges(relay) is { Count: > 0 } gauges)
+        var content = new StackPanel { Spacing = 12, Children = { BuildSyncTicket(relay, isOfficial, out var free) } };
+        if (SyncMarket.Seats(relay) is { } seats)
         {
-            var figures = new Grid { ColumnSpacing = 8 };
-            foreach (var (index, gauge) in gauges.Index())
-            {
-                figures.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                var value = Label(gauge.Text, 15, gauge.IsLow ? _palette.Warning : _palette.TextPrimary, FontWeights.SemiBold);
-                value.TextTrimming = TextTrimming.CharacterEllipsis;
-                var figure = new StackPanel { Spacing = 2, Children = { SyncDetail(gauge.Title), value } };
-                Grid.SetColumn(figure, index);
-                figures.Children.Add(figure);
-            }
-            content.Children.Add(figures);
+            var count = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { Label(seats.Text, 13, _palette.TextPrimary) } };
+            if (seats.Others > 0 && seats.Mine.Count > 0) count.Children.Add(Label(L($"{seats.Others} 台是别人的", $"{seats.Others} not yours"), 13, _palette.TextMuted));
+            content.Children.Add(isShareable ? SyncLine(count, BuildSyncPassCopy(free)) : count);
         }
 
         var leave = ActionButton(L("停用", "Turn Off"), accent: false, () =>
@@ -183,7 +167,7 @@ public sealed partial class SettingsWindow
     {
         var relay = _sync.Status.Relay;
         return !SyncMarket.IsOfficial(relay.Address) ? L("更改…", "Change…")
-            : relay.Plan is { } plan ? plan.IsTrial ? L("用共享卡", "Use a Pass") : L("续费", "Renew")
+            : relay.Plan is { } plan ? plan.IsTrial ? L("用上网卡", "Use a Pass") : L("续费", "Renew")
             : SyncMarket.HasFailed(relay) ? L("输入卡号", "Enter Pass") : null;
     }
 
@@ -198,7 +182,7 @@ public sealed partial class SettingsWindow
         FrameworkElement title = draft.AsksPurpose ? BuildSyncMarketPurpose(part, hint)
             : Label(isOfficial ? SyncMarketChange() ?? L("输入卡号", "Enter Pass") : L("更改服务器", "Change Server"), 13, _palette.TextPrimary, FontWeights.SemiBold);
         var link = !isOfficial ? SyncTextLink(L("搭建方法", "How to Set It Up"), () => ExternalLinks.Open(new Uri(SyncMarket.HostingPage)))
-            : SyncMarket.ShopPage is { } shop ? SyncTextLink(L("买共享卡", "Buy a Pass"), () => ExternalLinks.Open(new Uri(shop))) : null;
+            : SyncMarket.ShopPage is { } shop ? SyncTextLink(L("买上网卡", "Buy a Pass"), () => ExternalLinks.Open(new Uri(shop))) : null;
         var error = SyncErrorText();
         error.Margin = new Thickness(0);
         part.OnRefresh(() =>
@@ -264,58 +248,139 @@ public sealed partial class SettingsWindow
         return link;
     }
 
-    /// <summary>每个位置一格：自己的电脑、朋友的、空着的。</summary>
-    private StackPanel BuildSyncSeats(SyncMarket.Seating seats, bool isShareable)
+    /// <summary>刚开通或者续上的，从出票口里打出来；平时就挂在那里。</summary>
+    /// <param name="free">下一个空位的撕条，坐满了时为 null。</param>
+    private StackPanel BuildSyncTicket(SyncRelayStatus relay, bool isOfficial, out FrameworkElement? free)
     {
-        const double side = 32;
-        var status = _sync.Status;
-        var content = new StackPanel { Spacing = 8 };
-        if (seats.FitsInRow)
+        var name = Label(isOfficial ? L($"{SyncMarket.OfficialName}上网卡", $"{SyncMarket.OfficialName} Net Pass") : SyncMarket.NameOf(relay), 15, SyncTicket.Ink, FontWeights.Bold);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        var heading = new StackPanel { Spacing = 3, Children = { relay.Plan?.IsTrial == true ? SyncLine(name, Label(L("试用", "Trial"), 11, SyncTicket.Faded)) : name } };
+        // 一切正常时什么也不说。
+        if ((SyncMarket.Trouble(relay) ?? (isOfficial ? null : relay.Address.Replace("https://", "", StringComparison.Ordinal))) is { } note)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            for (var index = 0; index < seats.Limit; index++)
-            {
-                FrameworkElement seat;
-                string name;
-                if (index < seats.Mine.Count)
-                {
-                    var device = status.Devices.FirstOrDefault(device => device.Id == seats.Mine[index]);
-                    var tile = new SyncDeviceTile(_palette, device?.Platform ?? SyncPlatform.Windows, side, animates: false);
-                    tile.Update(Palette.GroupColor(device?.Color ?? status.DeviceColor), SyncDeviceLight.On);
-                    (seat, name) = (tile.Element, device?.Name ?? status.DeviceName);
-                }
-                else if (index < seats.Used)
-                {
-                    var person = Glyph(Icons.Person, 13, _palette.TextSecondary);
-                    (person.HorizontalAlignment, person.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
-                    seat = new Border
-                    {
-                        Width = side, Height = side, CornerRadius = new CornerRadius(SyncDeviceTile.Corner(_palette, side)), Background = Palette.Brush(_palette.TextMuted, 0.18), Child = person,
-                    };
-                    name = L("别人的电脑", "Someone else's computer");
-                }
-                else
-                {
-                    var corner = SyncDeviceTile.Corner(_palette, side);
-                    seat = new Microsoft.UI.Xaml.Shapes.Rectangle
-                    {
-                        Width = side, Height = side, RadiusX = corner, RadiusY = corner, Stroke = Palette.Brush(_palette.TextDim, 0.6), StrokeThickness = 1.2, StrokeDashArray = [3.3, 3.3],
-                    };
-                    name = L("空着", "Free");
-                }
-                ToolTipService.SetToolTip(seat, name);
-                AutomationProperties.SetAccessibilityView(seat, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-                row.Children.Add(seat);
-            }
-            content.Children.Add(row);
+            var text = Label(note, 11, SyncTicket.Faded);
+            text.TextWrapping = TextWrapping.Wrap;
+            heading.Children.Add(text);
         }
-        var count = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { Label(seats.Text, 13, _palette.TextPrimary) } };
-        if (seats.Others > 0 && seats.Mine.Count > 0) count.Children.Add(Label(L($"{seats.Others} 台是别人的", $"{seats.Others} not yours"), 13, _palette.TextMuted));
-        content.Children.Add(isShareable ? SyncLine(count, BuildSyncPassCopy()) : count);
-        return content;
+        var face = new StackPanel { Spacing = 10, Margin = new Thickness(12, 14, 12, 12), Children = { heading } };
+        // 上面小字说是什么，下面大字是还剩多少。
+        if (SyncMarket.Gauges(relay) is { Count: > 0 } gauges)
+        {
+            var figures = new Grid { ColumnSpacing = 8 };
+            foreach (var (index, gauge) in gauges.Index())
+            {
+                figures.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var value = Label(gauge.Text, 15, gauge.IsLow ? SyncTicket.Warning : SyncTicket.Ink, FontWeights.SemiBold);
+                value.TextTrimming = TextTrimming.CharacterEllipsis;
+                var figure = new StackPanel { Spacing = 2, Children = { Label(gauge.Title, 11, SyncTicket.Faded), value } };
+                Grid.SetColumn(figure, index);
+                figures.Children.Add(figure);
+            }
+            face.Children.Add(SyncTicket.Cut());
+            face.Children.Add(figures);
+        }
+
+        var seats = SyncMarket.Seats(relay) is { FitsInRow: true } seating ? seating : null;
+        var paper = new StackPanel { Children = { SyncTicket.Piece(face, teeth: seats is null ? 22 : 0, isTop: true, hasNotches: seats is not null) } };
+        free = null;
+        if (seats is not null) paper.Children.Add(BuildSyncSeats(seats, out free));
+
+        // 只裁掉出票口以上的，撕起来的那条要露在外面。
+        var tray = new Grid { Margin = new Thickness(6, -4, 6, 0), Children = { paper } };
+        tray.SizeChanged += (_, args) => tray.Clip = new RectangleGeometry { Rect = new Rect(-20, 0, args.NewSize.Width + 40, args.NewSize.Height + 20) };
+        if (_syncHasNewTicket)
+        {
+            // 续费后要重新登录，等它连上了再打。
+            if (relay.State == SyncRelayState.Connecting) paper.Opacity = 0;
+            else (_syncHasNewTicket, _syncTicketStart) = (false, Environment.TickCount64);
+        }
+        var elapsed = (Environment.TickCount64 - _syncTicketStart) / 1000.0;
+        if (!_syncHasNewTicket && _syncTicketStart > 0 && elapsed < SyncTicket.Seconds && Motion.AnimationsEnabled) SyncTicket.Feed(paper, elapsed);
+        var slot = new Border { Height = 8, CornerRadius = new CornerRadius(4), Background = Palette.Brush(SyncTicket.Slot) };
+        if (_palette.IsDark) (slot.BorderBrush, slot.BorderThickness) = (Palette.Brush(_palette.TextMuted, 0.45), new Thickness(1));
+        return new StackPanel { Children = { slot, tray } };
     }
 
-    private Button BuildSyncPassCopy()
+    /// <summary>刚开通或者续上，那张票还没有打印给用户看过。</summary>
+    private bool _syncHasNewTicket;
+    /// <summary>这张票什么时候开始打的。打到一半状态变了要重建，接着打完。</summary>
+    private long _syncTicketStart;
+
+    /// <summary>一条撕条是一个位子：自己的电脑、朋友的、空着的。</summary>
+    private Grid BuildSyncSeats(SyncMarket.Seating seats, out FrameworkElement? free)
+    {
+        const double side = 30;
+        var status = _sync.Status;
+        var row = new Grid();
+        free = null;
+        for (var index = 0; index < seats.Limit; index++)
+        {
+            FrameworkElement seat;
+            string name;
+            if (index < seats.Mine.Count)
+            {
+                var device = status.Devices.FirstOrDefault(device => device.Id == seats.Mine[index]);
+                var tile = new SyncDeviceTile(_palette, device?.Platform ?? SyncPlatform.Windows, side, animates: false);
+                tile.Update(Palette.GroupColor(device?.Color ?? status.DeviceColor), SyncDeviceLight.On);
+                (seat, name) = (tile.Element, device?.Name ?? status.DeviceName);
+            }
+            else if (index < seats.Used)
+            {
+                var person = Glyph(Icons.Person, 13, SyncTicket.Faded);
+                (person.HorizontalAlignment, person.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
+                seat = new Border { Width = side, Height = side, CornerRadius = new CornerRadius(side * 0.29), Background = Palette.Brush(SyncTicket.Ink, 0.1), Child = person };
+                name = L("别人的电脑", "Someone else's computer");
+            }
+            else
+            {
+                var computer = Glyph(Icons.Desktop, 15, SyncTicket.Faded);
+                (computer.HorizontalAlignment, computer.VerticalAlignment, computer.Opacity) = (HorizontalAlignment.Center, VerticalAlignment.Center, 0.45);
+                seat = new Border { Width = side, Height = side, Background = Palette.Brush(SyncTicket.Paper), Child = computer };
+                name = L("空着", "Free");
+            }
+            ToolTipService.SetToolTip(seat, name);
+            AutomationProperties.SetAccessibilityView(seat, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            seat.HorizontalAlignment = HorizontalAlignment.Center;
+            var number = Label(L($"{index + 1} 号机", $"Seat {index + 1}"), 11, index < seats.Used ? SyncTicket.Ink : SyncTicket.Faded, FontWeights.Medium);
+            number.HorizontalAlignment = HorizontalAlignment.Center;
+            var isFirst = index == 0;
+            var stub = SyncTicket.Piece(
+                new StackPanel { Spacing = 6, Padding = new Thickness(0, 9, 0, 13), Children = { number, seat } },
+                teeth: seats.Limit > 4 ? 4 : 6, isTop: false, hasNotches: true, hasLeft: isFirst, hasRight: index == seats.Limit - 1);
+            if (!isFirst)
+            {
+                var cut = SyncTicket.Cut(isVertical: true);
+                cut.Margin = new Thickness(0, 0, 0, 5);
+                stub.Children.Add(cut);
+            }
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(stub, index);
+            row.Children.Add(stub);
+            if (index == seats.Used) free = stub;
+        }
+        var line = SyncTicket.Cut();
+        line.Margin = new Thickness(6, 0, 6, 0);
+        Grid.SetColumnSpan(line, seats.Limit);
+        row.Children.Add(line);
+        return row;
+    }
+
+    /// <summary>把卡号给朋友，就像撕下一条给他。</summary>
+    private static void TearSyncSeat(FrameworkElement? seat, bool isTorn)
+    {
+        if (seat is null || !Motion.AnimationsEnabled) return;
+        if (seat.RenderTransform is not CompositeTransform turn)
+        {
+            seat.RenderTransform = turn = new CompositeTransform();
+            seat.RenderTransformOrigin = new Point(0.5, 0);
+        }
+        Motion.To(turn, "Rotation", isTorn ? 6 : 0, 0.22);
+        Motion.To(turn, "TranslateX", isTorn ? 2 : 0, 0.22);
+        Motion.To(turn, "TranslateY", isTorn ? 6 : 0, 0.22);
+    }
+
+    /// <param name="free">下一个空位，复制以后像要给出去一样翘起来。</param>
+    private Button BuildSyncPassCopy(FrameworkElement? free)
     {
         var text = Label(L("复制卡号", "Copy Pass"), 12, _palette.Accent, FontWeights.Medium);
         var button = PlainButton(_palette, text);
@@ -327,8 +392,11 @@ public sealed partial class SettingsWindow
             {
                 if (await _sync.RelaySettingsAsync() is not { Code: { Length: > 0 } code } || !_sync.CopySecret(code)) return;
                 text.Text = L("已复制", "Copied");
+                TearSyncSeat(free, isTorn: true);
                 await Task.Delay(1500);
-                if (!_closed) text.Text = L("复制卡号", "Copy Pass");
+                if (_closed) return;
+                text.Text = L("复制卡号", "Copy Pass");
+                TearSyncSeat(free, isTorn: false);
             }
             catch (Exception error) { Log.Error("复制卡号失败", error); }
         };
@@ -385,7 +453,7 @@ public sealed partial class SettingsWindow
     }
 
     /// <summary>先问过服务器，它说行才算数。</summary>
-    private async void AskSyncMarket(bool isOfficial, Func<Task<SyncRelayState?>> question)
+    private async void AskSyncMarket(bool isOfficial, Func<Task<SyncRelayState?>> question, bool printsTicket = false)
     {
         if (_syncMarketIsAsking) return;
         (_syncMarketIsAsking, _syncMarketError) = (true, null);
@@ -396,10 +464,24 @@ public sealed partial class SettingsWindow
             // 已经离开这一页的话，不用再说了。
             if (problem is null || _renderSync is null) _syncMarketDraft = null;
             else _syncMarketError = SyncMarket.Refuse(problem.Value, isOfficial);
+            if (problem is null && printsTicket) ShowSyncTicket();
         }
         catch (Exception error) { Log.Error("设置集市失败", error); }
         _syncMarketIsAsking = false;
         if (!_closed) _renderSync?.Invoke();
+    }
+
+    /// <summary>打开早早集市的小卡片，不在同步页时为 null。</summary>
+    private Action? _openSyncMarket;
+
+    /// <summary>打一张新票。正在添加电脑时不弹出来挡住下一步，图标下面会露出一截票，点开再看。</summary>
+    private async void ShowSyncTicket()
+    {
+        _syncHasNewTicket = true;
+        if (_renderSyncDetail is not null || CurrentSyncStep is not null) return;
+        // 等图标在线上站好。
+        await Task.Delay(600);
+        if (!_closed && _syncHasNewTicket && _renderSyncDetail is null && CurrentSyncStep is null) _openSyncMarket?.Invoke();
     }
 
     /// <summary>刷新正开着的早早集市小卡片，没有打开时为 null。</summary>
@@ -461,7 +543,7 @@ public sealed partial class SettingsWindow
             // 上面没有地址时，不留行距。
             if (_isStacked) Element.RowSpacing = choice == MarketChoice.Own ? 8 : 0;
             _code.Width = isBeside ? SettingsLayout.StandardSlot : double.NaN;
-            _code.PlaceholderText = choice == MarketChoice.Own ? L("邀请码", "Invite code") : L("共享卡卡号", "Shared Pass");
+            _code.PlaceholderText = choice == MarketChoice.Own ? L("邀请码", "Invite code") : L("上网卡卡号", "Net Pass");
             AutomationProperties.SetName(_code, _code.PlaceholderText);
             Changed?.Invoke();
         }
