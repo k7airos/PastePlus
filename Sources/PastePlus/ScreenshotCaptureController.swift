@@ -4309,6 +4309,29 @@ final class ScreenshotCaptureController: ObservableObject {
             }
         }
 
+        // 选区阶段（拖拽还没松手 / 工具栏还没出现）就按了复制或贴图：
+        // 先按松开鼠标提交当前拖选区域，再立即执行对应动作。
+        if phase == .selecting, let settings = appState?.settings {
+            let wantsCopy = settings.copyHotKey.matches(event)
+            let wantsPin = settings.pinHotKey.matches(event)
+            if wantsCopy || wantsPin {
+                guard !event.isARepeat else { return true }
+                let candidate = draftSelection ?? selection
+                guard let candidate, ScreenshotSelectionPolicy.isValidSelection(candidate) else {
+                    return true
+                }
+                pointerUp(at: NSEvent.mouseLocation)
+                if phase == .annotating {
+                    if wantsCopy {
+                        copyAndClose()
+                    } else {
+                        pinToScreen()
+                    }
+                }
+                return true
+            }
+        }
+
         // Configurable screenshot panel actions (annotation phase).
         if phase == .annotating, let settings = appState?.settings {
             if settings.copyHotKey.matches(event) {
