@@ -859,8 +859,14 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
     if ($Relay) {
         $codes = Join-Path $work 'relay-codes.json'
         $access = (& $Relay code -file $codes -name ci -devices 4 -days 365 -daily-mb 200 -monthly-mb 3072).Trim()
-        $server = Start-Process $Relay -PassThru -WindowStyle Hidden -ArgumentList '-listen', '127.0.0.1:45711', '-host', '127.0.0.1:45711', '-codes', $codes, '-usage', (Join-Path $work 'relay-usage.json')
+        # Start-Process 不会给带空格的路径加引号。
+        $serverLog = Join-Path $work 'relay.log'
+        $server = Start-Process $Relay -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog -ArgumentList "-listen 127.0.0.1:45711 -host 127.0.0.1:45711 -codes `"$codes`" -usage `"$(Join-Path $work 'relay-usage.json')`""
         try {
+            [void](Wait-Until '自己的服务器启动' {
+                if ($server.HasExited) { Fail "自己的服务器退出了：$(Get-Content -LiteralPath $serverLog -Raw)" }
+                Get-NetTCPConnection -LocalPort 45711 -State Listen -ErrorAction SilentlyContinue
+            })
             Show-SyncPage
             Press '^更多，已收起$'
             Press '^设置…$'
