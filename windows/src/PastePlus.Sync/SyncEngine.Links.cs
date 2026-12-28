@@ -614,6 +614,7 @@ public sealed partial class SyncEngine
             case SyncFetch fetch: Serve(fetch, link); break;
             case SyncDial: OpenBulk(id); break;
             case SyncDirectReport report: Receive(report, id); break;
+            case SyncHold hold: Receive(hold, id); break;
         }
     }
 

@@ -1534,7 +1534,10 @@ enum SyncEngineTests {
         let picture = noise(900, 700), file = source.appendingPathComponent("报告.bin")
         let bytes = try write(3 << 20, to: file)
         try await a.copy("第一条")
+        // 复制的时间由对方按「多久以前」换算，断线重连后会差几毫秒。人也不会同一刻复制两样。
+        try await Task.sleep(for: .milliseconds(200))
         try await a.copy(picture)
+        try await Task.sleep(for: .milliseconds(200))
         let deleted = try await a.capture(SyncClipContent(kind: .text, text: "后来从历史里删掉的")).publication.id!
         a.forget(deleted)
         try await a.copy(SyncClipContent(kind: .files, files: [file]))

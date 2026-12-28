@@ -39,7 +39,8 @@ final class SyncTestRelay: @unchecked Sendable {
 
     func stop() {
         try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
+        // waitUntilExit 要靠这个线程的 run loop 收到通知，在并发的测试里偶尔永远等不到。
+        while process.isRunning { usleep(2000) }
     }
 }
 
@@ -89,6 +90,7 @@ enum SyncRelayTests {
         ("windows joins", windowsJoinsThroughTheRelay),
         ("windows approves", windowsApprovesNewDevices),
         ("windows content", windowsContentArrivesIntact),
+        ("windows quota resumes", windowsResumesWhenDataReturns),
         ("windows slowness", windowsExplainsSlowTransfers),
         ("windows direct", windowsPrefersDirectConnections),
         ("windows key change", windowsLearnsTheNewKey),
@@ -332,6 +334,23 @@ enum SyncRelayTests {
         }, folder)
     }
 
+    /// 发送方也把原文件的位置记到了磁盘上，这时退出才接得上。
+    private static func waitUntilKept(by directory: URL) async {
+        let held = directory.appendingPathComponent("Held").path
+        await waitUntil("发送方也记下了") { (try? FileManager.default.contentsOfDirectory(atPath: held))?.contains { $0.hasPrefix("out-") } ?? false }
+    }
+
+    /// 一天一天地过，直到收全。断开时还在路上的不算收到，电脑忙的时候要多等一两天。
+    private static func waitForDays(_ nextDay: () async throws -> Void, _ what: String, _ isDone: () -> Bool, isPaused: () -> Bool) async throws {
+        for _ in 0..<4 {
+            try await nextDay()
+            await waitUntil("流量恢复") { isDone() || !isPaused() }
+            await waitUntil(what) { isDone() || isPaused() }
+            if isDone() { return }
+        }
+        SyncTestLog.current.fail("过了四天还没有\(what)")
+    }
+
     /// 今天的流量用完：文件停在半路，两台电脑都重开过，流量恢复后从断开的地方接着传，内容一个字节不差。
     private static func filesResumeWhenDataReturns(_ program: String) async throws {
         let (relay, nextDay, source) = try await daily(program)
@@ -352,6 +371,7 @@ enum SyncRelayTests {
         for isDirect in [true, false] {
             if isDirect { try a.deliver(SyncClipContent(kind: .files, files: [bundle]), to: b) } else { try await a.copy(SyncClipContent(kind: .files, files: [bundle])) }
             await b.expect("停在半路") { $0.transfers.last.map { $0.phase == .paused && $0.completed > 0 && $0.exceedsToday } ?? false }
+            await waitUntilKept(by: a.directory)
             let first = b.now.transfers.last!.completed
             try await a.restart()
             try await b.restart()
@@ -361,8 +381,10 @@ enum SyncRelayTests {
             try await nextDay()
             await b.expect("接着传，又用完") { $0.transfers.last.map { $0.phase == .paused && $0.completed > kept } ?? false }
             expectTrue(b.now.transfers.allSatisfy { $0.completed >= kept }, "从断开的地方接着传，不从头来")
-            try await nextDay()
-            await b.expect("收全") { $0.received.last?.content.files.count == 1 }
+            try await waitForDays(nextDay, "收全") { b.now.received.last?.isDirect == isDirect } isPaused: {
+                b.now.transfers.last?.phase == .paused && (a.status.relay.exhaustion == .day || b.status.relay.exhaustion == .day)
+            }
+            expectEqual(b.now.received.last?.content.files.count, 1)
             expectSame(b.now.received.last?.content.files.first)
             expectEqual(b.now.received.last?.isDirect, isDirect)
             for device in [a, b] {
@@ -400,8 +422,12 @@ enum SyncRelayTests {
         let original = try file(5 << 20, in: source)
         try await a.copy(SyncClipContent(kind: .files, files: [original]))
         await b.expect("停在半路") { $0.transfers.last?.phase == .paused }
+        // 又特意发了一次：并到停着的那一份，发送方也知道在等流量，不会一直显示 0%。
+        let token = try a.deliver(SyncClipContent(kind: .files, files: [original]), to: b)
+        await a.expect("也停在半路") { $0.deliveries.last.map { $0.id == token && $0.phase == .paused } ?? false }
         b.engine.connect(to: a.endpoint)
-        await b.expect("直接传完") { $0.received.last?.content.files.count == 1 }
+        await b.expect("直接传完") { $0.received.last?.content.files.count == 1 && $0.received.last?.isDirect == true }
+        await a.expect("得知送到") { $0.deliveries.last.map { $0.id == token && $0.phase == .delivered } ?? false }
         expectTrue(FileManager.default.contentsEqual(atPath: original.path, andPath: b.now.received.last!.content.files[0].path))
     }
 
@@ -717,6 +743,67 @@ enum SyncRelayTests {
         let token = UUID().uuidString.lowercased()
         pc.run("deliver", ["kind": "files", "files": [large.path], "to": mac.status.deviceID, "token": token])
         await pc.expect("指定发送也不行") { $0.deliveries.contains { $0.id == token && $0.reason == "RelayLimit" } }
+    }
+
+    /// 今天的流量用完，两台电脑都重开过，恢复后从断开的地方接着传。两个方向各来一次。
+    private static func windowsResumesWhenDataReturns(_ program: String, _ windows: String) async throws {
+        let (relay, nextDay, source) = try await daily(program)
+        let (mac, pc) = try await pairWithWindows(relay, windows)
+        defer { mac.shutDown(); pc.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        func restart() async throws {
+            try await mac.restart()
+            pc.run("restart")
+        }
+        func expectNothingLeft() async {
+            for directory in [mac.directory, pc.directory] {
+                for name in ["Held", "Incoming"] {
+                    let path = directory.appendingPathComponent(name).path
+                    await waitUntil("\(name) 清空") { (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty ?? true }
+                }
+            }
+        }
+
+        let there = try file(3 << 20, in: source)
+        try await mac.copy(SyncClipContent(kind: .files, files: [there]))
+        await pc.expect("停在半路") { $0.transfers.last?.phase == "Paused" }
+        // 又特意发了一次：并到停着的那一份，发送方也知道在等流量。
+        try mac.deliver(SyncClipContent(kind: .files, files: [there]), to: pc.id)
+        await mac.expect("停在半路") { $0.deliveries.last.map { $0.phase == .paused && $0.exceedsToday } ?? false }
+        await pc.expect("停在半路") { $0.transfers.last.map { $0.phase == "Paused" && $0.completed! > 0 } ?? false }
+        await waitUntilKept(by: mac.directory)
+        try await restart()
+        await pc.expect("重开以后还在") { $0.transfers.last?.phase == "Paused" }
+        let kept = pc.now.transfers.last!.completed!, count = pc.now.transfers.count
+        expectTrue(kept > 0)
+        await expectRelayed(mac, pc)
+        func isExhausted() -> Bool { mac.status.relay.exhaustion == .day || pc.now.status?.quota == "Day" }
+        try await waitForDays(nextDay, "收全") { pc.now.clips.last?.files?.count == 1 } isPaused: { pc.now.transfers.last?.phase == "Paused" && isExhausted() }
+        expectTrue(pc.now.transfers[count...].allSatisfy { $0.completed! >= kept }, "从断开的地方接着传，不从头来")
+        expectTrue(FileManager.default.contentsEqual(atPath: there.path, andPath: pc.now.clips.last!.files![0]))
+        await expectNothingLeft()
+
+        try await nextDay()
+        await expectRelayed(mac, pc)
+        let back = try file(3_500_000, in: source)
+        await pc.copy(["kind": "files", "files": [back.path]])
+        await mac.expect("停在半路") { $0.transfers.last.map { $0.phase == .paused && $0.completed > 0 && $0.exceedsToday } ?? false }
+        await waitUntilKept(by: pc.directory)
+        try await restart()
+        await mac.expect("重开以后还在") { $0.transfers.last.map { $0.phase == .paused && $0.completed > 0 } ?? false }
+        await expectRelayed(mac, pc)
+        try await waitForDays(nextDay, "收全") { mac.now.received.last?.content.files.count == 1 } isPaused: { mac.now.transfers.last?.phase == .paused && isExhausted() }
+        expectTrue(FileManager.default.contentsEqual(atPath: back.path, andPath: mac.now.received.last!.content.files[0].path))
+        await expectNothingLeft()
+
+        // 停在半路时取消，另一头也知道。
+        try await nextDay()
+        await expectRelayed(mac, pc)
+        let token = UUID().uuidString.lowercased()
+        pc.run("deliver", ["kind": "files", "files": [try file(4 << 20, in: source).path], "to": mac.status.deviceID, "token": token])
+        await pc.expect("停在半路") { $0.deliveries.last.map { $0.id == token && $0.phase == "Paused" } ?? false }
+        mac.engine.cancelTransfer(mac.now.transfers.last!.id)
+        await pc.expect("对方取消了") { $0.deliveries.last?.phase == "CancelledByPeer" }
+        await expectNothingLeft()
     }
 
     private static func windowsExplainsSlowTransfers(_ program: String, _ windows: String) async throws {

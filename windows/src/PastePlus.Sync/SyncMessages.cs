@@ -22,6 +22,7 @@ internal abstract record SyncMessage
         SyncRekey value => (Tagged("rekey", value, SyncJson.Wire.SyncRekey), []),
         SyncDirectReport value => (Tagged("direct", value, SyncJson.Wire.SyncDirectReport), []),
         SyncWait value => (Tagged("wait", value, SyncJson.Wire.SyncWait), []),
+        SyncHold value => (Tagged("hold", value, SyncJson.Wire.SyncHold), []),
         SyncBye value => (Tagged("bye", new SyncByeReason(SyncJson.Name(value.Reason)), SyncJson.Wire.SyncByeReason), []),
         _ => throw new SyncException(SyncError.Malformed),
     };
@@ -38,6 +39,7 @@ internal abstract record SyncMessage
         "rekey" => SyncJson.Decode(meta, SyncJson.Wire.SyncRekey),
         "direct" => SyncJson.Decode(meta, SyncJson.Wire.SyncDirectReport),
         "wait" => SyncJson.Decode(meta, SyncJson.Wire.SyncWait),
+        "hold" => SyncJson.Decode(meta, SyncJson.Wire.SyncHold),
         "bye" => new SyncBye(SyncJson.Rejection(SyncJson.Decode(meta, SyncJson.Wire.SyncByeReason).Reason)),
         // 更高版本新增的消息，忽略即可。
         _ => new SyncUnknownMessage(),

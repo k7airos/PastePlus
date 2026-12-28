@@ -153,6 +153,7 @@ public sealed partial class SyncEngine
         {
             ReviewRelaySettings();
             RemindOfPlan();
+            ReviewQuota();
             EmitStatus();
         };
         _relay.OnGuest = AdmitGuest;
@@ -267,7 +268,7 @@ public sealed partial class SyncEngine
             peer.IsCallingBulk = false;
             if (link is null)
             {
-                if (refusal is SyncRelayRefusal.Quota or SyncRelayRefusal.Month or SyncRelayRefusal.Closed) FailRelayedTransfers(id, SyncError.RelayQuota);
+                if (refusal is SyncRelayRefusal.Quota or SyncRelayRefusal.Month or SyncRelayRefusal.Closed) StopRelayedTransfers(id, canResume: refusal == SyncRelayRefusal.Quota);
                 return;
             }
             if (peer.Main is null) link.Close(); else StartRelayed(link);
@@ -276,11 +277,6 @@ public sealed partial class SyncEngine
 
     /// <summary>只能经过中继连上这台设备时，中继允许多大。</summary>
     private SyncRelayLimits? RelayLimits(string id) => _peers.GetValueOrDefault(id)?.Main is { IsRelayed: true } ? _relay.Limits : null;
-
-    private void FailRelayedTransfers(string id, SyncError error)
-    {
-        foreach (var transfer in _transfers.Values.Where(item => item.PeerId == id && item is { Link: null, Jobs.Count: > 0, IsSmall: false }).ToList()) End(transfer, SyncTransferPhase.Failed, error);
-    }
 
     // MARK: 新设备要先问过用户
 

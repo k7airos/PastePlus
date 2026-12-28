@@ -58,7 +58,10 @@ public class SyncConnectionTests
         var (file, bytes) = (Path.Combine(bench.NewFolder(), "报告.bin"), RandomNumberGenerator.GetBytes(3 << 20));
         await File.WriteAllBytesAsync(file, bytes);
         await a.CopyAsync("第一条");
+        // 复制的时间由对方按「多久以前」换算，断线重连后会差几毫秒。人也不会同一刻复制两样。
+        await Task.Delay(200);
         await a.CopyAsync(picture);
+        await Task.Delay(200);
         var (_, deleted) = await a.CaptureAsync(new SyncClipContent { Kind = SyncClipKind.Text, Text = "后来从历史里删掉的" });
         a.Forget(deleted.Id!.Value);
         await a.CopyFilesAsync(file);

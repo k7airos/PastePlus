@@ -130,7 +130,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
 
     func shutDown() {
         try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
+        while process.isRunning { usleep(2000) }
         try? FileManager.default.removeItem(at: directory)
     }
 }

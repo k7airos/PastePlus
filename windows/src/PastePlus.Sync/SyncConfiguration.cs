@@ -61,5 +61,7 @@ internal sealed record SyncTiming
     public double BulkPatience { get; init; } = 5;
     /// <summary>传到一半对方离线了，最多等它多久。</summary>
     public double TransferPatience { get; init; } = SyncEngine.ContentLifetime;
+    /// <summary>新的一天流量恢复时，各台电脑在这段时间里随机错开。</summary>
+    public double QuotaSpread { get; init; } = 300;
     public double PairingWindow { get; init; } = 300;
 }

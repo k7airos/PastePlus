@@ -303,6 +303,7 @@ internal sealed class DeviceChip
         if (_delivery is { } delivery)
         {
             if (delivery.Phase == OutgoingPhase.Waiting) return L("等它连上…", "Waiting…");
+            if (delivery.Phase == OutgoingPhase.Paused) return L("等流量恢复", "Waiting for data");
             if (isTile) return delivery.Percent ?? L("发送中", "Sending");
             return delivery.Percent is { } percent ? L($"正在发送 {percent}", $"Sending {percent}") : L("正在发送", "Sending");
         }
@@ -363,7 +364,7 @@ internal sealed class DeviceRing
     {
         // 一开始就有一小段，看得出已经在走。
         _target = Math.Max(_target, delivery.Phase == OutgoingPhase.Delivered ? 1 : Math.Max(0.07, delivery.Fraction));
-        _done.Opacity = delivery.Phase == OutgoingPhase.Waiting ? 0.4 : 1;
+        _done.Opacity = delivery.Phase is OutgoingPhase.Waiting or OutgoingPhase.Paused ? 0.4 : 1;
     }
 
     public void Complete(Color color)

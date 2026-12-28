@@ -78,6 +78,8 @@ public sealed class SyncController
         Hud.Cancelled += id => _engine?.CancelTransfer(id);
         Hud.DeliveryCancelled += Cancel;
         Outgoing.Changed += Hud.Update;
+        Outgoing.Paused += Hud.DidPause;
+        Hud.SteppedAside += Outgoing.ShowOnCards;
     }
 
     public SyncHud Hud { get; }
@@ -585,7 +587,7 @@ public sealed class SyncController
     {
         switch (status.Phase)
         {
-            case SyncTransferPhase.Running or SyncTransferPhase.Waiting:
+            case SyncTransferPhase.Running or SyncTransferPhase.Waiting or SyncTransferPhase.Paused:
                 if (status.Phase == SyncTransferPhase.Running) Pulse(status.Origin.DeviceId);
                 if (_receiving.TryGetValue(status.Id, out var transfer))
                 {

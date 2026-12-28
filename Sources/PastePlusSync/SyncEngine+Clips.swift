@@ -655,17 +655,18 @@ extension SyncEngine {
     }
 
     /// 在磁盘上记下收到了哪里。
-    private func keep(_ transfer: SyncTransfer) {
+    func keep(_ transfer: SyncTransfer) {
         guard let sink = transfer.jobs.first?.sink else { return }
-        var held = SyncHeldTransfer(
+        let held = SyncHeldTransfer(
             event: transfer.event, body: transfer.body, device: transfer.peerID, touchedAt: SyncClock.wallMillis,
             folder: transfer.folder, received: transfer.arrived, directs: transfer.directs, isRequested: transfer.isRequested
         )
         transfer.held = held
         files.async { [heldStore, weak self] in
             // 排在前面的几块都写完了，写到哪里以磁盘上的为准。
-            held.received = sink.settle()
-            do { try heldStore.save(held) } catch { self?.log("cannot keep a paused transfer: \(error.localizedDescription)") }
+            var settled = held
+            settled.received = sink.settle()
+            do { try heldStore.save(settled) } catch { self?.log("cannot keep a paused transfer: \(error.localizedDescription)") }
         }
     }
 

@@ -94,6 +94,10 @@ internal sealed class SyncTransferSink(SyncFileReceiver? receiver, long size = 0
         receiver?.Discard();
         _data = [];
     }
+
+    public long Settle() => receiver?.Settle() ?? 0;
+
+    public void Suspend() => receiver?.Suspend();
 }
 
 /// <summary>正在从另一台设备取的一次复制。</summary>
@@ -104,6 +108,15 @@ internal sealed class SyncTransfer(SyncClipEvent clip, SyncClipDraft draft, stri
     public SyncClipEvent Event { get; } = clip;
     public SyncClipDraft Draft { get; } = draft;
     public string PeerId { get; } = peerId;
+
+    /// <summary>随事件一起到的正文，停在半路时要一起记下来。</summary>
+    public byte[] Body { get; init; } = [];
+
+    /// <summary>流量用完时停在半路过，磁盘上记着一份。</summary>
+    public SyncHeldTransfer? Held { get; set; }
+
+    /// <summary>停在半路的话，过一天还能接着传。截图和文字不行，那台电脑不会为它们占一天内存。</summary>
+    public bool CanHold => Draft.Kind == SyncClipKind.Files && Jobs.Count == 1 && CopiedAt is null && !IsSmall;
 
     /// <summary>由用户点了「接收」。</summary>
     public bool IsRequested { get; } = isRequested;
@@ -126,7 +139,7 @@ internal sealed class SyncTransfer(SyncClipEvent clip, SyncClipDraft draft, stri
     public double? WaitingSince { get; set; }
 
     /// <summary>收到的文件放在这个名字的文件夹里。</summary>
-    public string Folder { get; } = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + SyncBytes.RandomId()[..6];
+    public string Folder { get; init; } = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + SyncBytes.RandomId()[..6];
 
     /// <summary>要另外去取的内容，一份取完再取下一份。准备好之前是空的。</summary>
     public IReadOnlyList<PendingBlob> Jobs { get; set; } = [];
@@ -156,7 +169,7 @@ public sealed partial class SyncEngine
 {
     private readonly SyncOutgoingStore _outgoing = new();
     private readonly Dictionary<SyncTimestamp, SyncTransfer> _transfers = [];
-    private readonly Dictionary<SyncTimestamp, (SyncClipEvent Event, SyncClipDraft Draft, string PeerId, double OfferedAt)> _offers = [];
+    private readonly Dictionary<SyncTimestamp, (SyncClipEvent Event, byte[] Body, SyncClipDraft Draft, string PeerId, double OfferedAt)> _offers = [];
     /// <summary>当前内容如果是其他设备复制的，这里记着是哪一次。</summary>
     private SyncClipEvent? _currentArrival;
     /// <summary>本机剪贴板上最近一次出现的内容。文件不记：别的工具搬来的可能只是个空壳。</summary>
@@ -325,7 +338,7 @@ public sealed partial class SyncEngine
 
     private void Serve(SyncFetch fetch, SyncLink link)
     {
-        if ((_outgoing.Blob(fetch.Blob) ?? DeliveredBlob(fetch.Blob)) is not { } blob || fetch.Index < 0 || fetch.Index >= blob.Reference.ChunkCount)
+        if ((_outgoing.Blob(fetch.Blob) ?? DeliveredBlob(fetch.Blob) ?? KeptBlob(fetch.Blob)) is not { } blob || fetch.Index < 0 || fetch.Index >= blob.Reference.ChunkCount)
         {
             link.SendMissingChunk(fetch.Blob, fetch.Index);
             return;
@@ -352,7 +365,9 @@ public sealed partial class SyncEngine
         _outgoing.Expire(now);
         ExpireDeliveries(now);
         foreach (var id in _offers.Where(offer => now - offer.Value.OfferedAt > CatchUpWindow).Select(offer => offer.Key).ToList()) WithdrawOffer(id);
-        foreach (var transfer in _transfers.Values.Where(transfer => now - transfer.WaitingSince > Configuration.Timing.TransferPatience).ToList())
+        foreach (var transfer in _transfers.Values.Where(transfer => transfer.Held is { } held
+            ? Math.Abs(SyncClock.WallMillis - held.TouchedAt) > SyncHeldStore.Lifetime
+            : now - transfer.WaitingSince > Configuration.Timing.TransferPatience).ToList())
         {
             End(transfer, SyncTransferPhase.Failed, SyncError.TimedOut);
         }
@@ -381,7 +396,7 @@ public sealed partial class SyncEngine
         if (_missed.Remove(clip.Id, out var copiedAt) && !_policy.HasSeen(clip.Id))
         {
             if (SyncClipDraft.Read(clip, message.Body) is not { } old || old.TransferSize > MissedLimits(id).Each) return;
-            Begin(new SyncTransfer(clip, old, id, OriginOf(clip), isRequested: false) { CopiedAt = copiedAt });
+            Begin(new SyncTransfer(clip, old, id, OriginOf(clip), isRequested: false) { Body = message.Body, CopiedAt = copiedAt });
             return;
         }
         var decision = _policy.DecideRemote(clip.Id, clip.Fingerprint, SyncClock.Now);
@@ -397,7 +412,7 @@ public sealed partial class SyncEngine
                 // 别的工具抢先把它搬到了本机，刚才被当成了本机的复制。接着往下走，把来源改过来。
                 if (_lastLocal?.Fingerprint != clip.Fingerprint && draft.Kind != SyncClipKind.Files) return;
                 _currentArrival = clip;
-                Accept(clip, draft, id, isNewest: false);
+                Accept(clip, message.Body, draft, id, isNewest: false);
                 return;
             case SyncRemoteDecision.Again:
                 if (_transfers.Values.Any(transfer => transfer.Event.Fingerprint == clip.Fingerprint && transfer.WaitingSince is null)) return;
@@ -407,14 +422,14 @@ public sealed partial class SyncEngine
                 return;
             case SyncRemoteDecision.HistoryOnly:
                 // 本机的复制在外面转了一圈又回来，历史里已经有了。
-                if (!_outgoing.Entries.Any(entry => entry.Event.Fingerprint == clip.Fingerprint)) Accept(clip, draft, id, isNewest: false);
+                if (!_outgoing.Entries.Any(entry => entry.Event.Fingerprint == clip.Fingerprint)) Accept(clip, message.Body, draft, id, isNewest: false);
                 return;
         }
-        _checking = AcceptUnlessHereAsync(_checking, clip, draft, id);
+        _checking = AcceptUnlessHereAsync(_checking, clip, message.Body, draft, id);
     }
 
     /// <summary>剪贴板上可能已经是这份内容：本机的复制被别的工具搬到那台设备，又当成那边的新复制发了回来。不用再收，也不提示。</summary>
-    private async Task AcceptUnlessHereAsync(Task previous, SyncClipEvent clip, SyncClipDraft draft, string id)
+    private async Task AcceptUnlessHereAsync(Task previous, SyncClipEvent clip, byte[] body, SyncClipDraft draft, string id)
     {
         // 前一份没问成，不影响后面的。
         await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -422,7 +437,7 @@ public sealed partial class SyncEngine
         Queue.Post(() =>
         {
             if (!_isRunning || Record(id) is null) return;
-            if (isHere) Log($"already on the clipboard, copied again on {id}"); else Accept(clip, draft, id, isNewest: true);
+            if (isHere) Log($"already on the clipboard, copied again on {id}"); else Accept(clip, body, draft, id, isNewest: true);
         });
     }
 
@@ -462,10 +477,10 @@ public sealed partial class SyncEngine
     }
 
     /// <param name="isNewest">是不是最近的一次复制。不是的话只进历史。</param>
-    private void Accept(SyncClipEvent clip, SyncClipDraft draft, string id, bool isNewest)
+    private void Accept(SyncClipEvent clip, byte[] body, SyncClipDraft draft, string id, bool isNewest)
     {
         if (isNewest && draft.Kind == SyncClipKind.Files) WithdrawOffers(clip.Id);
-        var transfer = new SyncTransfer(clip, draft, id, OriginOf(clip), isRequested: false);
+        var transfer = new SyncTransfer(clip, draft, id, OriginOf(clip), isRequested: false) { Body = body };
         if (draft.TransferSize > 0 && _lastLocal is { } local && local.Fingerprint == clip.Fingerprint && draft.IsCoveredBy(local.Content))
         {
             Deliver(local.Content, transfer);
@@ -482,8 +497,8 @@ public sealed partial class SyncEngine
         }
         else if (isNewest)
         {
-            _offers[clip.Id] = (clip, draft, id, SyncClock.Now);
-            Emit(new SyncEvent.Offered(clip.Id, OriginOf(clip), draft.Summary));
+            _offers[clip.Id] = (clip, body, draft, id, SyncClock.Now);
+            Emit(new SyncEvent.Offered(clip.Id, OriginOf(clip), draft.Summary, draft.Kind == SyncClipKind.Files && ExceedsToday(draft.TransferSize, id)));
         }
     }
 
@@ -503,7 +518,7 @@ public sealed partial class SyncEngine
     {
         if (!_offers.TryGetValue(id, out var offer)) return;
         WithdrawOffer(id);
-        Begin(new SyncTransfer(offer.Event, offer.Draft, offer.PeerId, OriginOf(offer.Event), isRequested: true));
+        Begin(new SyncTransfer(offer.Event, offer.Draft, offer.PeerId, OriginOf(offer.Event), isRequested: true) { Body = offer.Body });
     });
 
     public void DismissOffer(SyncTimestamp id) => Queue.Post(() => WithdrawOffer(id));
@@ -539,6 +554,10 @@ public sealed partial class SyncEngine
     private void Begin(SyncTransfer transfer)
     {
         _transfers[transfer.Event.Id] = transfer;
+        if (transfer.Draft.Kind == SyncClipKind.Files && transfer.CopiedAt is null)
+        {
+            transfer.Status = transfer.Status with { ExceedsToday = ExceedsToday(transfer.Draft.TransferSize, transfer.PeerId) };
+        }
         if (transfer.Draft.TransferSize > 0) Log($"receiving {transfer.Draft.TransferSize} bytes from {transfer.PeerId}");
         OnFiles(transfer, () => Prepare(transfer), jobs =>
         {
@@ -567,8 +586,8 @@ public sealed partial class SyncEngine
         return jobs;
     }
 
-    private SyncFileReceiver Receiver(IReadOnlyList<SyncFileItem> items, string folder) =>
-        new(items, Path.Combine(IncomingDirectory, folder), Path.Combine(ReceivedDirectory, folder));
+    private SyncFileReceiver Receiver(IReadOnlyList<SyncFileItem> items, string folder, long? written = null) =>
+        new(items, Path.Combine(IncomingDirectory, folder), Path.Combine(ReceivedDirectory, folder), written);
 
     private void CheckFreeSpace(long size)
     {
@@ -606,6 +625,11 @@ public sealed partial class SyncEngine
         if (RelayLimits(transfer.PeerId) is { } limit && transfer.Draft.TransferSize > limit.Transfer)
         {
             End(transfer, SyncTransferPhase.Failed, SyncError.RelayLimit);
+            return;
+        }
+        if (transfer.Held is not null && WaitsForQuota(main))
+        {
+            Pause(transfer);
             return;
         }
         // 中继正忙时会来回试几次，一直没有接通的话要记着等了多久。
@@ -775,6 +799,10 @@ public sealed partial class SyncEngine
             (transfer.NextRequest, transfer.NextArrival) = (0, 0);
             if (transfer.Job is null) Assemble(transfer);
         }
+        else if (transfer.Held is not null && (index + 1) % 64 == 0)
+        {
+            Keep(transfer);
+        }
         if (transfer.Link is { } link) Pump(link);
     }
 
@@ -809,6 +837,7 @@ public sealed partial class SyncEngine
         Emit(new SyncEvent.ClipReceived(new SyncIncomingClip(
             transfer.Event.Id, transfer.Event.Fingerprint, content, OriginOf(transfer.Event), transfer.IsRequested, transfer.Directs.Count > 0, transfer.CopiedAt)));
         Conclude(transfer.Directs, transfer.PeerId, SyncDirectState.Done);
+        LetGo(transfer);
         if (transfer.Jobs.Count == 0) return;
         var isEarly = transfer.Job is not null;
         Report(transfer, SyncTransferPhase.Finished);
@@ -863,6 +892,7 @@ public sealed partial class SyncEngine
         Discard(transfer.Jobs);
         Report(transfer, phase, failure);
         Conclude(transfer.Directs, transfer.PeerId, phase == SyncTransferPhase.Failed ? SyncDirectState.Failed : SyncDirectState.Cancelled, failure);
+        LetGo(transfer);
         if (transfer.Draft.TransferSize > 0)
         {
             Log($"stopped receiving from {transfer.PeerId} at {transfer.Status.Completed} of {transfer.Draft.TransferSize} bytes: {phase} {failure}");
@@ -904,5 +934,14 @@ public sealed partial class SyncEngine
     // MARK: 清理
 
     /// <summary>上次没传完就退出时留下的临时文件。</summary>
-    private void DiscardUnfinishedFiles() => _files.Post(() => SyncFolders.TryDelete(IncomingDirectory));
+    private void DiscardUnfinishedFiles()
+    {
+        // 停在半路的还要接着收。
+        var wanted = _transfers.Values.Select(transfer => transfer.Folder).ToHashSet(StringComparer.Ordinal);
+        _files.Post(() =>
+        {
+            if (!Directory.Exists(IncomingDirectory)) return;
+            foreach (var folder in Directory.GetDirectories(IncomingDirectory).Where(folder => !wanted.Contains(Path.GetFileName(folder)))) SyncFolders.TryDelete(folder);
+        });
+    }
 }

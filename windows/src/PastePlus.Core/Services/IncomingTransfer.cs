@@ -24,7 +24,7 @@ public sealed class IncomingTransfer
     /// <summary>已经到齐，正在写进历史。</summary>
     internal bool HasArrived { get; set; }
 
-    public bool IsWaiting => Status.Phase == SyncTransferPhase.Waiting;
+    public bool IsWaiting => Status.Phase is SyncTransferPhase.Waiting or SyncTransferPhase.Paused;
     public string Title => IsWaiting ? L("等待继续", "Waiting") : L("正在接收", "Receiving");
     public string Percent => $"{(int)(SyncHud.Fraction(Status) * 100)}%";
 }

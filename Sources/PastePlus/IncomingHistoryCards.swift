@@ -83,8 +83,10 @@ struct IncomingCardContent: View {
 /// 下拉面板里的一行。
 struct IncomingHistoryRow: View {
     @ObservedObject var transfer: IncomingTransfer
+    @ObservedObject private var theme = PanelThemeController.shared
 
     var body: some View {
+        let _ = theme.revision
         HStack(spacing: 8) {
             AppIcon(systemName: transfer.item.kind.panelFooterIcon, size: .xs, style: .badge(PanelDesign.textDim))
             Text(transfer.item.title)
@@ -114,8 +116,10 @@ struct IncomingHistoryRow: View {
 /// 下拉面板图片网格里的一格。
 struct IncomingHistoryTile: View {
     @ObservedObject var transfer: IncomingTransfer
+    @ObservedObject private var theme = PanelThemeController.shared
 
     var body: some View {
+        let _ = theme.revision
         let shape = PanelChromeShape(role: .card, corner: PanelDesign.tileCorner)
         shape
             .fill(PanelDesign.bgHighlight)
@@ -134,9 +138,11 @@ struct IncomingHistoryTile: View {
 /// 中间写着百分比的一圈进度。
 private struct IncomingProgressRing: View {
     @ObservedObject var transfer: IncomingTransfer
+    @ObservedObject private var theme = PanelThemeController.shared
     let side: CGFloat
 
     var body: some View {
+        let _ = theme.revision
         ZStack {
             Circle().stroke(PanelDesign.textMuted.opacity(0.2), lineWidth: 3)
             Circle()
@@ -190,9 +196,9 @@ private extension View {
 }
 
 extension SyncClipSummary {
-    static var resumesLater: String { L("流量恢复后自动继续", "Resumes when data is available") }
+    static var resumesLater: String { L("流量恢复后自动继续", "Resumes when data resets") }
     /// 发之前就知道今天传不完。
-    static var exceedsToday: String { L("今天的流量不够，剩下的恢复后自动继续", "Not enough data for today. The rest resumes when it's back.") }
+    static var exceedsToday: String { L("今天的流量不够，剩下的恢复后自动继续", "Not enough data for today. The rest resumes when it resets.") }
 }
 
 extension SyncTransferStatus {

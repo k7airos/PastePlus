@@ -610,6 +610,7 @@ internal static class PanelControls
         public const string Send = "\uE724";        // mac paperplane.fill（发送到设备）
         public const string Lock = "\uE72E";        // mac lock.fill（还没传完的内容）
         public const string Market = "\uE719";      // mac storefront（集市）
+        public const string Clock = "\uE823";       // mac hourglass（等流量恢复）
         public const string Wifi = "\uE701";        // mac wifi（局域网）
         public const string Network = "\uE968";     // mac point.3.connected.trianglepath.dotted（组网工具）
     }

@@ -33,6 +33,9 @@ internal sealed class SyncOutgoingStore
         /// <summary>上一次用到它的时间。</summary>
         public double UsedAt { get; set; } = sentAt;
 
+        /// <summary>停在半路的话，过一天还能接着传。</summary>
+        public bool IsResumable => Blobs is [{ Manifest: not null }];
+
         /// <summary>占着内存的字节数。文件只记了路径，不占。</summary>
         public long BytesInMemory { get; } = blobs.Sum(blob => blob.Data?.LongLength ?? 0);
     }

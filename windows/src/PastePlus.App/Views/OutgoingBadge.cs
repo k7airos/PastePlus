@@ -97,6 +97,7 @@ internal sealed class OutgoingBadge
         {
             OutgoingPhase.Sending => $"{(int)(delivery.FractionOf(_record) * 100)}%",
             OutgoingPhase.Waiting => L($"等「{name}」连上", $"Waiting for {name}"),
+            OutgoingPhase.Paused => L("等流量恢复", "Waiting for data"),
             OutgoingPhase.Delivered => L("已送到", "Delivered"),
             _ => L("没有送到", "Not delivered"),
         };
@@ -129,7 +130,7 @@ internal sealed class OutgoingBadge
         };
         Element.BorderBrush = Palette.Brush(ink, 0.55);
         _track.Stroke = _done.Stroke = Palette.Brush(color);
-        _done.Opacity = phase == OutgoingPhase.Waiting ? 0.4 : 1;
+        _done.Opacity = phase is OutgoingPhase.Waiting or OutgoingPhase.Paused ? 0.4 : 1;
         _ring.Visibility = glyph.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         _mark.Visibility = glyph.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (glyph.Length == 0) return;

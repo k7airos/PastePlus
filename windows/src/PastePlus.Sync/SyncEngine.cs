@@ -81,7 +81,8 @@ public sealed partial class SyncEngine
     {
         StopNetwork(SyncRejection.Stopped);
         SaveNow();
-        return true;
+        // 停在半路的要先记好，写好的也要落到磁盘上。
+        return _files.Invoke(() => true);
     });
 
     public void Update(SyncPreferences preferences) => Queue.Post(() =>
@@ -212,6 +213,9 @@ public sealed partial class SyncEngine
         (_currentArrival, _lastLocal) = (null, null);
         _missed.Clear();
         _recalls.Clear();
+        foreach (var transfer in _transfers.Values.Where(item => item.Held is not null).ToList()) Cancel(transfer);
+        _kept.Clear();
+        _files.Post(HeldStore.RemoveAll);
     }
 
     private void RotateKey(string? removing)
@@ -353,6 +357,7 @@ public sealed partial class SyncEngine
         foreach (var transfer in _transfers.Values.Where(transfer => transfer.PeerId == id).ToList()) Cancel(transfer);
         foreach (var offer in _offers.Where(offer => offer.Value.PeerId == id).Select(offer => offer.Key).ToList()) WithdrawOffer(offer);
         FailDeliveries(id);
+        foreach (var item in _kept.Where(item => item.Held.Device == id).ToList()) ReleaseKept(item.Held.Event.Id, id);
     }
 
     // MARK: 存盘与状态
@@ -439,6 +444,7 @@ public sealed partial class SyncEngine
         UpdateRelay();
         ReviewInvite();
         RegisterInvite();
+        RestoreHeld();
         DiscardUnfinishedFiles();
         DialEveryone();
         EmitStatus();
@@ -451,8 +457,13 @@ public sealed partial class SyncEngine
         _isRunning = false;
         _housekeeping?.Cancel();
         _housekeeping = null;
-        foreach (var transfer in _transfers.Values.ToList()) Cancel(transfer);
+        foreach (var transfer in _transfers.Values.ToList())
+        {
+            if (transfer.Held is null) Cancel(transfer); else Suspend(transfer);
+        }
         CancelDeliveries();
+        _kept.Clear();
+        (_exhaustedAt, _isSpreading) = (null, false);
         foreach (var id in _offers.Keys.ToList()) WithdrawOffer(id);
         foreach (var peer in _peers.Values)
         {
@@ -521,6 +532,7 @@ public sealed partial class SyncEngine
             DialUnknownThroughRelay();
         }
         ExpireOutgoing(now);
+        ExpireKept();
         SyncBuffer.Trim();
         // 「正在连接」和「离线」的分界只看过了多久，没有别的事情会来提醒。
         EmitStatus();

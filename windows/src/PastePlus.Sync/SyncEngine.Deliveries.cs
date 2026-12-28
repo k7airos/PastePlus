@@ -11,7 +11,8 @@ internal sealed class SyncDelivery(SyncOutgoingStore.Entry entry, SyncDeliverySt
     public SyncTransferPace Pace { get; } = new();
 
     /// <summary>对方断开以后等多久。文件只记了路径，可以等久一点；其他内容占着内存。</summary>
-    public double Patience => Entry.Blobs.Count == 0 || Entry.BytesInMemory > 0 ? SyncEngine.CatchUpWindow : SyncEngine.ContentLifetime;
+    public double Patience => Status.Phase == SyncDeliveryPhase.Paused ? SyncHeldStore.Lifetime / 1000.0
+        : Entry.Blobs.Count == 0 || Entry.BytesInMemory > 0 ? SyncEngine.CatchUpWindow : SyncEngine.ContentLifetime;
 }
 
 /// <summary>
@@ -47,6 +48,7 @@ public sealed partial class SyncEngine
         var id = _policy.StartDelivery(clip.Fingerprint, SyncClock.Now, SyncClock.WallMillis);
         var entry = Pack(clip, id, isDirect: true);
         status = status with { Total = entry.Blobs.Sum(blob => blob.Reference.Size) };
+        status = status with { ExceedsToday = entry.IsResumable && ExceedsToday(status.Total, device) };
         if (RelayLimits(device) is { } limit && status.Total > limit.Transfer)
         {
             Emit(new SyncEvent.DeliveryChanged(status with { Phase = SyncDeliveryPhase.Failed, Failure = SyncError.RelayLimit }));
@@ -70,13 +72,18 @@ public sealed partial class SyncEngine
     {
         if (!_deliveries.TryGetValue(id, out var delivery)) return;
         FinishDelivery(id, SyncDeliveryPhase.Cancelled);
+        ReleaseKept(id, delivery.Status.DeviceId);
         if (_peers.GetValueOrDefault(delivery.Status.DeviceId) is not { } peer) return;
         if (peer.Main is { } link) Send(SyncDirectReport.Create(id, SyncDirectState.Cancelled), link); else peer.Cancelled.Add(id);
     }
 
     private void CancelDeliveries()
     {
-        foreach (var id in _deliveries.Keys.ToList()) CancelDelivery(id);
+        foreach (var id in _deliveries.Keys.ToList())
+        {
+            // 停在半路的不告诉对方：原文件的位置记在磁盘上，下次接着传。
+            if (_kept.Exists(item => item.Held.Event.Id == id)) FinishDelivery(id, SyncDeliveryPhase.Cancelled); else CancelDelivery(id);
+        }
     }
 
     private void FailDeliveries(string device)
@@ -115,6 +122,14 @@ public sealed partial class SyncEngine
         foreach (var (_, delivery) in DeliveriesTo(device).Where(item => item.Value.Status.Phase == SyncDeliveryPhase.Running)) Update(delivery, SyncDeliveryPhase.Waiting);
     }
 
+    /// <summary>对方说今天的流量用完了，停在半路。</summary>
+    private void PauseDelivery(SyncTimestamp id, string device)
+    {
+        if (_deliveries.GetValueOrDefault(id) is not { } delivery || delivery.Status.DeviceId != device) return;
+        delivery.TouchedAt = SyncClock.Now;
+        Update(delivery, SyncDeliveryPhase.Paused);
+    }
+
     /// <summary>重新连上了：没有结果的再说一遍。对方已经在收的话，会接着收，不会从头来。</summary>
     private void ResumeDeliveries(SyncPeer peer, SyncLink link)
     {
@@ -135,6 +150,8 @@ public sealed partial class SyncEngine
 
     private void Receive(SyncDirectReport report, string device)
     {
+        // 有了结果，原文件不用再留着。
+        if (report.State is SyncDirectState.Done or SyncDirectState.Declined or SyncDirectState.Cancelled or SyncDirectState.Failed) ReleaseKept(report.Id, device);
         if (!_deliveries.TryGetValue(report.Id, out var delivery) || delivery.Status.DeviceId != device)
         {
             if (report.Id.Device == device && report.State == SyncDirectState.Cancelled) WithdrawArrival(report.Id);
@@ -202,11 +219,14 @@ public sealed partial class SyncEngine
             _policy.AcceptDelivery(running.Event.Id, clip.Fingerprint, SyncClock.Now);
             running.Directs.Add(clip.Id);
             running.Status = running.Status with { IsDirect = true };
+            // 停在半路的，重开以后也要记得还有人在等结果。
+            if (running.Held is not null) Keep(running);
             Report(running, running.Status.Phase, isForced: true);
+            if (running.Status.Phase == SyncTransferPhase.Paused) TellHold(running);
             return;
         }
         foreach (var id in _offers.Where(offer => offer.Value.Event.Fingerprint == clip.Fingerprint).Select(offer => offer.Key).ToList()) WithdrawOffer(id);
-        var transfer = new SyncTransfer(clip, draft, device, OriginOf(clip), isRequested: false);
+        var transfer = new SyncTransfer(clip, draft, device, OriginOf(clip), isRequested: false) { Body = message.Body };
         transfer.Directs.Add(clip.Id);
         transfer.Status = transfer.Status with { IsDirect = true };
         if (draft.TransferSize > 0 && _lastLocal is { } local && local.Fingerprint == clip.Fingerprint && draft.IsCoveredBy(local.Content))
@@ -232,6 +252,11 @@ public sealed partial class SyncEngine
     private void TellSender(SyncTransfer transfer)
     {
         if (_peers.GetValueOrDefault(transfer.PeerId)?.Main is not { } link) return;
+        if (transfer.Status.Phase == SyncTransferPhase.Paused)
+        {
+            TellHold(transfer);
+            return;
+        }
         foreach (var id in transfer.Directs) Send(SyncDirectReport.Create(id, SyncDirectState.Running, transfer.Status.Completed), link);
     }
 

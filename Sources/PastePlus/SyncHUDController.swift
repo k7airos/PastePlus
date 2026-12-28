@@ -93,7 +93,7 @@ final class SyncHUDController: ObservableObject {
             // 可能要等到明天，不一直占着屏幕：说一声就收起，历史里的卡片还在。
             guard finish(id) else { return }
             show(
-                L("今天的流量用完了", "Today's data is used up"), detail: "\(transfer.line) · \(transfer.amount)\n\(SyncClipSummary.resumesLater)", symbol: "hourglass"
+                L("今天的流量用完了", "Today's data is used up"), detail: "\(transfer.summary.label) · \(transfer.amount)\n\(SyncClipSummary.resumesLater)", symbol: "hourglass"
             )
         case .finished:
             let wasShown = finish(id)
@@ -169,7 +169,7 @@ final class SyncHUDController: ObservableObject {
         refresh()
     }
 
-    /// 可能要等到明天，不一直占着屏幕。原来的卡片上还看得到。
+    /// 可能要等到明天，不一直占着屏幕，转到原来的卡片上接着显示。
     func didPause(_ delivery: OutgoingDelivery) {
         guard delivery.isInHUD else {
             return show(
@@ -180,6 +180,7 @@ final class SyncHUDController: ObservableObject {
             try? await Task.sleep(for: .seconds(9))
             guard delivery.phase == .paused else { return }
             delivery.isInHUD = false
+            delivery.showsOnCards = true
             outgoing.removeAll { $0 === delivery }
             refresh()
         }
@@ -383,7 +384,7 @@ private struct SyncHUDView: View {
         var text = "\(transfer.summary.label)\n\(transfer.amount)"
         guard let outlook = transfer.outlook else { return text }
         if transfer.phase == .running, let speed = transfer.bytesPerSecond { text += " · \(SyncClipSummary.format(speed))/s" }
-        return [text, outlook, transfer.exceedsToday ? SyncClipSummary.exceedsToday : nil, slowness(of: transfer.origin.deviceID)].compactMap(\.self).joined(separator: "\n")
+        return [text, outlook, transfer.exceedsToday ? SyncClipSummary.exceedsToday : slowness(of: transfer.origin.deviceID)].compactMap(\.self).joined(separator: "\n")
     }
 
     private func closeButton(_ label: String, action: @escaping () -> Void) -> some View {
@@ -481,7 +482,7 @@ private struct SyncHUDOutgoingCard: View {
         case .waiting: "\(delivery.label)\n\(L("对方上线后继续", "Resumes when it's back online"))"
         case .paused: "\([delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "))\n\(SyncClipSummary.resumesLater)"
         case .sending:
-            [[delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "), delivery.exceedsToday ? SyncClipSummary.exceedsToday : nil, slowness(of: delivery.deviceID)].compactMap(\.self).joined(separator: "\n")
+            [[delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "), delivery.exceedsToday ? SyncClipSummary.exceedsToday : slowness(of: delivery.deviceID)].compactMap(\.self).joined(separator: "\n")
         default: [delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · ")
         }
     }

@@ -170,7 +170,11 @@ extension SyncEngine {
             policy.acceptDelivery(running.event.id, event.fingerprint, now: SyncClock.now)
             running.directs.append(event.id)
             running.status.isDirect = true
-            return report(running, running.status.phase, isForced: true)
+            // 停在半路的，重开以后也要记得还有人在等结果。
+            if isHeld(running) { keep(running) }
+            report(running, running.status.phase, isForced: true)
+            if running.status.phase == .paused { tellHold(running) }
+            return
         }
         for (id, offer) in offers where offer.event.fingerprint == event.fingerprint { withdrawOffer(id) }
         let transfer = SyncTransfer(event: event, body: body, draft: draft, peerID: device, origin: origin(of: event), isRequested: false)

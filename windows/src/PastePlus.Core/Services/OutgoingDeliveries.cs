@@ -8,6 +8,8 @@ public enum OutgoingPhase
     Sending,
     /// <summary>对方刚断开，连上后继续。</summary>
     Waiting,
+    /// <summary>今天的流量用完了，恢复后继续。</summary>
+    Paused,
     Delivered,
     Cancelled,
     Failed,
@@ -15,7 +17,7 @@ public enum OutgoingPhase
 
 public static class OutgoingPhases
 {
-    public static bool IsFinished(this OutgoingPhase phase) => phase is not (OutgoingPhase.Sending or OutgoingPhase.Waiting);
+    public static bool IsFinished(this OutgoingPhase phase) => phase is not (OutgoingPhase.Sending or OutgoingPhase.Waiting or OutgoingPhase.Paused);
 }
 
 /// <summary>用户发给一台设备的一次内容，可能有好几条。对应 mac 的 OutgoingDelivery，只在界面线程上使用。</summary>
@@ -58,6 +60,9 @@ public sealed class OutgoingDelivery
     /// <summary>没有送到的原因，只在失败时有。</summary>
     public string? Failure { get; private set; }
 
+    /// <summary>今天剩下的流量传不完。</summary>
+    public bool ExceedsToday { get; internal set; }
+
     /// <summary>进度显示在原来的卡片上。设备栏还显示着的时候不重复显示。</summary>
     public bool ShowsOnCards { get; internal set; }
 
@@ -98,6 +103,7 @@ public sealed class OutgoingDelivery
         var parts = _parts.Values;
         if (parts.Any(part => part.Phase == OutgoingPhase.Sending)) return (OutgoingPhase.Sending, null);
         if (parts.Any(part => part.Phase == OutgoingPhase.Waiting)) return (OutgoingPhase.Waiting, null);
+        if (parts.Any(part => part.Phase == OutgoingPhase.Paused)) return (OutgoingPhase.Paused, null);
         if (parts.FirstOrDefault(part => part.Phase == OutgoingPhase.Failed)?.Failure is { } reason)
         {
             var missing = parts.Count(part => part.Phase != OutgoingPhase.Delivered);
@@ -138,6 +144,9 @@ public sealed class OutgoingDeliveries(Action<TimeSpan, Action>? schedule = null
     /// <summary>一次发送有了结果，或者被取消。</summary>
     public event Action<OutgoingDelivery>? Finished;
 
+    /// <summary>流量用完，停在半路。</summary>
+    public event Action<OutgoingDelivery>? Paused;
+
     public OutgoingDelivery? ForRecord(Guid record) => _byRecord.GetValueOrDefault(record);
 
     /// <summary>还没有结果的那次发送。</summary>
@@ -166,13 +175,18 @@ public sealed class OutgoingDeliveries(Action<TimeSpan, Action>? schedule = null
         {
             SyncDeliveryPhase.Running => (OutgoingPhase.Sending, null),
             SyncDeliveryPhase.Waiting => (OutgoingPhase.Waiting, null),
+            SyncDeliveryPhase.Paused => (OutgoingPhase.Paused, null),
             SyncDeliveryPhase.Delivered => (OutgoingPhase.Delivered, null),
             SyncDeliveryPhase.Cancelled => (OutgoingPhase.Cancelled, null),
             SyncDeliveryPhase.CancelledByPeer => (OutgoingPhase.Failed, L("对方取消了接收", "It was cancelled on the other computer")),
             SyncDeliveryPhase.Declined => (OutgoingPhase.Failed, L("那边关了接收", "Receiving is turned off there")),
             _ => (OutgoingPhase.Failed, (string?)Explain(status.Failure)),
         };
+        var delivery = _byToken.GetValueOrDefault(status.Id);
+        if (status.ExceedsToday && delivery is not null) delivery.ExceedsToday = true;
+        var wasPaused = delivery?.Phase == OutgoingPhase.Paused;
         Update(status.Id, fraction, phase, failure);
+        if (delivery?.Phase == OutgoingPhase.Paused && !wasPaused) Paused?.Invoke(delivery);
     }
 
     internal void Fail(Guid token, Exception error) => Update(token, null, OutgoingPhase.Failed, Explain((error as SyncException)?.Error));

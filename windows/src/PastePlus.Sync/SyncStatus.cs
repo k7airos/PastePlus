@@ -128,6 +128,8 @@ public enum SyncTransferPhase
     Running,
     /// <summary>对方不在线，连上后继续。</summary>
     Waiting,
+    /// <summary>今天的流量用完了，恢复后自动接着传。</summary>
+    Paused,
     Finished,
     Cancelled,
     Failed,
@@ -137,15 +139,18 @@ public enum SyncTransferPhase
 /// <param name="Failure">失败的原因，只在 <see cref="SyncTransferPhase.Failed"/> 时有。</param>
 /// <param name="IsRequested">由用户点了「接收」。</param>
 /// <param name="IsDirect">另一台设备上的人指定发到这里来的。</param>
+/// <param name="ExceedsToday">今天剩下的流量传不完，剩下的恢复后接着传。</param>
 public sealed record SyncTransferStatus(
     SyncTimestamp Id, SyncClipOrigin Origin, SyncClipSummary Summary, long Completed, long? BytesPerSecond,
-    SyncTransferPhase Phase, SyncError? Failure, bool IsRequested, bool IsDirect = false);
+    SyncTransferPhase Phase, SyncError? Failure, bool IsRequested, bool IsDirect = false, bool ExceedsToday = false);
 
 public enum SyncDeliveryPhase
 {
     Running,
     /// <summary>对方刚断开，连上后继续。</summary>
     Waiting,
+    /// <summary>今天的流量用完了，恢复后自动接着传。</summary>
+    Paused,
     /// <summary>对方已经收全。</summary>
     Delivered,
     /// <summary>对方关了接收。</summary>
@@ -162,9 +167,10 @@ public enum SyncDeliveryPhase
 /// 只在 <see cref="SyncDeliveryPhase.Failed"/> 时有。<see cref="SyncError.Closed"/> 是对方不在线，
 /// <see cref="SyncError.SourceUnavailable"/> 是原文件变了或不在了。
 /// </param>
+/// <param name="ExceedsToday">今天剩下的流量传不完，剩下的恢复后接着传。</param>
 public sealed record SyncDeliveryStatus(
     Guid Id, string DeviceId, long Total = 0, long Completed = 0, long? BytesPerSecond = null,
-    SyncDeliveryPhase Phase = SyncDeliveryPhase.Running, SyncError? Failure = null);
+    SyncDeliveryPhase Phase = SyncDeliveryPhase.Running, SyncError? Failure = null, bool ExceedsToday = false);
 
 /// <summary>正在等待配对的设备。</summary>
 public sealed record SyncNearbyDevice(string Id, string Name, SyncPlatform Platform);
@@ -210,7 +216,7 @@ public abstract record SyncEvent
     public sealed record ClipReceived(SyncIncomingClip Clip) : SyncEvent;
 
     /// <summary>太大、没有自动接收的内容，等用户决定。</summary>
-    public sealed record Offered(SyncTimestamp Id, SyncClipOrigin Origin, SyncClipSummary Summary) : SyncEvent;
+    public sealed record Offered(SyncTimestamp Id, SyncClipOrigin Origin, SyncClipSummary Summary, bool ExceedsToday = false) : SyncEvent;
 
     /// <summary>有了更新的复制，或内容已经开始接收，之前的卡片可以收起。</summary>
     public sealed record OfferWithdrawn(SyncTimestamp Id) : SyncEvent;

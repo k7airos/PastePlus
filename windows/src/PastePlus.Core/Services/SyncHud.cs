@@ -18,6 +18,7 @@ public enum SyncHudIcon
     Cancelled,
     History,
     Market,
+    Clock,
 }
 
 /// <summary>卡片上的按钮。</summary>
@@ -72,6 +73,8 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     public event Action<SyncTimestamp>? Cancelled;
     public event Action<SyncHudAction>? ActionRequested;
     public event Action<OutgoingDelivery>? DeliveryCancelled;
+    /// <summary>停在半路的发送不再占着角落了。</summary>
+    public event Action<OutgoingDelivery>? SteppedAside;
 
     // ───────────── 大内容 ─────────────
 
@@ -124,6 +127,10 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
                 {
                     _schedule(TimeSpan.FromSeconds(1), () => Reveal(id));
                 }
+                break;
+            case SyncTransferPhase.Paused:
+                // 可能要等到明天，不一直占着屏幕：说一声就收起，历史里的卡片还在。
+                if (Finish(id)) Show(OutOfData, $"{Label(transfer.Summary)} · {Amount(transfer)}\n{ResumesLater}", SyncHudIcon.Clock);
                 break;
             case SyncTransferPhase.Finished:
                 var wasShown = Finish(id);
@@ -262,6 +269,23 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
         if (_outgoing.Contains(delivery)) Refresh();
     }
 
+    /// <summary>可能要等到明天，不一直占着屏幕，转到原来的卡片上接着显示。</summary>
+    public void DidPause(OutgoingDelivery delivery)
+    {
+        if (!delivery.IsInHud)
+        {
+            Show(OutOfData, $"{delivery.Label}\n{ResumesLater}", SyncHudIcon.Clock);
+            return;
+        }
+        _schedule(TimeSpan.FromSeconds(9), () =>
+        {
+            if (delivery.Phase != OutgoingPhase.Paused) return;
+            delivery.IsInHud = false;
+            if (_outgoing.Remove(delivery)) Refresh();
+            SteppedAside?.Invoke(delivery);
+        });
+    }
+
     /// <summary>一次发送有了结果，而设备栏已经不在了。</summary>
     /// <param name="isPanelVisible">历史面板还开着的话，送到了由卡片上的勾来说，这里只说没送到的。</param>
     public void DidFinish(OutgoingDelivery delivery, bool isPanelVisible)
@@ -285,6 +309,7 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     {
         OutgoingPhase.Sending => L($"正在发送到「{delivery.DeviceName}」", $"Sending to “{delivery.DeviceName}”"),
         OutgoingPhase.Waiting => L($"「{delivery.DeviceName}」不在线", $"“{delivery.DeviceName}” is offline"),
+        OutgoingPhase.Paused => OutOfData,
         OutgoingPhase.Delivered => L($"已送到「{delivery.DeviceName}」", $"Delivered to “{delivery.DeviceName}”"),
         OutgoingPhase.Cancelled => L("已取消发送", "Sending cancelled"),
         _ => L($"没有送到「{delivery.DeviceName}」", $"Not delivered to “{delivery.DeviceName}”"),
@@ -295,15 +320,26 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
         // 好几条时，原因里已经说了一共几条。
         OutgoingPhase.Failed => delivery.Count > 1 ? delivery.Failure! : $"{delivery.Label}\n{delivery.Failure}",
         OutgoingPhase.Waiting => $"{delivery.Label}\n{L("对方上线后继续", "Resumes when it's back online")}",
-        OutgoingPhase.Sending when delivery.Percent is { } percent => slowness is { } cause ? $"{delivery.Label} · {percent}\n{SyncMarket.Brief(cause)}" : $"{delivery.Label} · {percent}",
+        OutgoingPhase.Paused => $"{Portion(delivery)}\n{ResumesLater}",
+        OutgoingPhase.Sending => Lines(Portion(delivery), Remark(delivery.ExceedsToday, slowness)),
         _ => delivery.Label,
     };
+
+    /// <summary>例如“3 条内容 · 35%”。</summary>
+    private static string Portion(OutgoingDelivery delivery) => delivery.Percent is { } percent ? $"{delivery.Label} · {percent}" : delivery.Label;
+
+    /// <summary>小卡片最多四行，只说更要紧的那一句。</summary>
+    private static string? Remark(bool exceedsToday, SyncSlowness? slowness) =>
+        exceedsToday ? RunsOutToday : slowness is { } cause ? SyncMarket.Brief(cause) : null;
+
+    private static string Lines(params string?[] lines) => string.Join('\n', lines.Where(line => line is not null));
 
     public static SyncHudIcon Icon(OutgoingDelivery delivery) => delivery.Phase switch
     {
         OutgoingPhase.Delivered => SyncHudIcon.Done,
         OutgoingPhase.Cancelled => SyncHudIcon.Cancelled,
         OutgoingPhase.Failed => SyncHudIcon.Warning,
+        OutgoingPhase.Paused => SyncHudIcon.Clock,
         _ => SyncHudIcon.Send,
     };
 
@@ -365,6 +401,14 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
 
     // ───────────── 文案 ─────────────
 
+    private static string OutOfData => L("今天的流量用完了", "Today's data is used up");
+    private static string ResumesLater => L("流量恢复后自动继续", "Resumes when data resets");
+    /// <summary>发之前就知道今天传不完。</summary>
+    private static string RunsOutToday => L("今天的流量不够，剩下的恢复后自动继续", "Not enough data for today. The rest resumes when it resets.");
+
+    /// <summary>等用户决定的那份内容的说明。</summary>
+    public static string Detail(SyncEvent.Offered offer) => Lines(Line(offer.Summary), offer.ExceedsToday ? RunsOutToday : null);
+
     public static SyncHudIcon Icon(SyncClipSummary summary) => summary.Kind switch
     {
         SyncClipKind.Text => SyncHudIcon.Text,
@@ -400,7 +444,7 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
         var text = $"{Label(transfer.Summary)}\n{Amount(transfer)}";
         if (Outlook(transfer) is not { } outlook) return text;
         if (transfer is { Phase: SyncTransferPhase.Running, BytesPerSecond: { } speed }) text += $" · {Size(speed)}/s";
-        return slowness is { } cause ? $"{text}\n{outlook}\n{SyncMarket.Brief(cause)}" : $"{text}\n{outlook}";
+        return Lines(text, outlook, Remark(transfer.ExceedsToday, slowness));
     }
 
     /// <summary>传了几分之几，0 到 1。</summary>
@@ -414,6 +458,7 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     public static string? Outlook(SyncTransferStatus transfer)
     {
         if (transfer.Phase == SyncTransferPhase.Waiting) return L("对方上线后继续", "Resumes when it's back online");
+        if (transfer.Phase == SyncTransferPhase.Paused) return ResumesLater;
         if (transfer.BytesPerSecond is not > 0) return null;
         var minutes = (transfer.Summary.Size - transfer.Completed) / (double)transfer.BytesPerSecond / 60;
         switch (minutes)
