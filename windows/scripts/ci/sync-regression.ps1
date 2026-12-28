@@ -869,14 +869,14 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
             }
             Scroll-Page -120
             Snap '31-sync-server-form'
-            # 开通后票会从线上的图标那里弹出来，先回到能看见图标的地方。
-            Scroll-Page 120
             Press '^开通$'
+            Scroll-Page 120
             [void](Require-Element $settings '，\d / 4 台在用' '连上了自己的服务器' 20000)
-            [void](Require-Element $settings '^4 号机$' '打出一张四联票')
-            Snap '31-sync-ticket' 2500
-            [SyncInput]::Chord(0x1B)
             Snap '31-sync-server'
+            Press '，\d / 4 台在用'
+            [void](Require-Element $settings '^4 号机$' '点开是四联票')
+            Snap '31-sync-ticket' 1500
+            [SyncInput]::Chord(0x1B)
         } finally { Stop-Process $server -Force -ErrorAction SilentlyContinue }
     }
 
