@@ -472,6 +472,33 @@ struct SettingsPanelView: View {
 
     // MARK: - Detail
 
+    private func persistenceNotice(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Label(message, appSymbol: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PanelDesign.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !appState.persistenceLoadState.isWriteProtected {
+                Button {
+                    appState.persistenceMessage = nil
+                } label: {
+                    Image(appSymbol: "xmark", pointSize: 10)
+                        .foregroundStyle(PanelDesign.textMuted)
+                        .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("关闭提示", "Dismiss"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(PanelDesign.warning.opacity(0.12))
+        .clipShape(PanelChromeShape(role: .control, corner: 8))
+    }
+
     private dynamic var detail: ViewPart<some View> { ViewPart {
         let matches = isSearching ? searchMatches : []
         return ScrollViewReader { scrollProxy in
@@ -507,15 +534,7 @@ struct SettingsPanelView: View {
                         .padding(.top, 24)
 
                         if let persistenceMessage = appState.persistenceMessage {
-                            Label(persistenceMessage, appSymbol: "exclamationmark.triangle.fill")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(PanelDesign.warning)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(PanelDesign.warning.opacity(0.12))
-                                .clipShape(PanelChromeShape(role: .control, corner: 8))
+                            persistenceNotice(persistenceMessage)
                         }
 
                         Group {

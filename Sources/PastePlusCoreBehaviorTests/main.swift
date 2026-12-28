@@ -7764,6 +7764,9 @@ struct PastePlusCoreBehaviorTests {
             PersistenceLoadStateDiagnostic.label(for: .corrupt("~/secret/path")),
             "corrupt"
         )
+        // 只有停止写入时提示不能关；迁移完成、从备份恢复和普通的保存失败都能关掉。
+        expectTrue(PersistenceLoadState.corrupt("损坏").isWriteProtected)
+        expectTrue(![.missing, .loaded, .recoveredFromBackup].contains { (state: PersistenceLoadState) in state.isWriteProtected })
     }
 }
 
