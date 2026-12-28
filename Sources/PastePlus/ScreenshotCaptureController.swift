@@ -1292,6 +1292,35 @@ final class ScreenshotCaptureController: ObservableObject {
         commitSelectingRegion(clamped)
     }
 
+    /// Commits an active drag selection directly into `.annotating` for an explicit
+    /// copy/pin shortcut pressed before mouse-up, bypassing `< 4pt` window fallback
+    /// and overriding any configured direct-output or pending OCR/translate/record action.
+    private func commitDraggedSelectionForImmediateAction() -> Bool {
+        guard phase == .selecting,
+              case .selectingRegion = dragSession,
+              let candidate = draftSelection,
+              ScreenshotSelectionPolicy.isValidSelection(candidate) else {
+            return false
+        }
+        let clamped = ScreenshotSelectionPolicy.clamp(candidate, to: screenBoundsRect)
+        guard ScreenshotSelectionPolicy.isValidSelection(clamped) else {
+            return false
+        }
+        pendingPostSelectionAction = .none
+        activeQuickPreset = nil
+        invalidateUIElementCandidate(suppress: true)
+        invalidateOCRCache()
+        selection = clamped
+        draftSelection = nil
+        dragSession = nil
+        lastDrawingPoint = nil
+        toolbarManualCenter = nil
+        agentDockManualOrigin = nil
+        isDraggingToolbar = false
+        enterAnnotating()
+        return phase == .annotating
+    }
+
     func selectWindow(_ window: ScreenshotRect, occludedWindowID: CGWindowID? = nil) {
         guard phase == .selecting else { return }
         guard let clipped = window.intersection(with: screenBoundsRect),
@@ -4310,23 +4339,19 @@ final class ScreenshotCaptureController: ObservableObject {
         }
 
         // 选区阶段（拖拽还没松手 / 工具栏还没出现）就按了复制或贴图：
-        // 先按松开鼠标提交当前拖选区域，再立即执行对应动作。
+        // 直接提交当前拖选区域并执行对应动作，避免触发直出/OCR/录屏冲突或 <4pt 选窗回退。
         if phase == .selecting, let settings = appState?.settings {
             let wantsCopy = settings.copyHotKey.matches(event)
             let wantsPin = settings.pinHotKey.matches(event)
             if wantsCopy || wantsPin {
                 guard !event.isARepeat else { return true }
-                let candidate = draftSelection ?? selection
-                guard let candidate, ScreenshotSelectionPolicy.isValidSelection(candidate) else {
+                guard commitDraggedSelectionForImmediateAction() else {
                     return true
                 }
-                pointerUp(at: NSEvent.mouseLocation)
-                if phase == .annotating {
-                    if wantsCopy {
-                        copyAndClose()
-                    } else {
-                        pinToScreen()
-                    }
+                if wantsCopy {
+                    copyAndClose()
+                } else {
+                    pinToScreen()
                 }
                 return true
             }
