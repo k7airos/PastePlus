@@ -123,11 +123,7 @@ final class AppState: ObservableObject {
     func load() {
         let snapshot = databasePersistence.load()
         persistenceLoadState = snapshot.loadState
-        let isCorruptState: Bool = {
-            if case .corrupt = snapshot.loadState { return true }
-            return false
-        }()
-        persistenceWritesAllowed = !isCorruptState
+        persistenceWritesAllowed = !snapshot.loadState.isWriteProtected
         records = Array(snapshot.records.prefix(600))
         historyUsage = snapshot.usage
         historyTotalCount = snapshot.usage.recordCount

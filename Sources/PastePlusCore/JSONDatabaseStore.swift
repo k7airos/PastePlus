@@ -16,6 +16,12 @@ public enum PersistenceLoadState: Equatable {
     case loaded
     case recoveredFromBackup
     case corrupt(String)
+
+    /// 数据库损坏，已停止写入：这之后的修改都不会保存，提示要一直留着，不能关掉。
+    public var isWriteProtected: Bool {
+        if case .corrupt = self { return true }
+        return false
+    }
 }
 
 public struct PersistenceLoadResult {

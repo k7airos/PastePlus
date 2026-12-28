@@ -167,6 +167,7 @@
   - **标准槽 `168`**：标准下拉、全部快捷键录制框 `HotKeyRecorder`（规则表内 `152`）、存储配额数字框；
   - **宽复合槽 `220`**：统一滑块（`136` 轨 + `8` + `44` 等宽读数 + `8` + `24` 重置 = `220`）、长名 AI 下拉、音效（`182` 下拉 + `8` + `30` 试听 = `220`）。
 - **表单控件与交互**：清零全部 4 处违规 5 段 `SegmentedPicker`（严格 2–4 项）；落地 macOS `PanelTextField`（替换 15+ `.roundedBorder`）与 `PanelMenuPicker`（自绘 `30` 高外框 + 原生 `NSMenu`）；重写 Windows `HotKeyRecorder`（`168×30` 等宽 + 悬停清空 `×` + 框外横幅报错）；Windows 快速操作/快速预设压缩为紧凑 2 行组；设置搜索补 `↑/↓/Enter/Esc` 键盘选行并修复 Windows `Grid` 目标行高亮；macOS 外观页补 `104pt` 背景实时预览条、存储卡补第 4 列「收藏」。
+- **设置页顶部的数据提示**：页标题下一条 `warning` 横幅，右边是 `hitTargetMicro` 的关闭按钮，关掉后有新的问题才会再出现。只有数据库损坏、已停止写入时不给关闭按钮：这时的修改都不会保存，要一直看得到。
 - **两类窗口外壳契约**：
   - **速查抽屉 / 单例紧凑工具窗**：Windows `UtilitiesWindow` 单例化 + 最小 `560×420` + 顶栏 `Pin 📌` + 失焦自动隐藏（附子浮层/拖拽/已钉住 3 道豁免守卫）。
   - **重度工作区窗口（`Settings` / `Collage`）**：原生标题栏 + 根铺 `PanelBackdrop(level: .base)`，**严禁 `.premiumPanelBackground()` 圆角内裁切**；Windows `CollageWindow` 补最小 `940×600`、`ApplyLanguage()`、4 处 `L(zh, en)` 与 `Esc` 先取消槽位选中；Windows `TextResultDialog` 绑定 `RequestedTheme` 与 `ApplySystemControlTheme` 并将拥挤双排按钮收纳为清爽顶栏。
