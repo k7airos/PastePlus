@@ -153,14 +153,7 @@ public sealed partial class SettingsWindow : Window
         });
 
         Title = L("PastePlus 设置", "PastePlus Settings");
-        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
-        {
-            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
-            var scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
-            presenter.PreferredMinimumWidth = (int)(SettingsLayout.MinimumWidth * scale);
-            presenter.PreferredMinimumHeight = (int)(SettingsLayout.MinimumHeight * scale);
-        }
-        PlaceOnCurrentDisplay();
+        PlaceOnDisplay(CursorDisplay(), WindowWidth, WindowHeight);
         AppWindow.SetIcon(AppInfo.IconPath);
     }
 
@@ -169,13 +162,24 @@ public sealed partial class SettingsWindow : Window
     /// <summary>设置窗口是否就是用户正在用的前台窗口。</summary>
     public bool IsInUse => WindowHelper.IsForeground(Hwnd);
 
-    /// <summary>最小化或被别的窗口挡住时带回最前。</summary>
+    /// <summary>
+    /// 最小化或被别的窗口挡住时带回最前。在哪块屏幕上点设置，就在哪块屏幕上打开：
+    /// 窗口开在别的屏幕时移过来，已经在这块屏幕上就留在用户摆好的位置。
+    /// </summary>
     public void BringForward()
     {
-        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        var presenter = AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped
+            ? AppWindow.Presenter.As<OverlappedPresenter>()
+            : null;
+        if (presenter?.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        var display = CursorDisplay();
+        if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).DisplayId.Value != display.DisplayId.Value)
         {
-            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
-            if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+            var maximized = presenter?.State == OverlappedPresenterState.Maximized;
+            if (maximized) presenter!.Restore();
+            var scale = WindowHelper.ScaleFor(Hwnd);
+            PlaceOnDisplay(display, AppWindow.Size.Width / scale, AppWindow.Size.Height / scale);
+            if (maximized) presenter!.Maximize();
         }
         WindowHelper.BringToForeground(Hwnd);
     }
@@ -300,14 +304,27 @@ public sealed partial class SettingsWindow : Window
         if (_updates is not null) _ = _updates.CheckAndDownloadAsync();
     }
 
-    /// <summary>按显示器缩放换算窗口尺寸，屏幕较小时缩到工作区以内，并居中。</summary>
-    private void PlaceOnCurrentDisplay()
+    private static DisplayArea CursorDisplay()
     {
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-        var scale = WindowHelper.ScaleFor(Hwnd);
-        var width = Math.Min((int)(WindowWidth * scale), area.Width);
-        var height = Math.Min((int)(WindowHeight * scale), area.Height);
-        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        var (x, y) = WindowHelper.CursorPosition();
+        return DisplayArea.GetFromPoint(new PointInt32(x, y), DisplayAreaFallback.Nearest);
+    }
+
+    /// <summary>放到指定屏幕中间。宽高是与缩放无关的尺寸，按那块屏幕的缩放换算，放不下时缩到工作区以内。</summary>
+    private void PlaceOnDisplay(DisplayArea display, double width, double height)
+    {
+        var area = display.WorkArea;
+        // 先移过去，才能读到那块屏幕的缩放比例。
+        AppWindow.Move(new PointInt32(area.X, area.Y));
+        var scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        {
+            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
+            presenter.PreferredMinimumWidth = (int)(SettingsLayout.MinimumWidth * scale);
+            presenter.PreferredMinimumHeight = (int)(SettingsLayout.MinimumHeight * scale);
+        }
+        var frame = SettingsLayout.CenteredFrame(area.X, area.Y, area.Width, area.Height, width, height, scale);
+        AppWindow.MoveAndResize(new RectInt32(frame.X, frame.Y, frame.Width, frame.Height));
     }
 
     // ───────────── 框架 ─────────────
@@ -541,6 +558,8 @@ public sealed partial class SettingsWindow : Window
             contentHorizontalAlignment: HorizontalAlignment.Stretch,
             customPainter: (palette, hover, _, selected) => (selected ? palette.SelectedFill : hover ? palette.BgHighlight : transparent, transparent, 0),
             stateHook: (_, _, _, _) => { });
+        // 系统按钮默认靠左、按内容定宽；选中底和点击范围要占满整行。
+        item.HorizontalAlignment = HorizontalAlignment.Stretch;
         void Paint()
         {
             var selected = !IsSearching && index == _section;

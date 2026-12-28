@@ -163,6 +163,7 @@ struct PastePlusCoreBehaviorTests {
         qrCodeGridUsesCompactScannableCards()
         drawerScreenSelectionPrefersWorkingWindowScreen()
         drawerScreenSelectionUsesLargestWindowIntersection()
+        windowFollowsMouseScreen()
         drawerScreenSelectionFallsBackToMouseScreen()
         drawerSlideFallsBackToFadeWhenHiddenFrameCrossesAnotherScreen()
         drawerSlideFallsBackToFadeForAdjacentScreens()
@@ -3911,6 +3912,41 @@ struct PastePlusCoreBehaviorTests {
         )
 
         expectEqual(selected, main)
+    }
+
+    private static func windowFollowsMouseScreen() {
+        let external = WindowScreenFollowPolicy.Screen(
+            frame: PanelScreenFrame(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: PanelScreenFrame(x: 0, y: 80, width: 1920, height: 970)
+        )
+        let builtIn = WindowScreenFollowPolicy.Screen(
+            frame: PanelScreenFrame(x: -1470, y: 0, width: 1470, height: 956),
+            visibleFrame: PanelScreenFrame(x: -1470, y: 0, width: 1470, height: 919)
+        )
+        let screens = [external, builtIn]
+        func target(_ window: PanelScreenFrame, mouse: PanelPoint) -> PanelScreenFrame? {
+            WindowScreenFollowPolicy.targetFrame(windowFrame: window, mouseLocation: mouse, screens: screens)
+        }
+
+        // 上次停在内建屏，这次在外接屏的菜单栏上点：移到外接屏中间，大小不变。
+        let onBuiltIn = PanelScreenFrame(x: -1200, y: 100, width: 812, height: 600)
+        expectEqual(
+            target(onBuiltIn, mouse: PanelPoint(x: 1500, y: 1070)),
+            PanelScreenFrame(x: 554, y: 265, width: 812, height: 600)
+        )
+        // 已经在鼠标所在的屏幕上（哪怕有一小部分伸到隔壁）：不动。
+        expectEqual(target(onBuiltIn, mouse: PanelPoint(x: -10, y: 500)), nil)
+        expectEqual(target(PanelScreenFrame(x: -200, y: 100, width: 812, height: 600), mouse: PanelPoint(x: 5, y: 5)), nil)
+        // 原来的屏幕已经拔掉，窗口落在所有屏幕外面。
+        expectEqual(
+            target(PanelScreenFrame(x: 5000, y: 100, width: 812, height: 600), mouse: PanelPoint(x: -700, y: 400)),
+            PanelScreenFrame(x: -1141, y: 160, width: 812, height: 600)
+        )
+        // 比目标屏幕还大时缩到放得下。
+        expectEqual(
+            target(PanelScreenFrame(x: 0, y: 80, width: 1900, height: 960), mouse: PanelPoint(x: -700, y: 400)),
+            builtIn.visibleFrame
+        )
     }
 
     private static func drawerSlideFallsBackToFadeWhenHiddenFrameCrossesAnotherScreen() {

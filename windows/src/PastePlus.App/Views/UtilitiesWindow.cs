@@ -473,7 +473,7 @@ internal sealed class UtilitiesWindow : Window
         row.Children.Add(bar);
         Grid.SetColumn(text, 1); row.Children.Add(text);
         Grid.SetColumn(badge, 2); row.Children.Add(badge);
-        return InteractiveSurfaceButton(
+        var button = InteractiveSurfaceButton(
             _palette, row, () => { _category = categoryKey; Render(); },
             tone: SurfaceButtonTone.Ghost, minHeight: 36, cornerRadius: _palette.ControlCorner, padding: new Thickness(10, 0, 10, 0),
             automationName: displayTitle, tooltip: displayTitle, selected: selected,
@@ -481,6 +481,8 @@ internal sealed class UtilitiesWindow : Window
             customPainter: (palette, hover, _, isSelected) => isSelected
                 ? (palette.SelectedFill, Palette.Alpha(palette.Accent, 0.55), palette.SelectionBorderWidth)
                 : (hover ? palette.BgHighlight : Color.FromArgb(0, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 1));
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        return button;
     }
 
     /// <summary>mac TodoRow：左侧状态色竖条；上面一行优先级、分类、截止状态；下面完成圈、标题、详情和操作。</summary>

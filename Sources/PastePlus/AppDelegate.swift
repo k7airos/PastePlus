@@ -1080,7 +1080,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showSettingsPanel() {
-        ensureSettingsPanel().show()
+        let panel = ensureSettingsPanel()
+        panel.moveToMouseScreen()
+        panel.show()
     }
 
     /// 「打开设置」快捷键：没打开时打开，被挡住时带到最前，正在使用时再按一次收起。
@@ -1122,7 +1124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         historyPanel?.hide(reason: "collage")
-        ensureCollagePanel().show()
+        let panel = ensureCollagePanel()
+        panel.moveToMouseScreen()
+        panel.show()
     }
 
     private func startScreenshot(
@@ -1338,6 +1342,9 @@ extension AppDelegate {
         }
         panel.show(on: screen, animated: false)
     }
+
+    /// 走和点「设置」相同的路径，用来检查窗口会不会跟到鼠标所在的屏幕。
+    func debugOpenSettingsAtMouse() { showSettingsPanel() }
 
     func debugShowCollagePanel(on screen: NSScreen?, width: CGFloat? = nil, height: CGFloat? = nil) {
         let panel = ensureCollagePanel()

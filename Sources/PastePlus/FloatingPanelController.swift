@@ -529,6 +529,19 @@ final class FloatingPanelController: NSObject {
         }
     }
 
+    /// 不在鼠标所在的屏幕上时，把窗口移到那块屏幕中间；已经在那块屏幕上就不动。
+    func moveToMouseScreen() {
+        let target = WindowScreenFollowPolicy.targetFrame(
+            windowFrame: PanelScreenFrame(rect: panel.frame),
+            mouseLocation: PanelPoint(point: NSEvent.mouseLocation),
+            screens: NSScreen.screens.map {
+                .init(frame: PanelScreenFrame(rect: $0.frame), visibleFrame: PanelScreenFrame(rect: $0.visibleFrame))
+            }
+        )
+        guard let target else { return }
+        panel.setFrame(NSRect(x: target.x, y: target.y, width: target.width, height: target.height), display: panel.isVisible)
+    }
+
     func show(on preferredScreen: NSScreen? = nil, animated: Bool = true) {
         applyThemeIfNeeded()
         let wasVisible = isVisible

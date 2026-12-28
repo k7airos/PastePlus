@@ -7,6 +7,15 @@ namespace PastePlus.Tests;
 public sealed class SettingsControlMathTests
 {
     [Fact]
+    public void SettingsWindowIsCenteredOnTheDisplayWhereItWasOpened()
+    {
+        // 左侧 150% 缩放的屏幕：大小按那块屏幕换算。
+        Assert.Equal((-1889, 90, 1218, 900), SettingsLayout.CenteredFrame(-2560, 0, 2560, 1080, 812, 600, 1.5));
+        // 小屏幕放不下时缩到工作区。
+        Assert.Equal((1920, 0, 1000, 700), SettingsLayout.CenteredFrame(1920, 0, 1000, 700, 812, 600, 2));
+    }
+
+    [Fact]
     public void SegmentedSlideMath_ClampsAndEasesMonotonically()
     {
         Assert.Equal(0.0, SegmentedSlideMath.CubicOut(-0.5), 6);

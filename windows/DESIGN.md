@@ -154,6 +154,7 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 - **粗野主义（`Brutalism`：`brutalDark` / `brutalLight`）**：`ElevatedShadowOpacity = 0`，完全关闭阴影；`RoundedShadow.Update` 在 `opacity <= 0` 时清空底板画刷与阴影，不残留底板色块。
 - **像素背包（`Pixel`：`pixelNight`）**：`UsesHardShadow = true`，使用 `#0B0D18` 硬偏移阴影（`radius: 0`，`offsetX: 3`，`offsetY: 3`）；按钮使用 2×2 实色硬影并在按下时下沉收起。
 - **半透明表面（`IsTranslucent` / `Glass`）**：`ApplyShadow` 先通过 `Palette.OpaqueComposite(fill, BgBase)` 合成不透明底板，避免半透明底板在 Composition Layer 上产生发灰伪影。
+- 钉图的主题色阴影由 `PinShadow` 自己画：按高斯模糊后的边缘算（贴边处约为设定浓度的一半），和 mac 的 `CALayer` 阴影一样淡。
 - 常规主题阴影颜色为黑色；WinUI 的阴影比 mac 看起来硬一些，宁可淡也不要重。
 
 **例外**：颜色值卡片的色块用记录本身的颜色（`ColorValue`）；收藏夹分组色点/色带取自 `ClipboardGroupPalette` 固定分组色板。设置侧栏导航图标为单色（`TextMuted` / `Accent`），不再使用彩色图标底。
@@ -199,9 +200,9 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 
 | 项 | 值 |
 | :--- | :--- |
-| 窗口 | 默认 812 × 600，最小 700 × 460 |
+| 窗口 | 默认 812 × 600，最小 700 × 460；在鼠标所在的屏幕上打开，已经在这块屏幕上就不动 |
 | 侧栏 | 宽 212，右侧 1 像素分隔线；搜索框和侧栏项高 32 |
-| 侧栏项 | 常态无框无底；`BETA` 标记和 6 × 6 提醒圆点可同时出现（权限类提醒用 `Warning`） |
+| 侧栏项 | 常态无框无底；选中、悬停的底色和点击范围占满整行；`BETA` 标记和 6 × 6 提醒圆点可同时出现（权限类提醒用 `Warning`） |
 | 阅读列 | 最宽 600，页边距左右 24、上 24、下 28 |
 | 分组之间 | 20；分组标题、卡片、脚注间距 8 |
 | 设置行 | 左右 16，上下 10；单行最小高 44，带说明 56 |
