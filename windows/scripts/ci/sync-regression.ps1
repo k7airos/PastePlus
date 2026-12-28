@@ -933,9 +933,11 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
 
             $sequence = [SyncInput]::GetClipboardSequenceNumber()
             Set-DailyLimit 200
-            [void](Wait-Until '流量恢复后接着收完' { [SyncInput]::GetClipboardSequenceNumber() -ne $sequence } 40000)
-            $files = @(Read-Clipboard { $Clipboard::GetFileDropList() })
-            Assert ((Get-FileHash -LiteralPath $files[0]).Hash -eq (Get-FileHash -LiteralPath $video).Hash) '分两次收完的文件内容一致'
+            $arrived = Wait-Until '流量恢复后接着收完' { Get-ChildItem (Join-Path $received 'Received') -Recurse -Filter '会后采访.mp4' -ErrorAction SilentlyContinue } 40000
+            Assert ((Get-FileHash -LiteralPath $arrived.FullName).Hash -eq (Get-FileHash -LiteralPath $video).Hash) '分两次收完的文件内容一致'
+            [void](Wait-Until '占着的位置让出来' { $null -eq (Find-Element $panel '^(等待继续|正在接收)' 1) })
+            [void](Require-Element $panel '会后采访' '换成了真正的记录')
+            Assert ([SyncInput]::GetClipboardSequenceNumber() -eq $sequence) '重开过应用，迟到的文件只进历史，不动剪贴板'
             Wait-Clips ($sent + 1) '流量恢复后接着发完'
             Snap '65-hold-resumed'
             Send-Peer @{ do = 'restart'; direct = $true }
