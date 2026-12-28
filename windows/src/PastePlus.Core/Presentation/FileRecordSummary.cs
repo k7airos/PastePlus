@@ -11,11 +11,16 @@ public readonly record struct FileItemInfo(bool Exists, bool IsDirectory, long? 
 public sealed record FileRecordSummary(string TypeTitle, string? SizeText, bool IsMissing, bool FirstExists)
 {
     /// <summary>最多看前 50 个路径。<paramref name="info"/> 读取单个路径的信息（测试里可替换）。</summary>
-    public static FileRecordSummary For(IReadOnlyList<string> paths, Func<string, FileItemInfo> info)
+    public static FileRecordSummary For(IReadOnlyList<string> paths, Func<string, FileItemInfo> info, Predicate<string>? isReceived = null)
     {
         var infos = paths.Take(50).Select(path => (Path: path, Info: info(path))).ToList();
         var existing = infos.Where(item => item.Info.Exists).ToList();
-        if (existing.Count == 0) return new(L("文件已不存在", "File not found"), null, IsMissing: true, FirstExists: false);
+        if (existing.Count == 0)
+        {
+            // 从其他设备收到的文件占满上限后会从最早的开始清理，和用户自己移走、删掉的不是一回事。
+            var title = isReceived is not null && paths.Any(path => isReceived(path)) ? L("文件已清理", "File cleaned up") : L("文件已不存在", "File not found");
+            return new(title, null, IsMissing: true, FirstExists: false);
+        }
         static string Label((string Path, FileItemInfo Info) entry)
         {
             if (entry.Info.IsDirectory) return L("文件夹", "Folder");

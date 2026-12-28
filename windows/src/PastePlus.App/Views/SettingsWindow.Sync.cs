@@ -606,27 +606,10 @@ public sealed partial class SettingsWindow
             Enabled(Row(L("把这台电脑的复制发给其他设备", "Send Copies to Other Devices"),
                 L("关掉后，仍可以用「发送到设备」单独传", "When off, use Send to Device instead"), Toggle(current.SendsClipboard, on => UpdateSync(sync => sync with { SendsClipboard = on })))),
             Enabled(Row(L("接收其他设备的复制", "Receive Copies from Other Devices"), null, Toggle(current.ReceivesClipboard, on => UpdateSync(sync => sync with { ReceivesClipboard = on })))),
-            Enabled(limit),
-            Row(L("收到的文件", "Received Files"), L("保留 7 天，最多占用 2 GB", "Kept 7 days, up to 2 GB"),
-                ActionButton(L("打开", "Open"), accent: false, ShowReceivedFiles),
-                help: L("收藏了的会一直保留。", "Favorites are always kept.")));
+            Enabled(limit));
         RegisterSearchTarget("sync_send", group);
         RegisterSearchTarget("sync_limit", limit);
         return group;
-    }
-
-    private void ShowReceivedFiles()
-    {
-        if (_sync.ReceivedDirectory is not { } directory) return;
-        try
-        {
-            Directory.CreateDirectory(directory);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{directory}\"") { UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception error)
-        {
-            Log.Error("打开收到的文件失败", error);
-        }
     }
 
     private StackPanel BuildSyncRecovery()

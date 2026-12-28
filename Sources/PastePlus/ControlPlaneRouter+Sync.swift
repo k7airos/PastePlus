@@ -236,7 +236,7 @@ extension ControlPlaneRouter {
             "deviceBarWindow": .int(Int64(DeviceBar.shared.debugPanel?.isVisible == true ? DeviceBar.shared.debugPanel?.windowNumber ?? 0 : 0)),
             "deviceBarFrame": .string(DeviceBar.shared.debugPanel.map { NSStringFromRect($0.frame) } ?? ""),
             "outgoing": .array(OutgoingDeliveries.shared.byRecord.map { .string("\($0.value.label) \($0.value.phase) \($0.value.fraction) cards=\($0.value.showsOnCards) hud=\($0.value.isInHUD)") }),
-            "received": sync.receivedDirectory.map { .string($0.path) } ?? .null,
+            "received": .string(SyncController.receivedFiles.directory.path),
             "changedAt": .double(ClipboardCoordinator.shared.debugLastRemoteWrite?.timeIntervalSince1970 ?? 0)
         ])
     }

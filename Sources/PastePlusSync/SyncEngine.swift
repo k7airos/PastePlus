@@ -16,8 +16,6 @@ public final class SyncEngine: @unchecked Sendable {
         public var preferences: SyncPreferences
         /// 诊断日志。只写发生了什么和设备编号，不写内容、名字和密钥。
         public var log: @Sendable (String) -> Void = { _ in }
-        /// 清理收到的文件之前问一声：哪些还要留着，例如收藏了的。暂时说不准就返回 nil。
-        public var filesToKeep: @Sendable () async -> [URL]? = { [] }
         /// 接收之前问一声：剪贴板上是不是已经有这份内容了。参数是内容指纹。
         public var isOnClipboard: @Sendable (String) async -> Bool = { _ in false }
         /// 有设备来补收本机以前的一次复制，从历史里重新读。已经删掉的返回 nil，就不发了。
@@ -68,7 +66,6 @@ public final class SyncEngine: @unchecked Sendable {
         /// 传到一半对方离线了，最多等它多久。
         package var transferPatience: TimeInterval = SyncEngine.contentLifetime
         package var pairingWindow: TimeInterval = 300
-        package var receivedFiles: TimeInterval = 7 * 24 * 3600
     }
 
     /// 断线期间的复制，超过这个时间就不再补写。
@@ -144,7 +141,6 @@ public final class SyncEngine: @unchecked Sendable {
     private var lastStatus: SyncStatus?
     private var lastCarrierNotice: TimeInterval?
     private var lastCarrierSighting: TimeInterval?
-    var lastCleaning = SyncClock.now
 
     public init(configuration: Configuration) throws {
         self.configuration = configuration
@@ -516,7 +512,6 @@ public final class SyncEngine: @unchecked Sendable {
         reviewInvite()
         registerInvite()
         discardUnfinishedFiles()
-        cleanReceivedFiles()
         dialEveryone()
         emitStatus()
     }
@@ -579,7 +574,6 @@ public final class SyncEngine: @unchecked Sendable {
             dialUnknownThroughRelay()
         }
         expireOutgoing(now: now)
-        if now - lastCleaning > 3600 { cleanReceivedFiles() }
         // 「正在连接」和「离线」的分界只看过了多久，没有别的事情会来提醒。
         emitStatus()
     }

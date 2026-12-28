@@ -641,6 +641,20 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         }
     }
 
+    /// 历史里的全部文件路径，以及是否收藏。
+    func filePaths() async throws -> [(paths: [String], isFavorite: Bool)] {
+        try await onQueue { [self] in
+            guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }
+            switch backend {
+            case let .sqlite(store): return try store.filePaths()
+            case let .json(store):
+                return try currentJSON(store).records.filter { $0.kindRawValue == ClipboardKind.file.rawValue }.map {
+                    (($0.text ?? "").split(separator: "\n").map(String.init), $0.favoritedAt != nil)
+                }
+            }
+        }
+    }
+
     func previewCleanup(limits: ClipboardHistoryLimits) async throws -> HistoryCleanupPreview {
         try await onQueue { [self] in
             guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }

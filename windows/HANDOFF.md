@@ -253,7 +253,7 @@
 39. **跨设备同步第一期（Beta 功能，随 0.23.0 发布）**：同一局域网或 Tailscale 等组网里的 Mac 与 Windows 直接互传剪贴板，全程加密，不经过我们的服务器。
     - **分层**：`PastePlus.Sync`（协议、配对、连接、传输，纯 .NET，与 mac 的 `PastePlusSync` 逐项对应）→ `Core/Services/SyncController`（接剪贴板、历史和设置）与 `SyncHud`（角落卡片显示什么）→ `Native/Sync`（局域网发现、密钥文件、判断是谁写的剪贴板）→ `SettingsWindow.Sync.cs` 与 `SyncHudWindow.cs`。
     - **没有加入同步的用户**：不创建引擎，不监听端口，不读密钥。
-    - **收到的文件**：放在数据文件夹的 `Sync/Received`，7 天或 2 GB 后清理，收藏了的保留。更改数据位置后由 `HistoryStore.RelocateFiles` 改写历史里的路径。
+    - **收到的文件**：放在数据文件夹的 `Sync/Received`，跟着历史走：卡片没了就删；合计超过 2 GB 时从最早的开始删，收藏了的保留（`SyncReceivedFiles`）。更改数据位置后由 `HistoryStore.RelocateFiles` 改写历史里的路径。
     - **防火墙**：首次监听端口时 Windows 会询问；没有允许时这台只能主动连别人，两台都没有允许就连不上。设置页和「添加设备」旁边有说明。
     - **不打断粘贴**：正从历史粘贴时收到别处的内容，等 1 秒再写进剪贴板（`WindowsClipboard.IsAboutToPaste`）。立刻写的话，粘贴出去的会变成收到的那份。mac 同样处理。
     - **第二个 Beta 的改动**（起因是用户在两台 Mac 上试用，两端一起改）：

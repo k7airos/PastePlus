@@ -15,9 +15,6 @@ public sealed record SyncConfiguration
     /// <summary>诊断日志。只写发生了什么和设备编号，不写内容、名字和密钥。</summary>
     public Action<string> Log { get; init; } = _ => { };
 
-    /// <summary>清理收到的文件之前问一声：哪些还要留着，例如收藏了的。暂时说不准就返回 null。</summary>
-    public Func<Task<IReadOnlyList<string>?>> FilesToKeep { get; init; } = () => Task.FromResult<IReadOnlyList<string>?>([]);
-
     /// <summary>接收之前问一声：剪贴板上是不是已经有这份内容了。参数是内容指纹。不能抛异常。</summary>
     public Func<string, Task<bool>> IsOnClipboard { get; init; } = _ => Task.FromResult(false);
 
@@ -65,5 +62,4 @@ internal sealed record SyncTiming
     /// <summary>传到一半对方离线了，最多等它多久。</summary>
     public double TransferPatience { get; init; } = SyncEngine.ContentLifetime;
     public double PairingWindow { get; init; } = 300;
-    public double ReceivedFiles { get; init; } = 7 * 24 * 3600;
 }

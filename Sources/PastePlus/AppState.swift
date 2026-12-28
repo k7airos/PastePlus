@@ -315,16 +315,11 @@ final class AppState: ObservableObject {
         await databasePersistence.fetchRecordAsync(contentHash: contentHash)
     }
 
-    /// 收藏的记录引用的全部文件。读不出来时返回 nil。
-    func favoriteFiles() async -> [URL]? {
-        var files: [URL] = []
-        var query = HistoryQuery(kind: .file, favoritesOnly: true, limit: 600)
-        while true {
-            guard let page = try? await databasePersistence.fetchHistoryPage(query) else { return nil }
-            files += page.records.flatMap(\.filePaths).map { URL(fileURLWithPath: $0) }
-            guard page.hasMore, let next = page.nextCursor else { return files }
-            query.cursor = next
-        }
+    /// 历史里的全部文件，以及其中收藏了的。读不出来，或者历史本身没读好时返回 nil。
+    func historyFiles() async -> (all: [URL], favorites: [URL])? {
+        guard persistenceWritesAllowed, let records = try? await databasePersistence.filePaths() else { return nil }
+        func files(_ records: [(paths: [String], isFavorite: Bool)]) -> [URL] { records.flatMap(\.paths).map { URL(fileURLWithPath: $0) } }
+        return (files(records), files(records.filter(\.isFavorite)))
     }
 
     /// 供生产级 Agent CLI / MCP 检索完整 SQLite 历史（含图片 OCR 文本）。

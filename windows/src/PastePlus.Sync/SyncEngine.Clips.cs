@@ -518,7 +518,7 @@ public sealed partial class SyncEngine
     private string IncomingDirectory => Path.Combine(Configuration.Directory, "Incoming");
 
     /// <summary>收到的文件放在这里，剪贴板和历史引用的就是它们。</summary>
-    public string ReceivedDirectory => Path.Combine(Configuration.Directory, "Received");
+    private string ReceivedDirectory => SyncReceivedFiles.FolderIn(Configuration.Directory);
 
     private void OnFiles(SyncTransfer transfer, Action work, Action then) => OnFiles(transfer, () => { work(); return true; }, _ => then());
 
@@ -905,29 +905,4 @@ public sealed partial class SyncEngine
 
     /// <summary>上次没传完就退出时留下的临时文件。</summary>
     private void DiscardUnfinishedFiles() => _files.Post(() => SyncFolders.TryDelete(IncomingDirectory));
-
-    private async void CleanReceivedFiles()
-    {
-        _lastCleaning = SyncClock.Now;
-        // 说不准哪些还要用的时候，这次先不清理。
-        if (await Configuration.FilesToKeep().ConfigureAwait(false) is { } wanted) _files.Post(() => Clean(wanted));
-    }
-
-    /// <summary>清掉 7 天前或超出 2 GB 的旧文件。最近一小时收到的一定保留。</summary>
-    private void Clean(IReadOnlyList<string> wanted)
-    {
-        var root = Path.GetFullPath(ReceivedDirectory) + Path.DirectorySeparatorChar;
-        if (!Directory.Exists(root)) return;
-        // 每次收到的文件各有一个文件夹，要留就整个留下。
-        var kept = wanted.Select(Path.GetFullPath).Where(file => file.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-            .Select(file => file[root.Length..].Split(Path.DirectorySeparatorChar)[0]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var total = 0L;
-        foreach (var folder in new DirectoryInfo(root).EnumerateDirectories().OrderByDescending(folder => folder.CreationTimeUtc))
-        {
-            if (kept.Contains(folder.Name)) continue;
-            var age = (DateTime.UtcNow - folder.CreationTimeUtc).TotalSeconds;
-            total += SyncFolders.Size(folder.FullName);
-            if (age > Configuration.Timing.ReceivedFiles || (total > 2L << 30 && age > 3600)) SyncFolders.TryDelete(folder.FullName);
-        }
-    }
 }

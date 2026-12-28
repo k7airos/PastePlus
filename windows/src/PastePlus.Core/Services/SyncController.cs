@@ -38,6 +38,9 @@ public sealed class SyncController
     private Current? _current;
     private Change? _change;
     private Written? _written;
+    private (IReadOnlyList<string>? Files, uint Sequence) _receivedOnClipboard;
+    private long _historyNumber;
+    private long _historyCount;
     private Task _sharing = Task.CompletedTask;
     private int _shareNumber;
     private int _publishedNumber;
@@ -63,6 +66,9 @@ public sealed class SyncController
         _directory = directory;
         _configure = configure;
         _ui = SynchronizationContext.Current ?? throw new InvalidOperationException("必须在界面线程上创建");
+        ReceivedFiles = new SyncReceivedFiles(directory);
+        history.IsReceivedFile = path => ReceivedFiles.Contains(path);
+        history.Changed += OnHistoryChanged;
         clipboard.Changed += OnClipboardChanged;
         history.Copied += OnCopied;
         clipboard.Written += OnWritten;
@@ -119,6 +125,7 @@ public sealed class SyncController
     /// <summary>启动应用时调用。以前加入过同步空间才会打开引擎。</summary>
     public void Start()
     {
+        KeepReceivedFilesTidy();
         if (!File.Exists(Path.Combine(_directory, SyncEngine.StateFileName))) return;
         WithEngine(engine =>
         {
@@ -141,6 +148,7 @@ public sealed class SyncController
     public void ShutDown()
     {
         _isShutDown = true;
+        _history.Changed -= OnHistoryChanged;
         _clipboard.Changed -= OnClipboardChanged;
         _history.Copied -= OnCopied;
         _clipboard.Written -= OnWritten;
@@ -182,7 +190,6 @@ public sealed class SyncController
     {
         Preferences = preferences,
         Log = message => Log.Info($"同步：{message}"),
-        FilesToKeep = () => Task.Run(_history.FavoriteFiles),
         IsOnClipboard = fingerprint => OnUiThread(() => HoldsAsync(fingerprint)),
         Recall = id => OnUiThread(() => RecallAsync(id)),
     });
@@ -551,6 +558,7 @@ public sealed class SyncController
             && (current.IsFormatted || !isFormatted)) return true;
         if (!_clipboard.TryWrite(entries)) return false;
         _current = new Current(clip.Fingerprint, _clipboard.SeenSequence, isFormatted);
+        _receivedOnClipboard = (clip.Content.Files, _clipboard.SeenSequence);
         return true;
     }
 
@@ -625,9 +633,58 @@ public sealed class SyncController
 
     public void CancelTransfer(IncomingTransfer transfer) => _engine?.CancelTransfer(transfer.Status.Id);
 
-    // ───────────── 设置页 ─────────────
+    // ───────────── 收到的文件 ─────────────
 
-    public string? ReceivedDirectory => _engine?.ReceivedDirectory;
+    public SyncReceivedFiles ReceivedFiles { get; internal set; }
+
+    /// <summary>收到的文件跟着历史走：启动时、每小时，以及历史变少时各清理一次。关掉同步以后也一样。</summary>
+    private async void KeepReceivedFilesTidy()
+    {
+        while (!_isShutDown)
+        {
+            await TidyReceivedFilesAsync();
+            await Task.Delay(TimeSpan.FromHours(1));
+        }
+    }
+
+    /// <summary>可能在任意线程上回调，连着删几条时只清理一次。</summary>
+    private async void OnHistoryChanged(object? sender, EventArgs e)
+    {
+        var number = Interlocked.Increment(ref _historyNumber);
+        await Task.Delay(2000).ConfigureAwait(false);
+        if (number != Volatile.Read(ref _historyNumber) || _isShutDown) return;
+        try
+        {
+            var count = _history.Usage().RecordCount;
+            if (count < Interlocked.Exchange(ref _historyCount, count)) _ui.Post(async _ => await TidyReceivedFilesAsync(), null);
+        }
+        catch (Exception error)
+        {
+            Log.Error("同步：读取历史条数失败", error);
+        }
+    }
+
+    internal async Task TidyReceivedFilesAsync()
+    {
+        // 卡片删了，文件可能还在剪贴板上等着粘贴。
+        var sequence = _clipboard.Sequence;
+        IReadOnlyList<string> copied = _written is { Payload: ClipboardPayload.Files own } written && written.Sequence == sequence ? own.Paths
+            : _receivedOnClipboard is { Files: { } files } received && received.Sequence == sequence ? files : [];
+        try
+        {
+            await Task.Run(() =>
+            {
+                // 说不准哪些还要用的时候，这次先不清理。
+                if (!ReceivedFiles.IsEmpty && _history.Files() is { } history) ReceivedFiles.Clean(new([.. history.All, .. copied], history.Favorites));
+            });
+        }
+        catch (Exception error)
+        {
+            Log.Error("同步：清理收到的文件失败", error);
+        }
+    }
+
+    // ───────────── 设置页 ─────────────
 
     public Task<string?> RecoveryCodeAsync() => _engine?.RecoveryCodeAsync() ?? Task.FromResult<string?>(null);
 

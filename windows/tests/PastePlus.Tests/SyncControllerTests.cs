@@ -66,7 +66,7 @@ public sealed class SyncControllerTests : IDisposable
         await b.Until("收到文件", me => me.Clipboard.ReceivedFiles is not null);
         var received = Assert.Single(b.Read(me => me.Clipboard.ReceivedFiles)!);
         Assert.Equal(("报告.txt", "内容"), (Path.GetFileName(received), await File.ReadAllTextAsync(received)));
-        Assert.StartsWith(b.Controller.ReceivedDirectory!, received, StringComparison.Ordinal);
+        Assert.StartsWith(b.Controller.ReceivedFiles.Directory, received, StringComparison.Ordinal);
         Assert.Equal([1, 0, 0, 0], b.Read(me => me.Clipboard.Data("Preferred DropEffect")));
 
         // 聊天软件复制图片时只给一个缓存文件：历史里是图片，在另一台上则应该能粘贴出文件。
@@ -75,6 +75,32 @@ public sealed class SyncControllerTests : IDisposable
         a.Copy(new ClipboardPayload.Image(png) { SourceFile = cached });
         await b.Until("收到缓存里的图片文件", me => me.Clipboard.ReceivedFiles is [var path] && Path.GetFileName(path) == "照片.png");
         await a.Until("本机历史记成图片", me => me.Records[0].Kind == ClipboardKind.Image);
+    }
+
+    /// <summary>删掉卡片，文件也删；还在剪贴板上的先留着。</summary>
+    [Fact]
+    public async Task ReceivedFilesGoWithTheirCards()
+    {
+        var (a, b) = await SyncDesktop.PairAsync(_bench);
+        var file = Path.Combine(_bench.NewFolder(), "报告.txt");
+        await File.WriteAllTextAsync(file, "内容");
+        a.Copy(new ClipboardPayload.Files([file]));
+        await b.Until("记进历史", me => me.Records is [{ Kind: ClipboardKind.File }]);
+        var received = Assert.Single(b.Read(me => me.Clipboard.ReceivedFiles)!);
+        b.Do(me => me.Controller.ReceivedFiles = new SyncReceivedFiles(me.Directory) { Grace = 0 });
+        await b.DoAsync(me => me.Controller.TidyReceivedFilesAsync());
+        Assert.True(File.Exists(received));
+
+        b.Do(me => me.History.Delete(me.Records[0]));
+        await b.DoAsync(me => me.Controller.TidyReceivedFilesAsync());
+        Assert.True(File.Exists(received));
+
+        // 剪贴板换了内容，历史又少了一条，自己就会清理。
+        b.Copy("别的内容");
+        await b.Until("记下新的复制", me => me.Records.Count == 1);
+        await Task.Delay(2200);
+        b.Do(me => me.History.Delete(me.Records[0]));
+        await _bench.UntilAsync("文件跟着卡片删掉", () => !File.Exists(received));
     }
 
     [Fact]

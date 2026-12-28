@@ -45,6 +45,7 @@ final class SyncController: ObservableObject {
     /// 正在接收的内容，包括刚开始、还没在历史里占位的。
     private var incoming: [SyncTimestamp: IncomingTransfer] = [:]
     private var activity: NSObjectProtocol?
+    private var historyWatch: AnyCancellable?
 
     private init() {
         hud.onAccept = { [weak self] in self?.engine?.acceptOffer($0) }
@@ -54,7 +55,7 @@ final class SyncController: ObservableObject {
         OutgoingDeliveries.shared.onFinish = { DeviceBar.shared.didFinish($0) }
     }
 
-    private static var directory: URL { AppPaths.supportDirectory.appendingPathComponent("Sync", isDirectory: true) }
+    nonisolated private static var directory: URL { AppPaths.supportDirectory.appendingPathComponent("Sync", isDirectory: true) }
 
     private var settings: SyncSettings { appState?.settings.sync ?? .default }
 
@@ -67,6 +68,7 @@ final class SyncController: ObservableObject {
         ) { _ in
             Task { @MainActor in SyncController.shared.engine?.refreshConnections() }
         }
+        keepReceivedFilesTidy(with: appState)
         guard FileManager.default.fileExists(atPath: Self.directory.appendingPathComponent("sync-state.json").path) else { return }
         withEngine { [weak self] engine in
             if self?.settings.isEnabled == true { engine.start() }
@@ -124,7 +126,6 @@ final class SyncController: ObservableObject {
             directory: directory, secrets: secrets, deviceName: computerName, host: hostID, preferences: preferences
         )
         configuration.log = { DiagnosticLogger.info(.sync, $0) }
-        configuration.filesToKeep = { await shared.appState?.favoriteFiles() }
         configuration.isOnClipboard = { await shared.holds($0) }
         configuration.recall = { await shared.recall($0) }
         #if PASTEPLUS_DEBUG_TOOLS
@@ -440,6 +441,7 @@ final class SyncController: ObservableObject {
     private func receive(_ clip: SyncIncomingClip) async {
         guard let engine else { return }
         pulse(from: clip.origin.deviceID)
+        if !clip.content.files.isEmpty { Task { await measureReceivedFiles() } }
         // 错过之后补收的只进历史，剪贴板不动。
         guard clip.copiedAt == nil else { return record(clip) }
         let isReady = await write(clip, from: engine)
@@ -555,7 +557,45 @@ final class SyncController: ObservableObject {
 
     var recoveryCode: String? { engine?.recoveryCode }
 
-    var receivedDirectory: URL? { engine?.receivedDirectory }
+    // MARK: - 收到的文件
+
+    nonisolated static let receivedFiles = SyncReceivedFiles(in: directory)
+
+    /// 收到的文件一共占了多少，0 表示一个也没有。
+    @Published private(set) var receivedSize: Int64 = 0
+
+    func measureReceivedFiles() async {
+        let size = await Task.detached(priority: .utility) { Self.receivedFiles.size }.value
+        if size != receivedSize { receivedSize = size }
+    }
+
+    /// 收到的文件跟着历史走：启动后、每小时，以及历史变少时各清理一次。关掉同步以后也一样。
+    private func keepReceivedFilesTidy(with appState: AppState) {
+        historyWatch = appState.$historyUsage.map(\.recordCount)
+            .scan((0, 0)) { ($0.1, $1) }
+            .filter { $0.1 < $0.0 }
+            .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in Task { await self?.tidyReceivedFiles() } }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            while let self {
+                await self.tidyReceivedFiles()
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+
+    func tidyReceivedFiles() async {
+        let files = Self.receivedFiles
+        // 说不准哪些还要用的时候，这次先不清理。
+        guard !files.isEmpty, let history = await appState?.historyFiles() else { return await measureReceivedFiles() }
+        // 卡片删了，文件可能还在剪贴板上等着粘贴。
+        let copied = ClipboardCoordinator.shared.pasteboard
+            .readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let use = SyncReceivedFiles.Use(history: history.all + copied, favorites: history.favorites)
+        await Task.detached(priority: .utility) { files.clean(keeping: use) }.value
+        await measureReceivedFiles()
+    }
 
     #if PASTEPLUS_DEBUG_TOOLS
     /// 隔离运行时找不到附近的电脑，放一台假的进来看样子。

@@ -316,7 +316,7 @@ enum SettingsSearchCatalog {
                 groupTitle: L("保留与容量", "Retention & Capacity"),
                 title: L("历史保留时间与记录条数上限", "Retention Period & Max History Items"),
                 summary: L("设置 7 天 / 30 天 / 90 天 / 永久保留及最大记录条数", "Keep items for 7d, 30d, 90d, Forever, or custom limits"),
-                keywords: "retention days limit count 保留 天数 条数 容量 上限",
+                keywords: "retention days limit count received files 保留 天数 条数 容量 上限 收到的文件",
                 targetID: "history_retention"
             ),
             SettingsSearchEntry(
@@ -391,7 +391,7 @@ enum SettingsSearchCatalog {
                 groupTitle: L("实时剪贴板", "Realtime Clipboard"),
                 title: L("自动接收的大小上限", "Receive Automatically Up To"),
                 summary: L("更大的文件和图片会先询问", "You'll be asked before receiving anything larger"),
-                keywords: "size limit 大文件 上限 大小 询问 下载 收到的文件",
+                keywords: "size limit 大文件 上限 大小 询问 下载",
                 targetID: "sync_limit"
             ),
             SettingsSearchEntry(

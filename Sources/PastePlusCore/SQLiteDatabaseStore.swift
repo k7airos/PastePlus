@@ -926,6 +926,14 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         return Set(try queryRows("SELECT DISTINCT image_path FROM clipboard_records WHERE image_path IS NOT NULL") { row in row.text(at: 0) })
     }
 
+    /// 历史里的全部文件路径，以及是否收藏。一次读完，不分页：清理文件时漏掉一条就会误删。
+    public func filePaths() throws -> [(paths: [String], isFavorite: Bool)] {
+        try requireOpen()
+        return try queryRows("SELECT text, favorited_at IS NOT NULL FROM clipboard_records WHERE kind = 'file'") { row in
+            (row.text(at: 0).split(separator: "\n").map(String.init), row.int64(at: 1) != 0)
+        }
+    }
+
     public func referencedQRCodePaths() throws -> Set<String> {
         try requireOpen()
         return Set(try queryRows("SELECT DISTINCT image_path FROM qr_codes") { row in row.text(at: 0) })

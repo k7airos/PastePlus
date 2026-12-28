@@ -487,7 +487,7 @@ extension SyncEngine {
 
     private var incomingDirectory: URL { configuration.directory.appendingPathComponent("Incoming", isDirectory: true) }
     /// 收到的文件放在这里，剪贴板和历史引用的就是它们。
-    public var receivedDirectory: URL { configuration.directory.appendingPathComponent("Received", isDirectory: true) }
+    private var receivedDirectory: URL { SyncReceivedFiles(in: configuration.directory).directory }
 
     func begin(_ transfer: SyncTransfer) {
         transfers[transfer.event.id] = transfer
@@ -821,41 +821,5 @@ extension SyncEngine {
     func discardUnfinishedFiles() {
         let incoming = incomingDirectory
         files.async { try? FileManager.default.removeItem(at: incoming) }
-    }
-
-    /// 清掉 7 天前或超出 2 GB 的旧文件。最近一小时收到的一定保留。
-    func cleanReceivedFiles() {
-        lastCleaning = SyncClock.now
-        let (received, configuration) = (receivedDirectory, configuration)
-        Task {
-            // 说不准哪些还要用的时候，这次先不清理。
-            guard let wanted = await configuration.filesToKeep() else { return }
-            files.async { Self.clean(received, keeping: wanted, for: configuration.timing.receivedFiles) }
-        }
-    }
-
-    private static func clean(_ received: URL, keeping wanted: [URL], for lifetime: TimeInterval) {
-        let manager = FileManager.default
-        let depth = received.standardizedFileURL.pathComponents.count
-        // 每次收到的文件各有一个文件夹，要留就整个留下。
-        let wantedFolders = Set(wanted.map(\.standardizedFileURL.pathComponents).filter { $0.count > depth }.map { Array($0.prefix(depth + 1)) })
-        let folders = (try? manager.contentsOfDirectory(at: received, includingPropertiesForKeys: [.addedToDirectoryDateKey])) ?? []
-        var kept: Int64 = 0
-        let dated = folders.filter { !wantedFolders.contains($0.standardizedFileURL.pathComponents) }.map { url in
-            (url, (try? url.resourceValues(forKeys: [.addedToDirectoryDateKey]))?.addedToDirectoryDate ?? .distantPast)
-        }.sorted { $0.1 > $1.1 }
-        for (url, date) in dated {
-            let age = Date().timeIntervalSince(date)
-            kept += size(of: url)
-            if age > lifetime || (kept > 2 << 30 && age > 3600) { try? manager.removeItem(at: url) }
-        }
-    }
-
-    private static func size(of folder: URL) -> Int64 {
-        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey]
-        let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys))
-        var total: Int64 = 0
-        while let url = walker?.nextObject() as? URL { total += Int64((try? url.resourceValues(forKeys: keys))?.totalFileAllocatedSize ?? 0) }
-        return total
     }
 }

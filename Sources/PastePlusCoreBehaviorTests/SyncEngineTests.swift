@@ -38,7 +38,7 @@ enum SyncEngineTests {
         ("broken messages", brokenMessagesAreHarmless),
         ("content", everyKindOfContentArrivesIntact),
         ("files", foldersArriveIntact),
-        ("received files", oldReceivedFilesAreCleaned),
+        ("received files", receivedFilesFollowHistory),
         ("large content", largeContentWaitsForTheUser),
         ("interrupted transfer", interruptedTransferContinues),
         ("lost connection", transferSurvivesLosingItsConnection),
@@ -1159,12 +1159,9 @@ enum SyncEngineTests {
         return url
     }
 
-    private static func oldReceivedFilesAreCleaned() async throws {
-        let wanted = OSAllocatedUnfairLock<[URL]?>(initialState: [])
-        let devices = try await space("甲", "乙") {
-            $0.timing.receivedFiles = 0
-            $0.filesToKeep = { wanted.withLock { $0 } }
-        }
+    /// 收到的文件跟着历史走：卡片没了就删，还在就一直留着；占满上限时从最早的开始删，收藏的不动。
+    private static func receivedFilesFollowHistory() async throws {
+        let devices = try await space("甲", "乙")
         let source = try temporaryFolder()
         defer {
             devices.forEach { $0.shutDown() }
@@ -1172,25 +1169,33 @@ enum SyncEngineTests {
         }
         let (a, b) = (devices[0], devices[1])
         var received: [URL] = []
-        for name in ["收藏了.txt", "没人要.txt"] {
+        for name in ["收藏了.txt", "最早.txt", "后来.txt", "没有卡片.txt"] {
             let file = source.appendingPathComponent(name)
-            try Data(name.utf8).write(to: file)
+            try Data(repeating: 1, count: 40_000).write(to: file)
             let fingerprint = try await a.copy(SyncClipContent(kind: .files, files: [file]))
             await b.expect("收到 \(name)") { $0.clipboard == fingerprint }
             received.append(b.now.received.last!.content.files[0])
+            // 按收到的时间排先后，系统只记到秒。
+            try await Task.sleep(for: .milliseconds(1100))
         }
-        func exists(_ index: Int) -> Bool { FileManager.default.fileExists(atPath: received[index].path) }
+        func left() -> [Bool] { received.map { FileManager.default.fileExists(atPath: $0.path) } }
+        var files = SyncReceivedFiles(in: received[0].deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        expectTrue(files.contains(received[0].path) && !files.contains(source.path) && files.size >= 160_000)
+        // 历史里记的可能是同一个文件夹的另一种写法，例如经过符号链接。
+        let recorded = received.map { URL(fileURLWithPath: "/另一种写法/\($0.deletingLastPathComponent().lastPathComponent)/\($0.lastPathComponent)") }
+        let use = SyncReceivedFiles.Use(history: [recorded[0], recorded[1], received[2]], favorites: [recorded[0]])
 
-        // 说不准哪些要留时一个也不删；之后只留收藏了的。
-        wanted.withLock { $0 = nil }
-        try await b.restart()
-        try await Task.sleep(for: .milliseconds(200))
-        expectTrue(exists(0) && exists(1))
-        let favorite = received[0]
-        wanted.withLock { $0 = [favorite] }
-        try await b.restart()
-        await waitUntil("没人要的被清掉") { !exists(1) }
-        expectTrue(exists(0))
+        // 刚收到的先留着，哪怕历史里还没有。
+        files.clean(keeping: .init(history: [], favorites: []))
+        expectEqual(left(), [true, true, true, true])
+        files.grace = 0
+        files.clean(keeping: use)
+        expectEqual(left(), [true, true, true, false])
+        files.limit = 60_000
+        files.clean(keeping: use)
+        expectEqual(left(), [true, false, true, false])
+        files.clean(keeping: .init(history: [], favorites: []))
+        expectTrue(files.isEmpty && files.size == 0)
     }
 
     private static func changedSourceIsReported() async throws {

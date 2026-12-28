@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -42,6 +43,8 @@ public sealed partial class SettingsWindow
     private HistoryUsage? _lastUsage;
     private int _lastFavoriteCount;
     private int _usageRequestGeneration;
+    private StackPanel? _receivedGroup;
+    private TextBlock? _receivedSize;
 
     private Debouncer? _limitsAutoApplyDebouncer;
     private int _limitsApplyGeneration;
@@ -69,6 +72,7 @@ public sealed partial class SettingsWindow
         usageGroup.Children.Add(usageCard);
         RegisterSearchTarget("history_usage", usageGroup);
         page.Children.Add(usageGroup);
+        page.Children.Add(BuildReceivedFiles());
         UpdateUsage();
 
         // 记录：暂停监听、粘贴后保持原位与图片文字索引
@@ -1178,20 +1182,54 @@ public sealed partial class SettingsWindow
         _clearDialog = null;
     }
 
+    /// <summary>从其他设备收到的文件占了多少。没有收到过就不显示。</summary>
+    private StackPanel BuildReceivedFiles()
+    {
+        _receivedSize = SyncDetail("");
+        var row = Row(L("从其他设备收到的文件", "Files from Other Devices"), null,
+            ActionButton(L("打开", "Open"), accent: false, ShowReceivedFiles),
+            help: L("只存在这台电脑上，删掉历史里的卡片，文件也会删掉。最多占用 2 GB，超出后先清理最早收到的，收藏的一直保留。",
+                "Stored only on this computer and deleted with their history cards. Over 2 GB, the oldest go first. Favorites are always kept."));
+        ((StackPanel)row.Children[0]).Children.Add(_receivedSize);
+        _receivedGroup = new StackPanel { Children = { Card(row) }, Visibility = Visibility.Collapsed };
+        return _receivedGroup;
+    }
+
+    private void RenderReceivedFiles(long bytes)
+    {
+        if (_receivedGroup is not { } group || _receivedSize is not { } size) return;
+        group.Visibility = bytes > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var text = ClipboardRecordFactory.FormatBytes(bytes);
+        size.Text = L($"占用 {text}，跟着历史记录一起清理", $"Using {text}, cleaned up along with history");
+    }
+
+    private void ShowReceivedFiles()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_sync.ReceivedFiles.Directory}\"") { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception error)
+        {
+            Log.Error("打开收到的文件失败", error);
+        }
+    }
+
     private async void UpdateUsage()
     {
         if (_closed || _usageCardBorder is not { } target) return; // 当前不在“历史与存储”页
         var generation = ++_usageRequestGeneration;
         try
         {
-            var (usage, favoriteCount) = await Task.Run(() =>
+            var (usage, favoriteCount, received) = await Task.Run(() =>
             {
                 var u = _history.Usage();
                 var favs = _history.CountRecords(new HistoryDeletion(HistoryFilter.All, favoritesOnly: true, includingFavorites: true));
-                return (u, favs);
+                return (u, favs, _sync.ReceivedFiles.Size());
             });
             if (_closed || generation != _usageRequestGeneration || !ReferenceEquals(_usageCardBorder, target)) return;
             RenderStorageUsageCard(usage, favoriteCount);
+            RenderReceivedFiles(received);
         }
         catch (Exception error)
         {

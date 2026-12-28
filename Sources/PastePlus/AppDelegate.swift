@@ -1279,10 +1279,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.showSettingsPanel()
                 }
             case .writeFailed:
-                self.appState.permissionMessage = L(
-                    "无法粘贴：原始数据不可用，或文件已被移动或删除。",
-                    "Cannot paste: original data is unavailable, or the file was moved or deleted."
-                )
+                self.appState.permissionMessage = record.filePaths.contains(where: SyncController.receivedFiles.contains)
+                    ? L("无法粘贴：这个收到的文件已经清理，请从原来的电脑重新发送。", "Cannot paste: this received file was cleaned up. Send it again from the other computer.")
+                    : L(
+                        "无法粘贴：原始数据不可用，或文件已被移动或删除。",
+                        "Cannot paste: original data is unavailable, or the file was moved or deleted."
+                    )
             case .copiedNoTarget:
                 self.appState.permissionMessage = L(
                     "已复制，未找到仍在运行的目标应用，未自动粘贴。",

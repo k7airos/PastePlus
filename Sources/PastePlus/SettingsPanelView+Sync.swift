@@ -503,14 +503,6 @@ struct SyncSettingsView: View {
                 .disabled(!isEnabled)
             }
             .id("sync_limit")
-            SettingsDivider()
-            SettingsRow(
-                title: L("收到的文件", "Received Files"),
-                detail: L("保留 7 天，最多占用 2 GB。收藏了的会一直保留。", "Kept 7 days (up to 2 GB); favorites stay")
-            ) {
-                Button(L("在访达中显示", "Show in Finder"), action: showReceivedFiles)
-                    .buttonStyle(CapsuleActionButtonStyle())
-            }
         }
     }
 
@@ -518,12 +510,6 @@ struct SyncSettingsView: View {
         let current = appState.settings.sync.automaticLimitMB
         return SyncSettings.automaticLimitOptions.contains(current)
             ? SyncSettings.automaticLimitOptions : (SyncSettings.automaticLimitOptions + [current]).sorted()
-    }
-
-    private func showReceivedFiles() {
-        guard let directory = sync.receivedDirectory else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(directory)
     }
 
     // MARK: - 更多

@@ -245,6 +245,8 @@ internal sealed class SyncFileReceiver
             if (item.IsDirectory && Modified(item) is { } time) Directory.SetLastWriteTimeUtc(location, time);
         }
         Directory.CreateDirectory(Path.GetDirectoryName(_destination)!);
+        // 文件夹是开始传时建的。从传完算起，多久以前收到的才对。
+        Directory.SetCreationTimeUtc(_workspace, DateTime.UtcNow);
         Move(_workspace, _destination);
         return _topLevel;
     }

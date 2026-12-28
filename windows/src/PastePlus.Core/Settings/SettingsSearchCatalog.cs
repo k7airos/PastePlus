@@ -305,7 +305,7 @@ public static class SettingsSearchCatalog
             GroupTitle: L("当前用量", "Current Usage"),
             Title: L("存储占用分布与记录数量", "Storage Usage Breakdown & Item Counts"),
             Summary: L("查看图片与文本分段磁盘占用条、记录总数与收藏条数", "Inspect segmented image vs. text storage usage bar, total items, and starred counts"),
-            Keywords: "history storage 历史 存储 usage disk space bar image text favorite 用量 占用 磁盘 图片 文本 收藏",
+            Keywords: "history storage 历史 存储 usage disk space bar image text favorite 用量 占用 磁盘 图片 文本 收藏 收到的文件 received files",
             TargetId: "history_usage"),
         new(
             Id: "his.retention",
@@ -398,7 +398,7 @@ public static class SettingsSearchCatalog
             GroupTitle: L("实时剪贴板", "Realtime Clipboard"),
             Title: L("自动接收的大小上限", "Receive Automatically Up To"),
             Summary: L("更大的文件和图片会先询问", "You'll be asked before receiving anything larger"),
-            Keywords: "size limit 大文件 上限 大小 询问 下载 收到的文件",
+            Keywords: "size limit 大文件 上限 大小 询问 下载",
             TargetId: "sync_limit"),
         new(
             Id: "sync.recovery",

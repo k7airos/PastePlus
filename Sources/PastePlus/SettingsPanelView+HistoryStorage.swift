@@ -3,6 +3,36 @@ import PastePlusCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 从其他设备收到的文件占了多少。没有收到过就什么也不显示。
+private struct ReceivedFilesRow: View {
+    /// 换语言时跟着重画。
+    let language: AppLanguage
+    let isHighlighted: Bool
+    @ObservedObject private var sync = SyncController.shared
+
+    var body: some View {
+        // 外面不能再套一层容器，否则没有内容时也会占一份间距。
+        if sync.receivedSize > 0 {
+            let size = ByteCountFormatter.string(fromByteCount: sync.receivedSize, countStyle: .file)
+            SettingsGroup {
+                SettingsRow(
+                    title: L("从其他设备收到的文件", "Files from Other Devices"),
+                    detail: L("占用 \(size)，跟着历史记录一起清理", "Using \(size), cleaned up along with history"),
+                    help: L(
+                        "只存在这台电脑上，删掉历史里的卡片，文件也会删掉。最多占用 2 GB，超出后先清理最早收到的，收藏的一直保留。",
+                        "Stored only on this computer and deleted with their history cards. Over 2 GB, the oldest go first. Favorites are always kept."
+                    ),
+                    isHighlighted: isHighlighted
+                ) {
+                    Button(L("在访达中显示", "Show in Finder")) { NSWorkspace.shared.open(SyncController.receivedFiles.directory) }
+                        .buttonStyle(CapsuleActionButtonStyle())
+                }
+                .id("received_files")
+            }
+        }
+    }
+}
+
 extension SettingsPanelView {
     private enum RetentionPreset: Hashable {
         case days7
@@ -27,6 +57,9 @@ extension SettingsPanelView {
 
         return VStack(alignment: .leading, spacing: 20) {
             historyUsageSummaryCard
+                .task { await SyncController.shared.measureReceivedFiles() }
+
+            ReceivedFilesRow(language: appState.settings.language, isHighlighted: highlightedTargetID == "received_files")
 
             SettingsGroup(title: L("记录", "Capture")) {
                 SettingsRow(

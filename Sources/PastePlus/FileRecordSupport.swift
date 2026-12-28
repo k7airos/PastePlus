@@ -67,7 +67,9 @@ enum FileRecordSupport {
         let infos = paths.prefix(50).map { (path: $0, info: info(at: $0)) }
         let existing = infos.filter { $0.info.exists }
         guard !existing.isEmpty else {
-            return FileRecordSummary(typeTitle: L("文件已不存在", "File Missing"), sizeText: nil, isMissing: true, firstExists: false)
+            // 从其他设备收到的文件占满上限后会从最早的开始清理，和用户自己移走、删掉的不是一回事。
+            let isCleaned = paths.contains(where: SyncController.receivedFiles.contains)
+            return FileRecordSummary(typeTitle: isCleaned ? L("文件已清理", "File Cleaned Up") : L("文件已不存在", "File Missing"), sizeText: nil, isMissing: true, firstExists: false)
         }
         func label(_ entry: (path: String, info: FileItemInfo)) -> String {
             if entry.info.isDirectory { return L("文件夹", "Folder") }

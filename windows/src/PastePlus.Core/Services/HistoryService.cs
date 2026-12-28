@@ -130,7 +130,12 @@ public sealed class HistoryService : IAsyncDisposable
     {
         if (record.Kind == ClipboardKind.File)
         {
-            if (record.FilePaths.Any(path => !File.Exists(path) && !Directory.Exists(path))) throw new FileNotFoundException(L("文件已不存在", "File no longer exists"));
+            if (record.FilePaths.Any(path => !File.Exists(path) && !Directory.Exists(path))) 
+            {
+                throw new FileNotFoundException(record.FilePaths.Any(path => IsReceivedFile(path))
+                    ? L("这个收到的文件已经清理，请从原来的电脑重新发送", "This received file was cleaned up. Send it again from the other computer")
+                    : L("文件已不存在", "File no longer exists"));
+            }
             _clipboard.WriteFiles(record.FilePaths);
             return new ClipboardPayload.Files(record.FilePaths);
         }
@@ -488,16 +493,19 @@ public sealed class HistoryService : IAsyncDisposable
             ? Task.FromResult<ClipboardRecord?>(null)
             : Task.Run(() => IngestAsync(payload, source, replacing: replacing, copiedAt: copiedAt));
 
-    /// <summary>收藏的记录引用的全部文件；暂时读不出来时返回 null。</summary>
-    public IReadOnlyList<string>? FavoriteFiles()
+    /// <summary>是不是从其他设备收到、存在同步文件夹里的文件。</summary>
+    public Predicate<string> IsReceivedFile { get; set; } = _ => false;
+
+    /// <summary>历史里的全部文件，以及其中收藏了的；暂时读不出来时返回 null。</summary>
+    public (IReadOnlyList<string> All, IReadOnlyList<string> Favorites)? Files()
     {
         try
         {
-            return _store.FetchFavoriteFiles();
+            return _store.FetchFiles();
         }
         catch (Exception error)
         {
-            Log.Error("读取收藏的文件失败", error);
+            Log.Error("读取历史里的文件失败", error);
             return null;
         }
     }

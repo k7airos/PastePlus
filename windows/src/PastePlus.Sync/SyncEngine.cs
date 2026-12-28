@@ -48,7 +48,6 @@ public sealed partial class SyncEngine
     private SyncStatus? _lastStatus;
     private double? _lastCarrierNotice;
     private double? _lastCarrierSighting;
-    private double _lastCleaning = SyncClock.Now;
 
     public SyncEngine(SyncConfiguration configuration)
     {
@@ -441,7 +440,6 @@ public sealed partial class SyncEngine
         ReviewInvite();
         RegisterInvite();
         DiscardUnfinishedFiles();
-        CleanReceivedFiles();
         DialEveryone();
         EmitStatus();
     }
@@ -524,7 +522,6 @@ public sealed partial class SyncEngine
         }
         ExpireOutgoing(now);
         SyncBuffer.Trim();
-        if (now - _lastCleaning > 3600) CleanReceivedFiles();
         // 「正在连接」和「离线」的分界只看过了多久，没有别的事情会来提醒。
         EmitStatus();
     }
