@@ -33,7 +33,7 @@ public sealed class SyncController
     private readonly int _uiThread = Environment.CurrentManagedThreadId;
 
     private SyncEngine? _engine;
-    private Task<SyncEngine>? _opening;
+    private readonly Queue<Action<SyncEngine>> _waiting = [];
     private bool _isShutDown;
     private Current? _current;
     private Change? _change;
@@ -156,30 +156,32 @@ public sealed class SyncController
         _engine = null;
     }
 
-    /// <summary>引擎要读写磁盘上的密钥和名单，所以放在后台打开。</summary>
+    /// <summary>引擎要读写磁盘上的密钥和名单，所以放在后台打开。打开之前要做的事排着队，打开后按先后做：
+    /// 各自等同一个任务的话，系统会倒着叫醒它们，「新建同步」就会排到「等另一台来」的后面。</summary>
     private async void WithEngine(Action<SyncEngine> action)
     {
         try
         {
-            if (_engine is null)
+            if (_engine is { } ready)
             {
-                var configuration = Preferences;
-                var engine = await (_opening ??= Task.Run(() => Open(configuration)));
-                if (_isShutDown) return;
-                if (_engine is null)
-                {
-                    _engine = engine;
-                    Failure = null;
-                    Listen(engine);
-                    if (_isWatched) engine.WatchConnections(true);
-                    NotifyChanged();
-                }
+                action(ready);
+                return;
             }
-            action(_engine);
+            _waiting.Enqueue(action);
+            if (_waiting.Count > 1) return;
+            var configuration = Preferences;
+            var engine = await Task.Run(() => Open(configuration));
+            if (_isShutDown) return;
+            _engine = engine;
+            Failure = null;
+            Listen(engine);
+            if (_isWatched) engine.WatchConnections(true);
+            NotifyChanged();
+            while (_waiting.TryDequeue(out var next)) next(engine);
         }
         catch (Exception error)
         {
-            _opening = null;
+            _waiting.Clear();
             Failure = error.Message;
             Log.Error("同步：引擎打不开", error);
             NotifyChanged();

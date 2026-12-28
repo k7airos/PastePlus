@@ -103,6 +103,18 @@ public sealed class SyncControllerTests : IDisposable
         await _bench.UntilAsync("文件跟着卡片删掉", () => !File.Exists(received));
     }
 
+    /// <summary>第一次用：点「连接另一台电脑」，另一台马上就能来配对。</summary>
+    [Fact]
+    public async Task ConnectingForTheFirstTimeOpensThePairingWindow()
+    {
+        var (a, b) = (_bench.Desktop("甲"), _bench.Desktop("乙"));
+        a.Do(me => me.Controller.MeetAnotherComputer());
+        await a.Until("正在监听", me => me.Controller.Status is { IsConfigured: true, Port: not null });
+        await a.Until("等另一台来", me => me.Controller.Pairing is SyncPairingState.Hosting);
+        b.Do(me => me.Controller.PairAt(new SyncEndpoint("127.0.0.1", (ushort)a.Read(me => me.Controller.Status.Port!.Value))));
+        await b.Until("看到数字", me => me.Controller.Pairing is SyncPairingState.Verifying);
+    }
+
     [Fact]
     public async Task OnlyDeliberateCopiesInsidePastePlusAreShared()
     {
