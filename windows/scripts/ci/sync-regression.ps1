@@ -3,6 +3,7 @@
 # 再把线路变慢，看没传完的内容怎样在三种历史面板里占着位置、传完后换成真正的记录。
 # 在每种面板里按住鼠标把卡片拖到设备上，拎起、靠近、移开、取消、发送和送到都要有回应；右键、多选和快捷键也各发一次。
 # 两边都在这台机器上，走 127.0.0.1：局域网发现、防火墙和睡眠唤醒仍要用两台真机检查。
+# 给了 -Relay 时再走一遍服务器：开通、当天流量用完后收发两边都停在半路、流量恢复后接着传完。
 # 每个状态截一张图放进 -Out。结束时退出同步并删掉这次的数据，不影响后面的检查。
 param(
     [Parameter(Mandatory)] [string] $Exe,
@@ -156,6 +157,16 @@ function Read-Peer {
         if ($message.event -eq 'pairing') { $script:peerPairing = $message }
         if ($message.event -eq 'clip') { $script:clips.Add($message) }
     }
+}
+
+function Test-Relayed { @($script:peerStatus.devices | Where-Object { $_.isConnected -and $_.route -eq 'Relay' }).Count -gt 0 }
+
+# 改这张卡每天的流量。服务器每 10 秒看一次名单，不用重启。
+function Set-DailyLimit([int] $megabytes) {
+    $list = Get-Content -LiteralPath $codes -Raw | ConvertFrom-Json
+    $list.codes[0].dailyMB = $megabytes
+    [IO.File]::WriteAllText($codes, ($list | ConvertTo-Json -Depth 5))
+    Wait-Briefly 11000
 }
 
 function Test-Connected { @($script:peerStatus.devices | Where-Object { $_.isConnected }).Count -gt 0 }
@@ -883,6 +894,52 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
             [void](Require-Element $settings '^4 号机$' '点开是四联票')
             Snap '31-sync-ticket' 1500
             [SyncInput]::Chord(0x1B)
+
+            # 两台不在同一个网络，今天的流量又用完了：没传完的留着，恢复后自动接着传。
+            [void](Wait-Until '另一台也连上服务器' { $script:peerStatus.relay -eq 'Online' })
+            Send-Peer @{ do = 'restart'; direct = $false }
+            [void](Wait-Until '改走服务器' { Test-Relayed } 30000)
+            Set-DailyLimit 6
+            $video = Join-Path $work '会后采访.mp4'
+            [IO.File]::WriteAllBytes($video, [Security.Cryptography.RandomNumberGenerator]::GetBytes(10MB))
+            Send-Peer @{ do = 'copy'; kind = 'files'; files = @($video) }
+            [void](Require-Element $cards '^今天的流量用完了$' '流量用完：角落里说一声' 40000)
+            Snap '60-hold-hud'
+            Start-Process $Exe
+            $panel = '^PastePlus$'
+            [void](Require-Element $panel '^等待继续，会后采访' '流量用完：卡片还占着位置')
+            Wait-Briefly 800
+            Snap '61-hold-receive'
+            $sent = $script:clips.Count
+            Click-Element (Require-Element $panel '会议录像-cards' '找到要发送的文件') -Right
+            Click-Element (Require-Element '' '^发送到「办公室的电脑」$' '右键菜单里有发送到设备')
+            [void](Require-Element $bar '^等流量恢复$' '流量用完：设备上写着等流量恢复')
+            Snap '62-hold-send'
+            Wait-BarGone '停在半路的发送'
+            [void](Require-Element $panel '等流量恢复$' '流量用完：原来的卡片上接着显示')
+            Snap '63-hold-send-card'
+
+            # 重开以后还在，五种主题都看一眼
+            foreach ($look in @('glass', 'clothesline', 'zh-Hans'), @('cyberpunk', 'cursor', 'zh-Hans'), @('pixel', 'cards', 'zh-Hans'), @('brutalism', 'cards', 'en'), @('standard', 'cards', 'zh-Hans')) {
+                Stop-App
+                Set-Setting 'themeStyle' $look[0]; Set-Setting 'historyPanelStyle' $look[1]; Set-Setting 'language' $look[2]
+                [void](Wait-Until '另一台发现断开' { -not (Test-Connected) })
+                Start-App
+                [void](Wait-Until '重启后又经过服务器连上' { Test-Relayed } 30000)
+                Start-Process $Exe
+                [void](Require-Element '^PastePlus( 托盘| Tray)?$' '^(等待继续|Waiting).*会后采访' "$($look[0])：重开后还停在半路" 15000)
+                Snap "64-hold-$($look[0])" 1000
+            }
+
+            $sequence = [SyncInput]::GetClipboardSequenceNumber()
+            Set-DailyLimit 200
+            [void](Wait-Until '流量恢复后接着收完' { [SyncInput]::GetClipboardSequenceNumber() -ne $sequence } 40000)
+            $files = @(Read-Clipboard { $Clipboard::GetFileDropList() })
+            Assert ((Get-FileHash -LiteralPath $files[0]).Hash -eq (Get-FileHash -LiteralPath $video).Hash) '分两次收完的文件内容一致'
+            Wait-Clips ($sent + 1) '流量恢复后接着发完'
+            Snap '65-hold-resumed'
+            Send-Peer @{ do = 'restart'; direct = $true }
+            [void](Wait-Until '回到同一个网络' { (Test-Connected) -and -not (Test-Relayed) } 30000)
         } finally { Stop-Process $server -Force -ErrorAction SilentlyContinue }
     }
 
@@ -923,5 +980,5 @@ finally {
     Stop-App
     Remove-Item (Join-Path $Data 'Sync') -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path (Join-Path $Data 'database.sqlite3')) { Set-Setting 'language' 'system'; Set-Setting 'quickActions' '[]'; Set-Setting 'lastHistoryTab' 'all' }
+    if (Test-Path (Join-Path $Data 'database.sqlite3')) { Set-Setting 'language' 'system'; Set-Setting 'quickActions' '[]'; Set-Setting 'lastHistoryTab' 'all'; Set-Setting 'themeStyle' 'standard'; Set-Setting 'historyPanelStyle' 'cards' }
 }

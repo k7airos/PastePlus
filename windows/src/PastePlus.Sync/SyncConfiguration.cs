@@ -29,6 +29,8 @@ public sealed record SyncConfiguration
     internal bool DiscoversOnLoopback { get; init; }
     /// <summary>只在测试里关闭：不告诉其他设备自己的地址，让它们只能走指定的线路。</summary>
     internal bool SharesAddresses { get; init; } = true;
+    /// <summary>只在测试里关闭：假装和其他设备不在同一个网络，只能走中继。</summary>
+    internal bool DialsDirectly { get; init; } = true;
     /// <summary>只在测试里指定：多大以内的内容随事件一起发。平时看线路决定。</summary>
     internal int? InlineBudget { get; init; }
     /// <summary>只在测试里改：把某个本机地址当成组网工具的，用来检查换路。</summary>

@@ -63,6 +63,8 @@ async Task RunAsync(JsonObject command)
             break;
         case "restart":
             engine!.Stop();
+            // 给出 direct 时，换成和对方在同一个网络（或者不在）。
+            if (command["direct"]?.GetValue<bool>() is { } isDirect) configuration = configuration! with { DialsDirectly = isDirect };
             engine = Open(configuration!);
             engine.Start();
             break;

@@ -94,7 +94,6 @@ internal sealed class IncomingCard : IPanelCard
             BorderThickness = new Thickness(1),
             Child = layout,
         };
-        AutomationProperties.SetName(Element, L($"正在接收，{item.Title}，来自 {item.Source.Label}", $"Receiving {item.Title} from {item.Source.Label}"));
         RefreshTime(now);
 
         static TextBlock Centered(string text, double size, Windows.UI.Color color)
@@ -126,6 +125,8 @@ internal sealed class IncomingCard : IPanelCard
     {
         var outlook = SyncHud.Outlook(Transfer.Status);
         _title.Text = Transfer.Title;
+        var (title, item) = (Transfer.Title, Transfer.Item);
+        AutomationProperties.SetName(Element, L($"{title}，{item.Title}，来自 {item.Source.Label}", $"{title} {item.Title} from {item.Source.Label}"));
         _ring.Show(Transfer);
         _amount.Text = SyncHud.Amount(Transfer.Status);
         _outlook.Text = outlook ?? "";

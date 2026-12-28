@@ -148,6 +148,7 @@ public sealed partial class SyncEngine
     /// <summary>顺序：自动发现的位置、上次连通的地址、局域网地址、组网工具地址。刚发现的一定在同一个网络里，所以排在最前。</summary>
     private List<SyncEndpoint> Candidates(SyncDeviceRecord record, SyncPeer peer)
     {
+        if (!Configuration.DialsDirectly) return [];
         List<SyncEndpoint> found = [];
         foreach (var endpoints in peer.Services.Values) found.AddRange(endpoints);
         if (Vault.State.Reachable.TryGetValue(record.Id, out var known)) found.Add(known);
