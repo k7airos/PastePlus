@@ -162,7 +162,7 @@ public sealed partial class SettingsWindow
             {
                 SyncMessage(L("在另一台电脑上点「连接另一台电脑 › 不在同一个 Wi-Fi」，填上它", "On the other computer, click Connect Another Computer, then On a different network, and enter this")),
                 SyncLine(code, copy),
-                SyncText(L("24 小时内有效，只能用一次，别发给别人", "Works once within 24 hours. Don't share it")),
+                SyncText(L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. ") + SyncSharingNote),
             },
         };
     }
@@ -197,6 +197,7 @@ public sealed partial class SettingsWindow
             {
                 SyncMessage(L("另一台上有连接码？填在这里", "Got a code on the other computer? Enter it here")),
                 SyncLine(input, button),
+                SyncText(SyncSharingNote),
                 error,
                 new Border { Padding = new Thickness(0, 6, 0, 0), Child = SettingsDivider(-16) },
             },
@@ -229,6 +230,10 @@ public sealed partial class SettingsWindow
 
     // ───────────── 正在配对 ─────────────
 
+    /// <summary>点头连接之前就说清楚：连上以后，新复制的内容会互相自动同步。</summary>
+    private static string SyncSharingNote =>
+        L("连上后，两边新复制的内容会自动同步。", "Once connected, anything newly copied on either side syncs automatically.");
+
     /// <summary>连接中、核对数字、连好了，或者没有连上。</summary>
     private StackPanel BuildSyncPairing()
     {
@@ -242,15 +247,18 @@ public sealed partial class SettingsWindow
                     ? Buttons(SyncSpinner(), SyncCancelButton())
                     : Buttons(
                         ActionButton(L("不一样", "They Don't Match"), accent: false, () => _sync.ConfirmPairing(false)),
-                        ActionButton(L("一样", "They Match"), accent: true, () => _sync.ConfirmPairing(true))));
+                        ActionButton(L("一样", "They Match"), accent: true, () => _sync.ConfirmPairing(true))), SyncSharingNote);
             case SyncPairingState.Finished:
                 return new StackPanel
                 {
+                    Spacing = 12,
                     Children =
                     {
                         SyncLine(
                             SyncIconText(Icons.Completed, _palette.Success, L("连上了！在这里复制，到那边粘贴试试", "Connected! Copy something here, then paste it over there")),
                             ActionButton(L("好", "OK"), accent: false, _sync.CancelPairing)),
+                        SyncText(L("两边新复制的文字、图片和文件都会自动同步。只想传文件，就在下面关掉自动发送。",
+                            "Text, images and files copied on either side now sync automatically. To only send files, turn off automatic sending below.")),
                     },
                 };
             case SyncPairingState.Failed(var reason):
@@ -269,7 +277,7 @@ public sealed partial class SettingsWindow
     }
 
     /// <summary>两台电脑上要核对的 6 位数字，下面是问题和按钮。</summary>
-    private StackPanel SyncDigits(string digits, string note, FrameworkElement actions)
+    private StackPanel SyncDigits(string digits, string note, FrameworkElement actions, string? detail = null)
     {
         var number = Label($"{digits[..3]} {digits[3..]}", 34, _palette.TextPrimary, FontWeights.SemiBold);
         number.FontFamily = new FontFamily("Cascadia Mono, Consolas");
@@ -278,7 +286,16 @@ public sealed partial class SettingsWindow
         question.TextWrapping = TextWrapping.Wrap;
         question.TextAlignment = TextAlignment.Center;
         number.HorizontalAlignment = question.HorizontalAlignment = actions.HorizontalAlignment = HorizontalAlignment.Center;
-        return new StackPanel { Spacing = 10, Children = { number, question, actions } };
+        var panel = new StackPanel { Spacing = 10, Children = { number, question } };
+        if (detail is not null)
+        {
+            var text = SyncText(detail);
+            text.TextAlignment = TextAlignment.Center;
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            panel.Children.Add(text);
+        }
+        panel.Children.Add(actions);
+        return panel;
     }
 
     private StackPanel SyncDigitsGroup(string title, string digits, string note, FrameworkElement actions)

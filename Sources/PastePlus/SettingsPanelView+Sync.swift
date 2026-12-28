@@ -476,7 +476,9 @@ struct SyncSettingsView: View {
             )
         ) {
             SettingsRow(
-                title: L("把这台电脑的复制发给其他设备", "Send Copies to Other Devices"), isEnabled: isEnabled,
+                title: L("把这台电脑的复制发给其他设备", "Send Copies to Other Devices"),
+                detail: L("关掉后，仍可以用“发送到设备”单独传", "When off, use Send to Device instead"),
+                isEnabled: isEnabled,
                 isHighlighted: highlightedTargetID == "sync_send"
             ) {
                 SettingsToggle(isOn: setting(\.sendsClipboard)).disabled(!isEnabled)

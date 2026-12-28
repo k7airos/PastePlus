@@ -93,9 +93,7 @@ struct SyncConnectPanel: View {
                     }
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
                 }
-                Text(L("24 小时内有效，只能用一次，别发给别人", "Works once within 24 hours. Don't share it"))
-                    .font(PanelDesign.captionFont)
-                    .foregroundStyle(PanelDesign.textMuted)
+                SyncSharingNote(lead: L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. "))
             } else if relay.state == .online || relay.state == .connecting && !relay.address.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -149,6 +147,7 @@ struct SyncConnectPanel: View {
                     .buttonStyle(CapsuleActionButtonStyle(isProminent: !code.isEmpty))
                     .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            SyncSharingNote()
             if let error {
                 Text(error)
                     .font(PanelDesign.captionFont)
@@ -193,6 +192,18 @@ struct SyncConnectPanel: View {
     }
 }
 
+/// 点头连接之前就说清楚：连上以后，新复制的内容会互相自动同步。
+struct SyncSharingNote: View {
+    var lead = ""
+
+    var body: some View {
+        Text(lead + L("连上后，两边新复制的内容会自动同步。", "Once connected, anything newly copied on either side syncs automatically."))
+            .font(PanelDesign.captionFont)
+            .foregroundStyle(PanelDesign.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// 正在配对：连接中、核对数字、连好了，或者没有连上。
 struct SyncPairingPanel: View {
     @ObservedObject var sync: SyncController
@@ -215,6 +226,13 @@ struct SyncPairingPanel: View {
                 } actions: {
                     Button(L("好", "OK")) { sync.cancelPairing() }.buttonStyle(CapsuleActionButtonStyle())
                 }
+                Text(L(
+                    "两边新复制的文字、图片和文件都会自动同步。只想传文件，就在下面关掉自动发送。",
+                    "Text, images and files copied on either side now sync automatically. To only send files, turn off automatic sending below."
+                ))
+                .font(PanelDesign.captionFont)
+                .foregroundStyle(PanelDesign.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
             case let .failed(reason):
                 line { AppIcon(systemName: "exclamationmark.triangle", size: .md, foregroundColor: PanelDesign.warning) } text: {
                     Text(Self.explain(reason))
@@ -260,6 +278,7 @@ struct SyncPairingPanel: View {
                 : L("“\(deviceName)”上也是这个数字吗？", "Does “\(deviceName)” show the same number?"))
                 .font(PanelDesign.bodyFont)
                 .foregroundStyle(PanelDesign.textSecondary)
+            SyncSharingNote().multilineTextAlignment(.center)
             HStack(spacing: 8) {
                 if isConfirmed {
                     ProgressView().controlSize(.small)

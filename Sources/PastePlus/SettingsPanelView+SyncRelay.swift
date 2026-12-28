@@ -623,7 +623,7 @@ struct SyncApprovalCards: View {
         ForEach(sync.status.joinRequests) { request in
             card(
                 L("有新设备想加入同步", "A New Device Wants to Join"), digits: request.digits,
-                note: L("“\(request.name)”上也是这个数字吗？不是你在操作的话，请拒绝。", "Does “\(request.name)” show the same number? If this isn't you, decline.")
+                note: L("“\(request.name)”上也是这个数字吗？不是你在操作的话，请拒绝。同意后，新复制的内容会互相自动同步。", "Does “\(request.name)” show the same number? If this isn't you, decline. Once allowed, new copies sync both ways automatically.")
             ) {
                 Button(L("拒绝", "Decline")) { sync.answer(request, approves: false) }
                     .buttonStyle(CapsuleActionButtonStyle())

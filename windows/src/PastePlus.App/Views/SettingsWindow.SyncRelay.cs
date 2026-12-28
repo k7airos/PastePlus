@@ -570,7 +570,7 @@ public sealed partial class SettingsWindow
         {
             list.Children.Add(SyncDigitsGroup(
                 L("有新设备想加入同步", "A New Device Wants to Join"), request.Digits,
-                L($"「{request.Name}」上也是这个数字吗？不是你在操作的话，请拒绝。", $"Does “{request.Name}” show the same number? If this isn't you, decline."),
+                L($"「{request.Name}」上也是这个数字吗？不是你在操作的话，请拒绝。同意后，新复制的内容会互相自动同步。", $"Does “{request.Name}” show the same number? If this isn't you, decline. Once allowed, new copies sync both ways automatically."),
                 Buttons(
                     ActionButton(L("拒绝", "Decline"), accent: false, () => _sync.Answer(request, approves: false)),
                     ActionButton(L("数字一样，同意", "They Match, Allow"), accent: true, () => _sync.Answer(request, approves: true)))));
