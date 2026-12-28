@@ -241,7 +241,7 @@ private struct DeviceBarChipContent: View {
         case .delivered: return L("已送到", "Delivered")
         case .cancelled: return L("已取消", "Cancelled")
         case let .failed(reason): return style == .tiles ? L("没有送到", "Not delivered") : L("没有送到，\(reason)", "Not delivered. \(reason)")
-        case .sending, .waiting, nil: break
+        case .sending, .waiting, .paused, nil: break
         }
         if let obstacle = chip.obstacle { return obstacle }
         if style == .tiles { return isHovered ? L("松手发送", "Release") : L("拖到这里", "Drop here") }
@@ -272,6 +272,7 @@ private struct DeviceBarProgressText: View {
 
     private var text: String {
         if delivery.phase == .waiting { return L("等它连上…", "Waiting…") }
+        if delivery.phase == .paused { return L("等流量恢复", "Waiting for data") }
         let percent = delivery.percent
         return isTile ? percent ?? L("发送中", "Sending") : [L("正在发送", "Sending"), percent].compactMap(\.self).joined(separator: " ")
     }
@@ -391,7 +392,7 @@ private struct DeviceBarRing: View {
         ZStack {
             shape.stroke(color.opacity(0.2), lineWidth: 2)
             shape.trim(from: 0, to: progress)
-                .stroke(color.opacity(delivery.phase == .waiting ? 0.4 : 1), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .stroke(color.opacity(delivery.phase == .waiting || delivery.phase == .paused ? 0.4 : 1), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .animation(.easeOut(duration: 0.24), value: progress)
         }
         .transition(.opacity)

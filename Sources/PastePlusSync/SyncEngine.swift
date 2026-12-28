@@ -65,6 +65,8 @@ public final class SyncEngine: @unchecked Sendable {
         package var bulkPatience: TimeInterval = 5
         /// 传到一半对方离线了，最多等它多久。
         package var transferPatience: TimeInterval = SyncEngine.contentLifetime
+        /// 新的一天流量恢复时，各台电脑在这段时间里随机错开。
+        package var quotaSpread: TimeInterval = 300
         package var pairingWindow: TimeInterval = 300
     }
 
@@ -96,6 +98,13 @@ public final class SyncEngine: @unchecked Sendable {
     private var ownEndpointsAt: Int64 = 0
     var pairing = SyncPairingContext()
     var outgoing = SyncOutgoingStore()
+    /// 停在半路、替对方留着的。
+    var kept: [SyncKeptEntry] = []
+    var heldStore: SyncHeldStore { SyncHeldStore(in: configuration.directory) }
+    /// 流量用完那一刻的用量。
+    var exhaustedAt: Int64?
+    /// 流量刚恢复，正等着轮到本机。
+    var isSpreading = false
     var transfers: [SyncTimestamp: SyncTransfer] = [:]
     var offers: [SyncTimestamp: SyncPendingOffer] = [:]
     /// 指定发给某一台设备、还没有结果的内容。
@@ -172,6 +181,8 @@ public final class SyncEngine: @unchecked Sendable {
             stopNetwork(telling: .stopped)
             saveNow()
         }
+        // 停在半路的要先记好，写好的也要落到磁盘上。
+        files.sync {}
     }
 
     public func update(preferences: SyncPreferences) {
@@ -304,6 +315,9 @@ public final class SyncEngine: @unchecked Sendable {
     func forgetCopies() {
         outgoing = SyncOutgoingStore()
         (currentArrival, lastLocal, missed, recalls) = (nil, nil, [:], [])
+        for transfer in Array(transfers.values) where isHeld(transfer) { cancel(transfer) }
+        kept = []
+        files.async { [heldStore] in heldStore.removeAll() }
     }
 
     func rotateKey(removing removedID: String?) {
@@ -416,6 +430,7 @@ public final class SyncEngine: @unchecked Sendable {
         peers[id] = nil
         for transfer in Array(transfers.values) where transfer.peerID == id { cancel(transfer) }
         failDeliveries(to: id)
+        for item in kept where item.device == id { releaseKept(item.event.id, for: id) }
         for (offer, pending) in offers where pending.peerID == id { withdrawOffer(offer) }
     }
 
@@ -511,6 +526,7 @@ public final class SyncEngine: @unchecked Sendable {
         updateRelay()
         reviewInvite()
         registerInvite()
+        restoreHeld()
         discardUnfinishedFiles()
         dialEveryone()
         emitStatus()
@@ -522,8 +538,9 @@ public final class SyncEngine: @unchecked Sendable {
         isRunning = false
         housekeeping?.cancel()
         housekeeping = nil
-        for transfer in Array(transfers.values) { cancel(transfer) }
+        for transfer in Array(transfers.values) { isHeld(transfer) ? suspend(transfer) : cancel(transfer) }
         cancelDeliveries()
+        (kept, exhaustedAt, isSpreading) = ([], nil, false)
         for id in Array(offers.keys) { withdrawOffer(id) }
         for peer in peers.values {
             if let reason, let link = peer.main { reject(link, reason) }
@@ -574,6 +591,7 @@ public final class SyncEngine: @unchecked Sendable {
             dialUnknownThroughRelay()
         }
         expireOutgoing(now: now)
+        expireKept()
         // 「正在连接」和「离线」的分界只看过了多久，没有别的事情会来提醒。
         emitStatus()
     }

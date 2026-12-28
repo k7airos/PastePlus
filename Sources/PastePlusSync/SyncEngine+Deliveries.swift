@@ -14,7 +14,8 @@ final class SyncDelivery: @unchecked Sendable {
 
     /// 对方断开以后等多久。文件只记了路径，可以等久一点；其他内容占着内存。
     var patience: TimeInterval {
-        entry.blobs.isEmpty || entry.bytesInMemory > 0 ? SyncEngine.catchUpWindow : SyncEngine.contentLifetime
+        status.phase == .paused ? TimeInterval(SyncHeldStore.lifetime / 1000)
+            : entry.blobs.isEmpty || entry.bytesInMemory > 0 ? SyncEngine.catchUpWindow : SyncEngine.contentLifetime
     }
 }
 
@@ -44,6 +45,7 @@ extension SyncEngine {
                 emitter.yield(.delivery(status))
                 return
             }
+            status.exceedsToday = entry.isResumable && exceedsToday(status.total, with: device)
             deliveries[id] = SyncDelivery(entry, status: status)
             log("delivering \(status.total) bytes to \(device)")
             saveSoon()
@@ -61,6 +63,7 @@ extension SyncEngine {
     private func cancelDelivery(_ id: SyncTimestamp) {
         guard let device = deliveries[id]?.status.deviceID else { return }
         finishDelivery(id, .cancelled)
+        releaseKept(id, for: device)
         if let link = peers[device]?.main {
             send(.direct(.init(id: id, state: .cancelled)), on: link)
         } else {
@@ -69,7 +72,8 @@ extension SyncEngine {
     }
 
     func cancelDeliveries() {
-        for id in Array(deliveries.keys) { cancelDelivery(id) }
+        // 停在半路的不告诉对方：原文件的位置记在磁盘上，下次接着传。
+        for id in Array(deliveries.keys) { kept.contains { $0.event.id == id } ? finishDelivery(id, .cancelled) : cancelDelivery(id) }
     }
 
     func failDeliveries(to device: String) {
@@ -97,6 +101,13 @@ extension SyncEngine {
         for delivery in deliveries.values where delivery.status.deviceID == device && delivery.status.phase == .running { update(delivery, .waiting) }
     }
 
+    /// 对方说今天的流量用完了，停在半路。
+    func pauseDelivery(_ id: SyncTimestamp, to device: String) {
+        guard let delivery = deliveries[id], delivery.status.deviceID == device else { return }
+        delivery.touchedAt = SyncClock.now
+        update(delivery, .paused)
+    }
+
     /// 重新连上了：没有结果的再说一遍。对方已经在收的话，会接着收，不会从头来。
     func resumeDeliveries(to device: String, on link: SyncLink) {
         for id in peers[device]?.cancelled ?? [] { send(.direct(.init(id: id, state: .cancelled)), on: link) }
@@ -115,6 +126,8 @@ extension SyncEngine {
     // MARK: - 两边互相告诉进展
 
     func receive(_ report: SyncDirectReport, from device: String) {
+        // 有了结果，原文件不用再留着。
+        if [.done, .declined, .cancelled, .failed].contains(report.state) { releaseKept(report.id, for: device) }
         guard let delivery = deliveries[report.id], delivery.status.deviceID == device else {
             if report.id.device == device, report.state == .cancelled { withdrawArrival(report.id) }
             return
@@ -160,7 +173,7 @@ extension SyncEngine {
             return report(running, running.status.phase, isForced: true)
         }
         for (id, offer) in offers where offer.event.fingerprint == event.fingerprint { withdrawOffer(id) }
-        let transfer = SyncTransfer(event: event, draft: draft, peerID: device, origin: origin(of: event), isRequested: false)
+        let transfer = SyncTransfer(event: event, body: body, draft: draft, peerID: device, origin: origin(of: event), isRequested: false)
         transfer.directs = [event.id]
         transfer.status.isDirect = true
         if draft.transferSize > 0, let lastLocal, lastLocal.fingerprint == event.fingerprint, draft.isCovered(by: lastLocal.content) {
@@ -182,6 +195,7 @@ extension SyncEngine {
     /// 告诉发送的一方收到了多少。
     func tellSender(of transfer: SyncTransfer) {
         guard let link = peers[transfer.peerID]?.main else { return }
+        if transfer.status.phase == .paused { return tellHold(transfer) }
         for id in transfer.directs { send(.direct(.init(id: id, state: .running, received: transfer.status.completed)), on: link) }
     }
 

@@ -35,6 +35,9 @@ package struct SyncOutgoingStore {
             usedAt = sentAt
         }
 
+        /// 停在半路的话，过一天还能接着传。
+        var isResumable: Bool { blobs.count == 1 && bytesInMemory == 0 }
+
         /// 占着内存的字节数。文件只记了路径，不占。
         var bytesInMemory: Int64 { blobs.reduce(0) { $0 + ($1.source.staysInMemory ? $1.reference.size : 0) } }
     }

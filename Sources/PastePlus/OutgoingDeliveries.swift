@@ -11,12 +11,14 @@ final class OutgoingDelivery: ObservableObject, Identifiable {
         case sending
         /// 对方刚断开，连上后继续。
         case waiting
+        /// 今天的流量用完了，恢复后继续。
+        case paused
         case delivered
         case cancelled
         /// 附带给用户看的原因。
         case failed(String)
 
-        var isFinished: Bool { self != .sending && self != .waiting }
+        var isFinished: Bool { ![.sending, .waiting, .paused].contains(self) }
     }
 
     /// 同时在路上的不超过这么多份，免得一批图片一起占着内存。
@@ -40,6 +42,8 @@ final class OutgoingDelivery: ObservableObject, Identifiable {
     /// 全部内容的平均进度，只增不减。
     @Published private(set) var fraction = 0.0
     @Published private(set) var phase = Phase.sending
+    /// 今天剩下的流量传不完。
+    fileprivate(set) var exceedsToday = false
     /// 进度显示在原来的卡片上。设备栏还显示着的时候不重复显示。
     @Published var showsOnCards = false
     /// 正由屏幕角落的提示显示：用快捷键发送时面板没有打开。
@@ -92,6 +96,7 @@ final class OutgoingDelivery: ObservableObject, Identifiable {
         let phases = parts.values.map(\.phase)
         if phases.contains(.sending) { return .sending }
         if phases.contains(.waiting) { return .waiting }
+        if phases.contains(.paused) { return .paused }
         let failure = phases.compactMap { if case let .failed(reason) = $0 { reason } else { nil } }.first
         if let failure {
             let failed = phases.count - deliveredCount
@@ -115,6 +120,8 @@ final class OutgoingDeliveries: ObservableObject {
     private var byToken: [UUID: OutgoingDelivery] = [:]
     /// 一次发送有了结果，或者被取消。
     var onFinish: (OutgoingDelivery) -> Void = { _ in }
+    /// 流量用完，停在半路。
+    var onPause: (OutgoingDelivery) -> Void = { _ in }
 
     private init() {}
 
@@ -130,7 +137,10 @@ final class OutgoingDeliveries: ObservableObject {
 
     func handle(_ status: SyncDeliveryStatus) {
         let fraction = status.total > 0 ? Double(status.completed) / Double(status.total) : nil
+        if status.exceedsToday { byToken[status.id]?.exceedsToday = true }
+        let wasPaused = byToken[status.id]?.phase == .paused
         update(status.id, fraction: fraction, phase: Self.phase(status.phase))
+        if let delivery = byToken[status.id], delivery.phase == .paused, !wasPaused { onPause(delivery) }
     }
 
     func fail(_ token: UUID, _ error: Error) {
@@ -156,6 +166,7 @@ final class OutgoingDeliveries: ObservableObject {
         switch phase {
         case .running: .sending
         case .waiting: .waiting
+        case .paused: .paused
         case .delivered: .delivered
         case .cancelled: .cancelled
         case .cancelledByPeer: .failed(L("对方取消了接收", "It was cancelled on the other computer"))
@@ -240,8 +251,8 @@ private struct OutgoingBadgeContent: View {
                         case .failed:
                             Image(appSymbol: "exclamationmark.triangle.fill", pointSize: 12).foregroundStyle(PanelDesign.danger)
                                 .transition(.opacity)
-                        case .sending, .waiting, .cancelled:
-                            ring(color, isWaiting: phase == .waiting)
+                        case .sending, .waiting, .paused, .cancelled:
+                            ring(color, isWaiting: phase == .waiting || phase == .paused)
                         }
                     }
                     .frame(width: 14, height: 14)
@@ -293,7 +304,7 @@ private struct OutgoingBadgeContent: View {
         switch phase {
         case .delivered: PanelDesign.success
         case .failed: PanelDesign.danger
-        case .sending, .waiting, .cancelled: color
+        case .sending, .waiting, .paused, .cancelled: color
         }
     }
 
@@ -304,6 +315,7 @@ private struct OutgoingBadgeContent: View {
             let percent = "\(Int(delivery.fraction(of: recordID) * 100))%"
             return isCompact ? percent : "\(name) \(percent)"
         case .waiting: return L("等“\(name)”连上", "Waiting for \(name)")
+        case .paused: return L("等流量恢复", "Waiting for data")
         case .delivered: return L("已送到", "Delivered")
         case .failed: return L("没有送到", "Not delivered")
         case .cancelled: return ""

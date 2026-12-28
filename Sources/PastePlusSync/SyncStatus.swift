@@ -143,6 +143,8 @@ public struct SyncOffer: Sendable, Equatable, Identifiable {
     public let id: SyncTimestamp
     public let origin: SyncClipOrigin
     public let summary: SyncClipSummary
+    /// 今天剩下的流量传不完，剩下的恢复后接着传。
+    public var exceedsToday = false
 }
 
 public struct SyncTransferStatus: Sendable, Equatable, Identifiable {
@@ -150,6 +152,8 @@ public struct SyncTransferStatus: Sendable, Equatable, Identifiable {
         case running
         /// 对方不在线，连上后继续。
         case waiting
+        /// 今天的流量用完了，恢复后自动接着传。
+        case paused
         case finished
         case cancelled
         case failed(SyncError)
@@ -166,6 +170,8 @@ public struct SyncTransferStatus: Sendable, Equatable, Identifiable {
     public let isRequested: Bool
     /// 另一台设备上的人指定发到这里来的。
     public var isDirect = false
+    /// 今天剩下的流量传不完，剩下的恢复后接着传。
+    public var exceedsToday = false
 }
 
 /// 指定发给一台设备的内容，现在怎么样了。
@@ -174,6 +180,8 @@ public struct SyncDeliveryStatus: Sendable, Equatable, Identifiable {
         case running
         /// 对方刚断开，连上后继续。
         case waiting
+        /// 今天的流量用完了，恢复后自动接着传。
+        case paused
         /// 对方已经收全。
         case delivered
         /// 对方关了接收。
@@ -192,6 +200,8 @@ public struct SyncDeliveryStatus: Sendable, Equatable, Identifiable {
     public var completed: Int64 = 0
     public var bytesPerSecond: Int64?
     public var phase = Phase.running
+    /// 今天剩下的流量传不完，剩下的恢复后接着传。
+    public var exceedsToday = false
 
     public init(id: UUID, deviceID: String) {
         (self.id, self.deviceID) = (id, deviceID)

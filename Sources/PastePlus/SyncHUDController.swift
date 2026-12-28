@@ -89,6 +89,12 @@ final class SyncHUDController: ObservableObject {
                     refresh()
                 }
             }
+        case .paused:
+            // 可能要等到明天，不一直占着屏幕：说一声就收起，历史里的卡片还在。
+            guard finish(id) else { return }
+            show(
+                L("今天的流量用完了", "Today's data is used up"), detail: "\(transfer.line) · \(transfer.amount)\n\(SyncClipSummary.resumesLater)", symbol: "hourglass"
+            )
         case .finished:
             let wasShown = finish(id)
             let arrival = received.removeValue(forKey: id)
@@ -161,6 +167,22 @@ final class SyncHUDController: ObservableObject {
         delivery.isInHUD = true
         outgoing.append(delivery)
         refresh()
+    }
+
+    /// 可能要等到明天，不一直占着屏幕。原来的卡片上还看得到。
+    func didPause(_ delivery: OutgoingDelivery) {
+        guard delivery.isInHUD else {
+            return show(
+                L("今天的流量用完了", "Today's data is used up"), detail: "\(delivery.label)\n\(SyncClipSummary.resumesLater)", symbol: "hourglass"
+            )
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(9))
+            guard delivery.phase == .paused else { return }
+            delivery.isInHUD = false
+            outgoing.removeAll { $0 === delivery }
+            refresh()
+        }
     }
 
     /// - Parameter isPanelVisible: 历史面板还开着的话，送到了由卡片上的勾来说，这里只说没送到的。
@@ -299,7 +321,7 @@ private struct SyncHUDView: View {
         let _ = theme.revision
         VStack(spacing: 8) {
             ForEach(hud.offers) { offer in
-                SyncHUDCard(offer.summary.symbol, L("来自“\(offer.origin.deviceName)”", "From “\(offer.origin.deviceName)”"), detail: offer.summary.line) {
+                SyncHUDCard(offer.summary.symbol, L("来自“\(offer.origin.deviceName)”", "From “\(offer.origin.deviceName)”"), detail: [offer.summary.line, offer.exceedsToday ? SyncClipSummary.exceedsToday : nil].compactMap(\.self).joined(separator: "\n")) {
                     Button(L("接收", "Receive")) { hud.accept(offer) }
                         .buttonStyle(SyncHUDPrimaryButtonStyle())
                     closeButton(L("忽略", "Ignore")) { hud.dismiss(offer) }
@@ -361,7 +383,7 @@ private struct SyncHUDView: View {
         var text = "\(transfer.summary.label)\n\(transfer.amount)"
         guard let outlook = transfer.outlook else { return text }
         if transfer.phase == .running, let speed = transfer.bytesPerSecond { text += " · \(SyncClipSummary.format(speed))/s" }
-        return [text, outlook, slowness(of: transfer.origin.deviceID)].compactMap(\.self).joined(separator: "\n")
+        return [text, outlook, transfer.exceedsToday ? SyncClipSummary.exceedsToday : nil, slowness(of: transfer.origin.deviceID)].compactMap(\.self).joined(separator: "\n")
     }
 
     private func closeButton(_ label: String, action: @escaping () -> Void) -> some View {
@@ -446,6 +468,7 @@ private struct SyncHUDOutgoingCard: View {
         switch delivery.phase {
         case .sending: L("正在发送到“\(name)”", "Sending to “\(name)”")
         case .waiting: L("“\(name)”不在线", "“\(name)” is offline")
+        case .paused: L("今天的流量用完了", "Today's data is used up")
         case .delivered: L("已送到“\(name)”", "Delivered to “\(name)”")
         case .cancelled: L("已取消发送", "Sending cancelled")
         case .failed: L("没有送到“\(name)”", "Not delivered to “\(name)”")
@@ -456,8 +479,9 @@ private struct SyncHUDOutgoingCard: View {
         switch delivery.phase {
         case let .failed(reason): delivery.count > 1 ? reason : "\(delivery.label)\n\(reason)"
         case .waiting: "\(delivery.label)\n\(L("对方上线后继续", "Resumes when it's back online"))"
+        case .paused: "\([delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "))\n\(SyncClipSummary.resumesLater)"
         case .sending:
-            [[delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "), slowness(of: delivery.deviceID)].compactMap(\.self).joined(separator: "\n")
+            [[delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "), delivery.exceedsToday ? SyncClipSummary.exceedsToday : nil, slowness(of: delivery.deviceID)].compactMap(\.self).joined(separator: "\n")
         default: [delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · ")
         }
     }
@@ -465,6 +489,7 @@ private struct SyncHUDOutgoingCard: View {
     private var symbol: String {
         switch delivery.phase {
         case .sending, .waiting: "paperplane"
+        case .paused: "hourglass"
         case .delivered: "checkmark.circle"
         case .cancelled: "xmark.circle"
         case .failed: "exclamationmark.triangle"
@@ -473,7 +498,7 @@ private struct SyncHUDOutgoingCard: View {
 
     private var tint: Color {
         switch delivery.phase {
-        case .sending, .waiting: SyncDeviceDirectory.shared.color(ofDevice: delivery.deviceID)
+        case .sending, .waiting, .paused: SyncDeviceDirectory.shared.color(ofDevice: delivery.deviceID)
         case .delivered: PanelDesign.success
         case .cancelled: PanelDesign.textMuted
         case .failed: PanelDesign.danger

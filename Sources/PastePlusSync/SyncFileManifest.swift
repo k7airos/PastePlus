@@ -8,6 +8,13 @@ package struct SyncFileManifest: Sendable {
     let locations: [URL]
     package let totalSize: Int64
 
+    /// 上次停在半路的，按当时的清单接着发。文件后来变了的话，读的时候会发现。
+    init?(items: [SyncFileItem], locations: [URL]) {
+        guard items.count == locations.count, !items.isEmpty else { return nil }
+        (self.items, self.locations) = (items, locations)
+        totalSize = items.reduce(0) { $0 + $1.streamSize }
+    }
+
     /// 列出文件和文件夹里的全部内容。读不到的单个文件直接报错：宁可不同步，也不能悄悄少一个文件。
     package init(urls: [URL], limit: Int = SyncProtocol.maximumFileItems) throws {
         var items: [SyncFileItem] = []
@@ -154,7 +161,8 @@ package final class SyncFileReceiver {
     /// - Parameters:
     ///   - workspace: 临时文件夹，与 `destination` 在同一个磁盘上。
     ///   - destination: 完成后的文件夹，此时还不存在。
-    package init(items: [SyncFileItem], workspace: URL, destination: URL) throws {
+    ///   - written: 上次停在半路时已经写好的字节数，从这里接着写。
+    package init(items: [SyncFileItem], workspace: URL, destination: URL, resumingAt written: Int64? = nil) throws {
         self.workspace = workspace
         self.destination = destination
         guard !items.isEmpty, items.count <= SyncProtocol.maximumFileItems,
@@ -164,7 +172,7 @@ package final class SyncFileReceiver {
         guard SyncFileNameResolver.linksStayInside(declaredLinks) else { throw SyncError.malformed }
 
         let manager = FileManager.default
-        try? manager.removeItem(at: workspace)
+        if written == nil { try? manager.removeItem(at: workspace) }
         try manager.createDirectory(at: workspace, withIntermediateDirectories: true)
         var resolver = SyncFileNameResolver(platform: .mac)
         for item in items {
@@ -178,6 +186,52 @@ package final class SyncFileReceiver {
             }
         }
         guard !topLevel.isEmpty else { throw SyncError.malformed }
+        if let written { try skip(written) }
+    }
+
+    /// 前面写好的核对一遍大小，停在半路的那个文件从断开的地方打开，后面的都重来。
+    private func skip(_ written: Int64) throws {
+        var remaining = written
+        while remaining > 0 {
+            guard current < targets.count else { throw SyncError.malformed }
+            let target = targets[current]
+            var info = stat()
+            guard lstat(target.url.path, &info) == 0 else { throw SyncError.sourceUnavailable }
+            if !target.item.isDirectory {
+                guard info.st_mode & S_IFMT == S_IFREG, Int64(info.st_size) >= min(target.item.size, remaining) else { throw SyncError.sourceUnavailable }
+                if target.item.size > remaining {
+                    handle = open(target.url.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+                    guard handle >= 0, ftruncate(handle, off_t(remaining)) == 0, lseek(handle, 0, SEEK_END) == off_t(remaining) else { throw SyncError.sourceUnavailable }
+                    writtenInCurrent = remaining
+                    remaining = 0
+                    break
+                }
+                remaining -= target.item.size
+            }
+            current += 1
+        }
+        for target in targets[min(current + (handle >= 0 ? 1 : 0), targets.count)...] where !target.item.isDirectory { unlink(target.url.path) }
+    }
+
+    /// 让写好的内容真正落到磁盘上，断电也不丢。
+    /// - Returns: 一共写好了多少字节。
+    package func settle() -> Int64 {
+        var written = writtenInCurrent
+        if handle >= 0 { fsync(handle) } else { written = 0 }
+        for target in targets.prefix(current) where !target.item.isDirectory {
+            written += target.item.size
+            let descriptor = open(target.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard descriptor >= 0 else { continue }
+            fsync(descriptor)
+            close(descriptor)
+        }
+        return written
+    }
+
+    /// 先放下，写好的留着，以后接着写。
+    package func suspend() {
+        if handle >= 0 { close(handle) }
+        handle = -1
     }
 
     deinit {

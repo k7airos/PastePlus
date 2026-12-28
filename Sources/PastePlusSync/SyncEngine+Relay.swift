@@ -151,6 +151,7 @@ extension SyncEngine {
         relay.onChange = { [weak self] in
             self?.reviewRelaySettings()
             self?.remindOfPlan()
+            self?.reviewQuota()
             self?.emitStatus()
         }
         relay.onGuest = { [weak self] in self?.admitGuest($0) }
@@ -277,7 +278,7 @@ extension SyncEngine {
             peer?.isCallingBulk = false
             guard let self else { return }
             guard let link else {
-                if refusal?.exhaustion != nil { self.failRelayedTransfers(from: id, .relayQuota) }
+                if let exhaustion = refusal?.exhaustion { self.stopRelayedTransfers(from: id, canResume: exhaustion == .day) }
                 return
             }
             guard peer?.main != nil else { return link.close() }

@@ -53,6 +53,7 @@ final class SyncController: ObservableObject {
         hud.onCancel = { [weak self] in self?.engine?.cancelTransfer($0) }
         hud.onCancelDelivery = { [weak self] in self?.cancel($0) }
         OutgoingDeliveries.shared.onFinish = { DeviceBar.shared.didFinish($0) }
+        OutgoingDeliveries.shared.onPause = { [hud] in hud.didPause($0) }
     }
 
     nonisolated private static var directory: URL { AppPaths.supportDirectory.appendingPathComponent("Sync", isDirectory: true) }
@@ -515,7 +516,7 @@ final class SyncController: ObservableObject {
     /// 一开始传就在历史里放一张锁着的卡片，传完后原地换成真正的记录。
     private func follow(_ status: SyncTransferStatus) {
         switch status.phase {
-        case .running, .waiting:
+        case .running, .waiting, .paused:
             if status.phase == .running { pulse(from: status.origin.deviceID) }
             if let transfer = incoming[status.id] {
                 transfer.status = status

@@ -69,6 +69,10 @@ enum SyncRelayTests {
         ("secrecy", relaySeesNoContent),
         ("content", contentArrivesIntactWithinTheLimits),
         ("quota", quotaStopsOnlyLargeContent),
+        ("quota resumes", filesResumeWhenDataReturns),
+        ("quota source", changedFilesAreNotResumed),
+        ("quota cancelled", pausedFilesCanBeCancelled),
+        ("quota direct", pausedFilesPreferTheLocalNetwork),
         ("server quota", serverQuotaIsExplained),
         ("slowness", slownessIsExplainedWhileItLasts),
         ("direct", directConnectionReplacesTheRelay),
@@ -137,6 +141,7 @@ enum SyncRelayTests {
             $0.sharesAddresses = false
             $0.preferences.automaticLimit = automaticLimit
             $0.timing.directRetry = 0.3
+            $0.timing.quotaSpread = 0.2
         }
     }
 
@@ -310,10 +315,114 @@ enum SyncRelayTests {
         let (a, b) = try await pair(relay)
         defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
         let token = try a.deliver(SyncClipContent(kind: .files, files: [try file(5 << 20, in: source)]), to: b)
-        await a.expect("额度用完") { $0.deliveries.contains { $0.id == token && $0.phase == .failed(.relayQuota) } }
+        await a.expect("停在半路") { $0.deliveries.contains { $0.id == token && $0.phase == .paused && $0.exceedsToday } }
         await waitUntil("有一边显示额度用完") { a.status.relay.exhaustion == .day || b.status.relay.exhaustion == .day }
         let text = try await a.copy("文字照常")
         await b.expect("文字照常") { $0.clipboard == text }
+    }
+
+    /// 每天 2 MB 的中继，过一天就清零。
+    private static func daily(_ program: String) async throws -> (relay: SyncTestRelay, nextDay: () async throws -> Void, folder: URL) {
+        let folder = try folder(), usage = folder.appendingPathComponent("usage.json")
+        let relay = try await SyncTestRelay(program, ["-daily-mb", "2", "-rate-kbps", "20000", "-usage", usage.path])
+        return (relay, {
+            relay.stop()
+            try Data(#"{"day":"","today":{},"months":{}}"#.utf8).write(to: usage)
+            try await relay.start()
+        }, folder)
+    }
+
+    /// 今天的流量用完：文件停在半路，两台电脑都重开过，流量恢复后从断开的地方接着传，内容一个字节不差。
+    private static func filesResumeWhenDataReturns(_ program: String) async throws {
+        let (relay, nextDay, source) = try await daily(program)
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        // 一个文件夹，断开的地方落在中间某个文件里。
+        let bundle = source.appendingPathComponent("资料")
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("空的"), withIntermediateDirectories: true)
+        for (index, size) in [700_000, 0, 900_001, 3_100_000, 5].enumerated() {
+            try FileManager.default.moveItem(at: file(size, in: source), to: bundle.appendingPathComponent("\(index).bin"))
+        }
+        func expectSame(_ received: URL?) {
+            for index in 0..<5 {
+                let name = "\(index).bin"
+                expectTrue(FileManager.default.contentsEqual(atPath: bundle.appendingPathComponent(name).path, andPath: received!.appendingPathComponent(name).path), name)
+            }
+        }
+        for isDirect in [true, false] {
+            if isDirect { try a.deliver(SyncClipContent(kind: .files, files: [bundle]), to: b) } else { try await a.copy(SyncClipContent(kind: .files, files: [bundle])) }
+            await b.expect("停在半路") { $0.transfers.last.map { $0.phase == .paused && $0.completed > 0 && $0.exceedsToday } ?? false }
+            let first = b.now.transfers.last!.completed
+            try await a.restart()
+            try await b.restart()
+            await b.expect("重开以后还在") { $0.transfers.last.map { $0.phase == .paused && $0.completed > 0 && $0.completed <= first } ?? false }
+            let kept = b.now.transfers.last!.completed
+            await expectRelayed(a, b)
+            try await nextDay()
+            await b.expect("接着传，又用完") { $0.transfers.last.map { $0.phase == .paused && $0.completed > kept } ?? false }
+            expectTrue(b.now.transfers.allSatisfy { $0.completed >= kept }, "从断开的地方接着传，不从头来")
+            try await nextDay()
+            await b.expect("收全") { $0.received.last?.content.files.count == 1 }
+            expectSame(b.now.received.last?.content.files.first)
+            expectEqual(b.now.received.last?.isDirect, isDirect)
+            for device in [a, b] {
+                let held = device.directory.appendingPathComponent("Held").path
+                await waitUntil("磁盘上不再记着") { (try? FileManager.default.contentsOfDirectory(atPath: held))?.isEmpty ?? true }
+            }
+            let left = b.directory.appendingPathComponent("Incoming").path
+            expectTrue((try? FileManager.default.contentsOfDirectory(atPath: left))?.isEmpty ?? true, "不留临时文件")
+            try await nextDay()
+            await expectRelayed(a, b)
+            // 同一份内容马上再来一次会被当成别的工具搬来的，换一个文件。
+            try Data("换了".utf8).write(to: bundle.appendingPathComponent("4.bin"))
+        }
+    }
+
+    /// 等的时候原文件改过了：不能拼出一份新旧混杂的，要告诉用户重新发。
+    private static func changedFilesAreNotResumed(_ program: String) async throws {
+        let (relay, nextDay, source) = try await daily(program)
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        let original = try file(5 << 20, in: source)
+        try await a.copy(SyncClipContent(kind: .files, files: [original]))
+        await b.expect("停在半路") { $0.transfers.last?.phase == .paused }
+        try Data(count: 5 << 20).write(to: original)
+        try await nextDay()
+        await b.expect("说得出原因") { $0.transfers.last?.phase == .failed(.sourceUnavailable) }
+        expectTrue(b.now.received.isEmpty)
+    }
+
+    /// 停在半路时回到同一个 Wi-Fi：直接传完，不等流量。
+    private static func pausedFilesPreferTheLocalNetwork(_ program: String) async throws {
+        let (relay, _, source) = try await daily(program)
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        let original = try file(5 << 20, in: source)
+        try await a.copy(SyncClipContent(kind: .files, files: [original]))
+        await b.expect("停在半路") { $0.transfers.last?.phase == .paused }
+        b.engine.connect(to: a.endpoint)
+        await b.expect("直接传完") { $0.received.last?.content.files.count == 1 }
+        expectTrue(FileManager.default.contentsEqual(atPath: original.path, andPath: b.now.received.last!.content.files[0].path))
+    }
+
+    /// 停在半路时，两边都能取消，取消后不再占地方。
+    private static func pausedFilesCanBeCancelled(_ program: String) async throws {
+        let (relay, _, source) = try await daily(program)
+        let (a, b) = try await pair(relay)
+        defer { a.shutDown(); b.shutDown(); relay.stop(); try? FileManager.default.removeItem(at: source) }
+        for isSender in [true, false] {
+            let token = try a.deliver(SyncClipContent(kind: .files, files: [file(isSender ? 5 << 20 : 6 << 20, in: source)]), to: b)
+            await a.expect("停在半路") { $0.deliveries.last.map { $0.id == token && $0.phase == .paused } ?? false }
+            if isSender { a.engine.cancelDelivery(token) } else { b.engine.cancelTransfer(b.now.transfers.last!.id) }
+            await b.expect("取消") { $0.transfers.last?.phase == .cancelled }
+            await a.expect("取消") { $0.deliveries.last?.phase == (isSender ? .cancelled : .cancelledByPeer) }
+            for device in [a, b] {
+                for name in ["Held", "Incoming"] {
+                    let path = device.directory.appendingPathComponent(name).path
+                    await waitUntil("\(name) 清空") { (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty ?? true }
+                }
+            }
+        }
     }
 
     /// 整台服务器这个月的流量：快用完时只传文字，用完后谁也进不来，都要说得出原因。

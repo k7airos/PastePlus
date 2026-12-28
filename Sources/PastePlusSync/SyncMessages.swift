@@ -3,7 +3,7 @@ import Foundation
 // 信封里的消息。字段名尽量短，两端必须一致；新增字段要允许缺省，旧版本会忽略不认识的字段和类型。
 
 package enum SyncMessageType: String {
-    case hello, info, clip, ack, want, fetch, dial, rekey, bye, direct, wait
+    case hello, info, clip, ack, want, fetch, dial, rekey, bye, direct, wait, hold
 }
 
 private struct SyncMessageTag: Decodable {
@@ -28,6 +28,8 @@ package enum SyncMessage: Sendable {
     case direct(SyncDirectReport)
     /// 正在问用户同不同意对方加入。
     case wait(SyncWait)
+    /// 流量用完，停在半路。
+    case hold(SyncHold)
     /// 更高版本新增的消息，忽略即可。
     case unknown
 
@@ -57,6 +59,7 @@ package enum SyncMessage: Sendable {
         case let .bye(reason): (try SyncJSON.encode(Tagged(type: .bye, value: Bye(reason: reason.rawValue))), Data())
         case let .direct(value): (try SyncJSON.encode(Tagged(type: .direct, value: value)), Data())
         case let .wait(value): (try SyncJSON.encode(Tagged(type: .wait, value: value)), Data())
+        case let .hold(value): (try SyncJSON.encode(Tagged(type: .hold, value: value)), Data())
         case .unknown: throw SyncError.malformed
         }
     }
@@ -80,6 +83,7 @@ package enum SyncMessage: Sendable {
             self = .bye(SyncRejection(rawValue: reason) ?? .stopped)
         case .direct: self = .direct(try SyncJSON.decode(SyncDirectReport.self, from: meta))
         case .wait: self = .wait(try SyncJSON.decode(SyncWait.self, from: meta))
+        case .hold: self = .hold(try SyncJSON.decode(SyncHold.self, from: meta))
         }
     }
 }

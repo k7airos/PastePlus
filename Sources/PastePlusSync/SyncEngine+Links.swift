@@ -512,6 +512,7 @@ extension SyncEngine {
         case let .fetch(fetch): serve(fetch, on: link)
         case .dial: openBulk(to: id)
         case let .direct(report): receive(report, from: id)
+        case let .hold(hold): receive(hold, from: id)
         case .hello, .rekey, .bye, .wait, .unknown: break
         }
     }
