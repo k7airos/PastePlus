@@ -92,7 +92,10 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'pp-ui'
           dotnet build tools/PastePlus.SyncPeer -c Release -o sync-peer
           if ($LASTEXITCODE -ne 0) { throw '模拟设备编译失败' }
-          pwsh -NoProfile -STA -File scripts/ci/sync-regression.ps1 -Exe (Join-Path $root 'App/current/PastePlus.exe') -Data (Join-Path $root 'Data') -Peer sync-peer/PastePlus.SyncPeer.dll -Out (Join-Path $env:RUNNER_TEMP 'ui-snapshots')
+          $relay = Join-Path $env:RUNNER_TEMP 'pasteplus-relay.exe'
+          go build -C ../relay -o $relay .
+          if ($LASTEXITCODE -ne 0) { throw '中继编译失败' }
+          pwsh -NoProfile -STA -File scripts/ci/sync-regression.ps1 -Exe (Join-Path $root 'App/current/PastePlus.exe') -Data (Join-Path $root 'Data') -Peer sync-peer/PastePlus.SyncPeer.dll -Relay $relay -Out (Join-Path $env:RUNNER_TEMP 'ui-snapshots')
           if ($LASTEXITCODE -ne 0) { throw '跨设备同步回归失败' }
       - name: UI snapshots
         if: always() && !inputs.sync_only

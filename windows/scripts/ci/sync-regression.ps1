@@ -362,7 +362,7 @@ function Show-SyncPage {
     # 刚启动的 PastePlus 可能还没准备好接收命令，没打开就再说一次。
     for ($try = 1; $try -le 5; $try++) {
         Start-Process $Exe -ArgumentList '--settings', 'sync'
-        $page = Find-Element $settings '跨设备剪贴板|Clipboard Across Devices|我的设备|My Devices' 4000
+        $page = Find-Element $settings '^(我的电脑|My Computers)$' 4000
         if ($null -ne $page) { break }
     }
     Assert ($null -ne $page) '打开了同步页'
@@ -510,7 +510,7 @@ try {
     New-Item -ItemType Directory -Force $work | Out-Null
     $received = Join-Path $Data 'Sync'
 
-    # 1. 从这台电脑开始
+    # 1. 点「连接另一台电脑」
     [SyncInput]::Animate($true)
     Stop-App
     $script:oldLogLength = (Read-AppLog).Length
@@ -519,23 +519,20 @@ try {
     Show-SyncPage
     Assert (-not (Test-Path $received)) '没有开始同步时，不创建任何文件'
     Snap '20-sync-start'
-    Press '^(从这台电脑开始|Start with This Computer)$'
-    [void](Require-Element $settings '^(我的设备|My Devices)$' '开始同步')
+    Press '^(连接另一台电脑|Connect Another Computer)$'
+    [void](Require-Element $settings '在另一台电脑上也打开这一页|Open this page on the other computer' '说明另一台电脑上要做什么')
     [void](Wait-Until '保存密钥' { Test-Path (Join-Path $received 'sync-secrets.bin') })
     [void](Wait-Until '监听端口' { Get-NetTCPConnection -LocalPort 47823 -State Listen -ErrorAction SilentlyContinue })
     Assert $true '密钥已保存，正在监听'
-    Snap '21-sync-ready'
+    Snap '22-sync-waiting'
 
     # 2. 另一台电脑来配对，两边核对数字
-    Press '^(添加设备|Add Device)$'
-    [void](Require-Element $settings '正在等待另一台电脑|Waiting for the other computer' '等待添加设备')
-    Snap '22-sync-waiting'
     Start-Peer
     Send-Peer @{ do = 'open'; directory = (Join-Path $work 'peer'); name = '办公室的电脑'; limit = 1GB; sharesAddresses = $false }
-    # 正式版不理会从本机回环来的连接，所以和用户手动输入一样，用页面上写的地址。
-    $hint = Require-Element $settings '输入这台电脑的地址|enter this computer.s address' '页面上写着这台电脑的地址'
+    # 正式版不理会从本机回环来的连接，所以用这台电脑在网络里的地址。
+    $address = (Get-NetIPConfiguration | Where-Object { $null -ne $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address[0].IPAddress
     # 中间隔一条线路，后面要让它变慢。
-    Send-Peer @{ do = 'line'; host = [regex]::Match($hint.Current.Name, '\d+(\.\d+){3}').Value; port = 47823 }
+    Send-Peer @{ do = 'line'; host = $address; port = 47823 }
     Send-Peer @{ do = 'pair'; port = (Wait-Until '接好线路' { $script:peerLine }) }
     $digits = Wait-Until '另一台显示数字' { $script:peerPairing.digits }
     [void](Require-Element $settings "^$($digits.ToCharArray() -join ' ')$" "两边的数字一致：$digits")
@@ -543,7 +540,7 @@ try {
     Send-Peer @{ do = 'confirm' }
     Press '^(一样|They Match)$'
     [void](Wait-Until '连上' { Test-Connected })
-    [void](Require-Element $settings '已经和「办公室的电脑」连上|Connected to “办公室的电脑”' '配对完成')
+    [void](Require-Element $settings '连上了！|Connected!' '配对完成')
     Snap '24-sync-connected'
     Press '^(好|OK)$'
 
@@ -867,25 +864,19 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
             Show-SyncPage
             Press '^更多，已收起$'
             Press '^设置…$'
-            Wait-Briefly 600
-            Scroll-Page -120
-            $byProcess = New-Object System.Windows.Automation.PropertyCondition($UIA::ProcessIdProperty, $script:app.Id)
-            $edits = @($UIA::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $byProcess) | Where-Object { $_.Current.Name -match $settings } | ForEach-Object {
-                $_.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
-            } | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -Last 2)
-            Assert ($edits.Count -eq 2) '有地址和邀请码两个输入框'
-            foreach ($pair in @(@($edits[0], 'http://127.0.0.1:45711'), @($edits[1], $access))) {
-                $pair[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($pair[1])
+            foreach ($field in @('服务器地址', 'http://127.0.0.1:45711'), @('邀请码', $access)) {
+                (Require-Element $settings "^$($field[0])$" "可以填$($field[0])").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($field[1])
             }
+            Scroll-Page -120
             Snap '31-sync-server-form'
-            Press '^开通$'
+            # 开通后票会从线上的图标那里弹出来，先回到能看见图标的地方。
             Scroll-Page 120
-            [void](Require-Element $settings '^自己的服务器，\d / 4 台在用' '连上了自己的服务器' 20000)
-            Snap '31-sync-server'
-            Press '^自己的服务器，'
-            [void](Require-Element '.' '^4 号机$' '点开是四联票')
-            Snap '31-sync-ticket'
+            Press '^开通$'
+            [void](Require-Element $settings '，\d / 4 台在用' '连上了自己的服务器' 20000)
+            [void](Require-Element $settings '^4 号机$' '打出一张四联票')
+            Snap '31-sync-ticket' 2500
             [SyncInput]::Chord(0x1B)
+            Snap '31-sync-server'
         } finally { Stop-Process $server -Force -ErrorAction SilentlyContinue }
     }
 
