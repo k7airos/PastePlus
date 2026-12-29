@@ -12,6 +12,11 @@ struct PastePlusCoreBehaviorTests {
     @MainActor
     static func main() async throws {
         AppLocalization.setPreference(.zhHans)
+        if CommandLine.arguments.contains("--scrolling-pbt") {
+            ScrollingCapturePropertyTests.runAll(printDigest: true)
+            print("ScrollingCapturePropertyTests passed")
+            return
+        }
         if CommandLine.arguments.contains("--clipboard-source-data") {
             try clipboardSourceDataRoundTripsWithoutFlattening()
             try clipboardSourceDataCountsTowardBudgetsAndCleanup()
