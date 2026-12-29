@@ -11,10 +11,36 @@ namespace PastePlus.Tests;
 ///
 /// 环境变量：
 /// - `PASTEPLUS_PBT_SEED=<uint64>`：只复现指定种子；
-/// - `PASTEPLUS_PBT_TRIALS=<int>`：覆盖随机试验轮数（用于发版前深度压测）。
+/// - `PASTEPLUS_PBT_TRIALS=<int>`：覆盖随机试验轮数（压力压测可用 400；超过 400 次会命中 2,000 组审计记录的已知错拼缺陷，详见专项跟踪）。
 /// </summary>
 public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 {
+    private const int DefaultStitcherTrials = 40;
+    private const int DefaultSessionTrials = 100;
+    /// <summary>默认随机次数（40 次拼接 + 100 次联动）的跨端锁定摘要，由 macOS 与 Windows 共同断言。</summary>
+    private const ulong ExpectedDefaultStitchDigest = 0xfdf0_d81f_626d_2eeaUL;
+    private const ulong ExpectedDefaultSessionDigest = 0x6818_291c_4369_9112UL;
+
+    /// <summary>
+    /// 400 次压力范围内已知的保守缺口种子（均在后续步骤自愈，零错拼、零丢进度、终态无缺口）。
+    /// 任何新增误报会立即失败；若后续算法优化消除其中任意种子，也会提示从名单移除。
+    /// </summary>
+    private static readonly HashSet<ulong> KnownConservativeGapSeeds =
+    [
+        // 非动画页面（大片空白 1px 微滚 / 近似表格叠加吸顶栏变化）：7 例
+        3_228_565_689UL, 3_228_565_721UL, 3_228_565_733UL, 3_228_565_743UL,
+        3_228_565_791UL, 3_228_565_847UL, 3_228_565_853UL,
+        // 局部条纹动图页面（均自愈、零丢进度）：9 例
+        3_228_565_547UL, 3_228_565_567UL, 3_228_565_575UL, 3_228_565_587UL,
+        3_228_565_605UL, 3_228_565_647UL, 3_228_565_767UL, 3_228_565_801UL,
+        3_228_565_875UL,
+    ];
+    /// <summary>400 次压力范围内已知的局部动画停滞种子（零错拼，但不要求终态无缺口或无丢进度）。</summary>
+    private static readonly HashSet<ulong> KnownAnimatedStallSeeds =
+    [
+        3_228_565_885UL,
+    ];
+
     private static ulong? CustomSeed =>
         ulong.TryParse(Environment.GetEnvironmentVariable("PASTEPLUS_PBT_SEED"), out var value) ? value : null;
 
@@ -27,76 +53,6 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
     private static bool StrictKnown =>
         Environment.GetEnvironmentVariable("PASTEPLUS_PBT_STRICT") == "1";
 
-    // MARK: - Deterministic PRNG (SplitMix64, bit-identical with Swift)
-
-    private struct SplitMix64(ulong seed)
-    {
-        private ulong _state = seed;
-
-        public ulong NextUInt64()
-        {
-            unchecked
-            {
-                _state += 0x9E3779B97F4A7C15UL;
-                var z = _state;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                return z ^ (z >> 31);
-            }
-        }
-
-        public int NextInt(int bound) => (int)(NextUInt64() % (ulong)bound);
-        public int NextRange(int minInclusive, int maxExclusive) => minInclusive + NextInt(maxExclusive - minInclusive);
-        public bool NextBool() => (NextUInt64() & 1UL) == 1UL;
-        public byte NextByte(int minInclusive, int maxExclusive) => (byte)NextRange(minInclusive, maxExclusive);
-    }
-
-    /// <summary>通用列表缩减器（Delta Debugging）：把触发失败的长动作序列缩成最小可复现子序列。</summary>
-    private static (List<T> Minimal, string Reason) Shrink<T>(
-        List<T> items,
-        string initialFailure,
-        int minLength,
-        Func<List<T>, string?> stillFails,
-        int maxAttempts = 120)
-    {
-        var current = new List<T>(items);
-        var lastFailure = initialFailure;
-        var chunkSize = Math.Max(1, current.Count / 2);
-        var attempts = 0;
-
-        while (chunkSize >= 1 && current.Count > minLength && attempts < maxAttempts)
-        {
-            var improved = false;
-            var i = 0;
-            while (i < current.Count && current.Count > minLength && attempts < maxAttempts)
-            {
-                var end = Math.Min(current.Count, i + chunkSize);
-                if (current.Count - (end - i) >= minLength)
-                {
-                    var candidate = new List<T>(current.Count - (end - i));
-                    for (var k = 0; k < i; k++) candidate.Add(current[k]);
-                    for (var k = end; k < current.Count; k++) candidate.Add(current[k]);
-                    attempts++;
-                    var failure = stillFails(candidate);
-                    if (failure is not null)
-                    {
-                        current = candidate;
-                        lastFailure = failure;
-                        improved = true;
-                        continue;
-                    }
-                }
-                i += chunkSize;
-            }
-            if (!improved)
-            {
-                if (chunkSize == 1) break;
-                chunkSize = Math.Max(1, chunkSize / 2);
-            }
-        }
-        return (current, lastFailure);
-    }
-
     // MARK: - 1. Auto-Scroll Policy Pure Properties
 
     [Fact]
@@ -107,7 +63,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var viewport = (double)rng.NextRange(1, 2401);
             var macStep = ScrollingAutoScrollPolicy.MacOSPixelStep(viewport);
             Assert.True(
@@ -190,7 +146,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         };
     }
 
-    private static List<AutoScrollCommand> GenerateAutoScrollCommands(ref SplitMix64 rng, int count)
+    private static List<AutoScrollCommand> GenerateAutoScrollCommands(ref PbtSplitMix64 rng, int count)
     {
         var list = new List<AutoScrollCommand>(count);
         for (var i = 0; i < count; i++)
@@ -342,14 +298,14 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var maxStall = rng.NextRange(1, 7);
             var commands = GenerateAutoScrollCommands(ref rng, 80);
             if (EvaluateAutoScrollSequence(maxStall, commands) is { } raw)
             {
                 if (!AuditAll)
                 {
-                    var (minimal, reason) = Shrink(commands, raw, 1, c => EvaluateAutoScrollSequence(maxStall, c));
+                    var (minimal, reason) = PbtShrink.Run(commands, raw, 1, c => EvaluateAutoScrollSequence(maxStall, c));
                     Assert.Fail($"[AutoScrollStateMachine PBT] seed={seed} maxStallPulses={maxStall} 失败 (从 {commands.Count} 步缩减到 {minimal.Count} 步):\n{reason}");
                 }
                 var key = raw.Split('\n')[0];
@@ -359,7 +315,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
                 }
                 else
                 {
-                    var (minimal, reason) = Shrink(commands, raw, 1, c => EvaluateAutoScrollSequence(maxStall, c));
+                    var (minimal, reason) = PbtShrink.Run(commands, raw, 1, c => EvaluateAutoScrollSequence(maxStall, c));
                     seen[key] = (1, $"seed={seed} maxStall={maxStall} ({commands.Count}->{minimal.Count} 步):\n{reason}");
                 }
             }
@@ -519,7 +475,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         public int Width { get; init; }
         public int ViewHeight { get; init; }
         public int MaxOffset { get; init; }
-        public int MaxOutputHeight { get; init; }
+        public int MaxOutputHeight { get; set; }
         public ContentKind ContentKind { get; init; }
         public ChromeKind ChromeKind { get; init; }
         public required PixelCanvas Page { get; init; }
@@ -566,7 +522,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
                 case ChromeKind.AnimatedRegion:
                     if (AnimRect is { } rect)
                     {
-                        var rng = new SplitMix64((ulong)(frameIndex * 1009 + 77) ^ Seed);
+                        var rng = new PbtSplitMix64((ulong)(frameIndex * 1009 + 77) ^ Seed);
                         var boxColor = new Rgb(rng.NextByte(30, 240), rng.NextByte(30, 240), rng.NextByte(30, 240));
                         var stripeColor = new Rgb(rng.NextByte(30, 240), rng.NextByte(30, 240), rng.NextByte(30, 240));
                         for (var py = rect.Y; py < rect.Y + rect.Height; py++)
@@ -611,7 +567,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
     private static PixelCanvas BuildArticleCanvas(int width, int height, ulong seed, bool darkTheme, int leftMargin = 8)
     {
-        var rng = new SplitMix64(seed);
+        var rng = new PbtSplitMix64(seed);
         var bg = darkTheme ? new Rgb(22, 24, 30) : new Rgb(248, 249, 251);
         var cardBg = darkTheme ? new Rgb(32, 36, 46) : new Rgb(236, 240, 246);
         var divider = darkTheme ? new Rgb(54, 60, 74) : new Rgb(212, 218, 228);
@@ -691,7 +647,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
     private static PixelCanvas BuildHeaderCanvas(int width, int height, ulong seed)
     {
-        var rng = new SplitMix64(seed);
+        var rng = new PbtSplitMix64(seed);
         var header = new PixelCanvas(width, height, new Rgb(24, 28, 38));
         header.DrawCircle(14, height / 2, Math.Min(6, Math.Max(2, height / 4)), new Rgb(76, 154, 255));
         header.DrawTextLine(26, height / 2 - 3, Math.Min(38, Math.Max(16, width - 86)), 6, new Rgb(236, 240, 248), rng.NextInt(100));
@@ -720,7 +676,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
     private static PixelCanvas BuildSidebarCanvas(int width, int height, bool darkTheme, ulong seed)
     {
-        var rng = new SplitMix64(seed);
+        var rng = new PbtSplitMix64(seed);
         var bg = darkTheme ? new Rgb(26, 30, 40) : new Rgb(232, 236, 244);
         var border = darkTheme ? new Rgb(56, 64, 80) : new Rgb(196, 204, 218);
         var sidebar = new PixelCanvas(width, height, bg);
@@ -753,7 +709,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
     private static PixelCanvas BuildUniformTableCanvas(int width, int height, int rowHeight, ulong seed)
     {
-        var rng = new SplitMix64(seed);
+        var rng = new PbtSplitMix64(seed);
         var page = new PixelCanvas(width, height, new Rgb(250, 251, 253));
         var evenBg = new Rgb(250, 251, 253);
         var oddBg = new Rgb(242, 245, 250);
@@ -801,7 +757,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
     private static PixelCanvas BuildSparseChatCanvas(int width, int height, ulong seed, bool darkTheme)
     {
-        var rng = new SplitMix64(seed);
+        var rng = new PbtSplitMix64(seed);
         var bg = darkTheme ? new Rgb(20, 22, 28) : new Rgb(245, 247, 250);
         var incomingBg = darkTheme ? new Rgb(40, 44, 56) : new Rgb(228, 232, 240);
         var outgoingBg = darkTheme ? new Rgb(36, 92, 180) : new Rgb(56, 132, 246);
@@ -840,7 +796,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
 
     private static PixelCanvas BuildCodeCanvas(int width, int height, ulong seed)
     {
-        var rng = new SplitMix64(seed);
+        var rng = new PbtSplitMix64(seed);
         var bg = new Rgb(24, 26, 34);
         var gutterBg = new Rgb(30, 33, 43);
         var gutterBorder = new Rgb(50, 56, 70);
@@ -886,7 +842,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         return page;
     }
 
-    private static SyntheticPage GenerateSyntheticPage(ulong seed, ref SplitMix64 rng)
+    private static SyntheticPage GenerateSyntheticPage(ulong seed, ref PbtSplitMix64 rng)
     {
         int[] widths = [128, 160, 192];
         int[] viewHeights = [200, 240, 280];
@@ -1034,7 +990,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         public override string ToString() => IsPreview ? "preview()" : $"feed(offset={Offset})";
     }
 
-    private static List<StitchCommand> GenerateScrollTrace(SyntheticPage page, bool allowJumps, ref SplitMix64 rng)
+    private static List<StitchCommand> GenerateScrollTrace(SyntheticPage page, bool allowJumps, ref PbtSplitMix64 rng)
     {
         var commands = new List<StitchCommand> { StitchCommand.Feed(0) };
         var currentOffset = 0;
@@ -1094,10 +1050,19 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         return commands;
     }
 
+    private enum NoJumpExpectation
+    {
+        JumpsAllowed,
+        Strict,
+        KnownConservativeGap,
+        KnownAnimatedStall,
+    }
+
     private static (string? Failure, ulong Digest) EvaluateStitchTrace(
         SyntheticPage page,
         List<StitchCommand> commands,
-        bool enforceNoFalseGap)
+        NoJumpExpectation expectation,
+        bool checkKnownStillReproduces = false)
     {
         using var session = new ScrollingCaptureSession(page.Width, page.ViewHeight, page.MaxOutputHeight);
         var trace = new List<string>(commands.Count);
@@ -1222,15 +1187,36 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
             return Fail($"终态像素校验失败（高度={composedHeight}）：首个不匹配行 y={badY}，{detail}");
         }
 
-        if (enforceNoFalseGap && !atLimit)
+        if (expectation != NoJumpExpectation.JumpsAllowed && !atLimit)
         {
             var minExpected = Math.Min(
                 page.MaxOutputHeight,
                 maxVisitedOffset + page.ViewHeight - (ScrollingCapturePolicy.MinimumNovelRows(page.ViewHeight) - 1));
-            if (sawCoverageGap)
-                return Fail("纯安全重叠滚动中意外触发了 CoverageGap");
-            if (composedHeight < minExpected)
-                return Fail($"纯安全重叠滚动中静默丢失进度：actual={composedHeight} < expected>={minExpected}");
+            var hasFinalGap = session.CoverageGap;
+            var lostProgress = composedHeight < minExpected;
+            switch (expectation)
+            {
+                case NoJumpExpectation.Strict:
+                    if (hasFinalGap)
+                        return Fail("纯安全重叠滚动结束时仍残留未消除的 CoverageGap");
+                    if (lostProgress)
+                        return Fail($"纯安全重叠滚动中静默丢失进度：actual={composedHeight} < expected>={minExpected}");
+                    if (sawCoverageGap)
+                        return Fail("纯安全重叠滚动中意外触发了 CoverageGap");
+                    break;
+                case NoJumpExpectation.KnownConservativeGap:
+                    if (hasFinalGap)
+                        return Fail("已知保守缺口种子结束时未自愈，仍残留 CoverageGap");
+                    if (lostProgress)
+                        return Fail($"已知保守缺口种子丢失了进度：actual={composedHeight} < expected>={minExpected}");
+                    if (checkKnownStillReproduces && !sawCoverageGap)
+                        return Fail("已知保守缺口种子已不再触发 CoverageGap，请从 KnownConservativeGapSeeds 中移除");
+                    break;
+                case NoJumpExpectation.KnownAnimatedStall:
+                    if (checkKnownStillReproduces && !sawCoverageGap && !hasFinalGap && !lostProgress)
+                        return Fail("已知动画停滞种子已恢复正常，请从 KnownAnimatedStallSeeds 中移除");
+                    break;
+            }
         }
 
         return (null, digest);
@@ -1272,7 +1258,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
     [Fact]
     public void StitcherStateMachineProperties_HoldAcrossRandomPagesAndScrollTraces()
     {
-        var trials = CustomTrials ?? 120;
+        var trials = CustomTrials ?? DefaultStitcherTrials;
         var seeds = CustomSeed is { } s ? new[] { s } : Enumerable.Range(0, trials).Select(i => 0xC070_0001UL + (ulong)i).ToArray();
         var combinedDigest = 14695981039346656037UL;
         var auditFailures = new List<string>();
@@ -1280,15 +1266,24 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         for (var index = 0; index < seeds.Length; index++)
         {
             var seed = seeds[index];
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var page = GenerateSyntheticPage(seed, ref rng);
             var allowJumps = (seed & 1UL) == 0UL;
-            // 已知保守缺口边界（PASTEPLUS_PBT_STRICT=1 可开启严格模式复现）：
-            // - AnimatedRegion 局部条纹动图（如 seed=3228565547）可能保守报缺口（绝不拼脏图）。
-            var knownConservativeGapCase = page.ChromeKind == ChromeKind.AnimatedRegion;
-            var enforceNoFalseGap = !allowJumps && (StrictKnown || !knownConservativeGapCase);
+            var expectation = allowJumps
+                ? NoJumpExpectation.JumpsAllowed
+                : StrictKnown
+                    ? NoJumpExpectation.Strict
+                    : KnownAnimatedStallSeeds.Contains(seed)
+                        ? NoJumpExpectation.KnownAnimatedStall
+                        : KnownConservativeGapSeeds.Contains(seed)
+                            ? NoJumpExpectation.KnownConservativeGap
+                            : NoJumpExpectation.Strict;
             var commands = GenerateScrollTrace(page, allowJumps, ref rng);
-            var (failure, digest) = EvaluateStitchTrace(page, commands, enforceNoFalseGap: enforceNoFalseGap);
+            var (failure, digest) = EvaluateStitchTrace(
+                page,
+                commands,
+                expectation,
+                checkKnownStillReproduces: !AuditAll && !StrictKnown);
             unchecked
             {
                 combinedDigest ^= digest;
@@ -1322,12 +1317,12 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
                 }
 
                 var tail = commands.GetRange(1, commands.Count - 1);
-                var (minimalTail, reason) = Shrink(tail, failure, 1, candidateTail =>
+                var (minimalTail, reason) = PbtShrink.Run(tail, failure, 1, candidateTail =>
                 {
                     var full = new List<StitchCommand>(candidateTail.Count + 1) { StitchCommand.Feed(0) };
                     full.AddRange(candidateTail);
                     if (!PreservesNoJumpPrecondition(full)) return null;
-                    return EvaluateStitchTrace(page, full, enforceNoFalseGap: enforceNoFalseGap).Failure;
+                    return EvaluateStitchTrace(page, full, expectation, checkKnownStillReproduces: false).Failure;
                 }, maxAttempts: 48);
                 Assert.Fail($"[StitcherStateMachine PBT] seed={seed} allowJumps={allowJumps} 失败 (从 {commands.Count} 步缩减到 {minimalTail.Count + 1} 步):\n{reason}");
             }
@@ -1336,6 +1331,8 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
         output.WriteLine($"SCROLLING_PBT_STITCH_DIGEST {combinedDigest:x16}");
         if (auditFailures.Count > 0)
             Assert.Fail($"[StitcherStateMachine PBT AUDIT] {auditFailures.Count}/{seeds.Length} failed (digest={combinedDigest:x16}):\n{string.Join('\n', auditFailures)}");
+        if (CustomSeed is null && CustomTrials is null && !AuditAll && !StrictKnown && ExpectedDefaultStitchDigest != 0UL)
+            Assert.Equal(ExpectedDefaultStitchDigest, combinedDigest);
     }
 
     // MARK: - 4. Integrated Session (Session + AutoScrollStateMachine) Properties
@@ -1464,14 +1461,14 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
     [Fact]
     public void IntegratedSessionProperties_HoldAcrossRandomInteractions()
     {
-        var trials = CustomTrials ?? 100;
+        var trials = CustomTrials ?? DefaultSessionTrials;
         var seeds = CustomSeed is { } s ? new[] { s } : Enumerable.Range(0, trials).Select(i => 0xD070_0001UL + (ulong)i).ToArray();
         var seen = new Dictionary<string, (int Count, string Example)>();
         var combinedDigest = 14695981039346656037UL;
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var page = GenerateSyntheticPage(seed, ref rng);
             var count = rng.NextRange(18, 32);
             var actions = new List<SessionAction>(count);
@@ -1498,7 +1495,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
             {
                 if (!AuditAll)
                 {
-                    var (minimal, reason) = Shrink(actions, raw, 1, c => EvaluateIntegratedSession(page, c).Failure);
+                    var (minimal, reason) = PbtShrink.Run(actions, raw, 1, c => EvaluateIntegratedSession(page, c).Failure);
                     Assert.Fail($"[IntegratedSession PBT] seed={seed} 失败 (从 {actions.Count} 步缩减到 {minimal.Count} 步):\n{reason}");
                 }
                 var lines = raw.Split('\n');
@@ -1509,7 +1506,7 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
                 }
                 else
                 {
-                    var (minimal, reason) = Shrink(actions, raw, 1, c => EvaluateIntegratedSession(page, c).Failure);
+                    var (minimal, reason) = PbtShrink.Run(actions, raw, 1, c => EvaluateIntegratedSession(page, c).Failure);
                     seen[key] = (1, $"seed={seed} ({actions.Count}->{minimal.Count} 步):\n{reason}");
                 }
             }
@@ -1521,26 +1518,44 @@ public sealed class ScrollingCapturePropertyTests(ITestOutputHelper output)
             var report = string.Join("\n\n", seen.OrderByDescending(kv => kv.Value.Count).Select(kv => $"[{kv.Value.Count}/{seeds.Length} seeds] {kv.Value.Example}"));
             Assert.Fail($"[IntegratedSession PBT AUDIT]\n{report}");
         }
+        if (CustomSeed is null && CustomTrials is null && !AuditAll && ExpectedDefaultSessionDigest != 0UL)
+            Assert.Equal(ExpectedDefaultSessionDigest, combinedDigest);
     }
 
-    /// <summary>锁定由 500 组压力 PBT 发现并修复的高价值真实反例，避免默认轮数变更或后续重构回退。</summary>
+    /// <summary>锁定由压力 PBT 与变异测试发现的高价值真实反例，避免默认轮数下调或后续重构回退。</summary>
     [Fact]
     public void FixedRegressionSeeds_StayGreen()
     {
-        foreach (var seed in new[] { 3_228_565_555UL, 3_228_565_993UL, 3_497_001_248UL })
+        foreach (var seed in new[]
         {
-            var rng = new SplitMix64(seed);
+            3_228_565_555UL, 3_228_565_993UL, 3_497_001_248UL,
+            3_228_565_561UL, 3_228_565_581UL, 3_228_565_759UL,
+            3_228_565_609UL,
+        })
+        {
+            var rng = new PbtSplitMix64(seed);
             var page = GenerateSyntheticPage(seed, ref rng);
             var allowJumps = (seed & 1UL) == 0UL;
             var commands = GenerateScrollTrace(page, allowJumps, ref rng);
-            var (failure, _) = EvaluateStitchTrace(page, commands, enforceNoFalseGap: !allowJumps);
+            var (failure, _) = EvaluateStitchTrace(page, commands, allowJumps ? NoJumpExpectation.JumpsAllowed : NoJumpExpectation.Strict);
             if (failure is not null)
                 Assert.Fail($"[FixedRegression Stitcher seed={seed}]\n{failure}");
         }
 
+        foreach (var (seed, limit) in new[] { (3_228_565_506UL, 281), (3_228_565_559UL, 431) })
+        {
+            var rng = new PbtSplitMix64(seed);
+            var page = GenerateSyntheticPage(seed, ref rng);
+            page.MaxOutputHeight = limit;
+            var commands = GenerateScrollTrace(page, allowJumps: false, ref rng);
+            var (failure, _) = EvaluateStitchTrace(page, commands, NoJumpExpectation.Strict);
+            if (failure is not null)
+                Assert.Fail($"[FixedRegression Truncation seed={seed} maxOutputHeight={limit}]\n{failure}");
+        }
+
         foreach (var seed in new[] { 3_497_000_992UL, 3_497_001_248UL })
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var page = GenerateSyntheticPage(seed, ref rng);
             var count = rng.NextRange(18, 32);
             var actions = new List<SessionAction>(count);

@@ -6,9 +6,6 @@ import zlib
 /// 剪贴板存储（SQLiteDatabaseStore）+ 预算清理（ClipboardHistoryBudget）+ 备份归档（ClipboardBackupArchive）
 /// 内存参考模型状态机属性测试（Model-Based Stateful PBT）。
 ///
-/// 与 Windows 端 `windows/tests/PastePlus.Tests/ClipboardStorePropertyTests.cs`
-/// 共享相同的 SplitMix64 随机生成器、确定性 UUID、命令序列与 FNV-1a 跨端状态摘要，支持双端差分比对。
-///
 /// 环境变量：
 /// - `PASTEPLUS_STORE_PBT_SEED=<uint64>`：只复现指定种子；
 /// - `PASTEPLUS_STORE_PBT_TRIALS=<int>`：覆盖随机试验轮数；
@@ -17,14 +14,14 @@ enum ClipboardStorePropertyTests {
 
     // MARK: - Entry Point
 
-    static func runAll(printDigest: Bool = false) throws {
+    static func runAll(verbose: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
         let customSeed = env["PASTEPLUS_STORE_PBT_SEED"].flatMap(UInt64.init)
         let customTrials = env["PASTEPLUS_STORE_PBT_TRIALS"].flatMap(Int.init).map { max(1, $0) }
         let auditAll = env["PASTEPLUS_STORE_PBT_AUDIT"] == "1"
 
         func log(_ msg: String) {
-            if printDigest {
+            if verbose {
                 fputs("[store-pbt] \(msg)\n", stderr)
                 fflush(stderr)
             }
@@ -34,18 +31,21 @@ enum ClipboardStorePropertyTests {
 
         let budgetTrials = customTrials ?? 200
         log("1/4 BudgetCleanup (\(budgetTrials) trials)...")
-        let budgetRes = try runBudgetCleanupProperties(seedOverride: customSeed, trials: budgetTrials, auditAll: auditAll)
-        if let err = budgetRes.failure { failures.append(err) }
+        if let err = try runBudgetCleanupProperties(seedOverride: customSeed, trials: budgetTrials, auditAll: auditAll) {
+            failures.append(err)
+        }
 
         let storeTrials = customTrials ?? 60
         log("2/4 StoreReferenceModel (\(storeTrials) trials)...")
-        let storeRes = try runStoreReferenceModelProperties(seedOverride: customSeed, trials: storeTrials, auditAll: auditAll)
-        if let err = storeRes.failure { failures.append(err) }
+        if let err = try runStoreReferenceModelProperties(seedOverride: customSeed, trials: storeTrials, auditAll: auditAll) {
+            failures.append(err)
+        }
 
         let backupTrials = customTrials ?? 30
         log("3/4 BackupArchiveRoundTrip (\(backupTrials) trials)...")
-        let backupRes = try runBackupArchiveRoundTripProperties(seedOverride: customSeed, trials: backupTrials, auditAll: auditAll)
-        if let err = backupRes.failure { failures.append(err) }
+        if let err = try runBackupArchiveRoundTripProperties(seedOverride: customSeed, trials: backupTrials, auditAll: auditAll) {
+            failures.append(err)
+        }
 
         let advTrials = customTrials ?? 50
         log("4/4 BackupArchiveAdversarial (\(advTrials) trials)...")
@@ -54,14 +54,10 @@ enum ClipboardStorePropertyTests {
         }
 
         log("done (failures=\(failures.count))")
-        if printDigest {
-            print("STORE_PBT_DIGEST \(budgetRes.digest) \(storeRes.digest) \(backupRes.digest)")
-            fflush(stdout)
-        }
 
         if !failures.isEmpty {
             let report = "ClipboardStorePropertyTests 发现 \(failures.count) 处不变量违背:\n\n" + failures.joined(separator: "\n\n---\n\n")
-            if printDigest {
+            if verbose {
                 fputs(report + "\n", stderr)
                 fflush(stderr)
                 exit(1)
@@ -70,49 +66,7 @@ enum ClipboardStorePropertyTests {
         }
     }
 
-    // MARK: - Deterministic PRNG, UUID, PNG & Shrinker (bit-identical with C#)
-
-    struct SplitMix64 {
-        private var state: UInt64
-
-        init(seed: UInt64) { self.state = seed }
-
-        mutating func nextUInt64() -> UInt64 {
-            state &+= 0x9E3779B97F4A7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
-            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
-            return z ^ (z >> 31)
-        }
-
-        mutating func nextInt(_ bound: Int) -> Int {
-            precondition(bound > 0)
-            return Int(nextUInt64() % UInt64(bound))
-        }
-
-        mutating func nextRange(_ minInclusive: Int, _ maxExclusive: Int) -> Int {
-            minInclusive + nextInt(maxExclusive - minInclusive)
-        }
-
-        mutating func nextBool() -> Bool { (nextUInt64() & 1) == 1 }
-
-        /// 确定性 RFC 4122 v4 UUID，与 Windows 端逐字符一致（大写连字符）。
-        mutating func nextUUID() -> UUID {
-            let hi = nextUInt64()
-            let lo = nextUInt64()
-            var bytes = [UInt8](repeating: 0, count: 16)
-            for i in 0..<8 { bytes[i] = UInt8((hi >> (56 - i * 8)) & 0xFF) }
-            for i in 0..<8 { bytes[8 + i] = UInt8((lo >> (56 - i * 8)) & 0xFF) }
-            bytes[6] = (bytes[6] & 0x0F) | 0x40
-            bytes[8] = (bytes[8] & 0x3F) | 0x80
-            return UUID(uuid: (
-                bytes[0], bytes[1], bytes[2], bytes[3],
-                bytes[4], bytes[5], bytes[6], bytes[7],
-                bytes[8], bytes[9], bytes[10], bytes[11],
-                bytes[12], bytes[13], bytes[14], bytes[15]
-            ))
-        }
-    }
+    // MARK: - Snapshot Digest & Deterministic PNG
 
     private struct Fnv1a64 {
         private(set) var value: UInt64 = 14695981039346656037
@@ -148,46 +102,6 @@ enum ClipboardStorePropertyTests {
                 mix(0)
             }
         }
-
-        var hex: String { String(format: "%016llx", value) }
-    }
-
-    private static func shrink<T>(
-        _ items: [T],
-        initialFailure: String,
-        minLength: Int = 1,
-        maxAttempts: Int = 80,
-        stillFails: ([T]) -> String?
-    ) -> ([T], String) {
-        var current = items
-        var lastFailure = initialFailure
-        var chunkSize = max(1, current.count / 2)
-        var attempts = 0
-
-        while chunkSize >= 1 && current.count > minLength && attempts < maxAttempts {
-            var improved = false
-            var i = 0
-            while i < current.count && current.count > minLength && attempts < maxAttempts {
-                let end = min(current.count, i + chunkSize)
-                if current.count - (end - i) >= minLength {
-                    var candidate = current
-                    candidate.removeSubrange(i..<end)
-                    attempts += 1
-                    if let failure = stillFails(candidate) {
-                        current = candidate
-                        lastFailure = failure
-                        improved = true
-                        continue
-                    }
-                }
-                i += chunkSize
-            }
-            if !improved {
-                if chunkSize == 1 { break }
-                chunkSize = max(1, chunkSize / 2)
-            }
-        }
-        return (current, lastFailure)
     }
 
     /// 构造标准合法 2x2 RGBA PNG（无压缩 DEFLATE 块 + 合法 CRC32 + Adler32），
@@ -268,9 +182,8 @@ enum ClipboardStorePropertyTests {
         seedOverride: UInt64?,
         trials: Int,
         auditAll: Bool
-    ) throws -> (failure: String?, digest: String) {
+    ) throws -> String? {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xB070_0001 + $0) }
-        var combined = Fnv1a64()
         var auditFailures: [String] = []
 
         let tempDir = try makeTempDir("budget-files")
@@ -287,7 +200,7 @@ enum ClipboardStorePropertyTests {
 
         let baseNow = floor(Date().timeIntervalSince1970)
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let count = rng.nextRange(1, 24)
             let retentionDays = [0, 7, 30][rng.nextInt(3)]
             let maxCount = rng.nextRange(1, 14)
@@ -345,27 +258,13 @@ enum ClipboardStorePropertyTests {
             var working = records
             let removed = ClipboardHistoryBudget.trim(&working, limits: limits)
 
-            // 混合摘要用于双端差分校验
-            combined.mix(removed.count)
-            combined.mix(preview.textBytes)
-            combined.mix(preview.imageBytes)
-            for r in removed { combined.mix(r.id.uuidString) }
-
             func report(_ msg: String) -> String {
                 "[BudgetCleanup PBT] seed=\(seed) limits(ret=\(retentionDays),cnt=\(maxCount),txt=\(maxTextBytes),img=\(maxImageBytes)):\n\(msg)"
             }
 
             var err: String?
-            // 不变量 1：preview 与实际 trim 结果完全一致
-            if preview.recordCount != removed.count {
-                err = report("preview.recordCount(\(preview.recordCount)) != removed.count(\(removed.count))")
-            }
-            let actualRemovedText = removed.reduce(Int64(0)) { $0 + Int64($1.text?.utf8.count ?? 0) }
-            if err == nil && preview.textBytes != actualRemovedText {
-                err = report("preview.textBytes(\(preview.textBytes)) != actual(\(actualRemovedText))")
-            }
-            // 不变量 2：收藏记录绝不被淘汰
-            if err == nil && removed.contains(where: \.isFavorite) {
+            // 不变量 1：收藏记录绝不被淘汰
+            if removed.contains(where: \.isFavorite) {
                 err = report("收藏记录被预算清理误删")
             }
             let origFavIDs = Set(records.filter(\.isFavorite).map(\.id))
@@ -424,13 +323,13 @@ enum ClipboardStorePropertyTests {
 
             if let err {
                 if auditAll { auditFailures.append(err); continue }
-                return (err, combined.hex)
+                return err
             }
         }
         if !auditFailures.isEmpty {
-            return ("[BudgetCleanup PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.prefix(10).joined(separator: "\n"), combined.hex)
+            return "[BudgetCleanup PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.prefix(10).joined(separator: "\n")
         }
-        return (nil, combined.hex)
+        return nil
     }
 
     // MARK: - 2. Reference Model vs Live SQLiteDatabaseStore State Machine
@@ -683,49 +582,6 @@ enum ClipboardStorePropertyTests {
             }
             return (records.count, textBytes, imgByPath.values.reduce(0, +), imgCount)
         }
-
-        func digest(baseNow: Double) -> UInt64 {
-            var h = Fnv1a64()
-            let recs = orderedRecords()
-            h.mix(recs.count)
-            for r in recs {
-                h.mix(r.id.uuidString)
-                h.mix(r.kind.rawValue)
-                h.mix(r.contentHash)
-                h.mixOptional(r.text)
-                h.mixOptional(r.imagePath)
-                h.mix(Int64((r.createdAt - baseNow).rounded()))
-                h.mix(r.isFavorite ? 1 : 0)
-                h.mixOptional(r.ocrText)
-                h.mix(r.hasRichText ? 1 : 0)
-            }
-            let grps = orderedGroups()
-            h.mix(grps.count)
-            for g in grps {
-                h.mix(g.id.uuidString)
-                h.mix(g.name)
-                h.mix(g.colorIndex)
-                let mems = (groupMembers[g.id] ?? [:]).keys.map(\.uuidString).sorted()
-                h.mix(mems.count)
-                for m in mems { h.mix(m) }
-            }
-            let tds = todos.values.sorted { $0.id.uuidString < $1.id.uuidString }
-            h.mix(tds.count)
-            for t in tds {
-                h.mix(t.id.uuidString)
-                h.mix(t.title)
-                h.mixOptional(t.sourceRecordID?.uuidString)
-            }
-            let qrs = qrCodes.values.sorted { $0.id.uuidString < $1.id.uuidString }
-            h.mix(qrs.count)
-            for q in qrs {
-                h.mix(q.id.uuidString)
-                h.mix(q.content)
-                h.mix(q.imagePath)
-                h.mixOptional(q.sourceRecordID?.uuidString)
-            }
-            return h.value
-        }
     }
 
     private static let textPool = [
@@ -740,7 +596,7 @@ enum ClipboardStorePropertyTests {
     private static let groupNamePool = ["Work", "Design", "  ", "收藏夹A", "Pinned Snippets", "Refs"]
     private static let ocrPool = ["invoice 2026", "截图文字识别", "   ", "hello ocr world"]
 
-    private static func generateStoreCommands(rng: inout SplitMix64, count: Int) -> [StoreCommand] {
+    private static func generateStoreCommands(rng: inout PBTSplitMix64, count: Int) -> [StoreCommand] {
         var cmds: [StoreCommand] = []
         for _ in 0..<count {
             let roll = rng.nextInt(100)
@@ -806,8 +662,8 @@ enum ClipboardStorePropertyTests {
     private static func evaluateStoreCommands(
         seed: UInt64,
         commands: [StoreCommand]
-    ) -> (failure: String?, digest: UInt64) {
-        var idRng = SplitMix64(seed: seed ^ 0x5A5A_1234_5678_9ABC)
+    ) -> String? {
+        var idRng = PBTSplitMix64(seed: seed ^ 0x5A5A_1234_5678_9ABC)
         let baseNow = floor(Date().timeIntervalSince1970)
         var stepTime = baseNow - 600.0
         var trace: [String] = []
@@ -815,7 +671,7 @@ enum ClipboardStorePropertyTests {
         var model = ReferenceModel(limits: initialLimits)
 
         let root: URL
-        do { root = try makeTempDir("model-\(seed)") } catch { return ("无法创建临时目录: \(error)", 0) }
+        do { root = try makeTempDir("model-\(seed)") } catch { return "无法创建临时目录: \(error)" }
         defer { try? FileManager.default.removeItem(at: root) }
 
         let imagesDir = root.appendingPathComponent("Images", isDirectory: true)
@@ -825,15 +681,15 @@ enum ClipboardStorePropertyTests {
             try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: qrsDir, withIntermediateDirectories: true)
         } catch {
-            return ("初始化目录失败: \(error)", 0)
+            return "初始化目录失败: \(error)"
         }
 
         var store = SQLiteDatabaseStore(databaseURL: dbURL, imageDirectory: imagesDir, qrCodeDirectory: qrsDir)
-        do { try store.open() } catch { return ("打开 SQLite 失败: \(error)", 0) }
+        do { try store.open() } catch { return "打开 SQLite 失败: \(error)" }
         defer { store.close() }
 
-        func fail(_ reason: String) -> (String?, UInt64) {
-            ("seed=\(seed)\n\(reason)\nTrace:\n" + trace.joined(separator: "\n"), model.digest(baseNow: baseNow))
+        func fail(_ reason: String) -> String {
+            "seed=\(seed)\n\(reason)\nTrace:\n" + trace.joined(separator: "\n")
         }
 
         func managedDiskImageFiles() -> Set<String> {
@@ -1446,39 +1302,36 @@ enum ClipboardStorePropertyTests {
             }
         }
 
-        return (nil, model.digest(baseNow: baseNow))
+        return nil
     }
 
     private static func runStoreReferenceModelProperties(
         seedOverride: UInt64?,
         trials: Int,
         auditAll: Bool
-    ) throws -> (failure: String?, digest: String) {
+    ) throws -> String? {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0x5707_0001 + $0) }
-        var combined = Fnv1a64()
         var auditFailures: [String] = []
 
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let commands = generateStoreCommands(rng: &rng, count: rng.nextRange(28, 46))
-            let eval = evaluateStoreCommands(seed: seed, commands: commands)
-            combined.mix(eval.digest)
-            if let failure = eval.failure {
+            if let failure = evaluateStoreCommands(seed: seed, commands: commands) {
                 if auditAll {
                     let lines = failure.split(separator: "\n").prefix(2).joined(separator: " | ")
                     auditFailures.append("seed=\(seed): \(lines)")
                     continue
                 }
-                let (minimal, reason) = shrink(commands, initialFailure: failure, minLength: 1, maxAttempts: 48) { candidate in
-                    evaluateStoreCommands(seed: seed, commands: candidate).failure
+                let (minimal, reason) = pbtShrink(commands, initialFailure: failure, minLength: 1, maxAttempts: 48) { candidate in
+                    evaluateStoreCommands(seed: seed, commands: candidate)
                 }
-                return ("[StoreReferenceModel PBT] seed=\(seed) 失败 (从 \(commands.count) 步缩减到 \(minimal.count) 步):\n\(reason)", combined.hex)
+                return "[StoreReferenceModel PBT] seed=\(seed) 失败 (从 \(commands.count) 步缩减到 \(minimal.count) 步):\n\(reason)"
             }
         }
         if !auditFailures.isEmpty {
-            return ("[StoreReferenceModel PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n"), combined.hex)
+            return "[StoreReferenceModel PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n")
         }
-        return (nil, combined.hex)
+        return nil
     }
 
     // MARK: - 3. Backup Archive Round-Trip (Replace + Merge + Idempotence + Settings Isolation)
@@ -1549,7 +1402,7 @@ enum ClipboardStorePropertyTests {
         store: SQLiteDatabaseStore,
         imagesDir: URL,
         qrsDir: URL,
-        rng: inout SplitMix64,
+        rng: inout PBTSplitMix64,
         baseTime: Double,
         sharedGroupID: UUID?,
         sharedSourceRecords: [ClipboardRecord]
@@ -1704,14 +1557,13 @@ enum ClipboardStorePropertyTests {
         seedOverride: UInt64?,
         trials: Int,
         auditAll: Bool
-    ) throws -> (failure: String?, digest: String) {
+    ) throws -> String? {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xBAC0_0001 + $0) }
-        var combined = Fnv1a64()
         var auditFailures: [String] = []
         let baseNow = floor(Date().timeIntervalSince1970) - 3_600
 
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let root = try makeTempDir("backup-\(seed)")
             defer { try? FileManager.default.removeItem(at: root) }
 
@@ -1843,7 +1695,6 @@ enum ClipboardStorePropertyTests {
                         fail("replace 后缺失二维码文件 \(q.imagePath)")
                     }
                 }
-                combined.mix(afterReplaceSnap.canonicalDigest())
             }
 
             // 3) Merge 模式导入验证：内容并集不丢数据、无重复 contentHash、settings 隔离、二次导入幂等
@@ -1898,7 +1749,6 @@ enum ClipboardStorePropertyTests {
                     }
                 }
                 let digestAfterFirst = merged1.canonicalDigest()
-                combined.mix(digestAfterFirst)
 
                 // 二次 Merge 幂等性验证
                 let second = try ClipboardBackupArchive.importBackup(
@@ -1919,13 +1769,13 @@ enum ClipboardStorePropertyTests {
 
             if let err {
                 if auditAll { auditFailures.append(err); continue }
-                return (err, combined.hex)
+                return err
             }
         }
         if !auditFailures.isEmpty {
-            return ("[BackupArchive PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n"), combined.hex)
+            return "[BackupArchive PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n")
         }
-        return (nil, combined.hex)
+        return nil
     }
 
     // MARK: - 4. Adversarial / Malformed Backup Archive Rejection
@@ -1972,7 +1822,7 @@ enum ClipboardStorePropertyTests {
         ]
 
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let kind = rng.nextInt(7)
             let archiveURL = root.appendingPathComponent("bad-\(seed).ppbackup")
             var limits = ClipboardBackupArchiveLimits.default

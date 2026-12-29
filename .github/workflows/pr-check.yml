@@ -57,6 +57,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run PastePlusCoreBehaviorTests
         run: swift run PastePlusCoreBehaviorTests
+      - name: Run ScrollingCapturePropertyTests (release)
+        run: swift run -c release PastePlusCoreBehaviorTests --scrolling-pbt
       - name: Build PastePlus (debug)
         run: swift build --product PastePlus
 

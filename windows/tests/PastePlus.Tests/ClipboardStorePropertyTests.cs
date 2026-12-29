@@ -6,18 +6,14 @@ using PastePlus.Core.Models;
 using PastePlus.Core.Records;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
-using Xunit.Abstractions;
 
 namespace PastePlus.Tests;
 
 /// <summary>
 /// 剪贴板存储（HistoryStore）+ 预算清理（CleanupPlanner）+ 备份归档（BackupArchive）
 /// 内存参考模型状态机属性测试（Model-Based Stateful PBT）。
-///
-/// 与 macOS 端 `Sources/PastePlusCoreBehaviorTests/ClipboardStorePropertyTests.swift`
-/// 共享相同的 SplitMix64 随机生成器、确定性 UUID、命令序列与 FNV-1a 跨端状态摘要，支持双端差分比对。
 /// </summary>
-public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
+public sealed class ClipboardStorePropertyTests
 {
     private static ulong? CustomSeed =>
         ulong.TryParse(Environment.GetEnvironmentVariable("PASTEPLUS_STORE_PBT_SEED"), out var value) ? value : null;
@@ -28,41 +24,7 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
     private static bool AuditAll =>
         Environment.GetEnvironmentVariable("PASTEPLUS_STORE_PBT_AUDIT") == "1";
 
-    // MARK: - Deterministic PRNG, UUID, PNG & Shrinker (bit-identical with Swift)
-
-    private struct SplitMix64(ulong seed)
-    {
-        private ulong _state = seed;
-
-        public ulong NextUInt64()
-        {
-            unchecked
-            {
-                _state += 0x9E3779B97F4A7C15UL;
-                var z = _state;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                return z ^ (z >> 31);
-            }
-        }
-
-        public int NextInt(int bound) => (int)(NextUInt64() % (ulong)bound);
-        public int NextRange(int minInclusive, int maxExclusive) => minInclusive + NextInt(maxExclusive - minInclusive);
-        public bool NextBool() => (NextUInt64() & 1UL) == 1UL;
-
-        /// <summary>确定性 RFC 4122 v4 Guid，与 Swift UUID.uuidString 逐字符一致。</summary>
-        public Guid NextGuid()
-        {
-            var hi = NextUInt64();
-            var lo = NextUInt64();
-            Span<byte> b = stackalloc byte[16];
-            for (var i = 0; i < 8; i++) b[i] = (byte)((hi >> (56 - i * 8)) & 0xFF);
-            for (var i = 0; i < 8; i++) b[8 + i] = (byte)((lo >> (56 - i * 8)) & 0xFF);
-            b[6] = (byte)((b[6] & 0x0F) | 0x40);
-            b[8] = (byte)((b[8] & 0x3F) | 0x80);
-            return new Guid(b, bigEndian: true);
-        }
-    }
+    // MARK: - Snapshot Digest & Deterministic PNG
 
     private struct Fnv1a64()
     {
@@ -105,56 +67,9 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
                 Mix(0);
             }
         }
-
-        public string Hex => $"{Value:x16}";
     }
 
     private static string Key(Guid id) => id.ToString("D").ToUpperInvariant();
-
-    private static (List<T> Minimal, string Reason) Shrink<T>(
-        List<T> items,
-        string initialFailure,
-        int minLength,
-        Func<List<T>, string?> stillFails,
-        int maxAttempts = 48)
-    {
-        var current = new List<T>(items);
-        var lastFailure = initialFailure;
-        var chunkSize = Math.Max(1, current.Count / 2);
-        var attempts = 0;
-
-        while (chunkSize >= 1 && current.Count > minLength && attempts < maxAttempts)
-        {
-            var improved = false;
-            var i = 0;
-            while (i < current.Count && current.Count > minLength && attempts < maxAttempts)
-            {
-                var end = Math.Min(current.Count, i + chunkSize);
-                if (current.Count - (end - i) >= minLength)
-                {
-                    var candidate = new List<T>(current.Count - (end - i));
-                    for (var k = 0; k < i; k++) candidate.Add(current[k]);
-                    for (var k = end; k < current.Count; k++) candidate.Add(current[k]);
-                    attempts++;
-                    var failure = stillFails(candidate);
-                    if (failure is not null)
-                    {
-                        current = candidate;
-                        lastFailure = failure;
-                        improved = true;
-                        continue;
-                    }
-                }
-                i += chunkSize;
-            }
-            if (!improved)
-            {
-                if (chunkSize == 1) break;
-                chunkSize = Math.Max(1, chunkSize / 2);
-            }
-        }
-        return (current, lastFailure);
-    }
 
     /// <summary>与 macOS 端逐字节一致的合法 2x2 RGBA PNG 生成器。</summary>
     private static byte[] MakeValidPng(int seed)
@@ -239,14 +154,13 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
     {
         var trials = CustomTrials ?? 200;
         var seeds = CustomSeed is { } s ? new[] { s } : Enumerable.Range(0, trials).Select(i => 0xB070_0001UL + (ulong)i).ToArray();
-        var combined = new Fnv1a64();
         var auditFailures = new List<string>();
         int[] fileSizes = [60, 120, 180, 240, 300, 360];
         var baseNow = (double)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var count = rng.NextRange(1, 24);
             var retentionDays = new[] { 0, 7, 30 }[rng.NextInt(3)];
             var maxCount = rng.NextRange(1, 14);
@@ -294,11 +208,6 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
             var kept = ordered.Where(c => !removedSet.Contains(c.Id)).ToList();
             var removed = ordered.Where(c => removedSet.Contains(c.Id)).ToList();
 
-            combined.Mix(plan.Ids.Count);
-            combined.Mix(plan.Result.TextBytes);
-            combined.Mix(plan.Result.ImageBytes);
-            foreach (var id in plan.Ids) combined.Mix(id);
-
             string? err = null;
             void Fail(string msg) => err ??= $"[BudgetCleanup PBT] seed={seed} limits(ret={retentionDays},cnt={maxCount},txt={maxTextBytes},img={maxImageBytes}): {msg}";
 
@@ -339,7 +248,6 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
             }
         }
 
-        output.WriteLine($"STORE_PBT_BUDGET_DIGEST {combined.Hex}");
         if (auditFailures.Count > 0)
             Assert.Fail($"[BudgetCleanup PBT AUDIT] {auditFailures.Count}/{seeds.Length} failed:\n" + string.Join('\n', auditFailures.Take(10)));
     }
@@ -506,54 +414,6 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
                 .Sum(g => g.Max(r => r.ImageBytes));
             return new HistoryUsage(Records.Count, textBytes, imgBytes, imgCount);
         }
-
-        public ulong Digest(double baseNow)
-        {
-            var h = new Fnv1a64();
-            var recs = OrderedRecords();
-            h.Mix(recs.Count);
-            foreach (var r in recs)
-            {
-                h.Mix(Key(r.Id));
-                h.Mix(r.Kind.ToStorage());
-                h.Mix(r.ContentHash);
-                h.MixOptional(r.Text);
-                h.MixOptional(r.ImagePath);
-                h.Mix((long)Math.Round(r.CreatedAt - baseNow, MidpointRounding.AwayFromZero));
-                h.Mix(r.IsFavorite ? 1 : 0);
-                h.MixOptional(r.OcrText);
-                h.Mix(r.HasRichText ? 1 : 0);
-            }
-            var grps = OrderedGroups();
-            h.Mix(grps.Count);
-            foreach (var g in grps)
-            {
-                h.Mix(Key(g.Id));
-                h.Mix(g.Name);
-                h.Mix(g.ColorIndex);
-                var mems = GroupMembers.GetValueOrDefault(g.Id)?.Keys.Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToList() ?? [];
-                h.Mix(mems.Count);
-                foreach (var m in mems) h.Mix(m);
-            }
-            var tds = Todos.Values.OrderBy(t => Key(t.Id), StringComparer.Ordinal).ToList();
-            h.Mix(tds.Count);
-            foreach (var t in tds)
-            {
-                h.Mix(Key(t.Id));
-                h.Mix(t.Title);
-                h.MixOptional(t.SourceId is { } sid ? Key(sid) : null);
-            }
-            var qrs = QrCodes.Values.OrderBy(q => Key(q.Id), StringComparer.Ordinal).ToList();
-            h.Mix(qrs.Count);
-            foreach (var q in qrs)
-            {
-                h.Mix(Key(q.Id));
-                h.Mix(q.Content);
-                h.Mix(q.ImagePath);
-                h.MixOptional(q.SourceId is { } sid ? Key(sid) : null);
-            }
-            return h.Value;
-        }
     }
 
     private static readonly string[] TextPool =
@@ -570,7 +430,7 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
     private static readonly string[] GroupNamePool = ["Work", "Design", "  ", "收藏夹A", "Pinned Snippets", "Refs"];
     private static readonly string[] OcrPool = ["invoice 2026", "截图文字识别", "   ", "hello ocr world"];
 
-    private static List<StoreCommand> GenerateStoreCommands(ref SplitMix64 rng, int count)
+    private static List<StoreCommand> GenerateStoreCommands(ref PbtSplitMix64 rng, int count)
     {
         var cmds = new List<StoreCommand>(count);
         HistoryFilter[] filters = [HistoryFilter.All, HistoryFilter.Text, HistoryFilter.Link, HistoryFilter.Image, HistoryFilter.TextAndLink];
@@ -672,9 +532,9 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
         return cmds;
     }
 
-    private static (string? Failure, ulong Digest) EvaluateStoreCommands(ulong seed, List<StoreCommand> commands)
+    private static string? EvaluateStoreCommands(ulong seed, List<StoreCommand> commands)
     {
-        var idRng = new SplitMix64(seed ^ 0x5A5A_1234_5678_9ABCUL);
+        var idRng = new PbtSplitMix64(seed ^ 0x5A5A_1234_5678_9ABCUL);
         var baseNow = (double)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var clock = new ManualClock(UnixTime.FromSeconds(baseNow));
         var stepTime = baseNow - 600.0;
@@ -693,7 +553,7 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
 
         try
         {
-            (string?, ulong) Fail(string reason) => ($"seed={seed}\n{reason}\nTrace:\n{string.Join('\n', trace)}", model.Digest(baseNow));
+            string Fail(string reason) => $"seed={seed}\n{reason}\nTrace:\n{string.Join('\n', trace)}";
 
             HashSet<string> ManagedDiskImageFiles() =>
                 Directory.Exists(imagesDir)
@@ -1264,7 +1124,7 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
                     return Fail(err);
             }
 
-            return (null, model.Digest(baseNow));
+            return null;
         }
         finally
         {
@@ -1277,15 +1137,13 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
     {
         var trials = CustomTrials ?? 60;
         var seeds = CustomSeed is { } s ? new[] { s } : Enumerable.Range(0, trials).Select(i => 0x5707_0001UL + (ulong)i).ToArray();
-        var combined = new Fnv1a64();
         var auditFailures = new List<string>();
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var commands = GenerateStoreCommands(ref rng, rng.NextRange(28, 46));
-            var (failure, digest) = EvaluateStoreCommands(seed, commands);
-            combined.Mix(digest);
+            var failure = EvaluateStoreCommands(seed, commands);
             if (failure is not null)
             {
                 if (AuditAll)
@@ -1294,12 +1152,11 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
                     auditFailures.Add($"seed={seed}: {headline}");
                     continue;
                 }
-                var (minimal, reason) = Shrink(commands, failure, 1, c => EvaluateStoreCommands(seed, c).Failure, maxAttempts: 48);
+                var (minimal, reason) = PbtShrink.Run(commands, failure, 1, c => EvaluateStoreCommands(seed, c), maxAttempts: 48);
                 Assert.Fail($"[StoreReferenceModel PBT] seed={seed} 失败 (从 {commands.Count} 步缩减到 {minimal.Count} 步):\n{reason}");
             }
         }
 
-        output.WriteLine($"STORE_PBT_MODEL_DIGEST {combined.Hex}");
         if (auditFailures.Count > 0)
             Assert.Fail($"[StoreReferenceModel PBT AUDIT] {auditFailures.Count}/{seeds.Length} failed:\n" + string.Join('\n', auditFailures));
     }
@@ -1374,7 +1231,7 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
     private static void PopulateRandomStore(
         HistoryStore store,
         string qrsDir,
-        ref SplitMix64 rng,
+        ref PbtSplitMix64 rng,
         double baseTime,
         Guid? sharedGroupId,
         IReadOnlyList<ClipboardRecord> sharedSourceRecords)
@@ -1530,14 +1387,13 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
     {
         var trials = CustomTrials ?? 30;
         var seeds = CustomSeed is { } s ? new[] { s } : Enumerable.Range(0, trials).Select(i => 0xBAC0_0001UL + (ulong)i).ToArray();
-        var combined = new Fnv1a64();
         var auditFailures = new List<string>();
         var baseNow = (double)DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 3_600;
         var clock = new ManualClock(UnixTime.FromSeconds(baseNow + 2_000));
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             using var root = new TestData.TempDirectory();
 
             (HistoryStore Store, string ImagesDir, string QrsDir) OpenEnv(string name)
@@ -1651,7 +1507,6 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
                     if (!File.Exists(Path.Combine(dstReplace.QrsDir, q.ImagePath)))
                         Fail($"Replace 后缺失二维码文件 {q.ImagePath}");
                 }
-                combined.Mix(afterReplace.CanonicalDigest());
             }
 
             // Merge 模式 + 幂等性
@@ -1696,7 +1551,6 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
                 }
 
                 var digest1 = merged1.CanonicalDigest();
-                combined.Mix(digest1);
 
                 var second = BackupArchive.Import(archivePath, dstMerge.Store, dstMerge.ImagesDir, dstMerge.QrsDir, BackupImportMode.Merge, UnixTime.FromSeconds(baseNow + 1400));
                 var merged2 = ReadSnapshot(dstMerge.Store);
@@ -1713,7 +1567,6 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
             }
         }
 
-        output.WriteLine($"STORE_PBT_BACKUP_DIGEST {combined.Hex}");
         if (auditFailures.Count > 0)
             Assert.Fail($"[BackupArchive PBT AUDIT] {auditFailures.Count}/{seeds.Length} failed:\n" + string.Join('\n', auditFailures));
     }
@@ -1777,7 +1630,7 @@ public sealed class ClipboardStorePropertyTests(ITestOutputHelper output)
 
         foreach (var seed in seeds)
         {
-            var rng = new SplitMix64(seed);
+            var rng = new PbtSplitMix64(seed);
             var kind = rng.NextInt(7);
             var archivePath = root.File($"bad-{seed}.ppbackup");
             var limits = BackupArchiveLimits.Default;
