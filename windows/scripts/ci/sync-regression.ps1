@@ -867,95 +867,94 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
     Assert ($log -notmatch '\[ERROR\]') '日志里没有错误'
 
     # 13. 经过自己的服务器：填上地址，图标站到线上，点开是一张四联票。官方的只差名字，不在这里连，免得占用线上的试用名额。
+    $server = $null
     if ($Relay) {
         $codes = Join-Path $work 'relay-codes.json'
         $access = (& $Relay code -file $codes -name ci -devices 4 -days 365 -daily-mb 200 -monthly-mb 3072).Trim()
         # Start-Process 不会给带空格的路径加引号。
         $serverLog = Join-Path $work 'relay.log'
         $server = Start-Process $Relay -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog -ArgumentList "-listen 127.0.0.1:45711 -host 127.0.0.1:45711 -codes `"$codes`" -usage `"$(Join-Path $work 'relay-usage.json')`""
-        try {
-            [void](Wait-Until '自己的服务器启动' {
-                if ($server.HasExited) { Fail "自己的服务器退出了：$(Get-Content -LiteralPath $serverLog -Raw)" }
-                Get-NetTCPConnection -LocalPort 45711 -State Listen -ErrorAction SilentlyContinue
-            })
-            Show-SyncPage
-            Press '^更多，已收起$'
-            Press '^设置…$'
-            foreach ($field in @('服务器地址', 'http://127.0.0.1:45711'), @('邀请码', $access)) {
-                (Require-Element $settings "^$($field[0])$" "可以填$($field[0])").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($field[1])
-            }
-            Scroll-Page -120
-            Snap '31-sync-server-form'
-            Press '^开通$'
-            Scroll-Page 120
-            [void](Require-Element $settings '，\d / 4 台在用' '连上了自己的服务器' 20000)
-            Snap '31-sync-server'
-            Press '，\d / 4 台在用'
-            [void](Require-Element $settings '^4 号机$' '点开是四联票')
-            Snap '31-sync-ticket' 1500
-            [SyncInput]::Chord(0x1B)
+        [void](Wait-Until '自己的服务器启动' {
+            if ($server.HasExited) { Fail "自己的服务器退出了：$(Get-Content -LiteralPath $serverLog -Raw)" }
+            Get-NetTCPConnection -LocalPort 45711 -State Listen -ErrorAction SilentlyContinue
+        })
+        Show-SyncPage
+        Press '^更多，已收起$'
+        Press '^设置…$'
+        foreach ($field in @('服务器地址', 'http://127.0.0.1:45711'), @('邀请码', $access)) {
+            (Require-Element $settings "^$($field[0])$" "可以填$($field[0])").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($field[1])
+        }
+        Scroll-Page -120
+        Snap '31-sync-server-form'
+        Press '^开通$'
+        Scroll-Page 120
+        [void](Require-Element $settings '，\d / 4 台在用' '连上了自己的服务器' 20000)
+        Snap '31-sync-server'
+        Press '，\d / 4 台在用'
+        [void](Require-Element $settings '^4 号机$' '点开是四联票')
+        Snap '31-sync-ticket' 1500
+        [SyncInput]::Chord(0x1B)
 
-            # 用上以后还能接着改：地址写在那一行里，点开时已经填好。小卡片里也有一个「更改…」，等它关好再点。
-            [void](Wait-Until '小卡片关好' { $null -eq (Find-Element $settings '^4 号机$' 1) })
-            [void](Require-Element $settings '127\.0\.0\.1:45711' '写着现在用的是哪一台服务器')
-            Press '^更改…$'
-            $filled = (Require-Element $settings '^服务器地址$' '改服务器的表单').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-            Assert ($filled -match '45711') '原来的地址已经填好'
-            [void](Require-Element $settings '^保存$' '按钮写的是保存')
-            Scroll-Page -120
-            Snap '31-sync-server-change'
-            Press '^取消$'
-            [void](Require-Element $settings '^更改…$' '取消以后什么都没变')
-            Scroll-Page 120
+        # 用上以后还能接着改：地址写在那一行里，点开时已经填好。小卡片里也有一个「更改…」，等它关好再点。
+        [void](Wait-Until '小卡片关好' { $null -eq (Find-Element $settings '^4 号机$' 1) })
+        [void](Require-Element $settings '127\.0\.0\.1:45711' '写着现在用的是哪一台服务器')
+        Press '^更改…$'
+        $filled = (Require-Element $settings '^服务器地址$' '改服务器的表单').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        Assert ($filled -match '45711') '原来的地址已经填好'
+        [void](Require-Element $settings '^保存$' '按钮写的是保存')
+        Scroll-Page -120
+        Snap '31-sync-server-change'
+        Press '^取消$'
+        [void](Require-Element $settings '^更改…$' '取消以后什么都没变')
+        Scroll-Page 120
 
-            # 两台不在同一个网络，今天的流量又用完了：没传完的留着，恢复后自动接着传。
-            [void](Wait-Until '另一台也连上服务器' { $script:peerStatus.relay -eq 'Online' })
-            Send-Peer @{ do = 'restart'; direct = $false }
-            [void](Wait-Until '改走服务器' { Test-Relayed } 30000)
-            Set-DailyLimit 6
-            $video = Join-Path $work '会后采访.mp4'
-            [IO.File]::WriteAllBytes($video, [Security.Cryptography.RandomNumberGenerator]::GetBytes(10MB))
-            Send-Peer @{ do = 'copy'; kind = 'files'; files = @($video) }
-            [void](Require-Element $cards '^今天的流量用完了$' '流量用完：角落里说一声' 40000)
-            Snap '60-hold-hud'
+        # 两台不在同一个网络，今天的流量又用完了：没传完的留着，恢复后自动接着传。
+        [void](Wait-Until '另一台也连上服务器' { $script:peerStatus.relay -eq 'Online' })
+        Send-Peer @{ do = 'restart'; direct = $false }
+        [void](Wait-Until '改走服务器' { Test-Relayed } 30000)
+        Set-DailyLimit 6
+        $video = Join-Path $work '会后采访.mp4'
+        [IO.File]::WriteAllBytes($video, [Security.Cryptography.RandomNumberGenerator]::GetBytes(10MB))
+        Send-Peer @{ do = 'copy'; kind = 'files'; files = @($video) }
+        [void](Require-Element $cards '^今天的流量用完了$' '流量用完：角落里说一声' 40000)
+        Snap '60-hold-hud'
+        Start-Process $Exe
+        $panel = '^PastePlus$'
+        [void](Require-Element $panel '^等待继续，会后采访' '流量用完：卡片还占着位置')
+        Wait-Briefly 800
+        Snap '61-hold-receive'
+        $sent = $script:clips.Count
+        Click-Element (Require-Element $panel '会议录像-cards' '找到要发送的文件') -Right
+        Click-Element (Require-Element '' '^发送到「办公室的电脑」$' '右键菜单里有发送到设备')
+        [void](Require-Element $bar '^等流量恢复$' '流量用完：设备上写着等流量恢复')
+        Snap '62-hold-send'
+        Wait-BarGone '停在半路的发送'
+        [void](Require-Element $panel '等流量恢复$' '流量用完：原来的卡片上接着显示')
+        Snap '63-hold-send-card'
+
+        # 重开以后还在，五种主题都看一眼
+        foreach ($look in @('glass', 'clothesline', 'zh-Hans'), @('cyberpunk', 'cursor', 'zh-Hans'), @('pixel', 'cards', 'zh-Hans'), @('brutalism', 'cards', 'en'), @('standard', 'cards', 'zh-Hans')) {
+            Stop-App
+            Set-Setting 'themeStyle' $look[0]; Set-Setting 'historyPanelStyle' $look[1]; Set-Setting 'language' $look[2]
+            [void](Wait-Until '另一台发现断开' { -not (Test-Connected) })
+            Start-App
+            [void](Wait-Until '重启后又经过服务器连上' { Test-Relayed } 30000)
             Start-Process $Exe
-            $panel = '^PastePlus$'
-            [void](Require-Element $panel '^等待继续，会后采访' '流量用完：卡片还占着位置')
-            Wait-Briefly 800
-            Snap '61-hold-receive'
-            $sent = $script:clips.Count
-            Click-Element (Require-Element $panel '会议录像-cards' '找到要发送的文件') -Right
-            Click-Element (Require-Element '' '^发送到「办公室的电脑」$' '右键菜单里有发送到设备')
-            [void](Require-Element $bar '^等流量恢复$' '流量用完：设备上写着等流量恢复')
-            Snap '62-hold-send'
-            Wait-BarGone '停在半路的发送'
-            [void](Require-Element $panel '等流量恢复$' '流量用完：原来的卡片上接着显示')
-            Snap '63-hold-send-card'
+            [void](Require-Element '^PastePlus( 托盘| Tray)?$' '^(等待继续|Waiting).*会后采访' "$($look[0])：重开后还停在半路" 15000)
+            Snap "64-hold-$($look[0])" 1000
+        }
 
-            # 重开以后还在，五种主题都看一眼
-            foreach ($look in @('glass', 'clothesline', 'zh-Hans'), @('cyberpunk', 'cursor', 'zh-Hans'), @('pixel', 'cards', 'zh-Hans'), @('brutalism', 'cards', 'en'), @('standard', 'cards', 'zh-Hans')) {
-                Stop-App
-                Set-Setting 'themeStyle' $look[0]; Set-Setting 'historyPanelStyle' $look[1]; Set-Setting 'language' $look[2]
-                [void](Wait-Until '另一台发现断开' { -not (Test-Connected) })
-                Start-App
-                [void](Wait-Until '重启后又经过服务器连上' { Test-Relayed } 30000)
-                Start-Process $Exe
-                [void](Require-Element '^PastePlus( 托盘| Tray)?$' '^(等待继续|Waiting).*会后采访' "$($look[0])：重开后还停在半路" 15000)
-                Snap "64-hold-$($look[0])" 1000
-            }
-
-            $sequence = [SyncInput]::GetClipboardSequenceNumber()
-            Set-DailyLimit 200
-            $arrived = Wait-Until '流量恢复后接着收完' { Get-ChildItem (Join-Path $received 'Received') -Recurse -Filter '会后采访.mp4' -ErrorAction SilentlyContinue } 40000
-            Assert ((Get-FileHash -LiteralPath $arrived.FullName).Hash -eq (Get-FileHash -LiteralPath $video).Hash) '分两次收完的文件内容一致'
-            [void](Wait-Until '占着的位置让出来' { $null -eq (Find-Element $panel '^(等待继续|正在接收)' 1) })
-            [void](Require-Element $panel '会后采访' '换成了真正的记录')
-            Assert ([SyncInput]::GetClipboardSequenceNumber() -eq $sequence) '重开过应用，迟到的文件只进历史，不动剪贴板'
-            Wait-Clips ($sent + 1) '流量恢复后接着发完'
-            Snap '65-hold-resumed'
-            Send-Peer @{ do = 'restart'; direct = $true }
-            [void](Wait-Until '回到同一个网络' { (Test-Connected) -and -not (Test-Relayed) } 30000)
-        } finally { Stop-Process $server -Force -ErrorAction SilentlyContinue }
+        $sequence = [SyncInput]::GetClipboardSequenceNumber()
+        Set-DailyLimit 200
+        $arrived = Wait-Until '流量恢复后接着收完' { Get-ChildItem (Join-Path $received 'Received') -Recurse -Filter '会后采访.mp4' -ErrorAction SilentlyContinue } 40000
+        Assert ((Get-FileHash -LiteralPath $arrived.FullName).Hash -eq (Get-FileHash -LiteralPath $video).Hash) '分两次收完的文件内容一致'
+        [void](Wait-Until '占着的位置让出来' { $null -eq (Find-Element $panel '^(等待继续|正在接收)' 1) })
+        [void](Require-Element $panel '会后采访' '换成了真正的记录')
+        Assert ([SyncInput]::GetClipboardSequenceNumber() -eq $sequence) '重开过应用，迟到的文件只进历史，不动剪贴板'
+        Wait-Clips ($sent + 1) '流量恢复后接着发完'
+        Snap '65-hold-resumed'
+        Send-Peer @{ do = 'restart'; direct = $true }
+        [void](Wait-Until '回到同一个网络' { (Test-Connected) -and -not (Test-Relayed) } 30000)
     }
 
     # 14. 另一台把这台移出同步
@@ -963,6 +962,35 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
     Send-Peer @{ do = 'remove'; id = $script:peerStatus.devices[0].id }
     [void](Require-Element $settings '已被其他设备移出同步|was removed from sync' '被移出后有提示')
     Snap '36-sync-removed'
+
+    # 15. 单机已经连上服务器时，点「不在同一个 Wi-Fi」既有自己的连接码，也能填另一台的连接码加入
+    if ($Relay) {
+        Press '^连接另一台电脑$'
+        Press '^不在同一个 Wi-Fi$'
+        Press '^其他方式$'
+        Click-Element (Require-Element '' '^用自己的服务器…$' '其他方式里有自己的服务器')
+        foreach ($field in @('服务器地址', 'http://127.0.0.1:45711'), @('邀请码', $access)) {
+            (Require-Element $settings "^$($field[0])$" "单机可以填$($field[0])").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($field[1])
+        }
+        Press '^开通$'
+        [void](Require-Element $settings '^这台电脑的连接码$' '单机连上服务器后生成了连接码' 20000)
+        $entry = Require-Element $settings '^连接码$' '单机连上服务器后也能看到连接码输入框'
+        Snap '37-sync-alone-remote'
+        Press '^复制$'
+        Wait-Briefly 300
+        $ownCode = $Clipboard.GetText().Trim()
+        Assert ($ownCode -match '^[A-Z0-9]{5}-[A-Z0-9]{5}@') "复制出了自己的连接码：$ownCode"
+        $entry.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($ownCode)
+        Press '^连接$'
+        [void](Require-Element $settings '这是这台电脑自己的连接码' '填自己的连接码会提醒')
+        [void](Wait-Until '另一台还在服务器上' { $script:peerStatus.relay -eq 'Online' } 20000)
+        Send-Peer @{ do = 'invite' }
+        [void](Wait-Until '另一台生成了连接码' { -not [string]::IsNullOrEmpty($script:peerStatus.invite) } 10000)
+        $entry.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($script:peerStatus.invite)
+        Press '^连接$'
+        [void](Wait-Until '单机开着服务器也能凭连接码加入另一台' { Test-Connected } 25000)
+        Snap '38-sync-alone-joined'
+    }
     Write-Host '同步回归通过'
 }
 catch {
@@ -991,6 +1019,7 @@ finally {
     $editor.Close()
     [SyncInput]::Animate($false)
     $shell.UndoMinimizeALL()
+    if ($null -ne $server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
     if ($null -ne $script:peerProcess -and -not $script:peerProcess.HasExited) { $script:peerProcess.Kill() }
     Stop-App
     Remove-Item (Join-Path $Data 'Sync') -Recurse -Force -ErrorAction SilentlyContinue

@@ -90,14 +90,15 @@ public sealed partial class SettingsWindow
             Spacing = 14,
             Children =
             {
-                part.Nested(() => IsSyncAlone && RemoteState() is SyncRemoteState.Offer ? true : null, _ => BuildSyncCodeEntry()),
+                part.Nested(() => IsSyncAlone && RemoteState() is SyncRemoteState.Offer ? true : null, body => BuildSyncCodeEntry(body, dividerAfter: true)),
                 part.Nested(RemoteState, body => RemoteState() switch
                 {
-                    SyncInvite invite => BuildSyncInvite(invite),
+                    SyncInvite invite => BuildSyncInvite(body, invite),
                     SyncRemoteState.Changing => BuildSyncServerChange(body),
                     SyncRemoteState.Making => SyncBusy(L("正在生成连接码…", "Getting a connection code…"), _palette.TextPrimary),
                     _ => BuildSyncOffer(body),
                 }),
+                part.Nested(() => IsSyncAlone && RemoteState() is SyncInvite or SyncRemoteState.Making ? true : null, body => BuildSyncCodeEntry(body, dividerAfter: false)),
                 footer,
             },
         };
@@ -153,25 +154,29 @@ public sealed partial class SettingsWindow
         };
     }
 
-    private StackPanel BuildSyncInvite(SyncInvite invite)
+    private StackPanel BuildSyncInvite(SyncPart part, SyncInvite invite)
     {
         var text = invite.Text(SyncMarket.OfficialAddress);
         var code = Label(text, 24, _palette.TextPrimary, FontWeights.SemiBold);
         code.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         code.TextWrapping = TextWrapping.Wrap;
         code.IsTextSelectionEnabled = true;
-        AutomationProperties.SetName(code, L("连接码", "Connection Code"));
-        Button copy = null!;
-        copy = ActionButton(L("复制", "Copy"), accent: true, async () =>
+        AutomationProperties.SetName(code, L("这台电脑的连接码", "This Computer's Connection Code"));
+        var copySlot = part.Nested(() => _syncTypedCode.Trim().Length == 0, _ =>
         {
-            try
+            Button copy = null!;
+            copy = ActionButton(L("复制", "Copy"), accent: _syncTypedCode.Trim().Length == 0, async () =>
             {
-                if (!_sync.CopySecret(text)) return;
-                SetButtonText(copy, L("已复制", "Copied"));
-                await Task.Delay(1500);
-                if (!_closed) SetButtonText(copy, L("复制", "Copy"));
-            }
-            catch (Exception error) { Log.Error("复制连接码失败", error); }
+                try
+                {
+                    if (!_sync.CopySecret(text)) return;
+                    SetButtonText(copy, L("已复制", "Copied"));
+                    await Task.Delay(1500);
+                    if (!_closed) SetButtonText(copy, L("复制", "Copy"));
+                }
+                catch (Exception error) { Log.Error("复制连接码失败", error); }
+            });
+            return copy;
         });
         return new StackPanel
         {
@@ -179,14 +184,14 @@ public sealed partial class SettingsWindow
             Children =
             {
                 SyncMessage(L("在另一台电脑上点「连接另一台电脑 › 不在同一个 Wi-Fi」，填上它", "On the other computer, click Connect Another Computer, then On a different network, and enter this")),
-                SyncLine(code, copy),
+                SyncLine(code, copySlot),
                 SyncText(L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. ") + SyncSharingNote),
             },
         };
     }
 
     /// <summary>另一台已经有连接码的，填上就行，不用在这台上再开通一次。</summary>
-    private StackPanel BuildSyncCodeEntry()
+    private StackPanel BuildSyncCodeEntry(SyncPart part, bool dividerAfter)
     {
         var error = SyncErrorText();
         error.Margin = new Thickness(0);
@@ -196,30 +201,40 @@ public sealed partial class SettingsWindow
         {
             ShowSyncError(error, null);
             // 填的多半是连接码。填了另一台的地址也行，用 Tailscale 的人会这样连。
-            if (SyncInvite.Parse(input.Text, SyncMarket.OfficialAddress) is { } invite) _sync.JoinWith(invite);
+            if (SyncInvite.Parse(input.Text, SyncMarket.OfficialAddress) is { } invite)
+            {
+                if (invite == _sync.Status.Invite?.Invite) ShowSyncError(error, L("这是这台电脑自己的连接码，请在另一台电脑上输入。", "That's this computer's own code. Enter it on the other computer."));
+                else _sync.JoinWith(invite);
+            }
             else if (!SyncMarket.LooksLikeInvite(input.Text) && input.Text.AsSpan().ContainsAny('.', ':') && SyncEndpoint.Parse(input.Text) is { } endpoint) _sync.PairAt(endpoint);
             else ShowSyncError(error, L("连接码不对。在另一台上点「复制」，整段粘贴过来。", "That code isn't right. Click Copy on the other computer and paste all of it."));
         }
         var button = ActionButton(L("连接", "Connect"), accent: true, Join);
-        button.IsEnabled = _syncTypedCode.Length > 0;
+        button.IsEnabled = _syncTypedCode.Trim().Length > 0;
         input.TextChanged += (_, _) =>
         {
+            ShowSyncError(error, null);
+            var hadCode = _syncTypedCode.Trim().Length > 0;
             _syncTypedCode = input.Text;
-            button.IsEnabled = input.Text.Trim().Length > 0;
+            var hasCode = _syncTypedCode.Trim().Length > 0;
+            button.IsEnabled = hasCode;
+            if (hadCode != hasCode) _renderSync?.Invoke();
         };
         OnEnter(input, () => { if (button.IsEnabled) Join(); });
-        return new StackPanel
+        var note = SyncText(SyncSharingNote);
+        part.OnRefresh(() =>
         {
-            Spacing = 8,
-            Children =
-            {
-                SyncMessage(L("另一台上有连接码？填在这里", "Got a code on the other computer? Enter it here")),
-                SyncLine(input, button),
-                SyncText(SyncSharingNote),
-                error,
-                new Border { Padding = new Thickness(0, 6, 0, 0), Child = SettingsDivider(-16) },
-            },
-        };
+            if (input.Text != _syncTypedCode) input.Text = _syncTypedCode;
+            if (!dividerAfter) note.Visibility = _sync.Status.Invite is null ? Visibility.Visible : Visibility.Collapsed;
+        });
+        var content = new StackPanel { Spacing = 8 };
+        if (!dividerAfter) content.Children.Add(new Border { Padding = new Thickness(0, 0, 0, 6), Child = SettingsDivider(-16) });
+        content.Children.Add(SyncMessage(L("另一台上有连接码？填在这里", "Got a code on the other computer? Enter it here")));
+        content.Children.Add(SyncLine(input, button));
+        content.Children.Add(note);
+        content.Children.Add(error);
+        if (dividerAfter) content.Children.Add(new Border { Padding = new Thickness(0, 6, 0, 0), Child = SettingsDivider(-16) });
+        return content;
     }
 
     /// <summary>连上服务器就马上有连接码，不用再点一下。</summary>
@@ -239,7 +254,8 @@ public sealed partial class SettingsWindow
         try
         {
             var copied = (await _sync.CopiedTextAsync() ?? "").Trim();
-            if (_closed || _renderSync is null || CurrentSyncStep is null || !IsSyncAlone || _syncTypedCode.Length > 0 || SyncInvite.Parse(copied, SyncMarket.OfficialAddress) is null) return;
+            var invite = SyncInvite.Parse(copied, SyncMarket.OfficialAddress);
+            if (_closed || _renderSync is null || CurrentSyncStep is null || !IsSyncAlone || _syncTypedCode.Length > 0 || invite is null || invite == _sync.Status.Invite?.Invite) return;
             _syncTypedCode = copied;
             SetSyncStep(SyncStep.Remote);
         }

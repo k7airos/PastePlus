@@ -24,6 +24,8 @@ struct SyncConnectPanel: View {
     private var isAlone: Bool { sync.status.devices.isEmpty }
     private var relay: SyncRelayStatus { sync.status.relay }
     private var isChangingServer: Bool { desk.draft.choice == .own && !relay.address.isEmpty }
+    private var hasRemoteRelay: Bool { sync.status.invite != nil || relay.state == .online || relay.state == .connecting && !relay.address.isEmpty }
+    private var hasCode: Bool { !code.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -43,7 +45,8 @@ struct SyncConnectPanel: View {
         .onAppear {
             // 连接码多半是从另一台发过来、刚刚复制的。
             let copied = ClipboardCoordinator.shared.pasteboard.string(forType: .string) ?? ""
-            guard isAlone, SyncInvite(userInput: copied, relay: SyncMarket.officialAddress) != nil else { return }
+            guard isAlone, let parsed = SyncInvite(userInput: copied, relay: SyncMarket.officialAddress),
+                  parsed != sync.status.invite?.invite else { return }
             code = copied.trimmingCharacters(in: .whitespacesAndNewlines)
             step = .remote
         }
@@ -81,31 +84,37 @@ struct SyncConnectPanel: View {
             if isChangingServer {
                 instruction(SyncMarket.isOfficial(relay.address) ? L("换成自己的服务器", "Switch to Your Own Server") : L("更改服务器", "Change Server"))
                 SyncMarketJoin(desk: desk, relay: relay)
-            } else if let invite = sync.status.invite?.invite {
-                instruction(L("在另一台电脑上点“连接另一台电脑 → 不在同一个 Wi-Fi”，填上它", "On the other computer, click Connect Another Computer, then On a different network, and enter this"))
-                HStack(spacing: 12) {
-                    Text(invite.text(omitting: SyncMarket.officialAddress))
-                        .font(.system(size: 24, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(PanelDesign.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .textSelection(.enabled)
-                        .transition(.opacity)
-                    Button { copy(invite) } label: {
-                        Label(didCopy ? L("已复制", "Copied") : L("复制", "Copy"), appSymbol: didCopy ? "checkmark" : "doc.on.doc", pointSize: 11)
-                            .contentTransition(.opacity)
+            } else if hasRemoteRelay {
+                if let invite = sync.status.invite?.invite {
+                    instruction(L("在另一台电脑上点“连接另一台电脑 → 不在同一个 Wi-Fi”，填上它", "On the other computer, click Connect Another Computer, then On a different network, and enter this"))
+                    HStack(spacing: 12) {
+                        Text(invite.text(omitting: SyncMarket.officialAddress))
+                            .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(PanelDesign.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .textSelection(.enabled)
+                            .transition(.opacity)
+                        Button { copy(invite) } label: {
+                            Label(didCopy ? L("已复制", "Copied") : L("复制", "Copy"), appSymbol: didCopy ? "checkmark" : "doc.on.doc", pointSize: 11)
+                                .contentTransition(.opacity)
+                        }
+                        .buttonStyle(CapsuleActionButtonStyle(isProminent: !hasCode))
                     }
-                    .buttonStyle(CapsuleActionButtonStyle(isProminent: true))
+                    SyncSharingNote(lead: L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. "))
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        instruction(L("正在生成连接码…", "Getting a connection code…"))
+                    }
                 }
-                SyncSharingNote(lead: L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. "))
-            } else if relay.state == .online || relay.state == .connecting && !relay.address.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    instruction(L("正在生成连接码…", "Getting a connection code…"))
+                if isAlone {
+                    SettingsDivider().padding(.horizontal, -16)
+                    codeEntry(showsSharingNote: sync.status.invite == nil)
                 }
             } else {
                 if isAlone {
-                    codeEntry
+                    codeEntry(showsSharingNote: true)
                     SettingsDivider().padding(.horizontal, -16)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -147,16 +156,17 @@ struct SyncConnectPanel: View {
     }
 
     /// 另一台已经有连接码的，填上就行，不用在这台上再开通一次。
-    private var codeEntry: some View {
+    private func codeEntry(showsSharingNote: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             instruction(L("另一台上有连接码？填在这里", "Got a code on the other computer? Enter it here"))
             HStack(spacing: 8) {
                 PanelTextField(placeholder: L("例如 5E0ZS-H99HH", "e.g. 5E0ZS-H99HH"), text: $code, isMonospaced: true, onSubmit: join)
+                    .onChange(of: code) { error = nil }
                 Button(L("连接", "Connect"), action: join)
-                    .buttonStyle(CapsuleActionButtonStyle(isProminent: !code.isEmpty))
-                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .buttonStyle(CapsuleActionButtonStyle(isProminent: hasCode))
+                    .disabled(!hasCode)
             }
-            SyncSharingNote()
+            if showsSharingNote { SyncSharingNote() }
             if let error {
                 Text(error)
                     .font(PanelDesign.captionFont)
@@ -183,7 +193,11 @@ struct SyncConnectPanel: View {
     private func join() {
         error = nil
         if let invite = SyncInvite(userInput: code, relay: SyncMarket.officialAddress) {
-            sync.join(with: invite)
+            if invite == sync.status.invite?.invite {
+                error = L("这是这台电脑自己的连接码，请在另一台电脑上输入。", "That's this computer's own code. Enter it on the other computer.")
+            } else {
+                sync.join(with: invite)
+            }
         } else if code.contains(where: { ".:".contains($0) }), !code.contains("@"), let endpoint = SyncEndpoint(userInput: code) {
             sync.pair(at: endpoint)
         } else {
