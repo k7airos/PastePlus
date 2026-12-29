@@ -289,7 +289,6 @@
 
 做功能时注意到、但这次没处理的界面细节记在这里（哪个界面、哪里不满意、可能的做法），留给 UI 审查统一处理。处理完就删掉。
 
-- 截图工具条的指针按钮是手画的多边形图标（`CaptureChrome.PointerButton`），需在真机上核对大小和粗细是否与旁边的字体图标协调。
 - 全部 5 套主题形态 × 9 套配色（`Standard`: `ink` / `paper` / `sakura`、`Glass`: `glassLight` / `glassDark`、`Cyberpunk`: `cyberNight`、`Pixel`: `pixelNight`、`Brutalism`: `brutalDark` / `brutalLight`，含全形态通用表面不透明度滑块与 `DesktopAcrylicBackdrop`、像素硬偏移阴影与直角、粗野主义无阴影高对比）及收藏夹界面（`FolderGridWindow`、`GroupCard`、`GroupEditorView`、`TrayWindow` 收藏夹网格）：当前仅完成 macOS 上单测与编译检查，尚未在 Windows 真机或 CI 截图（`ui-snapshots.ps1`）中核对各主题的视觉层次、字体行高、网格内边距、晾衣架错开纸片层次及 `FolderGridWindow` 弹出定位。
 - 晾衣架收起胶囊中的当前筛选标签胶囊对齐，以及 `glass` 主题（`DesktopAcrylicBackdrop`）下 `FolderGridWindow` 拖拽半透明（`LWA_ALPHA = 64`）效果：需在 Windows 真机或 CI 截图中核对视觉表现。
 - 设置中心、待办与二维码、拼图、识别结果弹窗、同步提示窗这一轮改版只在 macOS 上做过单测和编译检查，**Windows 真机全部未验证**。要看的点：

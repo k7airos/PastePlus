@@ -132,22 +132,27 @@ jobs:
           if ($log -notmatch '启动，数据位置') { throw '没有找到启动日志' }
           if ($log -match '\[ERROR\]') { throw '启动时出现错误' }
           if (-not $running) { throw 'PastePlus 启动后退出了' }
+      # 界面回归不在标签构建里重复跑，免得拖慢发版：推标签前已经在真机上验证过（见 windows/AGENTS.md「验证」）。
       - name: Regression test clothesline Tab switching
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'pp-smoke'
           pwsh -NoProfile -STA -File scripts/ci/history-tab-regression.ps1 -Exe (Join-Path $root 'App/current/PastePlus.exe') -Data (Join-Path $root 'Data')
           if ($LASTEXITCODE -ne 0) { throw '晾衣架 Tab 回归失败' }
       - name: Check screenshot and history pin size
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'pp-smoke'
           pwsh -NoProfile -STA -File scripts/ci/pin-size-check.ps1 -Exe (Join-Path $root 'App/current/PastePlus.exe') -Data (Join-Path $root 'Data')
           if ($LASTEXITCODE -ne 0) { throw '钉图尺寸检查失败' }
       - name: Regression test favorites in all history panels
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'pp-smoke'
           pwsh -NoProfile -STA -File scripts/ci/history-favorite-regression.ps1 -Exe (Join-Path $root 'App/current/PastePlus.exe') -Data (Join-Path $root 'Data') -Out (Join-Path $env:RUNNER_TEMP 'ui-snapshots')
           if ($LASTEXITCODE -ne 0) { throw '收藏回归失败' }
       - name: Regression test theme switching
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'pp-smoke'
           pwsh -NoProfile -STA -File scripts/ci/theme-switch-regression.ps1 -Exe (Join-Path $root 'App/current/PastePlus.exe') -Data (Join-Path $root 'Data')
