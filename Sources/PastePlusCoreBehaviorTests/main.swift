@@ -17,6 +17,11 @@ struct PastePlusCoreBehaviorTests {
             print("ScrollingCapturePropertyTests passed")
             return
         }
+        if CommandLine.arguments.contains("--store-pbt") {
+            try ClipboardStorePropertyTests.runAll(printDigest: true)
+            print("ClipboardStorePropertyTests passed")
+            return
+        }
         if CommandLine.arguments.contains("--clipboard-source-data") {
             try clipboardSourceDataRoundTripsWithoutFlattening()
             try clipboardSourceDataCountsTowardBudgetsAndCleanup()
@@ -296,6 +301,7 @@ struct PastePlusCoreBehaviorTests {
         ScrollingCaptureAutoScrollTests.runAll()
         try BlurSpotlightTests.runAll()
         try ClipboardBackupTests.runAll()
+        try ClipboardStorePropertyTests.runAll()
         #if PASTEPLUS_DEBUG_TOOLS
         launchOptionsParsingAndSafetyGuards()
         debugDataDirectoryPolicyProtectsProductionData()
