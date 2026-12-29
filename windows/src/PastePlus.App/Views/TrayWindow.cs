@@ -19,6 +19,7 @@ using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
 using PastePlus.Native.Clipboard;
+using PastePlus.Native.Input;
 using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using Windows.Foundation;
@@ -122,6 +123,11 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private bool _acting;
     private bool _idleReclaimed;
     private bool _destroying;
+    private bool _nonActivating;
+    private volatile bool _hasSearchText;
+    private nint _hwnd;
+    private volatile nint _folderGridHwnd;
+    private NonActivatingPanelInputMonitor? _nonActivatingInput;
     private DateTimeOffset _openedAt;
     private readonly EventHandler _changed;
     private readonly EventHandler _incomingProgressed;
@@ -146,6 +152,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _tab = _settings.Current.HistoryTabs.ResolveTab(_lastHistoryTab?.Invoke());
         Content = _root;
         Title = L("PastePlus 托盘", "PastePlus Tray");
+        _hwnd = Hwnd;
         var presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(false, false);
         presenter.IsResizable = false;
@@ -157,7 +164,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _activated = (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated
-                && !_destroying && !_acting && !_menuOpen && !_drag.IsActive
+                && !_destroying && !_nonActivating && !_acting && !_menuOpen && !_drag.IsActive
                 && _folderGrid?.IsOpen != true && _groupEditor is null && _deleteDialog is null
                 && DateTimeOffset.UtcNow - _openedAt > TimeSpan.FromMilliseconds(250)) Hide();
         };
@@ -220,6 +227,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _bannerTimer.Dispose();
         _idleReclaimTimer.Dispose();
         _searchDelay.Dispose();
+        StopNonActivatingInput();
         _folderGrid?.Destroy();
         _folderGrid = null;
         Close();
@@ -292,21 +300,21 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         Open(lastExternalTarget, atCursor: false);
     }
 
-    /// <summary>「跟随光标」形态的历史快捷键：在鼠标指针旁弹出，打开即可键盘选择。</summary>
-    public void ToggleAtCursor(WindowHandle lastExternalTarget)
+    /// <summary>「跟随光标」形态的历史快捷键：在鼠标旁弹出，不抢目标窗口焦点。</summary>
+    public void ToggleAtCursor(WindowHandle lastExternalTarget, bool nonActivating = true)
     {
         if (AppWindow.IsVisible) { Hide(); return; }
-        Open(lastExternalTarget, atCursor: true);
+        Open(lastExternalTarget, atCursor: true, nonActivating: nonActivating);
     }
 
-    /// <summary>只打开不切换：启动、重复启动和托盘菜单在「跟随光标」形态下使用。</summary>
-    public void ShowAtCursor(WindowHandle lastExternalTarget, HistoryTab? targetTab = null)
+    /// <summary>只打开不切换：启动、重复启动、托盘菜单和待办快捷键在「跟随光标」形态下使用。</summary>
+    public void ShowAtCursor(WindowHandle lastExternalTarget, HistoryTab? targetTab = null, bool nonActivating = false)
     {
         _idleReclaimTimer.Stop();
         _idleReclaimed = false;
         if (!AppWindow.IsVisible)
         {
-            Open(lastExternalTarget, atCursor: true, targetTab);
+            Open(lastExternalTarget, atCursor: true, targetTab, nonActivating: nonActivating);
             return;
         }
         var tabs = _settings.Current.HistoryTabs;
@@ -324,14 +332,14 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         }
     }
 
-    private void Open(WindowHandle lastExternalTarget, bool atCursor, HistoryTab? targetTab = null)
+    private void Open(WindowHandle lastExternalTarget, bool atCursor, HistoryTab? targetTab = null, bool nonActivating = false)
     {
         _idleReclaimTimer.Stop();
         _idleReclaimed = false;
-        _target = _pasteTarget.CaptureForeground();
-        if (_target.IsEmpty) _target = lastExternalTarget;
+        _target = PasteTargetPolicy.ResolveTarget(_pasteTarget.CaptureForeground(), lastExternalTarget, _target, preserveExisting: AppWindow.IsVisible);
         _openedAt = DateTimeOffset.UtcNow;
         _folderGrid?.ClosePopup(refocusParent: false);
+        _folderGridHwnd = 0;
         CloseGroupEditor(refocus: false);
         CloseDeleteConfirmation(refocus: false);
         HideBanner();
@@ -360,18 +368,179 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             AppWindow.MoveAndResize(new RectInt32(Math.Clamp(cursorX - width / 2, area.X, area.X + area.Width - width),
                 Math.Clamp(cursorY - height - (int)(6 * scale), area.Y, area.Y + area.Height - height), width, height));
         }
-        AppWindow.Show();
-        Activate();
-        WindowHelper.BringToForeground(Hwnd);
+
+        var useNonActivating = nonActivating && !PasteTarget.IsForegroundElevatedAboveUs();
+        StopNonActivatingInput();
+        WindowHelper.SetActivationDisabled(Hwnd, useNonActivating);
+        if (useNonActivating)
+        {
+            AppWindow.Show(activateWindow: false);
+            WindowHelper.RaiseTopmost(Hwnd);
+            StartNonActivatingInput();
+        }
+        else
+        {
+            AppWindow.Show();
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+        }
+
         Reload();
         // 内容没变时标签栏不会重建，这里保证当前标签露出来，不沿用上次的滚动位置。
         _selectedTabPill?.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
-        _search.Focus(FocusState.Programmatic);
+        if (!_nonActivating) _search.Focus(FocusState.Programmatic);
         if (_deviceBar is not null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, _deviceBar.Prepare);
+    }
+
+    internal void OnExternalForegroundChanged(WindowHandle foreground)
+    {
+        if (_destroying || !_nonActivating || !AppWindow.IsVisible || _acting || _menuOpen || _drag.IsActive) return;
+        if (_folderGrid?.IsOpen == true || _groupEditor is not null || _deleteDialog is not null) return;
+        if (DateTimeOffset.UtcNow - _openedAt <= TimeSpan.FromMilliseconds(250)) return;
+        if (!foreground.IsEmpty && foreground != _target) Hide();
+    }
+
+    private void StartNonActivatingInput()
+    {
+        StopNonActivatingInput();
+        var monitor = new NonActivatingPanelInputMonitor(
+            ClassifyNonActivatingKey,
+            evt => DispatcherQueue.TryEnqueue(() => _ = HandleNonActivatingKeyAsync(evt)),
+            IsPointInsidePanelOrPopup,
+            (x, y) => DispatcherQueue.TryEnqueue(() => OnOutsideMouseDownWhileNonActivating(x, y)));
+        if (!monitor.IsInstalled)
+        {
+            monitor.Dispose();
+            WindowHelper.SetActivationDisabled(Hwnd, false);
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+            return;
+        }
+        _nonActivatingInput = monitor;
+        _nonActivating = true;
+    }
+
+    private void StopNonActivatingInput()
+    {
+        _nonActivating = false;
+        var monitor = _nonActivatingInput;
+        _nonActivatingInput = null;
+        monitor?.Dispose();
+    }
+
+    private void ActivateForInput(TextBox? focusBox = null, bool selectAll = false)
+    {
+        if (_destroying || !AppWindow.IsVisible) return;
+        var wasNonActivating = _nonActivating;
+        StopNonActivatingInput();
+        if (wasNonActivating)
+        {
+            WindowHelper.SetActivationDisabled(Hwnd, false);
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+        }
+        if (focusBox is not null)
+        {
+            focusBox.Focus(FocusState.Keyboard);
+            if (selectAll) focusBox.SelectAll();
+        }
+    }
+
+    private NonActivatingKeyDecision ClassifyNonActivatingKey(uint keyCode, uint modifiers)
+    {
+        var settings = _settings.Current;
+        var folderOpen = _folderGridHwnd != 0;
+        return PanelKeyPolicy.ClassifyNonActivatingKey(
+            keyCode,
+            modifiers,
+            autoActivateOnTyping: !folderOpen,
+            historyHotKey: settings.HistoryHotKey,
+            todoHotKey: settings.TodoHotKey,
+            favoriteHotKey: settings.FavoriteHotKey,
+            hasSearchText: _hasSearchText);
+    }
+
+    private bool IsPointInsidePanelOrPopup(int x, int y)
+    {
+        if (ContainsPoint(WindowHelper.WindowBounds(_hwnd), x, y)) return true;
+        var folderHwnd = _folderGridHwnd;
+        if (folderHwnd != 0 && ContainsPoint(WindowHelper.WindowBounds(folderHwnd), x, y)) return true;
+        return false;
+    }
+
+    private static bool ContainsPoint((int Left, int Top, int Right, int Bottom)? rect, int x, int y) =>
+        rect is { } r && x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom;
+
+    private void OnOutsideMouseDownWhileNonActivating(int x, int y)
+    {
+        if (_destroying || !_nonActivating || !AppWindow.IsVisible || _acting || _menuOpen || _drag.IsActive) return;
+        if (_groupEditor is not null || _deleteDialog is not null) return;
+        if (DateTimeOffset.UtcNow - _openedAt <= TimeSpan.FromMilliseconds(250)) return;
+        if (_deviceBar?.Contains(x, y) == true) return;
+        if (_folderGrid?.IsOpen == true) _folderGrid.ClosePopup(refocusParent: false);
+        Hide();
+    }
+
+    private async Task HandleNonActivatingKeyAsync(NonActivatingKeyEvent evt)
+    {
+        if (_destroying || !_nonActivating || !AppWindow.IsVisible) return;
+        if (_folderGrid?.IsOpen == true)
+        {
+            await _folderGrid.HandleNonActivatingKeyAsync(evt);
+            return;
+        }
+        var key = (VirtualKey)evt.KeyCode;
+        var ctrl = (evt.Modifiers & HotKey.ModControl) != 0;
+        var shift = (evt.Modifiers & HotKey.ModShift) != 0;
+        var alt = (evt.Modifiers & HotKey.ModAlt) != 0;
+        var win = (evt.Modifiers & HotKey.ModWin) != 0;
+
+        switch (evt.Decision)
+        {
+            case NonActivatingKeyDecision.ActivateAndFocusSearch:
+                ActivateForInput(_search, selectAll: true);
+                return;
+            case NonActivatingKeyDecision.ActivateAndReplayToSearch:
+                ActivateForInput(_search);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_destroying || !AppWindow.IsVisible) return;
+                    _search.Focus(FocusState.Keyboard);
+                    NonActivatingPanelInputMonitor.ReplayTypingKey(evt.KeyCode, shift);
+                });
+                return;
+            case NonActivatingKeyDecision.ActivateAndHandle:
+                ActivateForInput();
+                if (key == VirtualKey.F6)
+                {
+                    (FocusManager.FindFirstFocusableElement(_buttonRow) as Control)?.Focus(FocusState.Keyboard);
+                    return;
+                }
+                if (key == VirtualKey.G && ctrl)
+                {
+                    if (SelectedRecord is { } groupRecord) BeginNewGroup([groupRecord.Id]);
+                    return;
+                }
+                break;
+        }
+
+        await HandleTrayKeyAsync(key, ctrl, shift, alt, win, editing: null);
+    }
+
+    private WindowHandle ResolvePasteTarget(WindowHandle? explicitTarget = null)
+    {
+        if (explicitTarget is { IsEmpty: false } explicitHandle) return explicitHandle;
+        if (_nonActivating)
+        {
+            var live = _pasteTarget.CaptureForeground();
+            if (!live.IsEmpty) return live;
+        }
+        return _target;
     }
 
     public void Hide()
     {
+        StopNonActivatingInput();
         _revision++;
         _searchDelay.Stop();
         _deviceBar?.HostDidHide(this);
@@ -380,6 +549,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _pendingReload = false;
         _pendingKeepSelection = false;
         _folderGrid?.ClosePopup(refocusParent: false);
+        _folderGridHwnd = 0;
         CloseGroupEditor(refocus: false);
         CloseDeleteConfirmation(refocus: false);
         HideBanner();
@@ -543,6 +713,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _search = new TextBox { AllowDrop = false }; // 拖着自己的记录经过时不要当成输入
         _search.TextChanged += (_, _) =>
         {
+            _hasSearchText = _search.Text.Length > 0;
             if (_suppressSearchChanged) return;
             if (_search.Text.Length > 0) _showSelection = true;
             _searchDelay.Restart();
@@ -589,7 +760,12 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         };
         box.GotFocus += (_, _) => { pill.BorderBrush = Palette.Brush(_palette.Accent, 0.75); icon.Foreground = Palette.Brush(_palette.Accent); };
         box.LostFocus += (_, _) => { pill.BorderBrush = Palette.Brush(_palette.Border); icon.Foreground = Palette.Brush(_palette.TextMuted); };
-        pill.Tapped += (_, _) => box.Focus(FocusState.Pointer);
+        pill.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => ActivateForInput(box)), handledEventsToo: true);
+        pill.Tapped += (_, _) =>
+        {
+            ActivateForInput(box);
+            box.Focus(FocusState.Pointer);
+        };
         return pill;
     }
 
@@ -629,6 +805,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         try
         {
             _search.Text = text;
+            _hasSearchText = text.Length > 0;
         }
         finally
         {
@@ -1295,6 +1472,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     {
         args.Handled = true;
         if (_destroying) return;
+        ActivateForInput();
         _activeMenu?.Hide();
         var menu = new MenuFlyout { ShouldConstrainToRootBounds = false };
         populate(menu.Items);
@@ -1509,12 +1687,14 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
             if (pasteAfter)
             {
+                var target = ResolvePasteTarget();
+                PasteTarget.PrepareForegroundTransfer(target);
                 Hide();
                 if (_clipboard is not null) _clipboard.WriteText(result.Output);
                 else await _history.CopyTextAsync(result.Output);
-                var outcome = _target.IsEmpty
+                var outcome = target.IsEmpty
                     ? PasteOutcome.CopiedOnly
-                    : await _pasteTarget.PasteIntoAsync(_target);
+                    : await _pasteTarget.PasteIntoAsync(target);
                 if (outcome == PasteOutcome.CopiedOnly && !_destroying)
                     Notice?.Invoke(this, L("已复制到剪贴板，请在目标窗口手动粘贴。", "Copied to clipboard. Paste manually in the target window."));
             }
@@ -1562,18 +1742,21 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         }
     }
 
-    private async Task PasteAsync(ClipboardRecord record, bool stripFormatting = false)
+    private async Task PasteAsync(ClipboardRecord record, bool stripFormatting = false, WindowHandle? explicitTarget = null)
     {
+        if (_acting) return;
         if (stripFormatting && ClipboardTextTransforms.HasStrippableFormatting(record))
         {
             await ApplyTextTransformAsync(record, ClipboardTextTransformKind.StripFormatting, pasteAfter: true);
             return;
         }
+        var target = ResolvePasteTarget(explicitTarget);
+        PasteTarget.PrepareForegroundTransfer(target);
         Hide();
         _acting = true;
         try
         {
-            if (await _history.PasteAsync(record, _target) == PasteOutcome.CopiedOnly)
+            if (await _history.PasteAsync(record, target) == PasteOutcome.CopiedOnly)
                 Notice?.Invoke(this, L("已复制到剪贴板，请在目标窗口手动粘贴。", "Copied to clipboard. Paste manually in the target window."));
         }
         catch (Exception error) { Log.Error("托盘粘贴失败", error); Notice?.Invoke(this, L("无法粘贴记录，请检查目标应用。", "Could not paste item. Check the target app.")); }
@@ -1663,62 +1846,77 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 editing = _search;
                 break;
         }
-        var modifiers = (ctrl ? HotKey.ModControl : 0) | (IsDown(VirtualKey.Menu) ? HotKey.ModAlt : 0)
-            | (IsDown(VirtualKey.Shift) ? HotKey.ModShift : 0)
-            | (IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows) ? HotKey.ModWin : 0);
-        if (_settings.Current.FavoriteHotKey.Matches((uint)args.Key, modifiers) && SelectedRecord is { } favRecord)
+        if (await HandleTrayKeyAsync(
+            args.Key,
+            ctrl,
+            IsDown(VirtualKey.Shift),
+            IsDown(VirtualKey.Menu),
+            IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows),
+            editing))
         {
             args.Handled = true;
-            await ToggleFavoriteAsync(favRecord);
-            return;
         }
-        switch (args.Key)
+    }
+
+    private async Task<bool> HandleTrayKeyAsync(VirtualKey key, bool ctrl, bool shift, bool alt, bool win, TextBox? editing)
+    {
+        var modifiers = (ctrl ? HotKey.ModControl : 0) | (alt ? HotKey.ModAlt : 0)
+            | (shift ? HotKey.ModShift : 0)
+            | (win ? HotKey.ModWin : 0);
+        if (_settings.Current.FavoriteHotKey.Matches((uint)key, modifiers) && SelectedRecord is { } favRecord)
+        {
+            await ToggleFavoriteAsync(favRecord);
+            return true;
+        }
+        switch (key)
         {
             case VirtualKey.Escape:
                 // 拖动中的 Esc 只取消拖动。面板先关掉的话，拖动还在继续，松手会落到下面的应用里。
-                if (_drag.IsActive || DragStarter.TakesEscape) break;
+                if (_drag.IsActive || DragStarter.TakesEscape) return false;
                 if (_folderGrid?.IsOpen == true) _folderGrid.ClosePopup();
                 else if (_search.Text.Length > 0) _search.Text = "";
                 else Hide();
-                break;
+                return true;
             case VirtualKey.G when ctrl:
                 if (SelectedRecord is { } groupRecord) BeginNewGroup([groupRecord.Id]);
-                break;
+                return true;
             case VirtualKey.Tab when !ctrl:
-                SwitchTab(IsDown(VirtualKey.Shift) ? -1 : 1);
-                if (!ReferenceEquals(focused, _search)) _search.Focus(FocusState.Keyboard);
-                break;
+                SwitchTab(shift ? -1 : 1);
+                if (!_nonActivating && editing is null) _search.Focus(FocusState.Keyboard);
+                return true;
             case >= VirtualKey.Number1 and <= VirtualKey.Number7 when ctrl:
-                if (_settings.Current.HistoryTabs.TabAtShortcutNumber((int)(args.Key - VirtualKey.Number1) + 1) is { } shortcutTab)
+                if (_settings.Current.HistoryTabs.TabAtShortcutNumber((int)(key - VirtualKey.Number1) + 1) is { } shortcutTab)
                 {
                     SelectTab(shortcutTab);
-                    if (!ReferenceEquals(focused, _search)) _search.Focus(FocusState.Keyboard);
+                    if (!_nonActivating && editing is null) _search.Focus(FocusState.Keyboard);
                 }
-                break;
+                return true;
             case VirtualKey.F when ctrl:
-                _search.Focus(FocusState.Keyboard);
-                _search.SelectAll();
-                break;
+                ActivateForInput(_search, selectAll: true);
+                return true;
             case VirtualKey.Down:
                 MoveSelection(VerticalStep);
-                break;
+                return true;
             case VirtualKey.Up:
                 MoveSelection(-VerticalStep);
-                break;
+                return true;
             case VirtualKey.Left or VirtualKey.Right:
                 // 输入框有文字时左右键留给输入框移动光标。
-                if (editing is { Text.Length: > 0 }) return;
-                if (IsGridTab) MoveSelection(args.Key == VirtualKey.Right ? 1 : -1);
-                else SwitchTab(args.Key == VirtualKey.Right ? 1 : -1);
-                break;
+                if (editing is { Text.Length: > 0 }) return false;
+                if (IsGridTab) MoveSelection(key == VirtualKey.Right ? 1 : -1);
+                else SwitchTab(key == VirtualKey.Right ? 1 : -1);
+                return true;
             case VirtualKey.Enter:
-                args.Handled = true;
-                await ActivateSelectedAsync();
-                return;
+                if (_items.Count > 0)
+                {
+                    var selectedRecord = SelectedRecord;
+                    if (selectedRecord is not null) await PasteAsync(selectedRecord, stripFormatting: shift);
+                    else await ActivateSelectedAsync();
+                }
+                return true;
             default:
-                return;
+                return false;
         }
-        args.Handled = true;
     }
 
     private object? FocusedElement() => _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
@@ -1757,6 +1955,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private void ShowDeleteConfirmation()
     {
         if (_deleteDialog is not null || DeleteScope is not { } scope) return;
+        ActivateForInput();
         var state = new HistoryDeleteConfirmation(scope.Filter, scope.Favorites, _tab.Title());
         _deleteDialog = new DeleteConfirmationView(_palette, state, _history.CountRecords, DeleteConfirmed, () => CloseDeleteConfirmation(), withScrim: true);
         Grid.SetRowSpan(_deleteDialog.Element, 3);
@@ -2010,7 +2209,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         if (_folderGrid is not null) return _folderGrid;
         _folderGrid = new FolderGridWindow(_history, _settings, Hwnd, _collectionExport)
         {
-            PasteRequested = PasteAsync,
+            PasteRequested = (record, stripFormatting) => PasteAsync(record, stripFormatting),
             CopyRequested = async record => { await _history.CopyAsync(record); Hide(); },
             PinRequested = record => HandOff(PinRequested, record),
             TodoRequested = record => HandOff(TodoRequested, record),
@@ -2024,6 +2223,12 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 else Notice?.Invoke(this, msg);
             },
             NoticeRequested = msg => Notice?.Invoke(this, msg),
+            OpenChanged = open => _folderGridHwnd = open && _folderGrid is not null ? _folderGrid.Hwnd : 0,
+            ActivatedForInteraction = () =>
+            {
+                StopNonActivatingInput();
+                WindowHelper.SetActivationDisabled(Hwnd, false);
+            },
             OutsideDeactivated = () =>
             {
                 if (!_drag.IsActive) Hide();
@@ -2052,10 +2257,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     private void OpenFolder(ClipboardGroupSummary summary, FrameworkElement anchor)
     {
-        EnsureFolderGrid().Open(
+        var grid = EnsureFolderGrid();
+        grid.Open(
             summary, ScreenRectFor(anchor),
             FavoriteFolderPresentation.FolderGridPlacement.Side,
-            _palette, _groups, _membership);
+            _palette, _groups, _membership,
+            nonActivating: _nonActivating);
+        _folderGridHwnd = grid.IsOpen ? grid.Hwnd : 0;
     }
 
     private async Task DownloadRecordAsync(ClipboardRecord record)
@@ -2163,6 +2371,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     private void ShowGroupEditor(bool isNew, string name, int colorIndex, bool collects, int recordCount)
     {
+        ActivateForInput();
         CloseGroupEditor(refocus: false);
         _groupEditor = new GroupEditorView(
             _palette, isNew, name, colorIndex, collects, recordCount,

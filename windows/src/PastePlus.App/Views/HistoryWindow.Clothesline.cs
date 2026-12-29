@@ -71,7 +71,19 @@ public sealed partial class HistoryWindow
     private double _scrollTravel;
     private UiTimer? _scrollStopTimer;
 
-    private WindowHandle PasteTargetWindow => _clothesline && !_recentTarget.IsEmpty ? _recentTarget : _target;
+    private WindowHandle PasteTargetWindow
+    {
+        get
+        {
+            if (_nonActivating)
+            {
+                var live = _pasteTarget.CaptureForeground();
+                if (!live.IsEmpty) return live;
+            }
+            if (!_recentTarget.IsEmpty) return _recentTarget;
+            return _target;
+        }
+    }
 
     private double CurrentRailSoftness => _clotheslineRailSoftness.Get(_palette.Style);
 

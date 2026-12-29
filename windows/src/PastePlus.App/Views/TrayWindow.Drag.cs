@@ -164,7 +164,7 @@ internal sealed partial class TrayWindow
             case RecordLanding.Paste:
                 // 目标不接收拖放：切到落点所在的窗口模拟粘贴。
                 _target = target;
-                await PasteAsync(records[0]);
+                await PasteAsync(records[0], explicitTarget: target);
                 return;
         }
         DrainPendingReload();

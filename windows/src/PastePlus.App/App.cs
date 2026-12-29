@@ -288,7 +288,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _pinBoard.StateChanged += (_, _) => _trayWindow.RefreshPinControls();
         _trayWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _trayWindow.SettingsRequested += (_, _) => OpenSettings();
-        _trayWindow.HistoryRequested += (_, _) => _historyWindow.Show();
+        _trayWindow.HistoryRequested += (_, _) => _historyWindow.Show(lastExternalTarget: _lastExternalTarget);
         _trayWindow.Notice += (_, message) => _notifier.Show("PastePlus", message);
         _trayWindow.UtilitiesRequested += (_, qr) => OpenUtilities(qr);
         _trayWindow.PinRequested += async (_, record) => await PinRecordAsync(record);
@@ -404,12 +404,16 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private void RememberForeground()
     {
         var target = _pasteTarget.CaptureForeground();
-        if (!target.IsEmpty) _lastExternalTarget = target;
+        if (!target.IsEmpty)
+        {
+            _lastExternalTarget = target;
+            _trayWindow?.OnExternalForegroundChanged(target);
+        }
     }
 
     /// <summary>
     /// 历史快捷键：「跟随光标」形态在鼠标旁弹出托盘同款紧凑面板（mac 0.18.11），
-    /// 其他形态切换卡片栏 / 晾衣架面板。
+    /// 其他形态切换卡片栏 / 晾衣架面板。默认非激活展示，避免打断文件改名框等行内编辑。
     /// </summary>
     private void ToggleHistory()
     {
@@ -417,12 +421,12 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (_settings.Current.HistoryPanelStyle == HistoryPanelStyle.Cursor)
         {
             _historyWindow.HideForQuickAction();
-            _trayWindow.ToggleAtCursor(_lastExternalTarget);
+            _trayWindow.ToggleAtCursor(_lastExternalTarget, nonActivating: true);
         }
         else
         {
             _trayWindow.Hide();
-            _historyWindow.Toggle();
+            _historyWindow.Toggle(_lastExternalTarget, nonActivating: true);
         }
     }
 
@@ -430,7 +434,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private void ShowHistory()
     {
         if (_settings.Current.HistoryPanelStyle == HistoryPanelStyle.Cursor) _trayWindow.ShowAtCursor(_lastExternalTarget);
-        else _historyWindow.Show();
+        else _historyWindow.Show(lastExternalTarget: _lastExternalTarget);
     }
 
     private void HandleTodoHotKey()
@@ -448,12 +452,12 @@ public sealed partial class App : Application, IXamlMetadataProvider
                 if (isCursor)
                 {
                     _historyWindow.HideForQuickAction();
-                    _trayWindow.ShowAtCursor(_lastExternalTarget, HistoryTab.Todos);
+                    _trayWindow.ShowAtCursor(_lastExternalTarget, HistoryTab.Todos, nonActivating: true);
                 }
                 else
                 {
                     _trayWindow.Hide();
-                    _historyWindow.Show(HistoryTab.Todos);
+                    _historyWindow.Show(HistoryTab.Todos, _lastExternalTarget, nonActivating: true);
                 }
                 break;
             case TodoShortcutAction.SwitchVisibleHistoryToTodos:
@@ -777,7 +781,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     /// <summary>先捕获外部目标，再后台查询完整历史，避免面板焦点覆盖粘贴目标。</summary>
     private async Task RunQuickActionAsync(QuickActionBinding binding)
     {
-        var target = _historyWindow.QuickActionTarget;
+        var target = PasteTargetPolicy.ResolveTarget(_historyWindow.QuickActionTarget, _lastExternalTarget);
         try
         {
             var record = await Task.Run(() => _history.Query(binding.HistoryQuery).Records.FirstOrDefault());
@@ -806,6 +810,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
             }
             else
             {
+                PasteTarget.PrepareForegroundTransfer(target);
                 _historyWindow.HideForQuickAction();
                 if (await _history.PasteAsync(record, target) == PastePlus.Core.Platform.PasteOutcome.CopiedOnly)
                     _notifier.Show("PastePlus", L("已复制到剪贴板，请在目标窗口手动粘贴。", "Copied to clipboard. Paste manually in the target window."));

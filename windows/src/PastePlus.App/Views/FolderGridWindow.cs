@@ -15,6 +15,7 @@ using PastePlus.Core.Models;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
+using PastePlus.Native.Input;
 using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using Windows.ApplicationModel.DataTransfer;
@@ -63,6 +64,7 @@ internal sealed class FolderGridWindow : Window
     private bool _pendingRender;
     private bool _savingAs;
     private bool _destroying;
+    private bool _nonActivating;
     private Guid? _activeDragSessionId;
     private Border? _liftedTile;
     private readonly TypedEventHandler<AppWindow, AppWindowClosingEventArgs> _closing;
@@ -137,6 +139,7 @@ internal sealed class FolderGridWindow : Window
     public Action<string, string, Color, string?, Action?>? BannerRequested;
     public Action<string>? NoticeRequested;
     public Action<bool>? OpenChanged;
+    public Action? ActivatedForInteraction;
     public Action? OutsideDeactivated;
 
     internal nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
@@ -152,7 +155,8 @@ internal sealed class FolderGridWindow : Window
         FavoriteFolderPresentation.FolderGridPlacement placement,
         Palette palette,
         IReadOnlyList<ClipboardGroupSummary> groups,
-        IReadOnlyDictionary<Guid, List<Guid>> membership)
+        IReadOnlyDictionary<Guid, List<Guid>> membership,
+        bool nonActivating = false)
     {
         _pendingReload = false;
         _pendingRender = false;
@@ -167,13 +171,23 @@ internal sealed class FolderGridWindow : Window
         _membership = membership;
         _selectedIndex = 0;
         _isLoaded = false;
+        _nonActivating = nonActivating;
         _members.Clear();
 
         PositionForCount(summary.MemberCount);
         Render();
-        AppWindow.Show();
-        Activate();
-        WindowHelper.BringToForeground(Hwnd);
+        WindowHelper.SetActivationDisabled(Hwnd, nonActivating);
+        if (nonActivating)
+        {
+            AppWindow.Show(activateWindow: false);
+            WindowHelper.RaiseTopmost(Hwnd);
+        }
+        else
+        {
+            AppWindow.Show();
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+        }
         OpenChanged?.Invoke(true);
         LoadMembersAsync(summary.Id);
     }
@@ -209,9 +223,11 @@ internal sealed class FolderGridWindow : Window
         _root.Children.Clear();
         _scroller = null;
         ResetDragVisuals();
+        var wasNonActivating = _nonActivating;
+        _nonActivating = false;
         AppWindow.Hide();
         OpenChanged?.Invoke(false);
-        if (refocusParent && _parentHwnd != 0)
+        if (refocusParent && !wasNonActivating && _parentHwnd != 0)
         {
             WindowHelper.BringToForeground(_parentHwnd);
         }
@@ -271,7 +287,7 @@ internal sealed class FolderGridWindow : Window
 
     private void OnDeactivated()
     {
-        if (_destroying || !IsOpen || _menuOpen || _savingAs || _activeDragSessionId.HasValue) return;
+        if (_nonActivating || _destroying || !IsOpen || _menuOpen || _savingAs || _activeDragSessionId.HasValue) return;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_destroying || !IsOpen || _menuOpen || _savingAs || _activeDragSessionId.HasValue) return;
@@ -728,10 +744,35 @@ internal sealed class FolderGridWindow : Window
         }
     }
 
+    private void ActivateForInteraction()
+    {
+        if (!_nonActivating || _destroying || !IsOpen) return;
+        _nonActivating = false;
+        ActivatedForInteraction?.Invoke();
+        WindowHelper.SetActivationDisabled(Hwnd, false);
+        Activate();
+        WindowHelper.BringToForeground(Hwnd);
+    }
+
+    internal async Task HandleNonActivatingKeyAsync(NonActivatingKeyEvent evt)
+    {
+        if (_destroying || !IsOpen || _menuOpen) return;
+        var key = (VirtualKey)evt.KeyCode;
+        var shift = (evt.Modifiers & HotKey.ModShift) != 0;
+        if (evt.Decision == NonActivatingKeyDecision.ActivateAndHandle && key == VirtualKey.F6)
+        {
+            ActivateForInteraction();
+            if (_headerActions is not null) (FocusManager.FindFirstFocusableElement(_headerActions) as Control)?.Focus(FocusState.Keyboard);
+            return;
+        }
+        await HandleFolderKeyAsync(key, evt.Modifiers, shift);
+    }
+
     private void ShowTileContextMenu(FrameworkElement tile, ClipboardRecord record, int index, ContextRequestedEventArgs args)
     {
         args.Handled = true;
         if (_destroying || !IsOpen || _activeDragSessionId.HasValue) return;
+        ActivateForInteraction();
         _selectedIndex = index;
         UpdateTileSelection(scroll: false);
 
@@ -1062,49 +1103,53 @@ internal sealed class FolderGridWindow : Window
                 if (e.Key == VirtualKey.F6) { e.Handled = true; return; }
                 break;
         }
-        var cols = M.Columns(_members.Count);
         var modifiers =
             (IsDown(VirtualKey.Control) ? HotKey.ModControl : 0) |
             (IsDown(VirtualKey.Menu) ? HotKey.ModAlt : 0) |
             (IsDown(VirtualKey.Shift) ? HotKey.ModShift : 0) |
             (IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows) ? HotKey.ModWin : 0);
 
-        if (_settings.Current.FavoriteHotKey.Matches((uint)e.Key, modifiers) && _selectedIndex >= 0 && _selectedIndex < _members.Count)
+        if (await HandleFolderKeyAsync(e.Key, modifiers, IsDown(VirtualKey.Shift)))
         {
             e.Handled = true;
+        }
+    }
+
+    private async Task<bool> HandleFolderKeyAsync(VirtualKey key, uint modifiers, bool shift)
+    {
+        var cols = M.Columns(_members.Count);
+        if (_settings.Current.FavoriteHotKey.Matches((uint)key, modifiers) && _selectedIndex >= 0 && _selectedIndex < _members.Count)
+        {
             await ToggleFavoriteAsync(_members[_selectedIndex]);
-            return;
+            return true;
         }
 
-        switch (e.Key)
+        switch (key)
         {
             case VirtualKey.Escape:
                 ClosePopup();
-                e.Handled = true;
-                break;
+                return true;
             case VirtualKey.Left:
                 if (_tiles.Count > 0) { _selectedIndex = Math.Max(0, _selectedIndex - 1); UpdateTileSelection(); }
-                e.Handled = true;
-                break;
+                return true;
             case VirtualKey.Right:
                 if (_tiles.Count > 0) { _selectedIndex = Math.Min(_tiles.Count - 1, _selectedIndex + 1); UpdateTileSelection(); }
-                e.Handled = true;
-                break;
+                return true;
             case VirtualKey.Up:
                 if (_tiles.Count > 0) { _selectedIndex = Math.Max(0, _selectedIndex - cols); UpdateTileSelection(); }
-                e.Handled = true;
-                break;
+                return true;
             case VirtualKey.Down:
                 if (_tiles.Count > 0) { _selectedIndex = Math.Min(_tiles.Count - 1, _selectedIndex + cols); UpdateTileSelection(); }
-                e.Handled = true;
-                break;
+                return true;
             case VirtualKey.Enter:
                 if (_selectedIndex >= 0 && _selectedIndex < _members.Count)
                 {
-                    e.Handled = true;
-                    await PasteRecordAsync(_members[_selectedIndex], stripFormatting: IsDown(VirtualKey.Shift));
+                    await PasteRecordAsync(_members[_selectedIndex], stripFormatting: shift);
+                    return true;
                 }
-                break;
+                return false;
+            default:
+                return false;
         }
     }
 

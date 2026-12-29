@@ -51,12 +51,15 @@ PBT_APMRESUMEAUTOMATIC
 GetForegroundWindow
 GetClassName
 SetForegroundWindow
+AllowSetForegroundWindow
 BringWindowToTop
 AttachThreadInput
 GetCurrentThreadId
 GetWindowThreadProcessId
 IsWindow
+IsIconic
 IsHungAppWindow
+GetWindow
 OpenProcess
 QueryFullProcessImageName
 OpenProcessToken

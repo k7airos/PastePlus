@@ -69,7 +69,16 @@ public sealed partial class HistoryWindow
             NewFolderRequested = ids => BeginNewGroup(ids),
             BannerRequested = (msg, glyph, tint, actionLabel, action) => ShowBanner(msg, glyph, tint, actionLabel, action),
             NoticeRequested = msg => Notice?.Invoke(this, msg),
-            OpenChanged = _ => UpdateOpenFolderCardIndicator(),
+            OpenChanged = open =>
+            {
+                _folderGridHwnd = open && _folderGrid is not null ? _folderGrid.Hwnd : 0;
+                UpdateOpenFolderCardIndicator();
+            },
+            ActivatedForInteraction = () =>
+            {
+                StopNonActivatingInput();
+                WindowHelper.SetActivationDisabled(Hwnd, false);
+            },
             OutsideDeactivated = () =>
             {
                 if (IsDragging) return;
@@ -103,7 +112,8 @@ public sealed partial class HistoryWindow
         var placement = _settings.Current.HistoryPanelPlacement == Core.Settings.HistoryPanelPlacement.Top
             ? FavoriteFolderPresentation.FolderGridPlacement.Below
             : FavoriteFolderPresentation.FolderGridPlacement.Above;
-        grid.Open(summary, ScreenRectFor(anchor), placement, _palette, _groups, _membership);
+        grid.Open(summary, ScreenRectFor(anchor), placement, _palette, _groups, _membership, nonActivating: _nonActivating);
+        _folderGridHwnd = grid.IsOpen ? grid.Hwnd : 0;
         UpdateOpenFolderCardIndicator();
     }
 
@@ -197,6 +207,7 @@ public sealed partial class HistoryWindow
 
     private void ShowGroupEditor(bool isNew, string name, int colorIndex, bool collects, int recordCount)
     {
+        ActivateForInput(focusSearch: false);
         CloseGroupEditor(refocus: false);
         _groupEditor = new GroupEditorView(
             _palette, isNew, name, colorIndex, collects, recordCount,

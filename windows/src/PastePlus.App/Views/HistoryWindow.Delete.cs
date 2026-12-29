@@ -19,6 +19,7 @@ public sealed partial class HistoryWindow
     private void ShowDeleteConfirmation()
     {
         if (_deleteDialog is not null || !_selectedTab.ShowsHistoryRecords()) return;
+        ActivateForInput(focusSearch: false);
         var state = new HistoryDeleteConfirmation(_selectedTab.QueryFilter(), favorites: _selectedTab == HistoryTab.Favorites, _selectedTab.Title());
         _deleteDialog = new DeleteConfirmationView(_palette, state, _history.CountRecords, DeleteConfirmed, () => CloseDeleteConfirmation(), withScrim: !_clothesline);
         var element = _deleteDialog.Element;

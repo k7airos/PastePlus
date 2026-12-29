@@ -117,11 +117,57 @@ public static unsafe partial class WindowHelper
     }
 
     /// <summary>点窗口里的按钮时不激活它，键盘焦点留在用户正在用的应用里。要在窗口第一次显示前调用。</summary>
-    public static void PreventActivation(nint window)
+    public static void PreventActivation(nint window) => SetActivationDisabled(window, disabled: true);
+
+    /// <summary>动态开启或关闭 <c>WS_EX_NOACTIVATE</c>：非激活展示时开启，点击搜索框或打开输入浮层时关闭。</summary>
+    public static void SetActivationDisabled(nint window, bool disabled)
     {
+        if (window == 0) return;
         var hwnd = (HWND)(void*)window;
         var style = (WINDOW_EX_STYLE)(uint)PInvoke.GetWindowLongPtr(hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
-        PInvoke.SetWindowLongPtr(hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, (nint)(uint)(style | WINDOW_EX_STYLE.WS_EX_NOACTIVATE));
+        var next = disabled
+            ? style | WINDOW_EX_STYLE.WS_EX_NOACTIVATE
+            : style & ~WINDOW_EX_STYLE.WS_EX_NOACTIVATE;
+        if (next == style) return;
+        PInvoke.SetWindowLongPtr(hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, (nint)(uint)next);
+        PInvoke.SetWindowPos(
+            hwnd,
+            HWND.Null,
+            0,
+            0,
+            0,
+            0,
+            SET_WINDOW_POS_FLAGS.SWP_NOMOVE
+            | SET_WINDOW_POS_FLAGS.SWP_NOSIZE
+            | SET_WINDOW_POS_FLAGS.SWP_NOZORDER
+            | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE
+            | SET_WINDOW_POS_FLAGS.SWP_FRAMECHANGED);
+    }
+
+    /// <summary>窗口句柄是否仍然有效。</summary>
+    public static bool IsWindowAlive(nint window) => window != 0 && PInvoke.IsWindow((HWND)(void*)window);
+
+    /// <summary>获取窗口在屏幕上的外框（物理像素）；句柄无效时返回 null。</summary>
+    public static (int Left, int Top, int Right, int Bottom)? WindowBounds(nint window)
+    {
+        if (window == 0) return null;
+        var hwnd = (HWND)(void*)window;
+        if (!PInvoke.IsWindow(hwnd) || !PInvoke.GetWindowRect(hwnd, out var rect)) return null;
+        return (rect.left, rect.top, rect.right, rect.bottom);
+    }
+
+    /// <summary>窗口的诊断描述（句柄、类名、进程 ID），用于切回前台失败时的日志排查。</summary>
+    public static string DescribeWindow(nint window)
+    {
+        if (window == 0) return "0x0";
+        var hwnd = (HWND)(void*)window;
+        if (!PInvoke.IsWindow(hwnd)) return $"0x{window:X}(invalid)";
+        Span<char> name = stackalloc char[256];
+        var len = PInvoke.GetClassName(hwnd, name);
+        var className = len > 0 ? new string(name[..len]) : "?";
+        PInvoke.GetWindowThreadProcessId(hwnd, out var pid);
+        var iconic = PInvoke.IsIconic(hwnd) ? " iconic" : "";
+        return $"0x{window:X}(class={className}, pid={pid}{iconic})";
     }
 
     /// <summary>移到所有置顶窗口的最上面，不激活它。</summary>
