@@ -57,8 +57,8 @@
 
 | Platform | Latest | Direct Download | Package Manager |
 | --- | --- | --- | --- |
-| **macOS** (14+ Apple Silicon) | `v0.29.1` | [GitHub Releases (.dmg / .tar.xz)](https://github.com/k7airos/PastePlus/releases/latest) · [Website](https://pasteplus.akang.store/en) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
-| **Windows** (10/11 x64) | `v0.24.2` | [GitHub Releases (Setup.exe / Portable.zip)](https://github.com/k7airos/PastePlus/releases) · [Website](https://pasteplus.akang.store/en) | `winget install k7airos.PastePlus` *(PR [#498429](https://github.com/microsoft/winget-pkgs/pull/498429) awaiting review)* |
+| **macOS** (14+ Apple Silicon) | `v0.30.0` | [GitHub Releases (.dmg / .tar.xz)](https://github.com/k7airos/PastePlus/releases/latest) · [Website](https://pasteplus.akang.store/en) | `brew tap k7airos/tap && brew trust k7airos/tap && brew install --cask pasteplus` |
+| **Windows** (10/11 x64) | `v0.25.0` | [GitHub Releases (Setup.exe / Portable.zip)](https://github.com/k7airos/PastePlus/releases) · [Website](https://pasteplus.akang.store/en) | `winget install k7airos.PastePlus` *(PR [#498429](https://github.com/microsoft/winget-pkgs/pull/498429) awaiting review)* |
 
 - **macOS:** Signed with Developer ID and notarized by Apple. On first launch, grant **Accessibility** (direct paste & key overlay) and **Screen Recording** (screenshot, scrolling capture & recording).
 - **Windows:** Self-contained WinUI 3 Native AOT build (no .NET runtime or Electron required). Supports custom program/data directories and portable mode.
@@ -77,14 +77,14 @@ Most desktop workflows piece together 3–4 separate paid apps—a clipboard man
 
 ## Features
 
-| Area | Highlights | macOS (`v0.29.1`) | Windows (`v0.24.2`) |
+| Area | Highlights | macOS (`v0.30.0`) | Windows (`v0.25.0`) |
 | --- | --- | :---: | :---: |
 | **Clipboard History** | Text, links, colors, images, files (path-only, never loads files into RAM), fuzzy content & source-app search, offline search inside images, paste as plain text, local backup & restore across Mac and Windows | ✅ | ✅ |
 | **3 Panel Modes** | Transparent **Clothesline** (drag-and-drop), bottom/top **Cards**, and **Follow Cursor** (multi-tab quick switcher) | ✅ | ✅ |
 | **Favorite Folders** | Color-coded folders, **Collecting Mode** (auto-file new copies), multi-select batch actions | ✅ | ✅ |
 | **Screenshot & Annotate** | Multi-monitor cross-screen snap, **occluded lower-window snap with live x-ray preview**, HDR tone mapping, direct post-selection presets, step stamps, ellipse, highlighter, eraser, curved arrows, mosaic & Gaussian blur, spotlight, corner/padding/shadow, **Long Scrolling Capture** with auto-scroll | ✅ | ✅ |
 | **OCR & Translation** | Native on-device OCR (plus optional offline PP-OCRv6 on Windows x64) + system/OpenAI-compatible HTTPS translation (dedicated toolbar button `T` / `Ctrl+T`) | ✅ | ✅ |
-| **Sync Across Devices (Beta)** | Copy on one computer, paste on another, or **drag any card from history onto a device** to send it there. Text, rich text, images, files & folders go directly between your Macs and Windows PCs over the local network or Tailscale, or through a relay server you host yourself. End-to-end encrypted, no account | ✅ Beta | ✅ Beta |
+| **Sync Across Devices (Beta)** | Copy on one computer, paste on another, or **drag any card from history onto a device** to send it there. Text, rich text, images, files & folders go directly between your Macs and Windows PCs over the local network or Tailscale, or, when neither works, through Z-Market (free trial, then paid) or a relay server you host yourself. End-to-end encrypted, no account | ✅ Beta | ✅ Beta |
 | **Region Recording** | MP4 & GIF, system audio + microphone mixed track, cursor/click/key overlays, **Auto-Zoom** with adjustable zoom & trigger sensitivity | ✅ | ✅ |
 | **Pin-to-Screen & Collage** | Float pins with scroll-zoom, opacity, click-through (`⇧⌥⌘P` / `Ctrl+Alt+Shift+P`), editable annotations & launch restore; 10-layout collage builder (1x–3x export) with **smart long-image paging** | ✅ | ✅ |
 | **Local Todo & QR** | Local task categories, priorities, due dates, QR generator & decoder | ✅ | ✅ |
@@ -149,10 +149,10 @@ macOS TCC ties permissions to the binary's code signature:
 
 **5. How does cross-device sync (Beta) work, and does anything go through a server?**
 - **Still in testing**: both computers need a version with sync (macOS `0.28.0` or Windows `0.23.0` and later). Phones and iCloud are not supported yet.
-- **Off by default, direct between your computers**: nothing is sent until you add a device in **Settings → Sync**. After that, new copies go directly between your computers over the local network, or over Tailscale and similar tools when they are in different places (those may relay the traffic through their own servers, which see only ciphertext). You can also [run your own relay server](relay/README.md#english), used only when a direct connection fails; it can't read anything either. Existing history isn't transferred. Everything is end-to-end encrypted, and no account is needed.
+- **Off by default, direct between your computers**: nothing is sent until you add a device in **Settings → Sync**. After that, new copies go directly between your computers over the local network, or over Tailscale and similar tools when they are in different places (those may relay the traffic through their own servers, which see only ciphertext). When a direct connection fails, you can turn on Z-Market, our hosted relay (free trial, then paid), or [run your own relay server](relay/README.md#english) for free. Both only pass on ciphertext and can't read anything. Existing history isn't transferred. Everything is end-to-end encrypted, and no account is needed.
 - **Sending older items**: lift a card in the history panel and your devices appear above it; drop the card on one to send it. You can also right-click and choose **Send to Device**, or bind a shortcut.
 - **What is never sent automatically**: content marked confidential (such as from password managers) and anything copied while clipboard monitoring is paused. You can turn off sending and receiving separately.
-- **Can't connect?** Allow **Local Network** access on macOS and the **firewall** prompt on Windows. Guest and office Wi-Fi often block devices from reaching each other; use Tailscale there.
+- **Can't connect?** Allow **Local Network** access on macOS and the **firewall** prompt on Windows. Guest and office Wi-Fi often block devices from reaching each other; use Tailscale, Z-Market or your own server there.
 
 ## Build from Source
 
