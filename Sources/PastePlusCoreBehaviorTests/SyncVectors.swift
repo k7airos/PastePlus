@@ -194,14 +194,21 @@ extension SyncVectors {
             ["a:b.txt", "a?b.txt", "tab\there", "back\\slash", "..\\..\\x", "trailing. ", "trailing"],
             [".gitignore", ".GITIGNORE", "e\u{301}.txt", "é.txt", "README", "readme", "README"],
             [String(repeating: "长", count: 120) + ".txt", String(repeating: "x", count: 300)],
+            [
+                String(repeating: "a", count: 235) + String(repeating: ".", count: 20) + String(repeating: "x", count: 40),
+                "CON" + String(repeating: " ", count: 240) + String(repeating: "x", count: 40),
+                ".." + String(repeating: " ", count: 240) + String(repeating: "x", count: 40),
+            ],
         ]
         let hosts = [
             "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.32.0.1", "192.168.31.8", "192.169.0.1", "100.64.0.1", "100.127.255.254", "100.128.0.1",
             "169.254.3.4", "198.18.0.1", "198.19.255.1", "8.8.8.8", "::1", "fe80::1%en0", "fd7a:115c:a1e0::1234", "fd00::1", "2408:8000::1", "::ffff:192.168.1.2", "not-an-ip",
+            "010.0.0.1", "127.0.0.1%en0", "10.0.0.1%2eevil.com", "fe80::1%",
         ]
         let typed = [
             "100.64.0.3", " my-mac.tail1234.ts.net ", "192.168.1.5:50000", "[fd7a::1]:50001", "fd7a::1", "[fd7a::1]", "host:0", "host:70000", "300.1.1.1",
             "a b", "", "http://x", "-bad.com", "mac", "x..y", "[mac]:80", "1.2.3.4:",
+            "010.0.0.1", "127.0.0.1%en0", "10.0.0.1%2eevil.com", "fe80::1%",
         ]
 
         let relay = try seeds.map { seed in
@@ -217,6 +224,7 @@ extension SyncVectors {
         let relays = [
             "relay.example.com", " https://Relay.Example.com/ ", "wss://relay.example.com:8443", "relay.example.com:443", "http://relay.example.com",
             "ws://192.168.1.5:8080", "http://127.0.0.1", "http://100.64.0.3:80", "https://[fd7a::1]:8443", "[fd7a::1]", "fd7a::1", "ftp://x", "relay.example.com/path", "", "a b", "1.2.3.4",
+            "http://10.0.0.1%2eevil.com", "http://[fe80::1%en0]:8080", "http://010.0.0.1",
         ]
 
         return SyncVectors(

@@ -79,6 +79,22 @@
     {
       "host" : "not-an-ip",
       "kind" : "public"
+    },
+    {
+      "host" : "010.0.0.1",
+      "kind" : "public"
+    },
+    {
+      "host" : "127.0.0.1%en0",
+      "kind" : "public"
+    },
+    {
+      "host" : "10.0.0.1%2eevil.com",
+      "kind" : "public"
+    },
+    {
+      "host" : "fe80::1%",
+      "kind" : "public"
     }
   ],
   "chunks" : [
@@ -170,6 +186,18 @@
     },
     {
       "input" : "1.2.3.4:"
+    },
+    {
+      "input" : "010.0.0.1"
+    },
+    {
+      "input" : "127.0.0.1%en0"
+    },
+    {
+      "input" : "10.0.0.1%2eevil.com"
+    },
+    {
+      "input" : "fe80::1%"
     }
   ],
   "envelopes" : [
@@ -493,6 +521,23 @@
       "windows" : [
         "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.txt",
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ]
+    },
+    {
+      "mac" : [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.....",
+        "CON                                                                                                                                                                                                                                             ",
+        "..                                                                                                                                                                                                                                              "
+      ],
+      "paths" : [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa....................xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "CON                                                                                                                                                                                                                                                xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "..                                                                                                                                                                                                                                                xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "windows" : [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "_CON",
+        "_"
       ]
     }
   ],
@@ -4908,6 +4953,15 @@
     {
       "address" : "https://1.2.3.4",
       "input" : "1.2.3.4"
+    },
+    {
+      "input" : "http://10.0.0.1%2eevil.com"
+    },
+    {
+      "input" : "http://[fe80::1%en0]:8080"
+    },
+    {
+      "input" : "http://010.0.0.1"
     }
   ],
   "spaceKeys" : [

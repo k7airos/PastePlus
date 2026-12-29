@@ -81,15 +81,19 @@ internal sealed class SyncFileNameResolver(SyncPlatform platform)
             if (safe[index] is < '\u0020' or '\u007F' or '/' || (isWindows && "<>:\"\\|?*".Contains(safe[index]))) safe[index] = '_';
         }
         var text = new string(safe);
-        if (isWindows)
-        {
-            text = text.TrimEnd('.', ' ');
-            var stem = text.Split('.', 2)[0].Trim(' ').ToUpperInvariant();
-            var isNumbered = stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal))
-                && "123456789¹²³".Contains(stem[3]);
-            if (Reserved.Contains(stem) || isNumbered) text = "_" + text;
-        }
-        return Shorten(text is "" or "." or ".." ? "_" : text);
+        if (isWindows) text = NormalizeWindowsName(text);
+        text = Shorten(text);
+        if (isWindows) text = NormalizeWindowsName(text);
+        return text is "" or "." or ".." ? "_" : text;
+    }
+
+    private static string NormalizeWindowsName(string text)
+    {
+        text = text.TrimEnd('.', ' ');
+        var stem = text.Split('.', 2)[0].Trim(' ').ToUpperInvariant();
+        var isNumbered = stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal))
+            && "123456789¹²³".Contains(stem[3]);
+        return Reserved.Contains(stem) || isNumbered ? "_" + text : text;
     }
 
     /// <summary>名字最长 240 字节（留出「 (2)」的位置），保留扩展名。</summary>

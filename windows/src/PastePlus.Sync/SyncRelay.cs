@@ -35,7 +35,7 @@ public sealed record SyncRelayAddress
         // 单独一个 IPv6 地址要写成 [地址]，否则分不清哪一段是端口。
         if (text.Contains('/') || (!text.StartsWith('[') && text.Count(character => character == ':') > 1)) return null;
         var hasPort = text.StartsWith('[') ? !text.EndsWith(']') : text.Contains(':');
-        if (SyncEndpoint.Parse(text) is not { } endpoint) return null;
+        if (SyncEndpoint.Parse(text) is not { } endpoint || endpoint.Host.Contains('%')) return null;
         var host = endpoint.Host.ToLowerInvariant();
         if (!isSecure && SyncAddress.Kind(host) is not (SyncNetworkKind.Loopback or SyncNetworkKind.Lan or SyncNetworkKind.Overlay or SyncNetworkKind.LinkLocal)) return null;
         return new SyncRelayAddress(host, hasPort ? endpoint.Port : isSecure ? (ushort)443 : (ushort)80, isSecure);

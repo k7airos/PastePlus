@@ -68,17 +68,27 @@ package struct SyncFileNameResolver {
         }
         var safe = String(out)
         if platform == .windows {
-            while let last = safe.last, last == "." || last == " " { safe.removeLast() }
-            let stem = safe.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map {
-                String($0).trimmingCharacters(in: CharacterSet(charactersIn: " ")).uppercased()
-            } ?? ""
-            let reserved: Set<String> = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
-            let numbered = stem.unicodeScalars.count == 4 && (stem.hasPrefix("COM") || stem.hasPrefix("LPT"))
-                && "123456789¹²³".unicodeScalars.contains(stem.unicodeScalars.last!)
-            if reserved.contains(stem) || numbered { safe = "_" + safe }
+            safe = normalizeWindowsName(safe)
+        }
+        safe = shorten(safe)
+        if platform == .windows {
+            safe = normalizeWindowsName(safe)
         }
         if safe.isEmpty || safe == "." || safe == ".." { safe = "_" }
-        return shorten(safe)
+        return safe
+    }
+
+    private static func normalizeWindowsName(_ name: String) -> String {
+        var safe = name
+        while let last = safe.last, last == "." || last == " " { safe.removeLast() }
+        let stem = safe.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map {
+            String($0).trimmingCharacters(in: CharacterSet(charactersIn: " ")).uppercased()
+        } ?? ""
+        let reserved: Set<String> = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        let numbered = stem.unicodeScalars.count == 4 && (stem.hasPrefix("COM") || stem.hasPrefix("LPT"))
+            && "123456789¹²³".unicodeScalars.contains(stem.unicodeScalars.last!)
+        if reserved.contains(stem) || numbered { safe = "_" + safe }
+        return safe
     }
 
     /// 名字最长 240 字节（留出「 (2)」的位置），保留扩展名。
