@@ -58,9 +58,23 @@ public struct SyncEndpoint: Codable, Hashable, Sendable {
 package enum SyncAddress {
     /// IPv4 返回 4 字节，IPv6 返回 16 字节；映射成 IPv6 的 IPv4 地址按 IPv4 处理。
     package static func bytes(of host: String) -> [UInt8]? {
-        let text = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
-        var v4 = in_addr()
-        if inet_pton(AF_INET, text, &v4) == 1 { return withUnsafeBytes(of: v4) { Array($0) } }
+        var text = host
+        var hasZone = false
+        if let percent = host.firstIndex(of: "%") {
+            guard host.index(after: percent) < host.endIndex else { return nil }
+            text = String(host[..<percent])
+            // 只有含 `:` 的 IPv6 才允许带网卡区域后缀。
+            guard text.contains(":") else { return nil }
+            hasZone = true
+        }
+        if !hasZone {
+            // 与 Windows 版四段严格十进制解析保持一致，拒绝前导零（如 010.0.0.1）。
+            let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+            if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && ($0.count == 1 || $0.first != "0") }) {
+                var v4 = in_addr()
+                if inet_pton(AF_INET, text, &v4) == 1 { return withUnsafeBytes(of: v4) { Array($0) } }
+            }
+        }
         var v6 = in6_addr()
         guard inet_pton(AF_INET6, text, &v6) == 1 else { return nil }
         let bytes = withUnsafeBytes(of: v6) { Array($0) }

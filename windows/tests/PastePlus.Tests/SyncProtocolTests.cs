@@ -120,6 +120,60 @@ public class SyncProtocolTests
         foreach (var text in new[] { "", "1766500000123-0000-", "176650000012-0000-aa", "1766500000123-000x-aa", "+766500000123-0000-aa" }) Assert.Null(SyncTimestamp.Parse(text));
     }
 
+    [Fact]
+    public void DeviceRecordMergeAndColorsFollowRules()
+    {
+        var pubA = Enumerable.Repeat((byte)0x11, 32).ToArray();
+        var pubB = Enumerable.Repeat((byte)0x22, 32).ToArray();
+        var baseline = new SyncDeviceRecord(
+            "a1b2c3d4e5f60718", "甲", 10, SyncPlatform.Mac, pubA, 50,
+            [new SyncEndpoint("10.0.0.1")], 10, Color: 1, ColoredAt: 10);
+
+        // 1. 公钥不同：拒绝合并，内容不变。
+        var alien = new SyncDeviceRecord(
+            baseline.Id, "冒充", 999, SyncPlatform.Mac, pubB, 1,
+            [new SyncEndpoint("10.0.0.9")], 999, Color: 5, ColoredAt: 999);
+        var guarded = baseline.Merge(alien, out var alienChanged);
+        Assert.False(alienChanged);
+        Assert.Equal(baseline.Name, guarded.Name);
+        Assert.Equal(baseline.Color, guarded.Color);
+        Assert.Equal(baseline.AddedAt, guarded.AddedAt);
+        Assert.Equal(baseline.Addresses, guarded.Addresses);
+
+        // 2. 名字、颜色、地址各取较新，AddedAt 取较小，两个方向合并结果相同。
+        var peer = new SyncDeviceRecord(
+            baseline.Id, "乙", 20, SyncPlatform.Mac, pubA, 30,
+            [new SyncEndpoint("10.0.0.2")], 5, Color: 4, ColoredAt: 25);
+        var ab = baseline.Merge(peer, out var abChanged);
+        var ba = peer.Merge(baseline, out var baChanged);
+        Assert.True(abChanged);
+        Assert.True(baChanged);
+        Assert.Equal((ab.Name, ab.RenamedAt, ab.AddedAt, ab.Color, ab.ColoredAt, ab.AddressesAt),
+            (ba.Name, ba.RenamedAt, ba.AddedAt, ba.Color, ba.ColoredAt, ba.AddressesAt));
+        Assert.Equal(ab.Addresses, ba.Addresses);
+        Assert.Equal("乙", ab.Name);
+        Assert.Equal([new SyncEndpoint("10.0.0.1")], ab.Addresses);
+        Assert.Equal(30, ab.AddedAt);
+
+        // 3. 时间戳相同：保留自己，返回 false。
+        var tie = new SyncDeviceRecord(
+            baseline.Id, "同刻名", 10, SyncPlatform.Mac, pubA, 50,
+            [new SyncEndpoint("10.0.0.3")], 10, Color: 3, ColoredAt: 10);
+        var tied = baseline.Merge(tie, out var tieChanged);
+        Assert.False(tieChanged);
+        Assert.Equal(baseline.Name, tied.Name);
+        Assert.Equal(baseline.Color, tied.Color);
+        Assert.Equal(baseline.Addresses, tied.Addresses);
+
+        // 4. Assign 与输入顺序无关；Settle 不改用户选的颜色（ColoredAt >= 1000）。
+        var d1 = new SyncDeviceRecord("0000000000000001", "一", 1, SyncPlatform.Mac, pubA, 1, [], 0, Color: 2, ColoredAt: 10_000);
+        var d2 = new SyncDeviceRecord("0000000000000002", "二", 1, SyncPlatform.Mac, pubB, 2, [], 0);
+        var d3 = new SyncDeviceRecord("0000000000000003", "三", 1, SyncPlatform.Windows, pubB, 2, [], 0);
+        Assert.Equal(SyncDeviceColor.Assign([d1, d2, d3]), SyncDeviceColor.Assign([d3, d1, d2]));
+        var collidingAuto = new SyncDeviceRecord("0000000000000000", "先来", 1, SyncPlatform.Mac, pubB, 0, [], 0, Color: 2, ColoredAt: 1);
+        Assert.Null(SyncDeviceColor.Settle(d1, [collidingAuto]));
+    }
+
     /// <summary>几台设备先后宣布同一份内容，算最早的那台复制的，几个编号都是当前内容。</summary>
     [Fact]
     public void SameContentFromSeveralDevicesIsOneCopy()

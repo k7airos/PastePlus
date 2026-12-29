@@ -4,7 +4,7 @@ public enum SyncDeviceColor {
     public static let count = 7
 
     /// 没有选过颜色的设备，按加入的先后各分一种还没人用的。名单相同，每台设备算出来的就相同。
-    static func assign(to devices: [SyncDeviceRecord]) -> [String: Int] {
+    package static func assign(to devices: [SyncDeviceRecord]) -> [String: Int] {
         var colors: [String: Int] = [:]
         for device in devices { colors[device.id] = device.color.map { ($0 % count + count) % count } }
         for device in devices.filter({ $0.color == nil }).sorted(by: { ($0.addedAt, $0.id) < ($1.addedAt, $1.id) }) {
@@ -17,7 +17,7 @@ public enum SyncDeviceColor {
     /// 本机的颜色还没定，或者和别的设备撞了，就换一种没人用的。不用换时返回 nil。
     /// 头一次连上别的设备就定下来，以后名单怎么变都不换。两台同时加入时，会各自挑中同一种，这时后加入的让开。
     /// 自动定的颜色，时间写成 1、2、3……，用户选的总能盖过它；用户选的不会被换掉。
-    static func settle(_ own: SyncDeviceRecord, among others: [SyncDeviceRecord]) -> SyncDeviceRecord? {
+    package static func settle(_ own: SyncDeviceRecord, among others: [SyncDeviceRecord]) -> SyncDeviceRecord? {
         func isAutomatic(_ device: SyncDeviceRecord) -> Bool { (device.coloredAt ?? 0) < 1000 }
         if own.color != nil {
             // 设备比颜色还多时，撞色免不了。

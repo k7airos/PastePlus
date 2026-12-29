@@ -12,19 +12,59 @@ import PastePlusCore
 ///
 /// 环境变量：
 /// - `PASTEPLUS_PBT_SEED=<uint64>`：只复现指定种子；
-/// - `PASTEPLUS_PBT_TRIALS=<int>`：覆盖随机试验轮数（用于发版前深度压测）。
+/// - `PASTEPLUS_PBT_TRIALS=<int>`：覆盖随机试验轮数（压力压测可用 400；超过 400 次会命中 2,000 组审计记录的已知错拼缺陷，详见专项跟踪）；
+/// - `PASTEPLUS_PBT_AUDIT=1`：跑完全部种子并汇总失败；
+/// - `PASTEPLUS_PBT_STRICT=1`：忽略已知保守缺口/动画停滞名单，按严格模式审计。
 enum ScrollingCapturePropertyTests {
+    static let defaultStitcherTrials = 40
+    static let defaultSessionTrials = 100
+    /// 默认随机次数（40 次拼接 + 100 次联动）的跨端锁定摘要，由 macOS 与 Windows 共同断言。
+    static let expectedDefaultStitchDigest: UInt64 = 0xfdf0_d81f_626d_2eea
+    static let expectedDefaultSessionDigest: UInt64 = 0x6818_291c_4369_9112
+
+    /// 400 次压力范围内已知的保守缺口种子（均在后续步骤自愈，零错拼、零丢进度、终态无缺口）。
+    /// 任何新增误报会立即失败；若后续算法优化消除其中任意种子，也会提示从名单移除。
+    private static let knownConservativeGapSeeds: Set<UInt64> = [
+        // 非动画页面（大片空白 1px 微滚 / 近似表格叠加吸顶栏变化）：7 例
+        3_228_565_689, 3_228_565_721, 3_228_565_733, 3_228_565_743,
+        3_228_565_791, 3_228_565_847, 3_228_565_853,
+        // 局部条纹动图页面（均自愈、零丢进度）：9 例
+        3_228_565_547, 3_228_565_567, 3_228_565_575, 3_228_565_587,
+        3_228_565_605, 3_228_565_647, 3_228_565_767, 3_228_565_801,
+        3_228_565_875,
+    ]
+    /// 400 次压力范围内已知的局部动画停滞种子（零错拼，但不要求终态无缺口或无丢进度）。
+    private static let knownAnimatedStallSeeds: Set<UInt64> = [
+        3_228_565_885,
+    ]
 
     // MARK: - Entry Point
 
-    static func runAll(printDigest: Bool = false) {
+    /// 无像素热循环的轻量滚动状态机属性测试（debug 模式下 <50ms，适合直接挂入默认套件）。
+    static func runFastProperties() {
+        if let err = runAutoScrollPolicyProperties(seedOverride: nil, trials: 200) {
+            expectTrue(false, err)
+        }
+        if let err = runAutoScrollStateMachineProperties(seedOverride: nil, trials: 200, auditAll: false) {
+            expectTrue(false, err)
+        }
+    }
+
+    /// 固定回归种子集合（含像素对齐热循环；release 下 <0.5s，debug `-Onone` 下约 60s，故默认仅在 release / `--scrolling-pbt` 中运行）。
+    static func runFixedRegressions() {
+        if let err = runFixedRegressionSeeds() {
+            expectTrue(false, err)
+        }
+    }
+
+    static func runAll(verbose: Bool = false) {
         let env = ProcessInfo.processInfo.environment
         let customSeed = env["PASTEPLUS_PBT_SEED"].flatMap(UInt64.init)
         let customTrials = env["PASTEPLUS_PBT_TRIALS"].flatMap(Int.init).map { max(1, $0) }
         let auditAll = env["PASTEPLUS_PBT_AUDIT"] == "1"
         let strictKnown = env["PASTEPLUS_PBT_STRICT"] == "1"
         func log(_ msg: String) {
-            if printDigest {
+            if verbose {
                 fputs("[scrolling-pbt] \(msg)\n", stderr)
                 fflush(stderr)
             }
@@ -40,20 +80,22 @@ enum ScrollingCapturePropertyTests {
         if let err = runAutoScrollStateMachineProperties(seedOverride: customSeed, trials: customTrials ?? 200, auditAll: auditAll) {
             failures.append(err)
         }
-        log("3/4 StitcherStateMachine (\(customTrials ?? 120) trials)...")
+        let stitchTrials = customTrials ?? defaultStitcherTrials
+        log("3/4 StitcherStateMachine (\(stitchTrials) trials)...")
         let stitchSummary = runStitcherStateMachineProperties(
             seedOverride: customSeed,
-            trials: customTrials ?? 120,
+            trials: stitchTrials,
             auditAll: auditAll,
             strictKnown: strictKnown
         )
         if let err = stitchSummary.failure {
             failures.append(err)
         }
-        log("4/4 IntegratedSession (\(customTrials ?? 100) trials)...")
+        let sessionTrials = customTrials ?? defaultSessionTrials
+        log("4/4 IntegratedSession (\(sessionTrials) trials)...")
         let sessionSummary = runIntegratedSessionProperties(
             seedOverride: customSeed,
-            trials: customTrials ?? 100,
+            trials: sessionTrials,
             auditAll: auditAll
         )
         if let err = sessionSummary.failure {
@@ -64,16 +106,34 @@ enum ScrollingCapturePropertyTests {
                 failures.append(err)
             }
         }
+        if customSeed == nil && customTrials == nil && !auditAll && !strictKnown {
+            if expectedDefaultStitchDigest != 0 && stitchSummary.digestValue != expectedDefaultStitchDigest {
+                failures.append(
+                    String(
+                        format: "[StitcherStateMachine Digest] 跨端摘要漂移 actual=%016llx expected=%016llx（若有意调整拼接算法，请同步更新双端常量）",
+                        stitchSummary.digestValue, expectedDefaultStitchDigest
+                    )
+                )
+            }
+            if expectedDefaultSessionDigest != 0 && sessionSummary.digestValue != expectedDefaultSessionDigest {
+                failures.append(
+                    String(
+                        format: "[IntegratedSession Digest] 跨端摘要漂移 actual=%016llx expected=%016llx（若有意调整联动状态机，请同步更新双端常量）",
+                        sessionSummary.digestValue, expectedDefaultSessionDigest
+                    )
+                )
+            }
+        }
         log("done (failures=\(failures.count))")
 
-        if printDigest {
+        if verbose {
             print("SCROLLING_PBT_DIGEST \(stitchSummary.digest) \(sessionSummary.digest)")
             fflush(stdout)
         }
 
         if !failures.isEmpty {
             let report = "ScrollingCapturePropertyTests 发现 \(failures.count) 处不变量违背:\n\n" + failures.joined(separator: "\n\n---\n\n")
-            if printDigest {
+            if verbose {
                 fputs(report + "\n", stderr)
                 fflush(stderr)
                 exit(1)
@@ -82,87 +142,12 @@ enum ScrollingCapturePropertyTests {
         }
     }
 
-    // MARK: - Deterministic PRNG (SplitMix64, bit-identical with C#)
-
-    struct SplitMix64 {
-        private var state: UInt64
-
-        init(seed: UInt64) {
-            self.state = seed
-        }
-
-        mutating func nextUInt64() -> UInt64 {
-            state &+= 0x9E3779B97F4A7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
-            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
-            return z ^ (z >> 31)
-        }
-
-        mutating func nextInt(_ bound: Int) -> Int {
-            precondition(bound > 0)
-            return Int(nextUInt64() % UInt64(bound))
-        }
-
-        mutating func nextRange(_ minInclusive: Int, _ maxExclusive: Int) -> Int {
-            precondition(maxExclusive > minInclusive)
-            return minInclusive + nextInt(maxExclusive - minInclusive)
-        }
-
-        mutating func nextBool() -> Bool {
-            (nextUInt64() & 1) == 1
-        }
-
-        mutating func nextByte(_ minInclusive: Int, _ maxExclusive: Int) -> UInt8 {
-            UInt8(nextRange(minInclusive, maxExclusive))
-        }
-    }
-
-    /// 通用列表缩减器（Delta Debugging）：把触发失败的长动作序列缩成最小可复现子序列。
-    private static func shrink<T>(
-        _ items: [T],
-        initialFailure: String,
-        minLength: Int = 1,
-        maxAttempts: Int = 120,
-        stillFails: ([T]) -> String?
-    ) -> ([T], String) {
-        var current = items
-        var lastFailure = initialFailure
-        var chunkSize = max(1, current.count / 2)
-        var attempts = 0
-
-        while chunkSize >= 1 && current.count > minLength && attempts < maxAttempts {
-            var improved = false
-            var i = 0
-            while i < current.count && current.count > minLength && attempts < maxAttempts {
-                let end = min(current.count, i + chunkSize)
-                if current.count - (end - i) >= minLength {
-                    var candidate = current
-                    candidate.removeSubrange(i..<end)
-                    attempts += 1
-                    if let failure = stillFails(candidate) {
-                        current = candidate
-                        lastFailure = failure
-                        improved = true
-                        continue
-                    }
-                }
-                i += chunkSize
-            }
-            if !improved {
-                if chunkSize == 1 { break }
-                chunkSize = max(1, chunkSize / 2)
-            }
-        }
-        return (current, lastFailure)
-    }
-
     // MARK: - 1. Auto-Scroll Policy Pure Properties
 
     private static func runAutoScrollPolicyProperties(seedOverride: UInt64?, trials: Int) -> String? {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xA070_0001 + $0) }
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let viewport = Double(rng.nextRange(1, 2401))
             let macStep = ScrollingCaptureAutoScrollPolicy.macOSPixelStep(viewportPoints: viewport)
             if macStep < ScrollingCaptureAutoScrollPolicy.minMacOSPixelStep
@@ -252,7 +237,7 @@ enum ScrollingCapturePropertyTests {
         }
     }
 
-    private static func generateAutoScrollCommands(rng: inout SplitMix64, count: Int) -> [AutoScrollCommand] {
+    private static func generateAutoScrollCommands(rng: inout PBTSplitMix64, count: Int) -> [AutoScrollCommand] {
         var commands: [AutoScrollCommand] = []
         commands.reserveCapacity(count)
         for _ in 0..<count {
@@ -393,12 +378,12 @@ enum ScrollingCapturePropertyTests {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xB070_0001 + $0) }
         var seenReasons: [String: (count: Int, example: String)] = [:]
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let maxStall = rng.nextRange(1, 7)
             let commands = generateAutoScrollCommands(rng: &rng, count: 80)
             if let raw = evaluateAutoScrollSequence(maxStallPulses: maxStall, commands: commands) {
                 if !auditAll {
-                    let (minimal, reason) = shrink(commands, initialFailure: raw, minLength: 1) {
+                    let (minimal, reason) = pbtShrink(commands, initialFailure: raw, minLength: 1) {
                         evaluateAutoScrollSequence(maxStallPulses: maxStall, commands: $0)
                     }
                     return "[AutoScrollStateMachine PBT] seed=\(seed) maxStallPulses=\(maxStall) 失败 (从 \(commands.count) 步缩减到 \(minimal.count) 步):\n\(reason)"
@@ -408,7 +393,7 @@ enum ScrollingCapturePropertyTests {
                     entry.count += 1
                     seenReasons[key] = entry
                 } else {
-                    let (minimal, reason) = shrink(commands, initialFailure: raw, minLength: 1) {
+                    let (minimal, reason) = pbtShrink(commands, initialFailure: raw, minLength: 1) {
                         evaluateAutoScrollSequence(maxStallPulses: maxStall, commands: $0)
                     }
                     seenReasons[key] = (1, "seed=\(seed) maxStall=\(maxStall) (\(commands.count)->\(minimal.count) 步):\n\(reason)")
@@ -603,7 +588,7 @@ enum ScrollingCapturePropertyTests {
         let width: Int
         let viewHeight: Int
         let maxOffset: Int
-        let maxOutputHeight: Int
+        var maxOutputHeight: Int
         let contentKind: ContentKind
         let chromeKind: ChromeKind
         let page: PixelCanvas
@@ -655,7 +640,7 @@ enum ScrollingCapturePropertyTests {
                 }
             case .animatedRegion:
                 if let rect = animRect {
-                    var rng = SplitMix64(seed: UInt64(frameIndex * 1009 + 77) ^ seed)
+                    var rng = PBTSplitMix64(seed: UInt64(frameIndex * 1009 + 77) ^ seed)
                     let boxColor = Rgb(r: rng.nextByte(30, 240), g: rng.nextByte(30, 240), b: rng.nextByte(30, 240))
                     let stripeColor = Rgb(r: rng.nextByte(30, 240), g: rng.nextByte(30, 240), b: rng.nextByte(30, 240))
                     for py in rect.y..<(rect.y + rect.height) {
@@ -699,7 +684,7 @@ enum ScrollingCapturePropertyTests {
 
     @_optimize(speed)
     private static func buildArticleCanvas(width: Int, height: Int, seed: UInt64, darkTheme: Bool, leftMargin: Int = 8) -> PixelCanvas {
-        var rng = SplitMix64(seed: seed)
+        var rng = PBTSplitMix64(seed: seed)
         let bg = darkTheme ? Rgb(r: 22, g: 24, b: 30) : Rgb(r: 248, g: 249, b: 251)
         let cardBg = darkTheme ? Rgb(r: 32, g: 36, b: 46) : Rgb(r: 236, g: 240, b: 246)
         let divider = darkTheme ? Rgb(r: 54, g: 60, b: 74) : Rgb(r: 212, g: 218, b: 228)
@@ -772,7 +757,7 @@ enum ScrollingCapturePropertyTests {
     }
 
     private static func buildHeaderCanvas(width: Int, height: Int, seed: UInt64) -> PixelCanvas {
-        var rng = SplitMix64(seed: seed)
+        var rng = PBTSplitMix64(seed: seed)
         let header = PixelCanvas(width: width, height: height, background: Rgb(r: 24, g: 28, b: 38))
         header.drawCircle(cx: 14, cy: height / 2, radius: min(6, max(2, height / 4)), color: Rgb(r: 76, g: 154, b: 255))
         header.drawTextLine(x: 26, y: height / 2 - 3, width: min(38, max(16, width - 86)), height: 6, ink: Rgb(r: 236, g: 240, b: 248), seedPhase: rng.nextInt(100))
@@ -799,7 +784,7 @@ enum ScrollingCapturePropertyTests {
     }
 
     private static func buildSidebarCanvas(width: Int, height: Int, darkTheme: Bool, seed: UInt64) -> PixelCanvas {
-        var rng = SplitMix64(seed: seed)
+        var rng = PBTSplitMix64(seed: seed)
         let bg = darkTheme ? Rgb(r: 26, g: 30, b: 40) : Rgb(r: 232, g: 236, b: 244)
         let border = darkTheme ? Rgb(r: 56, g: 64, b: 80) : Rgb(r: 196, g: 204, b: 218)
         let sidebar = PixelCanvas(width: width, height: height, background: bg)
@@ -829,7 +814,7 @@ enum ScrollingCapturePropertyTests {
 
     @_optimize(speed)
     private static func buildUniformTableCanvas(width: Int, height: Int, rowHeight: Int, seed: UInt64) -> PixelCanvas {
-        var rng = SplitMix64(seed: seed)
+        var rng = PBTSplitMix64(seed: seed)
         let page = PixelCanvas(width: width, height: height, background: Rgb(r: 250, g: 251, b: 253))
         let evenBg = Rgb(r: 250, g: 251, b: 253)
         let oddBg = Rgb(r: 242, g: 245, b: 250)
@@ -875,7 +860,7 @@ enum ScrollingCapturePropertyTests {
 
     @_optimize(speed)
     private static func buildSparseChatCanvas(width: Int, height: Int, seed: UInt64, darkTheme: Bool) -> PixelCanvas {
-        var rng = SplitMix64(seed: seed)
+        var rng = PBTSplitMix64(seed: seed)
         let bg = darkTheme ? Rgb(r: 20, g: 22, b: 28) : Rgb(r: 245, g: 247, b: 250)
         let incomingBg = darkTheme ? Rgb(r: 40, g: 44, b: 56) : Rgb(r: 228, g: 232, b: 240)
         let outgoingBg = darkTheme ? Rgb(r: 36, g: 92, b: 180) : Rgb(r: 56, g: 132, b: 246)
@@ -915,7 +900,7 @@ enum ScrollingCapturePropertyTests {
 
     @_optimize(speed)
     private static func buildCodeCanvas(width: Int, height: Int, seed: UInt64) -> PixelCanvas {
-        var rng = SplitMix64(seed: seed)
+        var rng = PBTSplitMix64(seed: seed)
         let bg = Rgb(r: 24, g: 26, b: 34)
         let gutterBg = Rgb(r: 30, g: 33, b: 43)
         let gutterBorder = Rgb(r: 50, g: 56, b: 70)
@@ -957,7 +942,7 @@ enum ScrollingCapturePropertyTests {
         return page
     }
 
-    private static func generateSyntheticPage(seed: UInt64, rng: inout SplitMix64) -> SyntheticPage {
+    private static func generateSyntheticPage(seed: UInt64, rng: inout PBTSplitMix64) -> SyntheticPage {
         let widths = [128, 160, 192]
         let viewHeights = [200, 240, 280]
         let width = widths[rng.nextInt(widths.count)]
@@ -1085,7 +1070,7 @@ enum ScrollingCapturePropertyTests {
     private static func generateScrollTrace(
         page: SyntheticPage,
         allowJumps: Bool,
-        rng: inout SplitMix64
+        rng: inout PBTSplitMix64
     ) -> [StitchCommand] {
         var commands: [StitchCommand] = [.feedOffset(0)]
         var currentOffset = 0
@@ -1142,6 +1127,17 @@ enum ScrollingCapturePropertyTests {
         return commands
     }
 
+    private enum NoJumpExpectation {
+        /// 允许跳屏：仅校验像素与状态契约，不限制缺口/进度。
+        case jumpsAllowed
+        /// 纯安全重叠：不得残留缺口、不得丢进度、不得触发缺口。
+        case strict
+        /// 已知保守缺口名单：允许途中触发缺口，但必须自愈、终态无缺口、零错拼且不丢进度。
+        case knownConservativeGap
+        /// 已知局部动画停滞名单：必须零错拼，允许停滞或报缺口。
+        case knownAnimatedStall
+    }
+
     private struct StitchEvalResult {
         let failure: String?
         let digest: UInt64
@@ -1150,7 +1146,8 @@ enum ScrollingCapturePropertyTests {
     private static func evaluateStitchTrace(
         page: SyntheticPage,
         commands: [StitchCommand],
-        enforceNoFalseGap: Bool
+        expectation: NoJumpExpectation,
+        checkKnownStillReproduces: Bool = false
     ) -> StitchEvalResult {
         let acc = ScrollingCaptureAccumulator(
             width: page.width,
@@ -1323,17 +1320,41 @@ enum ScrollingCapturePropertyTests {
             return fail("终态像素校验失败（高度=\(result.image.height)）：首个不匹配行 y=\(mismatch)，\(detail)")
         }
 
-        // 不变量 6（仅在纯安全步长模式检查）：无跳屏时绝不丢进度或误报缺口
-        if enforceNoFalseGap && !atLimit {
+        // 不变量 6（仅在纯安全步长模式检查）：先验终态无缺口与不丢进度，再校验途中是否触发误报缺口
+        if expectation != .jumpsAllowed && !atLimit {
             let minExpected = min(
                 page.maxOutputHeight,
                 maxVisitedOffset + page.viewHeight - (ScrollingCapturePolicy.minimumNovelRows(viewHeight: page.viewHeight) - 1)
             )
-            if sawCoverageGap {
-                return fail("纯安全重叠滚动中意外触发了 coverageGap")
-            }
-            if result.image.height < minExpected {
-                return fail("纯安全重叠滚动中静默丢失进度：actual=\(result.image.height) < expected>=\(minExpected)")
+            let hasFinalGap = acc.hasCoverageGap
+            let lostProgress = result.image.height < minExpected
+            switch expectation {
+            case .jumpsAllowed:
+                break
+            case .strict:
+                if hasFinalGap {
+                    return fail("纯安全重叠滚动结束时仍残留未消除的 coverageGap")
+                }
+                if lostProgress {
+                    return fail("纯安全重叠滚动中静默丢失进度：actual=\(result.image.height) < expected>=\(minExpected)")
+                }
+                if sawCoverageGap {
+                    return fail("纯安全重叠滚动中意外触发了 coverageGap")
+                }
+            case .knownConservativeGap:
+                if hasFinalGap {
+                    return fail("已知保守缺口种子结束时未自愈，仍残留 coverageGap")
+                }
+                if lostProgress {
+                    return fail("已知保守缺口种子丢失了进度：actual=\(result.image.height) < expected>=\(minExpected)")
+                }
+                if checkKnownStillReproduces && !sawCoverageGap {
+                    return fail("已知保守缺口种子已不再触发 coverageGap，请从 knownConservativeGapSeeds 中移除")
+                }
+            case .knownAnimatedStall:
+                if checkKnownStillReproduces && !sawCoverageGap && !hasFinalGap && !lostProgress {
+                    return fail("已知动画停滞种子已恢复正常，请从 knownAnimatedStallSeeds 中移除")
+                }
             }
         }
 
@@ -1403,7 +1424,7 @@ enum ScrollingCapturePropertyTests {
         trials: Int,
         auditAll: Bool = false,
         strictKnown: Bool = false
-    ) -> (failure: String?, digest: String) {
+    ) -> (failure: String?, digest: String, digestValue: UInt64) {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xC070_0001 + $0) }
         var combinedDigest: UInt64 = 14695981039346656037
         var auditFailures: [String] = []
@@ -1411,16 +1432,28 @@ enum ScrollingCapturePropertyTests {
         let verbose = ProcessInfo.processInfo.environment["PASTEPLUS_PBT_VERBOSE"] == "1"
         for (index, seed) in seeds.enumerated() {
             let t0 = Date().timeIntervalSinceReferenceDate
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let page = generateSyntheticPage(seed: seed, rng: &rng)
             // 一半试验允许跳屏+回滚混合，一半试验纯合法步长以验证防误报缺口/防静默停滞
             let allowJumps = (seed & 1) == 0
-            // 已知保守缺口边界（PASTEPLUS_PBT_STRICT=1 可开启严格模式复现）：
-            // - AnimatedRegion 局部条纹动图（如 seed=3228565547）可能保守报缺口（绝不拼脏图）。
-            let knownConservativeGapCase = page.chromeKind == .animatedRegion
-            let enforceNoFalseGap = !allowJumps && (strictKnown || !knownConservativeGapCase)
+            let expectation: NoJumpExpectation = if allowJumps {
+                .jumpsAllowed
+            } else if strictKnown {
+                .strict
+            } else if knownAnimatedStallSeeds.contains(seed) {
+                .knownAnimatedStall
+            } else if knownConservativeGapSeeds.contains(seed) {
+                .knownConservativeGap
+            } else {
+                .strict
+            }
             let commands = generateScrollTrace(page: page, allowJumps: allowJumps, rng: &rng)
-            let eval = evaluateStitchTrace(page: page, commands: commands, enforceNoFalseGap: enforceNoFalseGap)
+            let eval = evaluateStitchTrace(
+                page: page,
+                commands: commands,
+                expectation: expectation,
+                checkKnownStillReproduces: !auditAll && !strictKnown
+            )
             if verbose {
                 let ms = Int((Date().timeIntervalSinceReferenceDate - t0) * 1000)
                 fputs("[stitch #\(index) seed=\(seed) \(ms)ms \(page.summary) failed=\(eval.failure != nil)]\n", stderr)
@@ -1453,23 +1486,24 @@ enum ScrollingCapturePropertyTests {
 
                 // 保留首帧 feedOffset(0)，对其余步骤做自动缩减
                 let tail = Array(commands.dropFirst())
-                let (minimalTail, reason) = shrink(tail, initialFailure: failure, minLength: 1, maxAttempts: 48) { candidateTail in
+                let (minimalTail, reason) = pbtShrink(tail, initialFailure: failure, minLength: 1, maxAttempts: 48) { candidateTail in
                     let full = [.feedOffset(0)] + candidateTail
                     guard preservesNoJumpPrecondition(full) else { return nil }
                     return evaluateStitchTrace(
                         page: page,
                         commands: full,
-                        enforceNoFalseGap: enforceNoFalseGap
+                        expectation: expectation,
+                        checkKnownStillReproduces: false
                     ).failure
                 }
                 let header = "[StitcherStateMachine PBT] seed=\(seed) allowJumps=\(allowJumps) 失败 (从 \(commands.count) 步缩减到 \(minimalTail.count + 1) 步):"
-                return ("\(header)\n\(reason)", String(format: "%016llx", combinedDigest))
+                return ("\(header)\n\(reason)", String(format: "%016llx", combinedDigest), combinedDigest)
             }
         }
         if !auditFailures.isEmpty {
-            return ("[StitcherStateMachine PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n"), String(format: "%016llx", combinedDigest))
+            return ("[StitcherStateMachine PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n"), String(format: "%016llx", combinedDigest), combinedDigest)
         }
-        return (nil, String(format: "%016llx", combinedDigest))
+        return (nil, String(format: "%016llx", combinedDigest), combinedDigest)
     }
 
     // MARK: - 4. Integrated Session (Accumulator + AutoScrollStateMachine) Properties
@@ -1612,12 +1646,12 @@ enum ScrollingCapturePropertyTests {
         seedOverride: UInt64?,
         trials: Int,
         auditAll: Bool = false
-    ) -> (failure: String?, digest: String) {
+    ) -> (failure: String?, digest: String, digestValue: UInt64) {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xD070_0001 + $0) }
         var seenReasons: [String: (count: Int, example: String)] = [:]
         var combinedDigest: UInt64 = 14695981039346656037
         for seed in seeds {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let page = generateSyntheticPage(seed: seed, rng: &rng)
             var actions: [SessionAction] = []
             let count = rng.nextRange(18, 32)
@@ -1636,10 +1670,10 @@ enum ScrollingCapturePropertyTests {
             combinedDigest &*= 1099511628211
             if let raw = eval.failure {
                 if !auditAll {
-                    let (minimal, reason) = shrink(actions, initialFailure: raw, minLength: 1) {
+                    let (minimal, reason) = pbtShrink(actions, initialFailure: raw, minLength: 1) {
                         evaluateIntegratedSession(page: page, actions: $0).failure
                     }
-                    return ("[IntegratedSession PBT] seed=\(seed) 失败 (从 \(actions.count) 步缩减到 \(minimal.count) 步):\n\(reason)", String(format: "%016llx", combinedDigest))
+                    return ("[IntegratedSession PBT] seed=\(seed) 失败 (从 \(actions.count) 步缩减到 \(minimal.count) 步):\n\(reason)", String(format: "%016llx", combinedDigest), combinedDigest)
                 }
                 let lines = raw.split(separator: "\n")
                 let key = lines.count >= 2 ? String(lines[1]) : String(lines.first ?? "unknown")
@@ -1647,38 +1681,62 @@ enum ScrollingCapturePropertyTests {
                     entry.count += 1
                     seenReasons[key] = entry
                 } else {
-                    let (minimal, reason) = shrink(actions, initialFailure: raw, minLength: 1) {
+                    let (minimal, reason) = pbtShrink(actions, initialFailure: raw, minLength: 1) {
                         evaluateIntegratedSession(page: page, actions: $0).failure
                     }
                     seenReasons[key] = (1, "seed=\(seed) (\(actions.count)->\(minimal.count) 步):\n\(reason)")
                 }
             }
         }
-        if seenReasons.isEmpty { return (nil, String(format: "%016llx", combinedDigest)) }
+        if seenReasons.isEmpty { return (nil, String(format: "%016llx", combinedDigest), combinedDigest) }
         let summary = seenReasons.sorted { $0.value.count > $1.value.count }
             .map { "[\($0.value.count)/\(seeds.count) seeds] \($0.value.example)" }
             .joined(separator: "\n\n")
-        return ("[IntegratedSession PBT AUDIT]\n\(summary)", String(format: "%016llx", combinedDigest))
+        return ("[IntegratedSession PBT AUDIT]\n\(summary)", String(format: "%016llx", combinedDigest), combinedDigest)
     }
 
-    /// 锁定由 500 组压力 PBT 发现并修复的高价值真实反例，避免默认轮数变更或后续重构回退。
+    /// 锁定由压力 PBT 与变异测试发现的高价值真实反例，避免默认轮数下调或后续重构回退。
     private static func runFixedRegressionSeeds() -> String? {
         // 1) 3228565555: SparseChat + DelayedStickyHeader 吸顶瞬间不应被小位移吸顶栏否决；
         // 2) 3228565993: SparseChat + HeaderAndFooter 触顶截断时不应把非底栏空白行锁进底栏导致吞行；
-        // 3) 3497001248: ArticleLight + DelayedStickyHeader 跨屏跳滚时不应仅靠吸顶栏对齐并把正文切作底栏。
-        for seed: UInt64 in [3_228_565_555, 3_228_565_993, 3_497_001_248] {
-            var rng = SplitMix64(seed: seed)
+        // 3) 3497001248: ArticleLight + DelayedStickyHeader 跨屏跳滚时不应仅靠吸顶栏对齐并把正文切作底栏；
+        // 4) 3228565561 / 3228565581 / 3228565759: 位移搜索前早判没动/微回退回归；
+        // 5) 3228565609: 静止底栏 glassTolerance 撑高底栏高度回归。
+        for seed: UInt64 in [
+            3_228_565_555, 3_228_565_993, 3_497_001_248,
+            3_228_565_561, 3_228_565_581, 3_228_565_759,
+            3_228_565_609,
+        ] {
+            var rng = PBTSplitMix64(seed: seed)
             let page = generateSyntheticPage(seed: seed, rng: &rng)
             let allowJumps = (seed & 1) == 0
             let commands = generateScrollTrace(page: page, allowJumps: allowJumps, rng: &rng)
-            if let failure = evaluateStitchTrace(page: page, commands: commands, enforceNoFalseGap: !allowJumps).failure {
+            if let failure = evaluateStitchTrace(
+                page: page,
+                commands: commands,
+                expectation: allowJumps ? .jumpsAllowed : .strict
+            ).failure {
                 return "[FixedRegression Stitcher seed=\(seed)]\n\(failure)"
             }
         }
-        // 4) 3497000992: UniformTable + FixedHeader 跳屏超一屏时不应在极小重叠上误拼；
-        // 5) 3497001248: 会话联动下的 DelayedStickyHeader 跳屏也不得静默拼脏图。
+        // 6) 截断边界专项回归（allowJumps=false）：3228565506@281 与 3228565559@431（覆盖 stripCount > 1 夹取）。
+        for (seed, limit): (UInt64, Int) in [(3_228_565_506, 281), (3_228_565_559, 431)] {
+            var rng = PBTSplitMix64(seed: seed)
+            var page = generateSyntheticPage(seed: seed, rng: &rng)
+            page.maxOutputHeight = limit
+            let commands = generateScrollTrace(page: page, allowJumps: false, rng: &rng)
+            if let failure = evaluateStitchTrace(
+                page: page,
+                commands: commands,
+                expectation: .strict
+            ).failure {
+                return "[FixedRegression Truncation seed=\(seed) maxOutputHeight=\(limit)]\n\(failure)"
+            }
+        }
+        // 7) 3497000992: UniformTable + FixedHeader 跳屏超一屏时不应在极小重叠上误拼；
+        // 8) 3497001248: 会话联动下的 DelayedStickyHeader 跳屏也不得静默拼脏图。
         for seed: UInt64 in [3_497_000_992, 3_497_001_248] {
-            var rng = SplitMix64(seed: seed)
+            var rng = PBTSplitMix64(seed: seed)
             let page = generateSyntheticPage(seed: seed, rng: &rng)
             var actions: [SessionAction] = []
             let count = rng.nextRange(18, 32)

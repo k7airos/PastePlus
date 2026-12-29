@@ -23,7 +23,7 @@ public struct SyncRelayAddress: Equatable, Sendable {
         // 单独一个 IPv6 地址要写成 [地址]，否则分不清哪一段是端口。
         guard !text.contains("/"), text.hasPrefix("[") || text.filter({ $0 == ":" }).count <= 1 else { return nil }
         let hasPort = text.hasPrefix("[") ? !text.hasSuffix("]") : text.contains(":")
-        guard let endpoint = SyncEndpoint(userInput: text) else { return nil }
+        guard let endpoint = SyncEndpoint(userInput: text), !endpoint.host.contains("%") else { return nil }
         host = endpoint.host.lowercased()
         port = hasPort ? endpoint.port : isSecure ? 443 : 80
         self.isSecure = isSecure

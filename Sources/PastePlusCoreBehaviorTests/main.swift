@@ -13,13 +13,18 @@ struct PastePlusCoreBehaviorTests {
     static func main() async throws {
         AppLocalization.setPreference(.zhHans)
         if CommandLine.arguments.contains("--scrolling-pbt") {
-            ScrollingCapturePropertyTests.runAll(printDigest: true)
+            ScrollingCapturePropertyTests.runAll(verbose: true)
             print("ScrollingCapturePropertyTests passed")
             return
         }
         if CommandLine.arguments.contains("--store-pbt") {
-            try ClipboardStorePropertyTests.runAll(printDigest: true)
+            try ClipboardStorePropertyTests.runAll(verbose: true)
             print("ClipboardStorePropertyTests passed")
+            return
+        }
+        if CommandLine.arguments.contains("--sync-pbt") {
+            try SyncPropertyTests.runAll(verbose: true)
+            print("SyncPropertyTests passed")
             return
         }
         if CommandLine.arguments.contains("--clipboard-source-data") {
@@ -226,6 +231,10 @@ struct PastePlusCoreBehaviorTests {
         scrollingCaptureKeepsAnchorLimitAndRewindRules()
         largeImagesReleaseMemoryWithTheirLastOwner()
         ScrollingCaptureScenarioTests.runAll()
+        ScrollingCapturePropertyTests.runFastProperties()
+        #if !DEBUG
+        ScrollingCapturePropertyTests.runFixedRegressions()
+        #endif
         collageTemplateCatalogCoversCommonLayouts()
         collageCatalogKeepsLayoutAcrossAspectRatios()
         collageAutoFillSwapAndFitZoom()

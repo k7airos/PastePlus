@@ -70,8 +70,11 @@ internal static class SyncAddress
     public static byte[]? Bytes(string host)
     {
         var percent = host.IndexOf('%');
-        var text = percent < 0 ? host : host[..percent];
-        if (!text.Contains(':')) return V4(text);
+        var hasZone = percent >= 0;
+        if (hasZone && percent + 1 == host.Length) return null;
+        var text = hasZone ? host[..percent] : host;
+        // 只有含 `:` 的 IPv6 才允许带网卡区域后缀。
+        if (!text.Contains(':')) return hasZone ? null : V4(text);
         // 系统的解析很宽松，连方括号和端口都收，所以先限制字符。
         if (text.Any(character => !char.IsAsciiHexDigit(character) && character is not (':' or '.')) || !IPAddress.TryParse(text, out var address)) return null;
         return Unmap(address).GetAddressBytes();
