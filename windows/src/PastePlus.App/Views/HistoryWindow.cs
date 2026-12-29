@@ -17,6 +17,7 @@ using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
 using PastePlus.Core.Storage;
 using PastePlus.Native.Clipboard;
+using PastePlus.Native.Input;
 using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using Windows.Foundation;
@@ -120,6 +121,13 @@ public sealed partial class HistoryWindow : Window
     private bool _hiding;
     private bool _idleReclaimed;
     private bool _destroying;
+    private bool _nonActivating;
+    private bool _pasting;
+    private volatile bool _hasSearchText;
+    private long _shownAtTick;
+    private nint _hwnd;
+    private volatile nint _folderGridHwnd;
+    private NonActivatingPanelInputMonitor? _nonActivatingInput;
     private readonly EventHandler _historyChanged;
     private readonly EventHandler _incomingProgressed;
     private readonly EventHandler _devicesChanged;
@@ -166,8 +174,13 @@ public sealed partial class HistoryWindow : Window
         _bannerTimer = new UiTimer(DispatcherQueue, BannerDuration, HideBanner);
         _idleReclaimTimer = new UiTimer(DispatcherQueue, IdleReclaimDelay, ReclaimIdleMemoryIfHidden);
         _collapseTimer = new UiTimer(DispatcherQueue, ToolbarCollapseDelay, CollapseToolbarIfIdle);
-        // 晾衣架显示期间，用户点穿面板进入的应用就是粘贴目标：跟随系统的前台切换通知，不再定时轮询。
-        _foregroundChanged = (_, _) => { if (_trackingTarget) RememberExternalTarget(); };
+        // 面板显示期间跟随系统前台切换通知，持续刷新粘贴目标，并在非激活态下检测 Alt+Tab 切走。
+        _foregroundChanged = (_, _) =>
+        {
+            if (!_trackingTarget) return;
+            RememberExternalTarget();
+            if (_nonActivating) OnExternalForegroundChangedWhileNonActivating();
+        };
         _foreground.Changed += _foregroundChanged;
 
         // PreviewKeyDown 先于输入框处理按键，这样焦点在搜索框里时方向键、回车也能操作卡片。
@@ -278,6 +291,7 @@ public sealed partial class HistoryWindow : Window
         _collapseTimer.Dispose();
         _searchDelay.Dispose();
         _trackingTarget = false;
+        StopNonActivatingInput();
         _foreground.Changed -= _foregroundChanged;
         ResetDragState();
         _slide.Dispose();
@@ -298,6 +312,7 @@ public sealed partial class HistoryWindow : Window
     private void ConfigureWindow()
     {
         Title = "PastePlus";
+        _hwnd = Hwnd;
         var presenter = OverlappedPresenter.Create();
         presenter.IsResizable = false;
         presenter.IsMaximizable = false;
@@ -331,7 +346,7 @@ public sealed partial class HistoryWindow : Window
 
     private void OnDeactivated()
     {
-        if (_folderGrid?.IsOpen == true || _groupEditor is not null || _deleteDialog is not null || _toolbarMenuOpen || _contextMenuOpen || _savingAs) return;
+        if (_nonActivating || _folderGrid?.IsOpen == true || _groupEditor is not null || _deleteDialog is not null || _toolbarMenuOpen || _contextMenuOpen || _savingAs) return;
         if (_clothesline)
         {
             // 用户点穿面板进了下层应用：它就是之后的粘贴目标。焦点切换完成后再读前台窗口。
@@ -379,25 +394,27 @@ public sealed partial class HistoryWindow : Window
         }
     }
 
-    public void Toggle()
+    public void Toggle(WindowHandle lastExternalTarget = default, bool nonActivating = false)
     {
         // 正在滑出时再按快捷键，视为重新呼出。
         if (AppWindow.IsVisible && !_hiding) Hide();
-        else Show();
+        else Show(lastExternalTarget: lastExternalTarget, nonActivating: nonActivating);
     }
 
-    public void Show(HistoryTab? targetTab = null)
+    public void Show(HistoryTab? targetTab = null, WindowHandle lastExternalTarget = default, bool nonActivating = false)
     {
         var started = System.Diagnostics.Stopwatch.StartNew();
         _idleReclaimTimer.Stop();
         var wasIdleReclaimed = _idleReclaimed;
         _idleReclaimed = false;
-        // 先记下当前前台窗口，粘贴时要切回去。
-        _target = _pasteTarget.CaptureForeground();
+        // 先记下当前前台窗口；拿不到时回退到后台追踪到的最近外部窗口，避免粘贴目标被清成空。
+        var captured = _pasteTarget.CaptureForeground();
+        _target = PasteTargetPolicy.ResolveTarget(captured, lastExternalTarget, _target, preserveExisting: AppWindow.IsVisible || _hiding);
         _recentTarget = default;
         _searchDelay.Stop();
         ResetDragState();
         _folderGrid?.ClosePopup(refocusParent: false);
+        _folderGridHwnd = 0;
         CloseGroupEditor(refocus: false);
         CloseDeleteConfirmation(refocus: false);
         ExitMultiSelect(refreshCards: true);
@@ -429,15 +446,32 @@ public sealed partial class HistoryWindow : Window
         {
             ApplyPanelBackdrop(_settings.Current.PanelBackdrop, reclaimedBackdropStore, _palette);
         }
-        AppWindow.Show();
-        Activate();
-        WindowHelper.BringToForeground(Hwnd);
+
+        // 前台为提权窗口时非提权输入钩子收不到按键，直接走常规激活模式以保证键盘可用。
+        var useNonActivating = nonActivating && !PasteTarget.IsForegroundElevatedAboveUs();
+        StopNonActivatingInput();
+        WindowHelper.SetActivationDisabled(Hwnd, useNonActivating);
+        _shownAtTick = Environment.TickCount64;
+        if (useNonActivating)
+        {
+            AppWindow.Show(activateWindow: false);
+            WindowHelper.RaiseTopmost(Hwnd);
+            StartNonActivatingInput();
+        }
+        else
+        {
+            AppWindow.Show();
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+        }
+
+        _trackingTarget = true;
         if (_clothesline)
         {
             BeginPresentation();
-            Log.Info($"晾衣架显示：{WindowHelper.DescribeStyle(Hwnd)}");
+            Log.Info($"晾衣架显示（nonActivating={_nonActivating}）：{WindowHelper.DescribeStyle(Hwnd)}");
         }
-        FocusInput();
+        if (!_nonActivating) FocusInput();
         var keepView = _clothesline && !switchedTab && !wasIdleReclaimed;
         Reload(keepSelection: keepView, preserveScroll: keepView);
         if (!wasVisible)
@@ -446,6 +480,151 @@ public sealed partial class HistoryWindow : Window
             if (_deviceBar is not null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, _deviceBar.Prepare);
         }
         if (started.ElapsedMilliseconds > 100) Log.Info($"历史面板呼出耗时 {started.ElapsedMilliseconds} ms");
+    }
+
+    private void StartNonActivatingInput()
+    {
+        StopNonActivatingInput();
+        var monitor = new NonActivatingPanelInputMonitor(
+            ClassifyNonActivatingKey,
+            evt => DispatcherQueue.TryEnqueue(() => _ = HandleNonActivatingKeyAsync(evt)),
+            IsPointInsidePanelOrPopup,
+            (x, y) => DispatcherQueue.TryEnqueue(() => OnOutsideMouseDownWhileNonActivating(x, y)));
+        if (!monitor.IsInstalled)
+        {
+            monitor.Dispose();
+            // 输入钩子受安全软件阻拦时自动退回常规激活态，保证键盘导航和搜索不受影响。
+            WindowHelper.SetActivationDisabled(Hwnd, false);
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+            return;
+        }
+        _nonActivatingInput = monitor;
+        _nonActivating = true;
+    }
+
+    private void StopNonActivatingInput()
+    {
+        _nonActivating = false;
+        var monitor = _nonActivatingInput;
+        _nonActivatingInput = null;
+        monitor?.Dispose();
+    }
+
+    private void ActivateForInput(bool focusSearch = false, bool selectAllSearch = false)
+    {
+        if (_destroying || !AppWindow.IsVisible) return;
+        var wasNonActivating = _nonActivating;
+        StopNonActivatingInput();
+        if (wasNonActivating)
+        {
+            WindowHelper.SetActivationDisabled(Hwnd, false);
+            Activate();
+            WindowHelper.BringToForeground(Hwnd);
+        }
+        if (focusSearch)
+        {
+            ExpandToolbar();
+            _search.Focus(FocusState.Keyboard);
+            if (selectAllSearch) _search.SelectAll();
+        }
+    }
+
+    private NonActivatingKeyDecision ClassifyNonActivatingKey(uint keyCode, uint modifiers)
+    {
+        var settings = _settings.Current;
+        var folderOpen = _folderGridHwnd != 0;
+        return PanelKeyPolicy.ClassifyNonActivatingKey(
+            keyCode,
+            modifiers,
+            autoActivateOnTyping: !_clothesline && !folderOpen,
+            historyHotKey: settings.HistoryHotKey,
+            todoHotKey: settings.TodoHotKey,
+            favoriteHotKey: settings.FavoriteHotKey,
+            pinHotKey: folderOpen ? HotKey.Unset : settings.PinHotKey,
+            copyHotKey: folderOpen ? HotKey.Unset : settings.CopyHotKey,
+            hasSearchText: _hasSearchText,
+            supportsSpaceShortcut: !folderOpen,
+            supportsTodoShortcut: !folderOpen,
+            supportsDeleteShortcut: !folderOpen);
+    }
+
+    private bool IsPointInsidePanelOrPopup(int x, int y)
+    {
+        if (ContainsPoint(WindowHelper.WindowBounds(_hwnd), x, y)) return true;
+        var folderHwnd = _folderGridHwnd;
+        if (folderHwnd != 0 && ContainsPoint(WindowHelper.WindowBounds(folderHwnd), x, y)) return true;
+        return false;
+    }
+
+    private static bool ContainsPoint((int Left, int Top, int Right, int Bottom)? rect, int x, int y) =>
+        rect is { } r && x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom;
+
+    private void OnOutsideMouseDownWhileNonActivating(int x, int y)
+    {
+        if (_destroying || !_nonActivating || !IsPanelVisible) return;
+        if (IsDragging || Environment.TickCount64 < _holdOpenUntil || Environment.TickCount64 - _shownAtTick < 150) return;
+        if (_contextMenuOpen || _toolbarMenuOpen || _groupEditor is not null || _deleteDialog is not null || _savingAs) return;
+        if (_deviceBar?.Contains(x, y) == true) return;
+        if (_folderGrid?.IsOpen == true) _folderGrid.ClosePopup(refocusParent: false);
+        if (_settings.Current.AutoHidePanels) Hide();
+    }
+
+    private void OnExternalForegroundChangedWhileNonActivating()
+    {
+        if (_destroying || !_nonActivating || !IsPanelVisible) return;
+        if (IsDragging || Environment.TickCount64 < _holdOpenUntil || Environment.TickCount64 - _shownAtTick < 250) return;
+        if (_contextMenuOpen || _toolbarMenuOpen || _groupEditor is not null || _deleteDialog is not null || _savingAs) return;
+        var fg = _pasteTarget.CaptureForeground();
+        if (fg.IsEmpty || fg == _target) return;
+        if (_clothesline && CursorInsideFrame()) return;
+        if (_settings.Current.AutoHidePanels) Hide();
+    }
+
+    private async Task HandleNonActivatingKeyAsync(NonActivatingKeyEvent evt)
+    {
+        if (_destroying || !_nonActivating || !IsPanelVisible) return;
+        if (_folderGrid?.IsOpen == true)
+        {
+            await _folderGrid.HandleNonActivatingKeyAsync(evt);
+            return;
+        }
+        var key = (VirtualKey)evt.KeyCode;
+        var ctrl = (evt.Modifiers & HotKey.ModControl) != 0;
+        var shift = (evt.Modifiers & HotKey.ModShift) != 0;
+        var alt = (evt.Modifiers & HotKey.ModAlt) != 0;
+        var win = (evt.Modifiers & HotKey.ModWin) != 0;
+
+        switch (evt.Decision)
+        {
+            case NonActivatingKeyDecision.ActivateAndFocusSearch:
+                ActivateForInput(focusSearch: true, selectAllSearch: true);
+                return;
+            case NonActivatingKeyDecision.ActivateAndReplayToSearch:
+                ActivateForInput(focusSearch: true);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_destroying || !AppWindow.IsVisible) return;
+                    _search.Focus(FocusState.Keyboard);
+                    NonActivatingPanelInputMonitor.ReplayTypingKey(evt.KeyCode, shift);
+                });
+                return;
+            case NonActivatingKeyDecision.ActivateAndHandle:
+                ActivateForInput(focusSearch: false);
+                if (key == VirtualKey.F6)
+                {
+                    FocusToolbar();
+                    return;
+                }
+                if (key == VirtualKey.G && ctrl)
+                {
+                    BeginNewGroupFromSelection();
+                    return;
+                }
+                break;
+        }
+
+        await HandlePanelKeyAsync(key, ctrl, shift, alt, win, typing: false, noSelectionInSearch: true);
     }
 
     /// <summary>复制记录和正在接收的内容，任何一样变了都要重新列。</summary>
@@ -576,6 +755,7 @@ public sealed partial class HistoryWindow : Window
     public void Hide()
     {
         if (!AppWindow.IsVisible || _hiding) return;
+        StopNonActivatingInput();
         _pendingReload = false;
         _pendingKeepSelection = false;
         _pendingPreserveScroll = false;
@@ -585,6 +765,7 @@ public sealed partial class HistoryWindow : Window
         _searchDelay.Stop();
         CloseActiveMenus();
         _folderGrid?.ClosePopup(refocusParent: false);
+        _folderGridHwnd = 0;
         CloseGroupEditor(refocus: false);
         ExitMultiSelect(refreshCards: true);
         _hiding = true;
@@ -607,6 +788,7 @@ public sealed partial class HistoryWindow : Window
     /// <summary>粘贴前立刻隐藏，不等动画，让焦点尽快回到目标窗口。</summary>
     private void HideNow()
     {
+        StopNonActivatingInput();
         _pendingReload = false;
         _pendingKeepSelection = false;
         _pendingPreserveScroll = false;
@@ -616,6 +798,7 @@ public sealed partial class HistoryWindow : Window
         _searchDelay.Stop();
         CloseActiveMenus();
         _folderGrid?.ClosePopup(refocusParent: false);
+        _folderGridHwnd = 0;
         CloseGroupEditor(refocus: false);
         ExitMultiSelect(refreshCards: true);
         _slide.Stop();
@@ -828,6 +1011,7 @@ public sealed partial class HistoryWindow : Window
     /// <summary>工具栏弹出菜单的共同收尾：打开期间暂停刷新和收起，关闭后把焦点还回去。</summary>
     private void ShowToolbarFlyout(MenuFlyout menu, FrameworkElement target)
     {
+        ActivateForInput(focusSearch: false);
         _activeToolbarMenu?.Hide();
         menu.Closed += (_, _) =>
         {
@@ -979,6 +1163,7 @@ public sealed partial class HistoryWindow : Window
         _search.Resources["TextControlButtonForeground"] = Palette.Brush(_palette.TextMuted);
         _search.TextChanged += (_, _) =>
         {
+            _hasSearchText = _search.Text.Length > 0;
             if (!_suppressSearchChanged) _searchDelay.Restart();
         };
 
@@ -1015,7 +1200,12 @@ public sealed partial class HistoryWindow : Window
             icon.Foreground = Palette.Brush(_palette.TextMuted);
             ScheduleToolbarCollapse();
         };
-        pill.Tapped += (_, _) => _search.Focus(FocusState.Pointer);
+        pill.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => ActivateForInput(focusSearch: true)), handledEventsToo: true);
+        pill.Tapped += (_, _) =>
+        {
+            ActivateForInput(focusSearch: true);
+            _search.Focus(FocusState.Pointer);
+        };
         return pill;
     }
 
@@ -1215,6 +1405,7 @@ public sealed partial class HistoryWindow : Window
         try
         {
             _search.Text = text;
+            _hasSearchText = text.Length > 0;
         }
         finally
         {
@@ -1650,7 +1841,12 @@ public sealed partial class HistoryWindow : Window
             {
                 var shift = IsDown(VirtualKey.Shift);
                 if (shift) ConsumeTransientShiftMultiSelectIfMatching(created.Record.Id);
-                if (!_isMultiSelecting) await PasteSelectedAsync(stripFormatting: shift);
+                if (!_isMultiSelecting)
+                {
+                    var index = _items.IndexOf(created);
+                    if (index >= 0) Select(index, animate: false, bringIntoView: false);
+                    await PasteRecordOrStripAsync(created.Record, stripFormatting: shift);
+                }
             };
             card.Element.ContextRequested += (_, args) => ShowCardContextMenu(created.Element, created, args);
             AttachDrag(card);
@@ -1709,6 +1905,7 @@ public sealed partial class HistoryWindow : Window
     {
         args.Handled = true;
         if (_destroying) return;
+        ActivateForInput(focusSearch: false);
         var index = _items.IndexOf(card);
         if (index < 0) return;
         // 多选时，在勾选的卡片上点右键可以把它们一起发走。
@@ -2021,46 +2218,55 @@ public sealed partial class HistoryWindow : Window
                 break;
         }
         var noSelectionInSearch = _search.SelectionLength == 0;
-        // 面板内快捷键按设置里的组合键（mac pin / copy / favorite）；单独的按键在搜索框里打字时不触发。
-        var code = (uint)e.Key;
-        var modifiers = (ctrl ? HotKey.ModControl : 0) | (IsDown(VirtualKey.Menu) ? HotKey.ModAlt : 0) | (shift ? HotKey.ModShift : 0)
-            | (IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows) ? HotKey.ModWin : 0);
+        var alt = IsDown(VirtualKey.Menu);
+        var win = IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows);
+        var modifiers = (ctrl ? HotKey.ModControl : 0) | (alt ? HotKey.ModAlt : 0) | (shift ? HotKey.ModShift : 0) | (win ? HotKey.ModWin : 0);
         var typing = modifiers == 0 && _search.FocusState != FocusState.Unfocused;
+        if (await HandlePanelKeyAsync(e.Key, ctrl, shift, alt, win, typing, noSelectionInSearch))
+        {
+            e.Handled = true;
+        }
+    }
+
+    private async Task<bool> HandlePanelKeyAsync(VirtualKey key, bool ctrl, bool shift, bool alt, bool win, bool typing, bool noSelectionInSearch)
+    {
+        // 面板内快捷键按设置里的组合键（mac pin / copy / favorite）；单独的按键在搜索框里打字时不触发。
+        var code = (uint)key;
+        var modifiers = (ctrl ? HotKey.ModControl : 0) | (alt ? HotKey.ModAlt : 0) | (shift ? HotKey.ModShift : 0) | (win ? HotKey.ModWin : 0);
         var settings = _settings.Current;
-        if (!typing && settings.FavoriteHotKey.Matches(code, modifiers)) { e.Handled = true; await ToggleSelectedFavoriteAsync(); return; }
-        if (!typing && settings.PinHotKey.Matches(code, modifiers)) { e.Handled = true; PinSelected(); return; }
-        if (!typing && noSelectionInSearch && settings.CopyHotKey.Matches(code, modifiers)) { e.Handled = true; await CopySelectedAsync(); return; }
-        switch (e.Key)
+        if (!typing && settings.FavoriteHotKey.Matches(code, modifiers)) { await ToggleSelectedFavoriteAsync(); return true; }
+        if (!typing && settings.PinHotKey.Matches(code, modifiers)) { PinSelected(); return true; }
+        if (!typing && noSelectionInSearch && settings.CopyHotKey.Matches(code, modifiers)) { await CopySelectedAsync(); return true; }
+        switch (key)
         {
             case VirtualKey.Right or VirtualKey.Down:
                 Select(_selected + 1);
-                break;
+                return true;
             case VirtualKey.Left or VirtualKey.Up:
                 Select(_selected - 1);
-                break;
+                return true;
             case VirtualKey.Enter:
-                e.Handled = true;
-                if (_isMultiSelecting) return;
+                if (_isMultiSelecting) return true;
                 if (SelectedItem is GroupCard gc) OpenFolder(gc.Summary, gc.Element);
                 else if (SelectedItem is TodoCard tc) await ActivateTodoAsync(tc.Todo);
                 else if (SelectedItem is QrCard qc) await CopyQrAsync(qc);
                 else await PasteSelectedAsync(stripFormatting: shift);
-                return;
+                return true;
             case VirtualKey.Space when !typing:
                 if (_isMultiSelecting && SelectedItem is HistoryCard hc)
                 {
                     ToggleChecked(hc.Record);
                     SyncMultiSelectUI();
-                    e.Handled = true;
+                    return true;
                 }
-                else if (SelectedItem is GroupCard)
+                if (SelectedItem is GroupCard)
                 {
                     ToggleSelectedFolder();
-                    e.Handled = true;
+                    return true;
                 }
-                return;
+                return false;
             case VirtualKey.Escape:
-                if (IsDragging || DragStarter.TakesEscape) break;
+                if (IsDragging || DragStarter.TakesEscape) return false;
                 if (_folderGrid?.IsOpen == true) _folderGrid.ClosePopup();
                 else if (_isMultiSelecting) ExitMultiSelect();
                 else if (_search.Text.Length > 0)
@@ -2070,36 +2276,33 @@ public sealed partial class HistoryWindow : Window
                     ScheduleToolbarCollapse();
                 }
                 else Hide();
-                break;
+                return true;
             case VirtualKey.Tab:
                 SelectTab(_settings.Current.HistoryTabs.AdvanceTab(_selectedTab, shift ? -1 : 1), reload: true);
-                break;
+                return true;
             case VirtualKey.F when ctrl:
-                ExpandToolbar();
-                _search.Focus(FocusState.Keyboard);
-                _search.SelectAll();
-                break;
+                ActivateForInput(focusSearch: true, selectAllSearch: true);
+                return true;
             case VirtualKey.G when ctrl:
                 BeginNewGroupFromSelection();
-                break;
+                return true;
             case >= VirtualKey.Number1 and <= VirtualKey.Number7 when ctrl:
-                if (_settings.Current.HistoryTabs.TabAtShortcutNumber((int)(e.Key - VirtualKey.Number1) + 1) is { } shortcutTab)
+                if (_settings.Current.HistoryTabs.TabAtShortcutNumber((int)(key - VirtualKey.Number1) + 1) is { } shortcutTab)
                 {
                     SelectTab(shortcutTab, reload: true);
                 }
-                break;
+                return true;
             case VirtualKey.N when ctrl:
                 if (Selected is { Kind: ClipboardKind.Text or ClipboardKind.Link } todoRecord) TodoRequested?.Invoke(this, todoRecord);
-                break;
+                return true;
             case VirtualKey.Delete when shift && noSelectionInSearch:
             case VirtualKey.Back when ctrl && _search.Text.Length == 0:
                 if (_isMultiSelecting) await DeleteMultiSelectionAsync();
                 else await DeleteSelectedAsync();
-                break;
+                return true;
             default:
-                return;
+                return false;
         }
-        e.Handled = true;
     }
 
     private object? FocusedElement() => _root.XamlRoot is { } xamlRoot ? FocusManager.GetFocusedElement(xamlRoot) : null;
@@ -2135,15 +2338,19 @@ public sealed partial class HistoryWindow : Window
 
     private async Task PasteRecordOrStripAsync(ClipboardRecord record, bool stripFormatting)
     {
+        if (_pasting) return;
         if (stripFormatting && ClipboardTextTransforms.HasStrippableFormatting(record))
         {
             await ApplyTextTransformAsync(record, ClipboardTextTransformKind.StripFormatting, pasteAfter: true);
             return;
         }
+        _pasting = true;
+        var target = PasteTargetWindow;
+        PasteTarget.PrepareForegroundTransfer(target);
         HideNow();
         try
         {
-            if (await _history.PasteAsync(record, PasteTargetWindow) == PasteOutcome.CopiedOnly)
+            if (await _history.PasteAsync(record, target) == PasteOutcome.CopiedOnly)
             {
                 Notice?.Invoke(this, L("已复制到剪贴板，请在目标窗口手动粘贴。", "Copied to clipboard. Paste manually in the target window."));
             }
@@ -2153,6 +2360,10 @@ public sealed partial class HistoryWindow : Window
         {
             Log.Error("粘贴失败", error);
             Notice?.Invoke(this, L($"粘贴失败：{error.Message}", $"Paste failed: {error.Message}"));
+        }
+        finally
+        {
+            _pasting = false;
         }
     }
 
@@ -2173,12 +2384,15 @@ public sealed partial class HistoryWindow : Window
 
     private async Task ActivateTodoAsync(TodoRecord todo)
     {
+        if (_pasting) return;
+        _pasting = true;
         var text = string.IsNullOrWhiteSpace(todo.Detail) ? todo.Title : $"{todo.Title}\n{todo.Detail.Trim()}";
+        var target = PasteTargetWindow;
+        PasteTarget.PrepareForegroundTransfer(target);
         HideNow();
         try
         {
             await _writeText(text);
-            var target = PasteTargetWindow;
             var outcome = target.IsEmpty ? PasteOutcome.CopiedOnly : await _pasteTarget.PasteIntoAsync(target);
             if (outcome == PasteOutcome.CopiedOnly)
             {
@@ -2189,6 +2403,10 @@ public sealed partial class HistoryWindow : Window
         {
             Log.Error("粘贴待办失败", error);
             Notice?.Invoke(this, L($"粘贴失败：{error.Message}", $"Paste failed: {error.Message}"));
+        }
+        finally
+        {
+            _pasting = false;
         }
     }
 

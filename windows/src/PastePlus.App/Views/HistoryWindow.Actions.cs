@@ -4,6 +4,7 @@ using PastePlus.Core.Models;
 using PastePlus.Core.Records;
 using PastePlus.Core.Services;
 using PastePlus.Native.Clipboard;
+using PastePlus.Native.Input;
 using PastePlus.Native.Shell;
 using PastePlus.Native.Windowing;
 using static PastePlus.App.Views.PanelControls;
@@ -216,6 +217,7 @@ public sealed partial class HistoryWindow
             if (pasteAfter)
             {
                 var target = QuickActionTarget;
+                PasteTarget.PrepareForegroundTransfer(target);
                 HideForQuickAction();
                 if (_clipboard is not null) _clipboard.WriteText(result.Output);
                 else await _history.CopyTextAsync(result.Output);

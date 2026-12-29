@@ -6,6 +6,7 @@ using PastePlus.Core.Platform;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
 using PastePlus.Core.Settings;
+using PastePlus.Native.Input;
 using PastePlus.Native.Windowing;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
@@ -251,7 +252,11 @@ public sealed partial class HistoryWindow : IDeviceBarHost
         {
             // 晾衣架和目标自己收下时一样留着，可以接着拖下一张；切到目标应用会失去焦点，这会儿不收起。
             if (_clothesline) _holdOpenUntil = Environment.TickCount64 + 1200;
-            else HideNow();
+            else
+            {
+                PasteTarget.PrepareForegroundTransfer(target);
+                HideNow();
+            }
             if (await _history.PasteAsync(record, target) == PasteOutcome.CopiedOnly)
             {
                 Notice?.Invoke(this, L("已复制到剪贴板，请在目标窗口手动粘贴。", "Copied to clipboard. Paste manually in the target window."));
