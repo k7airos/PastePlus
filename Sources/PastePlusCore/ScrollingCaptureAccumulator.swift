@@ -20,6 +20,8 @@ public final class ScrollingCaptureAccumulator {
     private var rewound: (frame: ScrollingCaptureFrameFeatures, offset: Int)?
     /// Fixed bars seen when the page last moved.
     private var bars: ScrollingCaptureBars?
+    /// Tightest confirmed bottom bar height seen while a footer remained present (guards truncation against transient blank padding above the footer).
+    private var confirmedFooterHeight: Int?
     private var reachedLimit = false
 
     public private(set) var stripCount = 0
@@ -112,12 +114,31 @@ public final class ScrollingCaptureAccumulator {
         }
         guard let frame = loadFrame() else { return .waiting }
 
-        let footerRows = match.footerRows
+        let rows = min(novelRows, remaining)
+        // 达到高度上限被截断时，底栏高度不超过静止固定底栏与此前已确认的最小底栏，避免截断帧把空白/周期行误留进底栏导致吞行。
+        let footerRows: Int
+        if rows < novelRows {
+            var maxBar = match.bars.bottom
+            if stripCount > 1 {
+                maxBar = min(maxBar, footer?.height ?? 0)
+            }
+            if let confirmedFooterHeight {
+                maxBar = min(maxBar, confirmedFooterHeight)
+            }
+            footerRows = min(match.footerRows, maxBar)
+        } else {
+            footerRows = match.footerRows
+        }
         holdBack(footerRows)
         let start = height - footerRows - novelRows
-        let rows = min(novelRows, remaining)
         parts.append(frame.rows(start..<(start + rows)))
         footer = footerRows > 0 ? frame.rows((height - footerRows)..<height) : nil
+        if footerRows == 0 {
+            confirmedFooterHeight = nil
+        } else if match.bars.bottom > 0 {
+            let observed = min(footerRows, match.bars.bottom)
+            confirmedFooterHeight = confirmedFooterHeight.map { min($0, observed) } ?? observed
+        }
         anchor = features
         bars = match.bars
         rewound = nil

@@ -227,6 +227,9 @@ private final class Comparison {
         /// First and last agreeing row, in rows of the lower frame.
         var firstMatch = 0
         var lastMatch = 0
+        /// Kept body range after trimming a changed header or footer, in rows of the lower frame.
+        var segmentStart = 0
+        var segmentEnd = 0
         /// Per block: rows that agree, and rows that disagree in short runs (lines of text, not whole pictures).
         var agreeing = [Int](repeating: 0, count: 16)
         var scattered = [Int](repeating: 0, count: 16)
@@ -238,6 +241,8 @@ private final class Comparison {
         var disagreeing = [Int](repeating: 0, count: 16)
         /// Tallest disagreement in any block cut off at the ends as a header or footer that changed.
         var excludedRows = 0
+        /// Raw count of disagreeing rows cut off at the ends (uncapped by blockCap).
+        var excludedSpan = 0
         /// Whether those rows span the view, as a bar does. 只有个别块对不上的，多半是内容本来就不同。
         var isExcludedWide = false
         /// Block rows live in the shared tables at this slot.
@@ -308,21 +313,24 @@ private final class Comparison {
         measureBars(previousDetail)
         markPinnedCells()
         let bars = ScrollingCaptureBars(top: topBar, bottom: bottomBar)
-        // 大半个画面带着内容原地不动，变化的那段里还有别的列也没动：页面停着，只是局部在动。
-        if bars.top > height / 3 || bars.bottom > height / 3 || bars.top + bars.bottom > height / 2,
-           hasStillColumnsInside(), contentRows(beyond: ScrollingCaptureBars(), within: bars) > height / 6 {
-            return ScrollingCaptureMatch(shift: 0, bars: bars)
-        }
         var match = search()
         if match.shift == nil, includeStillColumns() {
             // 重复的表格里，大部分列看起来没动，其实是一样的字换了行。连它们一起比，往往就能分清。
             match = search()
         }
         match.bars = bars
-        if match.shift == nil, let knownBars,
-           contentRows(beyond: knownBars, within: bars) > height / 6 {
-            // 上次滚动时会动的内容现在原地不动，说明没有滚动（中间那段在放视频）。
-            match.shift = 0
+        if match.shift == nil {
+            let known = knownBars ?? ScrollingCaptureBars()
+            let bodyStill = contentRows(beyond: known, within: bars) > height / 6
+            // 大半个画面带着正文内容原地不动，变化的那段里还有别的列也没动：页面停着，只是局部在动。
+            // 或者上次滚动时会动的内容现在原地不动（中间那段在放视频）。
+            let pausedWithLocalMotion = (bars.top > height / 3 || bars.bottom > height / 3 || bars.top + bars.bottom > height / 2)
+                && hasStillColumnsInside()
+                && bodyStill
+            let pausedBeyondKnownBars = knownBars != nil && bodyStill
+            if pausedWithLocalMotion || pausedBeyondKnownBars {
+                match.shift = 0
+            }
         }
         return match
     }
@@ -348,8 +356,13 @@ private final class Comparison {
         for step in [-1, 1, -2, 2, -3, 3] where sums[step + 3] < sums[offset + 3] { offset = step }
         let shift = best.shift + offset
         var match = ScrollingCaptureMatch(shift: shift, footerRows: footerRows(best))
-        // 静止的底栏整段留到最后；空间不够时只留确实挡住内容的部分。
-        if bottomBar > match.footerRows, height - bottomBar - shift > best.firstMatch { match.footerRows = bottomBar }
+        // 静止的底栏整段留到最后；若底部完全跟着滚动内容走（footerRows == 0），只承认严格静止且含内容的部分（stillBottom），
+        // 不把靠 glassTolerance 放宽凑出的浅色表格线/空白误当成固定底栏，也不丢掉微滚下的真实底栏。
+        let stillBar = min(bottomBar, stillBottom)
+        let bar = match.footerRows > 0 ? bottomBar : (stillBar > 0 && stillContentRows(from: height - stillBar, to: height) > 0 ? stillBar : 0)
+        if bar > match.footerRows, height - bar - shift > best.firstMatch {
+            match.footerRows = bar
+        }
         return match
     }
 
@@ -770,8 +783,9 @@ private final class Comparison {
         let agreements = agreements + slot * height, disagreements = disagreements + slot * height
         let mask = blockMask(blocks), one = Blocks(repeating: 1)
         let eighth = max(1, height / 8)
+        let usableRows = max(0, rows - topBar - bottomBar)
         var candidate = Candidate(shift: shift, slot: slot, blocks: blocks)
-        candidate.widespread = max(3, min(5, rows / eighth))
+        candidate.widespread = max(1, min(5, usableRows / eighth))
 
         // 顶栏可能刚出现、变矮或还没吸住，底栏同理：允许从两端切掉一段对不上的行，再看剩下的部分。
         // 连成一片的不一致（动图、视频、还没加载的图片）只按一小段计，零散的不一致（文字对错行）逐行计。
@@ -822,15 +836,19 @@ private final class Comparison {
         }
         // 切掉的部分同样按段计。
         var cut = SIMD16<UInt16>.zero
+        var excludedSpan = 0
         for range in [0..<bestStart, bestEnd..<rows] {
             run = .zero
             for y in range {
-                let wrong = (disagreements[y] & mask).wide
+                let wrongBytes = disagreements[y] & mask
+                if !wrongBytes.isZero { excludedSpan += 1 }
+                let wrong = wrongBytes.wide
                 run = (run &+ 1) & wrong
                 cut = cut &+ (unsafeBitCast(run .<= blockCap, to: SIMD16<UInt16>.self) & wrong & 1)
             }
         }
         candidate.excludedRows = Int(cut.max())
+        candidate.excludedSpan = excludedSpan
         candidate.isExcludedWide = (0..<16).filter { cut[$0] > 0 }.count * 4 >= (0..<(stride / 16)).filter { blocks[$0] }.count * 3
         for block in 0..<16 {
             candidate.agreeing[block] = Int(agreeing[block])
@@ -840,6 +858,8 @@ private final class Comparison {
         }
         candidate.firstMatch = max(0, first)
         candidate.lastMatch = max(0, last)
+        candidate.segmentStart = bestStart
+        candidate.segmentEnd = bestEnd
         return candidate
     }
 
@@ -877,9 +897,15 @@ private final class Comparison {
             guard candidate.matching >= evidenceRows(candidate.shift) else { return }
         }
         let agreeing = candidate.total(candidate.agreeing, in: candidate.blocks)
+        let matchSpan = candidate.lastMatch - candidate.firstMatch + 1
+        // 避免吸顶栏单独对上后把下方整片不匹配正文按 blockCap 折算成很小的 excludedRows 切掉误判通过。
+        let spanOK = abs(candidate.shift) > height / 2
+            ? matchSpan >= candidate.excludedSpan * 3
+            : matchSpan * 2 >= candidate.excludedSpan * 3
         candidate.isTrusted = (candidate.agreeing.indices.contains { candidate.blocks[$0] && candidate.agreeing[$0] >= evidenceRows(candidate.shift) / 2 })
             && agreeing * 3 >= candidate.total(candidate.disagreeing, in: candidate.blocks) * 7
             && candidate.matching >= candidate.excludedRows * (candidate.isExcludedWide ? 1 : abs(candidate.shift) <= height / 10 ? 2 : 3)
+            && spanOK
     }
 
     /// Rows of the upper frame below the last agreeing row, when they hold something that stayed put.
@@ -921,12 +947,17 @@ private final class Comparison {
                 && (!b.isTrusted || agreeing >= b.total(b.agreeing, in: a.blocks) * 3 / 2)
                 && (0..<16).contains { a.blocks[$0] && (b.isTrusted ? b.scattered[$0] >= 4 : b.disagrees(in: $0)) }
         }
+        // 吸顶顶栏/底栏会跟着页面走一段再停住：正文位移切掉这段整行栏后，别让只在栏里对得上、正文对不上的小位移反过来否决正文。
+        let ignoreExcludedBar = a.isTrusted && !b.isTrusted && a.isExcludedWide
+            && abs(b.shift) < abs(a.shift) && a.shift * b.shift >= 0
+        let compareStart = ignoreExcludedBar ? max(start, a.segmentStart - min(0, a.shift)) : start
+        let compareEnd = ignoreExcludedBar ? min(end, a.segmentEnd - min(0, a.shift)) : end
         let aBase = a.slot * height + min(0, a.shift), bBase = b.slot * height + min(0, b.shift)
         let aAgree = agreements + aBase, aWrong = disagreements + aBase
         let bAgree = agreements + bBase, bWrong = disagreements + bBase
         var onlyA = 0, onlyB = 0, shared = 0
-        var y = start
-        while y < end {
+        var y = compareStart
+        while y < compareEnd {
             if !(aAgree[y] & bWrong[y] & mask).isZero { onlyA += 1 }
             if !(bAgree[y] & aWrong[y] & mask).isZero { onlyB += 1 }
             if !(aAgree[y] & bAgree[y] & mask).isZero { shared += 1 }
@@ -935,7 +966,7 @@ private final class Comparison {
         if onlyA >= max(4, evidenceRows(0) / 4), onlyA >= onlyB * 3 { return true }
         guard onlyB == 0, shared >= evidenceRows(0) / 2 else { return false }
         // 平滑渐变里相邻位移都“对得上”，按累计差值分高下。
-        let aRows = (start + min(0, a.shift))..<(end + min(0, a.shift)), bRows = (start + min(0, b.shift))..<(end + min(0, b.shift))
+        let aRows = (compareStart + min(0, a.shift))..<(compareEnd + min(0, a.shift)), bRows = (compareStart + min(0, b.shift))..<(compareEnd + min(0, b.shift))
         return difference(shift: b.shift, rows: bRows, blocks: a.blocks) >= difference(shift: a.shift, rows: aRows, blocks: a.blocks) * 3 + shared * 16
     }
 

@@ -6926,7 +6926,7 @@ struct PastePlusCoreBehaviorTests {
     table header+footer 100 1120 | gap 0 48 32 430c8f94
     rows - 100 60 | gap 0 0 0 4aaeca3
     chat - 100 30 | 30 0 0 0 b2b5f905
-    chat - 100 90 | 90 49 0 49 e2552065
+    chat - 100 90 | 90 0 0 49 e2552065
     chat - 100 588 | gap 0 0 49 1d1c35ff
     chat header+footer 200 40 | 40 30 36 30 eb273e6
     code - 100 54 | 54 0 0 0 bd1d0f9d
@@ -6938,7 +6938,7 @@ struct PastePlusCoreBehaviorTests {
     blank - 100 150 | 150 0 0 0 3a57d105
     blank - 100 1000 | gap 0 0 0 f68f9195
     blank header 280 90 | gap 0 40 0 ebd018de
-    photo - 100 7 | 7 80 14 80 f48e347e
+    photo - 100 7 | 7 0 14 80 f48e347e
     photo - 100 90 | 90 0 0 0 e5ed33b3
     photo - 100 280 | 280 0 0 0 d40c474a
     photo - 100 910 | gap 0 0 0 106eea98
