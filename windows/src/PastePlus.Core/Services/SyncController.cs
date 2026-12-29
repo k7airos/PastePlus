@@ -36,6 +36,8 @@ public sealed class SyncController
     private readonly Queue<Action<SyncEngine>> _waiting = [];
     private bool _isShutDown;
     private Current? _current;
+    /// <summary><see cref="_current"/> 记进历史后的内容哈希，用来看那条记录还在不在。没能记进去的为 null。</summary>
+    private (string Fingerprint, Task<string?> Hash)? _recorded;
     private Change? _change;
     private Written? _written;
     private (IReadOnlyList<string>? Files, uint Sequence) _receivedOnClipboard;
@@ -386,8 +388,14 @@ public sealed class SyncController
         if (clip is null || number <= _publishedNumber) return null;
         _publishedNumber = number;
         _current = new Current(clip.Fingerprint, change.Sequence, clip.Content.Html is not null || clip.Content.Rtf is not null);
+        var hash = ContentHashAsync(copy.Payload);
+        _recorded = (clip.Fingerprint, hash);
         var publication = await engine.PublishAsync(clip);
-        if (publication.Id is { } id) Remember(id, copy.Payload);
+        if (publication.Id is { } id)
+        {
+            _published.Add((id, hash));
+            if (_published.Count > 50) _published.RemoveAt(0);
+        }
         if (publication.IsSent)
         {
             foreach (var device in Status.Devices.Where(device => device.IsConnected)) Carried?.Invoke(this, new SyncPulse(device.Id, IsOutgoing: true));
@@ -395,15 +403,14 @@ public sealed class SyncController
         return publication.Origin is { } origin ? Source(origin) : null;
     }
 
-    private void Remember(SyncTimestamp id, ClipboardPayload payload)
+    private Task<string?> ContentHashAsync(ClipboardPayload payload)
     {
         var limits = _settings.Current.HistoryLimits;
-        _published.Add((id, Task.Run(() =>
+        return Task.Run(string? () =>
         {
             try { return ClipboardRecordFactory.Create(payload, limits, DateTimeOffset.UtcNow, null).ContentHash; }
             catch (ClipboardRejectedException) { return null; }
-        })));
-        if (_published.Count > 50) _published.RemoveAt(0);
+        });
     }
 
     /// <summary>有设备错过了这次复制，现在来补收。已经从历史里删掉的就不给了。</summary>
@@ -428,15 +435,25 @@ public sealed class SyncController
     internal static SourceApp Source(SyncClipOrigin origin) =>
         new(origin.Application, origin.ApplicationId, new SourceDevice(origin.DeviceId, origin.DeviceName));
 
-    /// <summary>剪贴板上现在是不是这份内容。</summary>
+    /// <summary>剪贴板上现在是不是这份内容，历史里也还有。历史里已经删掉的要再收一次，不然能粘贴却找不到。</summary>
     private async Task<bool> HoldsAsync(string fingerprint)
     {
         await CatchUpAsync();
-        if (_current is { } current && current.Sequence == _clipboard.Sequence) return current.Fingerprint == fingerprint;
+        if (_current is { } current && current.Sequence == _clipboard.Sequence)
+        {
+            return current.Fingerprint == fingerprint && await IsStillRecordedAsync(fingerprint);
+        }
         if (_written is not { } written || written.Sequence != _clipboard.Sequence) return false;
         var clip = await Task.Run(() => SyncLocalClip.Prepare(
             ClipboardSyncContent.Outgoing(written.Payload), SyncPresence.Away, SyncClock.Now, application: null, _platform.Fingerprint));
         return clip?.Fingerprint == fingerprint;
+    }
+
+    /// <summary>暂停记录，或者本来就没能记进去的，再收一次也不会有，算作还在。</summary>
+    private async Task<bool> IsStillRecordedAsync(string fingerprint)
+    {
+        if (_settings.Current.IsMonitoringPaused || _recorded is not { } recorded || recorded.Fingerprint != fingerprint) return true;
+        return await recorded.Hash is not { } hash || await Task.Run(() => _history.FindRecord(hash) is not null);
     }
 
     /// <summary>本机刚刚也有复制、还没轮到处理的，先处理完。</summary>
@@ -571,13 +588,28 @@ public sealed class SyncController
     {
         var transfer = _receiving.GetValueOrDefault(clip.Id);
         if (transfer is not null) transfer.HasArrived = true;
-        await previous;
-        var record = payload is null ? null : await _history.RecordReceivedAsync(payload, Source(clip.Origin), transfer?.Item, clip.IsDirect, clip.CopiedAt);
+        var saving = SaveAsync();
+        if (clip.Fingerprint == _current?.Fingerprint) _recorded = (clip.Fingerprint, HashAsync());
+        var record = await saving;
+        if (record is null)
+        {
+            var reason = payload is null ? "unreadable" : _settings.Current.IsMonitoringPaused ? "recording is paused" : "rejected or save failed";
+            Log.Warn($"同步：收到的 {clip.Content.Kind} 没有记进历史：{reason}");
+        }
         if (record is not null && clip.CopiedAt is not null)
         {
             Hud.DidCatchUp(clip.Origin.DeviceId, Devices.NameOf(clip.Origin.DeviceId) ?? clip.Origin.DeviceName);
         }
         Forget(clip.Id);
+
+        async Task<ClipboardRecord?> SaveAsync()
+        {
+            await previous;
+            return payload is null ? null
+                : await _history.RecordReceivedAsync(payload, Source(clip.Origin), transfer?.Item, clip.IsDirect, clip.CopiedAt);
+        }
+
+        async Task<string?> HashAsync() => (await saving)?.ContentHash;
     }
 
     // ───────────── 还没传完的内容 ─────────────

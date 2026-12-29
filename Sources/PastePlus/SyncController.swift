@@ -36,6 +36,8 @@ final class SyncController: ObservableObject {
     private var engine: SyncEngine?
     private var opening: Task<SyncEngine, Error>?
     private var current: Current?
+    /// `current` 记进历史后的内容哈希，用来看那条记录还在不在。没能记进去的为 nil。
+    private var recorded: (fingerprint: String, hash: Task<String?, Never>)?
     private var sharing: Task<ClipboardSource?, Never>?
     private var shareNumber = 0
     private var publishedNumber = 0
@@ -310,8 +312,10 @@ final class SyncController: ObservableObject {
             current = Current(
                 fingerprint: clip.fingerprint, changeCount: changeCount, isFormatted: content.html != nil || content.rtf != nil
             )
+            let hash = contentHash(of: payload)
+            recorded = (clip.fingerprint, hash)
             let publication = await engine.publish(clip)
-            if let id = publication.id { remember(id, payload) }
+            if let id = publication.id { published = published.suffix(49) + [(id, hash)] }
             if publication.isSent {
                 for device in status.devices where device.connection.isConnected { pulses.send(SyncPulse(deviceID: device.id, isOutgoing: true)) }
             }
@@ -321,10 +325,9 @@ final class SyncController: ObservableObject {
         return task
     }
 
-    private func remember(_ id: SyncTimestamp, _ payload: ClipboardPayload) {
+    private func contentHash(of payload: ClipboardPayload) -> Task<String?, Never> {
         let limits = settingsLimits
-        let hash = Task.detached(priority: .utility) { try? ClipboardRecordFactory.record(from: payload, limits: limits).contentHash }
-        published = published.suffix(49) + [(id, hash)]
+        return Task.detached(priority: .utility) { try? ClipboardRecordFactory.record(from: payload, limits: limits).contentHash }
     }
 
     private var settingsLimits: ClipboardHistoryLimits { appState?.settings.historyLimits ?? .default }
@@ -346,12 +349,15 @@ final class SyncController: ObservableObject {
         }.value
     }
 
-    /// 剪贴板上现在是不是这份内容。
+    /// 剪贴板上现在是不是这份内容，历史里也还有。历史里已经删掉的要再收一次，不然能粘贴却找不到。
     private func holds(_ fingerprint: String) async -> Bool {
         let clipboard = ClipboardCoordinator.shared
         clipboard.checkNow()
         _ = await Self.settle(sharing)
-        if let current, current.changeCount == clipboard.pasteboard.changeCount { return current.fingerprint == fingerprint }
+        if let current, current.changeCount == clipboard.pasteboard.changeCount {
+            guard current.fingerprint == fingerprint else { return false }
+            return await isStillRecorded(fingerprint)
+        }
         guard let content = clipboard.unsharedContent else { return false }
         return await Task.detached(priority: .userInitiated) {
             let clip = try? SyncLocalClip.prepare(
@@ -359,6 +365,13 @@ final class SyncController: ObservableObject {
             )
             return clip?.fingerprint == fingerprint
         }.value
+    }
+
+    /// 暂停记录，或者本来就没能记进去的，再收一次也不会有，算作还在。
+    private func isStillRecorded(_ fingerprint: String) async -> Bool {
+        guard let appState, !appState.settings.isMonitoringPaused,
+              let recorded, recorded.fingerprint == fingerprint, let hash = await recorded.hash.value else { return true }
+        return await appState.fetchRecord(contentHash: hash) != nil
     }
 
     private func explain(_ error: Error) {
@@ -489,18 +502,27 @@ final class SyncController: ObservableObject {
     /// 记进本机历史，来源是那台设备和当时在用的应用。一条一条来，不和本机的复制抢位置。
     private func record(_ clip: SyncIncomingClip) {
         // 有人指定发到这里来的，暂停记录时也要记下，不然找不到。
-        guard let appState, clip.isDirect || !appState.settings.isMonitoringPaused,
-              let payload = ClipboardSyncContent.payload(for: clip.content) else {
+        guard let appState, clip.isDirect || !appState.settings.isMonitoringPaused else {
+            DiagnosticLogger.info(.sync, "received \(clip.content.kind) not added to history: recording is paused")
+            return forget(clip.id)
+        }
+        guard let payload = ClipboardSyncContent.payload(for: clip.content) else {
+            DiagnosticLogger.warn(.sync, "received \(clip.content.kind) not added to history: unreadable")
             return forget(clip.id)
         }
         let transfer = incoming[clip.id]
         transfer?.hasArrived = true
         let previous = recording
-        recording = Task {
+        let saving = Task {
             await previous?.value
-            let saved = await appState.insertClipboardPayload(
+            return await appState.insertClipboardPayload(
                 payload, source: clip.origin.source, replacing: transfer?.item, copiedAt: clip.copiedAt
             )
+        }
+        if clip.fingerprint == current?.fingerprint { recorded = (clip.fingerprint, Task { await saving.value?.contentHash }) }
+        recording = Task {
+            let saved = await saving.value
+            if saved == nil { DiagnosticLogger.warn(.sync, "received \(clip.content.kind) not added to history: rejected or save failed") }
             if saved != nil, clip.copiedAt != nil { hud.didCatchUp(with: clip.origin.deviceID) }
             guard transfer != nil else { return }
             Task {

@@ -211,6 +211,24 @@ public sealed class SyncControllerTests : IDisposable
         Assert.Equal([("不一样的", "甲 · 记事本"), ("一样的", "记事本")], b.Records.Select(record => (record.Text, record.Source.Label)));
     }
 
+    /// <summary>剪贴板上还有、历史里已经删掉的内容，别的电脑又复制了一次：能粘贴，历史里也要找得到。</summary>
+    [Fact]
+    public async Task DeletedCardComesBackWhenCopiedAgainElsewhere()
+    {
+        var (a, b) = await SyncDesktop.PairAsync(_bench);
+        // 乙不发送，自己也复制了同样的内容，又从历史里删掉。
+        b.Settings.Update(settings => settings with { Sync = settings.Sync with { SendsClipboard = false } });
+        b.Copy("一样的");
+        await b.Until("处理完自己的复制", me => me.Records.Count == 1);
+        b.Do(me => me.History.Delete(me.Records[0]));
+
+        a.Copy("一样的");
+        await b.Until("重新记进历史", me => me.Records.Count == 1);
+        Assert.Equal(("一样的", "甲 · 记事本"), (b.Records[0].Text, b.Records[0].Source.Label));
+        // 剪贴板上本来就是它，不用重写。
+        Assert.Equal(0, b.Read(me => me.Clipboard.ReceivedCount));
+    }
+
     // ───────────── 别的工具也在搬运剪贴板 ─────────────
 
     /// <summary>远程桌面之类的工具也把内容搬到了乙，这时乙上开着的正好是 PastePlus 自己：历史里不能变成“未知来源”，也不能再发回去。</summary>
