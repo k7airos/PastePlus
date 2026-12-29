@@ -885,9 +885,10 @@ public sealed partial class HistoryStore : IDisposable
                             var mergedSource = existing is { SourceName: null, SourceBundle: null, SourceDevice: null }
                                 ? incoming.Source
                                 : existing.Source;
-                            var mergedOcrText = !string.IsNullOrEmpty(existing.OcrText) ? existing.OcrText : incoming.OcrText;
-                            var mergedOcrIndexed = !string.IsNullOrEmpty(existing.OcrText)
-                                ? existing.OcrIndexedAt
+                            var hasIncomingOcr = string.IsNullOrEmpty(existing.OcrText) && !string.IsNullOrEmpty(incoming.OcrText);
+                            var mergedOcrText = hasIncomingOcr ? incoming.OcrText : existing.OcrText;
+                            var mergedOcrIndexed = hasIncomingOcr
+                                ? incoming.OcrIndexedAt
                                 : (existing.OcrIndexedAt ?? incoming.OcrIndexedAt);
                             var merged = existing with
                             {

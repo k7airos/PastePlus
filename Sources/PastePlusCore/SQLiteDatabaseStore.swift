@@ -425,7 +425,7 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         if incoming.imagePath == nil { incoming.imagePath = existing?.imagePath }
         if incoming.lastUsedAt == nil { incoming.lastUsedAt = existing?.lastUsedAt }
         if let existing {
-            incoming.favoritedAt = existing.favoritedAt
+            incoming.favoritedAt = existing.favoritedAt ?? incoming.favoritedAt
             // 从其他设备收到的内容按复制的时间入库，传完时可能已经有更近的一次复制。
             incoming.createdAt = max(incoming.createdAt, existing.createdAt)
             // 这次看不出来源，就还记着上次的。
@@ -437,7 +437,8 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         var cleanupPlan: CleanupPlan?
         try transaction {
             try insertOrReplaceRecord(incoming)
-            if let groupID {
+            if let groupID,
+               try queryInt("SELECT COUNT(*) FROM clipboard_groups WHERE id = ?", bindings: [.text(groupID.uuidString)]) > 0 {
                 try insertMembership(recordIDs: [id], groupID: groupID, date: incoming.createdAt)
             }
             try recordChange()
