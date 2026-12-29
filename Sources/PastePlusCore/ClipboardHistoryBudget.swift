@@ -190,9 +190,14 @@ public enum ClipboardHistoryBudget {
         }
 
         var imageReferenceCount: [String: Int] = [:]
+        var allImageSizes = initialImageSizes
         for record in records {
             guard let path = record.imagePath else { continue }
-            imageReferenceCount[normalizedPath(path), default: 0] += 1
+            let key = normalizedPath(path)
+            imageReferenceCount[key, default: 0] += 1
+            if allImageSizes[key] == nil {
+                allImageSizes[key] = fileSize(path: path) ?? 0
+            }
         }
         var removedImageReferenceCount: [String: Int] = [:]
         for record in removed {
@@ -205,7 +210,7 @@ public enum ClipboardHistoryBudget {
         let preview = HistoryCleanupPreview(
             recordCount: removed.count,
             textBytes: removed.reduce(0) { $0 + Int64($1.text?.utf8.count ?? 0) },
-            imageBytes: freedImagePaths.reduce(0) { total, path in total + (initialImageSizes[path] ?? 0) },
+            imageBytes: freedImagePaths.reduce(0) { total, path in total + (allImageSizes[path] ?? 0) },
             reason: reasons.joined(separator: "、")
         )
         return (removedIDs, removed, preview)
