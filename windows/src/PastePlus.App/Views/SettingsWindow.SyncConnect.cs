@@ -185,7 +185,7 @@ public sealed partial class SettingsWindow
             {
                 SyncMessage(L("在另一台电脑上点「连接另一台电脑 › 不在同一个 Wi-Fi」，填上它", "On the other computer, click Connect Another Computer, then On a different network, and enter this")),
                 SyncLine(code, copySlot),
-                SyncText(L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. ") + SyncSharingNote),
+                SyncText(L("24 小时内有效，只能用一次。请只用来连接自己的电脑。", "Works once within 24 hours. Use it only for your own computers. ") + SyncSharingNote),
             },
         };
     }
@@ -266,7 +266,7 @@ public sealed partial class SettingsWindow
 
     /// <summary>点头连接之前就说清楚：连上以后，新复制的内容会互相自动同步。</summary>
     private static string SyncSharingNote =>
-        L("连上后，两边新复制的内容会自动同步。", "Once connected, anything newly copied on either side syncs automatically.");
+        L("连上后，两边的全部电脑会互相看到，新复制的内容自动同步。", "Once connected, all computers on both sides can see each other, and new copies sync automatically.");
 
     /// <summary>连接中、核对数字、连好了，或者没有连上。</summary>
     private StackPanel BuildSyncPairing()

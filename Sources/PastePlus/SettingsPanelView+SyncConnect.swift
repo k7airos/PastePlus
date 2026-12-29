@@ -101,7 +101,7 @@ struct SyncConnectPanel: View {
                         }
                         .buttonStyle(CapsuleActionButtonStyle(isProminent: !hasCode))
                     }
-                    SyncSharingNote(lead: L("24 小时内有效，只能用一次，只发给要连接的人。", "Works once within 24 hours. Only give it to the person you're connecting with. "))
+                    SyncSharingNote(lead: L("24 小时内有效，只能用一次。请只用来连接自己的电脑。", "Works once within 24 hours. Use it only for your own computers. "))
                 } else {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
@@ -220,7 +220,7 @@ struct SyncSharingNote: View {
     var lead = ""
 
     var body: some View {
-        Text(lead + L("连上后，两边新复制的内容会自动同步。", "Once connected, anything newly copied on either side syncs automatically."))
+        Text(lead + L("连上后，两边的全部电脑会互相看到，新复制的内容自动同步。", "Once connected, all computers on both sides can see each other, and new copies sync automatically."))
             .font(PanelDesign.captionFont)
             .foregroundStyle(PanelDesign.textMuted)
             .fixedSize(horizontal: false, vertical: true)
