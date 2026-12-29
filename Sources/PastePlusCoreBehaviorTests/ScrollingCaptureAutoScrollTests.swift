@@ -13,6 +13,7 @@ enum ScrollingCaptureAutoScrollTests {
         stallAtFirstStripPausesWithoutExporting()
         progressResetsStallCounterBeforeBottom()
         limitReachedStopsAutoScrollImmediately()
+        stripProgressExitsPausedByGapAndTerminalStatesStayImmutable()
         safeTargetPointAvoidsHUDOverlap()
     }
 
@@ -209,6 +210,33 @@ enum ScrollingCaptureAutoScrollTests {
         expectEqual(machine.state, .manual)
         expectEqual(machine.stripCount, 0)
         expectFalse(machine.hasUnresolvedGap)
+    }
+
+    private static func stripProgressExitsPausedByGapAndTerminalStatesStayImmutable() {
+        // Bug 4 regression: gap cleared directly via new strip progress must exit .pausedByGap -> .manual.
+        var gapMachine = ScrollingCaptureAutoScrollStateMachine()
+        gapMachine.recordStripProgress(stripCount: 1)
+        expectEqual(gapMachine.recordCoverageGap(true), .none)
+        expectEqual(gapMachine.start(), .none)
+        expectEqual(gapMachine.state, .pausedByGap)
+        gapMachine.recordStripProgress(stripCount: 2)
+        expectFalse(gapMachine.hasUnresolvedGap)
+        expectEqual(gapMachine.state, .manual)
+
+        // Bug 5 regression: terminal .finishedAtBottom must not be overwritten by late limit/gap callbacks.
+        var terminalMachine = ScrollingCaptureAutoScrollStateMachine(maxStallPulses: 2)
+        terminalMachine.recordStripProgress(stripCount: 2)
+        expectEqual(terminalMachine.start(), .startInjecting)
+        expectEqual(terminalMachine.recordPulseTick(), .injectPulse)
+        expectEqual(terminalMachine.recordPulseTick(), .injectPulse)
+        expectEqual(terminalMachine.recordPulseTick(), .stopAndFinish)
+        expectEqual(terminalMachine.state, .finishedAtBottom)
+
+        expectEqual(terminalMachine.recordLimitReached(), .none)
+        expectEqual(terminalMachine.state, .finishedAtBottom)
+        expectEqual(terminalMachine.recordCoverageGap(true), .none)
+        expectFalse(terminalMachine.hasUnresolvedGap)
+        expectEqual(terminalMachine.state, .finishedAtBottom)
     }
 
     private static func safeTargetPointAvoidsHUDOverlap() {

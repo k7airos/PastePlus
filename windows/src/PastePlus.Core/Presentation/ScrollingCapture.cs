@@ -313,6 +313,9 @@ internal sealed class ScrollingComparison : IDisposable
         /// <summary>第一行和最后一行对得上的位置，按下方那一帧的行号。</summary>
         internal int FirstMatch;
         internal int LastMatch;
+        /// <summary>切掉变化顶栏、底栏后保留下来的正文行区间，按下方那一帧的行号。</summary>
+        internal int SegmentStart;
+        internal int SegmentEnd;
         internal ScrollingCounts Agreeing;
         /// <summary>零散对不上的行数（文字，不是整块图片）。</summary>
         internal ScrollingCounts Scattered;
@@ -324,6 +327,8 @@ internal sealed class ScrollingComparison : IDisposable
         internal ScrollingCounts Disagreeing;
         /// <summary>两端当作变了样的顶栏、底栏切掉的部分里，对不上最多的一块有几行。</summary>
         internal int ExcludedRows;
+        /// <summary>切掉的两端里实际存在不一致的原始行数（不受 blockCap 封顶）。</summary>
+        internal int ExcludedSpan;
         /// <summary>切掉的部分横贯画面，像一条栏。只有个别块对不上的，多半是内容本来就不同。</summary>
         internal bool IsExcludedWide;
         internal bool IsTrusted;
@@ -398,20 +403,24 @@ internal sealed class ScrollingComparison : IDisposable
         MeasureBars(RowDetail(_previous));
         MarkPinnedCells();
         var bars = new ScrollingBars(_topBar, _bottomBar);
-        // 大半个画面带着内容原地不动，变化的那段里还有别的列也没动：页面停着，只是局部在动。
-        if ((bars.Top > _height / 3 || bars.Bottom > _height / 3 || bars.Top + bars.Bottom > _height / 2)
-            && HasStillColumnsInside() && ContentRows(default, bars) > _height / 6)
-        {
-            return new(0, Bars: bars);
-        }
         var match = Search();
         // 重复的表格里，大部分列看起来没动，其实是一样的字换了行。连它们一起比，往往就能分清。
         if (match.Shift is null && IncludeStillColumns()) match = Search();
         match = match with { Bars = bars };
-        if (match.Shift is null && knownBars is { } last && ContentRows(last, bars) > _height / 6)
+        if (match.Shift is null)
         {
-            // 上次滚动时会动的内容现在原地不动，说明没有滚动（中间那段在放视频）。
-            match = match with { Shift = 0 };
+            var known = knownBars ?? default;
+            var bodyStill = ContentRows(known, bars) > _height / 6;
+            // 大半个画面带着正文内容原地不动，变化的那段里还有别的列也没动：页面停着，只是局部在动。
+            // 或者上次滚动时会动的内容现在原地不动（中间那段在放视频）。
+            var pausedWithLocalMotion = (bars.Top > _height / 3 || bars.Bottom > _height / 3 || bars.Top + bars.Bottom > _height / 2)
+                && HasStillColumnsInside()
+                && bodyStill;
+            var pausedBeyondKnownBars = knownBars is not null && bodyStill;
+            if (pausedWithLocalMotion || pausedBeyondKnownBars)
+            {
+                match = match with { Shift = 0 };
+            }
         }
         return match;
     }
@@ -446,8 +455,11 @@ internal sealed class ScrollingComparison : IDisposable
         }
         var shift = best.Shift + offset;
         var footer = FooterRows(best);
-        // 静止的底栏整段留到最后；空间不够时只留确实挡住内容的部分。
-        if (_bottomBar > footer && _height - _bottomBar - shift > best.FirstMatch) footer = _bottomBar;
+        // 静止的底栏整段留到最后；若底部完全跟着滚动内容走（footer == 0），只承认严格静止且含内容的部分（_stillBottom），
+        // 不把靠 glassTolerance 放宽凑出的浅色表格线/空白误当成固定底栏，也不丢掉微滚下的真实底栏。
+        var stillBar = Math.Min(_bottomBar, _stillBottom);
+        var bar = footer > 0 ? _bottomBar : (stillBar > 0 && StillContentRows(_height - stillBar, _height) > 0 ? stillBar : 0);
+        if (bar > footer && _height - bar - shift > best.FirstMatch) footer = bar;
         return new(shift, footer);
     }
 
@@ -918,7 +930,8 @@ internal sealed class ScrollingComparison : IDisposable
         var disagreements = _disagreements.AsSpan(slot * _height, rows);
         var mask = BlockMask(blocks);
         var eighth = Math.Max(1, _height / 8);
-        var candidate = new Candidate(shift, slot, blocks) { Widespread = Math.Max(3, Math.Min(5, rows / eighth)) };
+        var usableRows = Math.Max(0, rows - _topBar - _bottomBar);
+        var candidate = new Candidate(shift, slot, blocks) { Widespread = Math.Max(1, Math.Min(5, usableRows / eighth)) };
 
         // 顶栏可能刚出现、变矮或还没吸住，底栏同理：允许从两端切掉一段对不上的行，再看剩下的部分。
         // 连成一片的不一致（动图、视频、还没加载的图片）只按一小段计，零散的不一致（文字对错行）逐行计。
@@ -969,6 +982,7 @@ internal sealed class ScrollingComparison : IDisposable
         }
         // 切掉的部分同样按段计。
         ScrollingCounts cut = default;
+        var excludedSpan = 0;
         run = default;
         for (var y = 0; y < rows; y++)
         {
@@ -978,10 +992,13 @@ internal sealed class ScrollingComparison : IDisposable
                 y = bestEnd;
                 if (y >= rows) break;
             }
-            var wrong = ScrollingCounts.Widen(disagreements[y] & mask);
+            var wrongBytes = disagreements[y] & mask;
+            if (wrongBytes != Vector128<byte>.Zero) excludedSpan++;
+            var wrong = ScrollingCounts.Widen(wrongBytes);
             run = (run + one) & wrong;
             cut += ~run.IsAbove(aboveCap) & wrong & one;
         }
+        candidate.ExcludedSpan = excludedSpan;
         int cutBlocks = 0, usedBlocks = 0;
         for (var block = 0; block < BlockCount; block++)
         {
@@ -996,6 +1013,8 @@ internal sealed class ScrollingComparison : IDisposable
         candidate.Places = places;
         candidate.FirstMatch = Math.Max(0, first);
         candidate.LastMatch = Math.Max(0, last);
+        candidate.SegmentStart = bestStart;
+        candidate.SegmentEnd = bestEnd;
         return candidate;
     }
 
@@ -1035,9 +1054,15 @@ internal sealed class ScrollingComparison : IDisposable
         {
             if (candidate.Has(block) && candidate.Agreeing[block] >= EvidenceRows(candidate.Shift) / 2) hasSolidBlock = true;
         }
+        var matchSpan = candidate.LastMatch - candidate.FirstMatch + 1;
+        // 避免吸顶栏单独对上后把下方整片不匹配正文按 blockCap 折算成很小的 ExcludedRows 切掉误判通过。
+        var spanOK = Math.Abs(candidate.Shift) > _height / 2
+            ? matchSpan >= candidate.ExcludedSpan * 3
+            : matchSpan * 2 >= candidate.ExcludedSpan * 3;
         candidate.IsTrusted = hasSolidBlock
             && agreeing * 3 >= Candidate.Total(candidate.Disagreeing, candidate.Blocks) * 7
-            && candidate.Matching >= candidate.ExcludedRows * (candidate.IsExcludedWide ? 1 : Math.Abs(candidate.Shift) <= _height / 10 ? 2 : 3);
+            && candidate.Matching >= candidate.ExcludedRows * (candidate.IsExcludedWide ? 1 : Math.Abs(candidate.Shift) <= _height / 10 ? 2 : 3)
+            && spanOK;
         return candidate;
     }
 
@@ -1120,9 +1145,14 @@ internal sealed class ScrollingComparison : IDisposable
             for (var block = 0; block < BlockCount; block++) if (a.Has(block) && (b.IsTrusted ? b.Scattered[block] >= 4 : b.Disagrees(block))) return true;
             return false;
         }
+        // 吸顶顶栏/底栏会跟着页面走一段再停住：正文位移切掉这段整行栏后，别让只在栏里对得上、正文对不上的小位移反过来否决正文。
+        var ignoreExcludedBar = a.IsTrusted && !b.IsTrusted && a.IsExcludedWide
+            && Math.Abs(b.Shift) < Math.Abs(a.Shift) && a.Shift * b.Shift >= 0;
+        var compareStart = ignoreExcludedBar ? Math.Max(start, a.SegmentStart - Math.Min(0, a.Shift)) : start;
+        var compareEnd = ignoreExcludedBar ? Math.Min(end, a.SegmentEnd - Math.Min(0, a.Shift)) : end;
         int aBase = a.Slot * _height + Math.Min(0, a.Shift), bBase = b.Slot * _height + Math.Min(0, b.Shift);
         int onlyA = 0, onlyB = 0, shared = 0;
-        for (var y = start; y < end; y++)
+        for (var y = compareStart; y < compareEnd; y++)
         {
             var aAgrees = _agreements[aBase + y] & mask;
             var bAgrees = _agreements[bBase + y] & mask;
@@ -1134,8 +1164,8 @@ internal sealed class ScrollingComparison : IDisposable
         if (onlyB != 0 || shared < EvidenceRows(0) / 2) return false;
         // 平滑渐变里相邻位移都“对得上”，按累计差值分高下。
         int aOffset = Math.Min(0, a.Shift), bOffset = Math.Min(0, b.Shift);
-        return Difference(b.Shift, start + bOffset, end + bOffset, a.Blocks)
-            >= Difference(a.Shift, start + aOffset, end + aOffset, a.Blocks) * 3 + shared * 16;
+        return Difference(b.Shift, compareStart + bOffset, compareEnd + bOffset, a.Blocks)
+            >= Difference(a.Shift, compareStart + aOffset, compareEnd + aOffset, a.Blocks) * 3 + shared * 16;
     }
 
     /// <summary>
@@ -1191,6 +1221,8 @@ public sealed class ScrollingCaptureSession : IDisposable
     private (ScrollingFrameFeatures Frame, int Offset)? _rewound;
     /// <summary>页面上次滚动时的固定栏。</summary>
     private ScrollingBars? _bars;
+    /// <summary>底栏持续存在期间观测到的最小底栏高度，用于截断帧剔除底栏上方偶发空白。</summary>
+    private int? _confirmedFooterHeight;
     private bool _reachedLimit;
 
     public ScrollingCaptureSession(int width, int height, int maximumHeight = ScrollingCapturePolicy.MaxOutputHeight)
@@ -1270,12 +1302,33 @@ public sealed class ScrollingCaptureSession : IDisposable
             _reachedLimit = true;
             return ScrollingStep.Limit;
         }
-        var footerRows = match.FooterRows;
-        HoldBack(footerRows);
         var rows = Math.Min(novelRows, remaining);
+        // 达到高度上限被截断时，底栏高度不超过静止固定底栏与此前已确认的最小底栏，避免截断帧把空白/周期行误留进底栏导致吞行。
+        int footerRows;
+        if (rows < novelRows)
+        {
+            var maxBar = match.Bars.Bottom;
+            if (Strips > 1) maxBar = Math.Min(maxBar, _footer?.Height ?? 0);
+            if (_confirmedFooterHeight is { } confirmed) maxBar = Math.Min(maxBar, confirmed);
+            footerRows = Math.Min(match.FooterRows, maxBar);
+        }
+        else
+        {
+            footerRows = match.FooterRows;
+        }
+        HoldBack(footerRows);
         _parts.Add(Slice(frame, ViewHeight - footerRows - novelRows, rows));
         _footer?.Dispose();
         _footer = footerRows > 0 ? Slice(frame, ViewHeight - footerRows, footerRows) : null;
+        if (footerRows == 0)
+        {
+            _confirmedFooterHeight = null;
+        }
+        else if (match.Bars.Bottom > 0)
+        {
+            var observed = Math.Min(footerRows, match.Bars.Bottom);
+            _confirmedFooterHeight = _confirmedFooterHeight is { } prev ? Math.Min(prev, observed) : observed;
+        }
         _anchor = features;
         _bars = match.Bars;
         _rewound = null;
