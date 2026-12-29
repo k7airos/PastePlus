@@ -12,10 +12,10 @@ public class SyncPacingTests
         Assert.Equal(1, queue.Window);
         Fetch(20, taking: 0.1);
         Assert.Equal(16, queue.Window);
-        // 不快不慢，保持原样。
+        // 不快不慢，保持原样；超过 4 秒就开始缩窗。
         Fetch(5, taking: 3);
         Assert.Equal(16, queue.Window);
-        Fetch(20, taking: 100);
+        Fetch(20, taking: 5);
         Assert.Equal((1, 0), (queue.Window, queue.Count));
 
         void Fetch(int count, double taking)
@@ -61,10 +61,12 @@ public class SyncPacingTests
         var picture = Add("截图", 30)!;
         for (var index = 0; index < 20; index++) Add($"文字 {index}");
         Assert.Equal([.. new[] { "视频", "截图" }, .. Enumerable.Range(12, 8).Select(index => $"文字 {index}")], Names());
-        // 大图占内存，一共只留 64 MB，但最后一份总是留着。
+        // 大图占内存，一共只留 64 MB（30+30+10 超出时淘汰最早一份），但最后一份总是留着。
         Add("第二张", 30);
-        Add("第三张", 30);
+        Add("第三张", 10);
         Assert.Equal(["视频", "第二张", "第三张"], Names().Where(name => !name.StartsWith("文字")));
+        Add("第四张", 30);
+        Assert.Equal(["视频", "第三张", "第四张"], Names().Where(name => !name.StartsWith("文字")));
         Add("很大的图", 70);
         Assert.Equal(["视频", "很大的图"], Names().Where(name => !name.StartsWith("文字")));
         Assert.Null(store.Blob(picture.Id));

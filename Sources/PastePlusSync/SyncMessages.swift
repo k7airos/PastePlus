@@ -225,7 +225,7 @@ public struct SyncDeviceRecord: Codable, Equatable, Sendable, Identifiable {
 
     /// 合并另一台设备手里的同一条记录：名字、颜色和地址各取较新的。
     /// - Returns: 内容有没有变化。只有时间变了不算，不值得再转告别人。
-    mutating func merge(_ other: SyncDeviceRecord) -> Bool {
+    package mutating func merge(_ other: SyncDeviceRecord) -> Bool {
         guard other.id == id, other.publicKey == publicKey else { return false }
         let before = (name, color, addresses)
         if other.renamedAt > renamedAt { (name, renamedAt) = (other.name, other.renamedAt) }

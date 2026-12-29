@@ -20,6 +20,8 @@ enum SyncBehaviorTests {
         relayPolicyRemembersAcrossRestarts()
         fetchingAdaptsToTheLine()
         unfinishedContentIsKept()
+        deviceRecordMergeAndColorsFollowRules()
+        try SyncPropertyTests.runAll()
         await relayPolicyNeverLoops()
         try await SyncEngineTests.runAll()
         print("Sync checks passed")
@@ -255,10 +257,10 @@ enum SyncBehaviorTests {
         expectEqual(queue.window, 1)
         fetch(20, taking: 0.1)
         expectEqual(queue.window, 16)
-        // 不快不慢，保持原样。
+        // 不快不慢，保持原样；超过 4 秒就开始缩窗。
         fetch(5, taking: 3)
         expectEqual(queue.window, 16)
-        fetch(20, taking: 100)
+        fetch(20, taking: 5)
         expectEqual(queue.window, 1)
 
         // 一秒 10 KB，共 1 MB。
@@ -299,10 +301,12 @@ enum SyncBehaviorTests {
         let picture = add("截图", 30)!
         for index in 0..<20 { _ = add("文字 \(index)", nil) }
         expectEqual(names, ["视频", "截图"] + (12..<20).map { "文字 \($0)" })
-        // 大图占内存，一共只留 64 MB，但最后一份总是留着。
+        // 大图占内存，一共只留 64 MB（30+30+10 超出时淘汰最早一份），但最后一份总是留着。
         _ = add("第二张", 30)
-        _ = add("第三张", 30)
+        _ = add("第三张", 10)
         expectEqual(names.filter { !$0.hasPrefix("文字") }, ["视频", "第二张", "第三张"])
+        _ = add("第四张", 30)
+        expectEqual(names.filter { !$0.hasPrefix("文字") }, ["视频", "第三张", "第四张"])
         _ = add("很大的图", 200)
         expectEqual(names.filter { !$0.hasPrefix("文字") }, ["视频", "很大的图"])
         expectNil(store.served(picture, 0, to: "bb", now: 1), "已经放掉的")
@@ -332,6 +336,55 @@ enum SyncBehaviorTests {
         }
         store.expire(now: 5000)
         expectEqual(names, ["最后一份"])
+    }
+
+    /// 设备记录合并与颜色分配的四条确定性规则（补齐公钥不匹配、LWW 交换律、同时间戳平局、顺序无关与用户色不被覆盖）。
+    private static func deviceRecordMergeAndColorsFollowRules() {
+        let pubA = Data(repeating: 0x11, count: 32)
+        let pubB = Data(repeating: 0x22, count: 32)
+        let base = SyncDeviceRecord(
+            id: "00000000000000aa", name: "甲", renamedAt: 10, platform: .mac, publicKey: pubA,
+            addedAt: 50, addresses: [SyncEndpoint(host: "10.0.0.1")], addressesAt: 10, color: 1, coloredAt: 10
+        )
+        // 1. 公钥不同：拒绝合并，内容不变。
+        var guarded = base
+        let alien = SyncDeviceRecord(
+            id: base.id, name: "冒充", renamedAt: 999, platform: .mac, publicKey: pubB,
+            addedAt: 1, addresses: [SyncEndpoint(host: "10.0.0.9")], addressesAt: 999, color: 5, coloredAt: 999
+        )
+        expectFalse(guarded.merge(alien))
+        expectEqual(guarded, base)
+
+        // 2. 名字、颜色、地址各取较新，addedAt 取较小，两个方向合并结果相同。
+        let peer = SyncDeviceRecord(
+            id: base.id, name: "乙", renamedAt: 20, platform: .mac, publicKey: pubA,
+            addedAt: 30, addresses: [SyncEndpoint(host: "10.0.0.2")], addressesAt: 5, color: 4, coloredAt: 25
+        )
+        var ab = base
+        expectTrue(ab.merge(peer))
+        var ba = peer
+        expectTrue(ba.merge(base))
+        expectEqual(ab, ba)
+        expectEqual(ab.name, "乙")
+        expectEqual(ab.addresses, [SyncEndpoint(host: "10.0.0.1")])
+        expectEqual(ab.addedAt, 30)
+
+        // 3. 时间戳相同：保留自己，返回 false。
+        let tie = SyncDeviceRecord(
+            id: base.id, name: "同刻名", renamedAt: 10, platform: .mac, publicKey: pubA,
+            addedAt: 50, addresses: [SyncEndpoint(host: "10.0.0.3")], addressesAt: 10, color: 3, coloredAt: 10
+        )
+        var tied = base
+        expectFalse(tied.merge(tie))
+        expectEqual(tied, base)
+
+        // 4. assign 与输入顺序无关；settle 不改用户选的颜色（coloredAt >= 1000）。
+        let d1 = SyncDeviceRecord(id: "0000000000000001", name: "一", renamedAt: 1, platform: .mac, publicKey: pubA, addedAt: 1, color: 2, coloredAt: 10_000)
+        let d2 = SyncDeviceRecord(id: "0000000000000002", name: "二", renamedAt: 1, platform: .mac, publicKey: pubB, addedAt: 2, color: nil, coloredAt: nil)
+        let d3 = SyncDeviceRecord(id: "0000000000000003", name: "三", renamedAt: 1, platform: .windows, publicKey: pubB, addedAt: 2, color: nil, coloredAt: nil)
+        expectEqual(SyncDeviceColor.assign(to: [d1, d2, d3]), SyncDeviceColor.assign(to: [d3, d1, d2]))
+        let collidingAuto = SyncDeviceRecord(id: "0000000000000000", name: "先来", renamedAt: 1, platform: .mac, publicKey: pubB, addedAt: 0, color: 2, coloredAt: 1)
+        expectNil(SyncDeviceColor.settle(d1, among: [collidingAuto]))
     }
 
     /// 用产品里的规则重跑设计阶段的模拟：几台电脑、几种别的剪贴板工具，人复制完之后离开、继续打字或继续点鼠标。
