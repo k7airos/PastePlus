@@ -366,7 +366,7 @@ public sealed partial class SettingsWindow
             CornerRadius = new CornerRadius(Math.Min(6, _palette.ControlCorner)),
             Background = Palette.Brush(_palette.Accent, 0.12),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = Glyph(section.Glyph, 12, _palette.Accent),
+            Child = new LineIcon(section.Icon, 12, Palette.Brush(_palette.Accent)),
         };
 
         var titleLabel = Label(entry.Title, 13, _palette.TextPrimary, FontWeights.Medium);

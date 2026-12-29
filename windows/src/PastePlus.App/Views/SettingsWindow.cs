@@ -47,7 +47,7 @@ public sealed partial class SettingsWindow : Window
 
     private enum SidebarGroup { Preferences, Features, System }
 
-    private sealed record Section(string Key, SidebarGroup Group, string TitleZh, string TitleEn, string Glyph)
+    private sealed record Section(string Key, SidebarGroup Group, string TitleZh, string TitleEn, string Icon)
     {
         public string Title => L(TitleZh, TitleEn);
     }
@@ -56,16 +56,16 @@ public sealed partial class SettingsWindow : Window
     // 快速操作已并入「快捷键 › 高级设置」；Windows 不需要 mac 的「权限」分区。
     private static readonly Section[] Sections =
     [
-        new("general", SidebarGroup.Preferences, "通用", "General", Icons.Settings),
-        new("theme", SidebarGroup.Preferences, "外观", "Appearance", Icons.Palette),
-        new("hotkeys", SidebarGroup.Preferences, "快捷键", "Shortcuts", Icons.Keyboard),
-        new("panels", SidebarGroup.Features, "面板", "Panels", Icons.Grid),
-        new("storage", SidebarGroup.Features, "历史与存储", "History & Storage", Icons.Storage),
-        new("sync", SidebarGroup.Features, "同步", "Sync", Icons.Sync),
-        new("screenshot", SidebarGroup.Features, "截图", "Screenshot", Icons.Image),
-        new("recording", SidebarGroup.Features, "录屏", "Recording", Icons.Record),
-        new("agents", SidebarGroup.Features, "AI 与 Agent", "AI & Agents", "\uE99A"),
-        new("support", SidebarGroup.System, "关于与支持", "About & Support", Icons.Help),
+        new("general", SidebarGroup.Preferences, "通用", "General", LineIcons.Settings),
+        new("theme", SidebarGroup.Preferences, "外观", "Appearance", LineIcons.Palette),
+        new("hotkeys", SidebarGroup.Preferences, "快捷键", "Shortcuts", LineIcons.Keyboard),
+        new("panels", SidebarGroup.Features, "面板", "Panels", LineIcons.Panels),
+        new("storage", SidebarGroup.Features, "历史与存储", "History & Storage", LineIcons.Storage),
+        new("sync", SidebarGroup.Features, "同步", "Sync", LineIcons.Sync),
+        new("screenshot", SidebarGroup.Features, "截图", "Screenshot", LineIcons.Capture),
+        new("recording", SidebarGroup.Features, "录屏", "Recording", LineIcons.Video),
+        new("agents", SidebarGroup.Features, "AI 与 Agent", "AI & Agents", LineIcons.Sparkles),
+        new("support", SidebarGroup.System, "关于与支持", "About & Support", LineIcons.Help),
     ];
 
     private readonly SettingsService _settings;
@@ -507,10 +507,7 @@ public sealed partial class SettingsWindow : Window
         var hasUnseenBadge = HasUnseenSectionBadge(section.Key)
             || (section.Key == "support" && _updates?.State.Status is UpdateStatus.Available or UpdateStatus.ReadyToRestart);
         var navCorner = Math.Min(7, _palette.ControlCorner);
-        var glyph = Glyph(section.Glyph, 14, _palette.TextMuted);
-        glyph.Width = 18;
-        glyph.Height = 18;
-        glyph.VerticalAlignment = VerticalAlignment.Center;
+        var icon = new LineIcon(section.Icon, 14, Palette.Brush(_palette.TextMuted)) { Margin = new Thickness(2) };
         var text = Label(section.Title, 13, _palette.TextSecondary, FontWeights.Normal);
         text.VerticalAlignment = VerticalAlignment.Center;
 
@@ -518,7 +515,7 @@ public sealed partial class SettingsWindow : Window
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        content.Children.Add(glyph);
+        content.Children.Add(icon);
         Grid.SetColumn(text, 1);
         content.Children.Add(text);
         // BETA 标记和“有新功能”的小圆点可以同时出现。
@@ -563,7 +560,7 @@ public sealed partial class SettingsWindow : Window
         void Paint()
         {
             var selected = !IsSearching && index == _section;
-            glyph.Foreground = Palette.Brush(selected ? _palette.Accent : _palette.TextMuted);
+            icon.Foreground = Palette.Brush(selected ? _palette.Accent : _palette.TextMuted);
             text.Foreground = Palette.Brush(selected ? _palette.TextPrimary : _palette.TextSecondary);
             text.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             selectionBar.Visibility = selected && showStyleBar ? Visibility.Visible : Visibility.Collapsed;

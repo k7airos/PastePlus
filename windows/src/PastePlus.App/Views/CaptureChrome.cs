@@ -157,28 +157,15 @@ internal sealed class CaptureChrome
 
     public Rectangle Divider() => new() { Width = 1, Height = 16, Fill = Palette.Brush(PanelStroke), VerticalAlignment = VerticalAlignment.Center };
 
-    /// <summary>工具按钮：28×28 圆形，图标 15；选中时填强调色。</summary>
-    public CaptureButton ToolButton(string glyph, string title, Action action) =>
-        new(this, Glyph(glyph, 15, LabelColor), title, action, square: true);
-
-    /// <summary>鼠标指针按钮（mac cursorarrow）。图标字体里没有稳妥的指针字形，直接画。</summary>
-    public CaptureButton PointerButton(string title, Action action)
-    {
-        var arrow = new Microsoft.UI.Xaml.Shapes.Polygon { Width = 10, Height = 15, Fill = Palette.Brush(LabelColor) };
-        foreach (var (x, y) in new (double, double)[] { (0, 0), (0, 12.5), (3, 9.8), (5, 14.5), (7.2, 13.5), (5.2, 9), (9.5, 9) })
-            arrow.Points.Add(new Windows.Foundation.Point(x, y));
-        return new(this, arrow, title, action, square: true);
-    }
-
-    /// <summary>文字/符号工具按钮：28×28，支持主题/选中反色。</summary>
-    public CaptureButton TextToolButton(string text, string title, Action action, double size = 14) =>
-        new(this, Text(text, size, LabelColor), title, action, square: true);
+    /// <summary>工具按钮：28×28 圆形，图标 15；选中时填强调色。图标取自 <see cref="LineIcons"/>。</summary>
+    public CaptureButton ToolButton(string icon, string title, Action action) =>
+        new(this, new LineIcon(icon, 15, Palette.Brush(LabelColor)), title, action, square: true);
 
     /// <summary>带文字的胶囊按钮（“取消”“开始录制”“停止”）。</summary>
-    public CaptureButton TextButton(string text, string title, Action action, string? glyph = null)
+    public CaptureButton TextButton(string text, string title, Action action, string? icon = null)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        if (glyph is not null) content.Children.Add(Glyph(glyph, 12, LabelColor));
+        if (icon is not null) content.Children.Add(new LineIcon(icon, 12, Palette.Brush(LabelColor)));
         content.Children.Add(Text(text, 12, LabelColor));
         return new CaptureButton(this, content, title, action, square: false);
     }
@@ -191,7 +178,7 @@ internal sealed class CaptureChrome
         return new Border
         {
             Height = 28,
-            Padding = new Thickness(7, 0, 7, 0),
+            Padding = new Thickness(6, 0, 6, 0),
             CornerRadius = new CornerRadius(Palette.CardCorner == 0 ? 0 : Math.Min(11, Palette.PillCorner)),
             Background = Palette.Brush(ChipFill),
             Child = row,
@@ -200,10 +187,10 @@ internal sealed class CaptureChrome
     }
 
     /// <summary>带图标和标题的滑块胶囊。数值槽固定 34 宽，拖动时不抖。</summary>
-    public Border SliderChip(string glyph, string title, double minimum, double maximum, double value, double width, Action<double> changed, Func<double, string>? format = null)
+    public Border SliderChip(string icon, string title, double minimum, double maximum, double value, double width, Action<double> changed, Func<double, string>? format = null)
     {
         var slider = new CompactSlider(this, minimum, maximum, value, width, title);
-        var parts = new List<UIElement> { Glyph(glyph, 11, LabelColor), Text(title, 11, LabelColor) };
+        var parts = new List<UIElement> { new LineIcon(icon, 10, Palette.Brush(LabelColor)), Text(title, 11, LabelColor) };
         if (format is not null)
         {
             var number = Text(format(value), 11, LabelColor);
@@ -325,18 +312,16 @@ internal sealed class CaptureButton
     {
         var text = Palette.Brush(_primary ? palette.AccentForeground : _chrome.LabelColor);
         var icon = Palette.Brush(_primary ? palette.AccentForeground : selected ? palette.Accent : _chrome.LabelColor);
-        Recolor(_content, icon, text, iconOnly: _content is not Panel);
+        Recolor(_content, icon, text);
     }
 
-    private static void Recolor(UIElement element, Brush icon, Brush text, bool iconOnly)
+    private static void Recolor(UIElement element, Brush icon, Brush text)
     {
         switch (element)
         {
-            case FontIcon glyph: glyph.Foreground = icon; break;
-            // 单个字符当图标用（步数图章、AI 星标）时跟图标同色。
-            case TextBlock block: block.Foreground = iconOnly ? icon : text; break;
-            case Microsoft.UI.Xaml.Shapes.Polygon shape: shape.Fill = icon; break;
-            case Panel panel: foreach (var child in panel.Children) Recolor(child, icon, text, iconOnly); break;
+            case LineIcon line: line.Foreground = icon; break;
+            case TextBlock block: block.Foreground = text; break;
+            case Panel panel: foreach (var child in panel.Children) Recolor(child, icon, text); break;
         }
     }
 }

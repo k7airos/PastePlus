@@ -468,10 +468,12 @@ internal sealed class SyncRouteBadge
 {
     private const double Side = 24;
 
+    private readonly LineIcon _mesh;
     private readonly FontIcon _glyph;
 
     public SyncRouteBadge(Palette palette, bool animates)
     {
+        _mesh = new LineIcon(LineIcons.Mesh, 12, Palette.Brush(palette.TextSecondary));
         _glyph = Glyph(Icons.Wifi, 11, palette.TextSecondary);
         (_glyph.HorizontalAlignment, _glyph.VerticalAlignment) = (HorizontalAlignment.Center, VerticalAlignment.Center);
         Element = new Border
@@ -487,9 +489,11 @@ internal sealed class SyncRouteBadge
 
     public void Update(SyncConnection connection)
     {
-        var glyph = connection switch { SyncConnection.Lan => Icons.Wifi, SyncConnection.Tailscale => Icons.Network, SyncConnection.Other => Icons.Link, _ => null };
-        if (glyph is not null) _glyph.Glyph = glyph;
-        Element.Opacity = glyph is null ? 0 : 1;
+        if (connection is SyncConnection.Lan or SyncConnection.Other) _glyph.Glyph = connection == SyncConnection.Lan ? Icons.Wifi : Icons.Link;
+        var isDirect = connection is SyncConnection.Lan or SyncConnection.Tailscale or SyncConnection.Other;
+        // 淡出时保留原来的图标，不让它先跳成别的。
+        if (isDirect) Element.Child = connection == SyncConnection.Tailscale ? _mesh : _glyph;
+        Element.Opacity = isDirect ? 1 : 0;
     }
 
     public void Place(Point center)
