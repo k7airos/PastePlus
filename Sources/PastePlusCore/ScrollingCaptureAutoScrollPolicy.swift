@@ -224,12 +224,16 @@ public struct ScrollingCaptureAutoScrollStateMachine: Equatable, Sendable {
 
     /// Records the latest accepted strip count from the stitcher.
     /// Only advances beyond strip 1 (`newStripCount > stripCount && newStripCount > 1`) count as downward scroll progress.
+    /// Trusted strip progress also clears any unresolved coverage gap and exits `.pausedByGap` back to `.manual`
+    /// without unexpectedly auto-resuming.
     public mutating func recordStripProgress(stripCount newStripCount: Int) {
         let clamped = max(0, newStripCount)
         if clamped > stripCount && clamped > 1 {
             stripCount = clamped
             hasUnresolvedGap = false
-            if state == .running {
+            if state == .pausedByGap {
+                state = .manual
+            } else if state == .running {
                 progressedSinceLastPulse = true
                 stallPulseCount = 0
             }
@@ -243,6 +247,7 @@ public struct ScrollingCaptureAutoScrollStateMachine: Equatable, Sendable {
     /// without unexpectedly resuming auto-scroll on its own.
     @discardableResult
     public mutating func recordCoverageGap(_ hasGap: Bool) -> ScrollingCaptureAutoScrollAction {
+        guard state != .finishedAtBottom && state != .finishedAtLimit else { return .none }
         hasUnresolvedGap = hasGap
         if hasGap {
             guard state == .running else { return .none }
@@ -260,8 +265,10 @@ public struct ScrollingCaptureAutoScrollStateMachine: Equatable, Sendable {
     /// Records that the stitcher reached max strips or max output height.
     @discardableResult
     public mutating func recordLimitReached() -> ScrollingCaptureAutoScrollAction {
+        guard state != .finishedAtBottom && state != .finishedAtLimit else { return .none }
         let wasRunning = (state == .running)
         state = .finishedAtLimit
+        hasUnresolvedGap = false
         clearPulseTracking()
         return wasRunning ? .stopInjecting : .none
     }

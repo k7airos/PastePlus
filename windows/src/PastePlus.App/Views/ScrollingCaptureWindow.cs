@@ -268,6 +268,7 @@ internal sealed class ScrollingCaptureWindow : Window
         {
             if (_closed) return;
             _label.Text = strips <= 1 ? L("长截图 · 滚动内容", "Long Screenshot · Scroll content") : L($"已捕获 {strips} 段 · 约 {height}px", $"{strips} strips · ~{height}px");
+            var wasGapPaused = _autoScrollMachine.State == ScrollingAutoScrollState.PausedByGap;
             if (step is ScrollingStep.Kept or ScrollingStep.Limit)
                 _autoScrollMachine.RecordStripProgress(strips);
 
@@ -300,6 +301,8 @@ internal sealed class ScrollingCaptureWindow : Window
             }
             else if (!_autoScrollMachine.IsRunning && _autoScrollMachine.State is ScrollingAutoScrollState.Manual)
             {
+                if (wasGapPaused)
+                    UpdateAutoScrollButton();
                 _hint.Text = DefaultHint;
             }
             FitToContent();

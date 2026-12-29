@@ -210,7 +210,11 @@ public sealed class ScrollingAutoScrollStateMachine
         {
             StripCount = clamped;
             HasUnresolvedGap = false;
-            if (State == ScrollingAutoScrollState.Running)
+            if (State == ScrollingAutoScrollState.PausedByGap)
+            {
+                State = ScrollingAutoScrollState.Manual;
+            }
+            else if (State == ScrollingAutoScrollState.Running)
             {
                 _progressedSinceLastPulse = true;
                 StallPulseCount = 0;
@@ -224,6 +228,8 @@ public sealed class ScrollingAutoScrollStateMachine
 
     public ScrollingAutoScrollAction RecordCoverageGap(bool hasGap)
     {
+        if (State is ScrollingAutoScrollState.FinishedAtBottom or ScrollingAutoScrollState.FinishedAtLimit)
+            return ScrollingAutoScrollAction.None;
         HasUnresolvedGap = hasGap;
         if (hasGap)
         {
@@ -239,8 +245,11 @@ public sealed class ScrollingAutoScrollStateMachine
 
     public ScrollingAutoScrollAction RecordLimitReached()
     {
+        if (State is ScrollingAutoScrollState.FinishedAtBottom or ScrollingAutoScrollState.FinishedAtLimit)
+            return ScrollingAutoScrollAction.None;
         var wasRunning = State == ScrollingAutoScrollState.Running;
         State = ScrollingAutoScrollState.FinishedAtLimit;
+        HasUnresolvedGap = false;
         ClearPulseTracking();
         return wasRunning ? ScrollingAutoScrollAction.StopInjecting : ScrollingAutoScrollAction.None;
     }

@@ -201,6 +201,35 @@ public sealed class ScrollingAutoScrollTests
     }
 
     [Fact]
+    public void StripProgressExitsPausedByGapAndTerminalStatesStayImmutable()
+    {
+        // Bug 4 regression: 新条带直接消除缺口时必须退出 PausedByGap -> Manual，不卡死在缺口暂停态。
+        var gapMachine = new ScrollingAutoScrollStateMachine();
+        gapMachine.RecordStripProgress(1);
+        Assert.Equal(ScrollingAutoScrollAction.None, gapMachine.RecordCoverageGap(true));
+        Assert.Equal(ScrollingAutoScrollAction.None, gapMachine.Start());
+        Assert.Equal(ScrollingAutoScrollState.PausedByGap, gapMachine.State);
+        gapMachine.RecordStripProgress(2);
+        Assert.False(gapMachine.HasUnresolvedGap);
+        Assert.Equal(ScrollingAutoScrollState.Manual, gapMachine.State);
+
+        // Bug 5 regression: 终态 FinishedAtBottom 不得被迟到的 Limit / Gap 回调覆写。
+        var terminalMachine = new ScrollingAutoScrollStateMachine(maxStallPulses: 2);
+        terminalMachine.RecordStripProgress(2);
+        Assert.Equal(ScrollingAutoScrollAction.StartInjecting, terminalMachine.Start());
+        Assert.Equal(ScrollingAutoScrollAction.InjectPulse, terminalMachine.RecordPulseTick());
+        Assert.Equal(ScrollingAutoScrollAction.InjectPulse, terminalMachine.RecordPulseTick());
+        Assert.Equal(ScrollingAutoScrollAction.StopAndFinish, terminalMachine.RecordPulseTick());
+        Assert.Equal(ScrollingAutoScrollState.FinishedAtBottom, terminalMachine.State);
+
+        Assert.Equal(ScrollingAutoScrollAction.None, terminalMachine.RecordLimitReached());
+        Assert.Equal(ScrollingAutoScrollState.FinishedAtBottom, terminalMachine.State);
+        Assert.Equal(ScrollingAutoScrollAction.None, terminalMachine.RecordCoverageGap(true));
+        Assert.False(terminalMachine.HasUnresolvedGap);
+        Assert.Equal(ScrollingAutoScrollState.FinishedAtBottom, terminalMachine.State);
+    }
+
+    [Fact]
     public void SafeTargetPointAvoidsHudOverlap()
     {
         var center = ScrollingAutoScrollPolicy.SafeTargetPoint(100, 100, 600, 500, (250, 10, 650, 80));
