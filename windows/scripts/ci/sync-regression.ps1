@@ -895,15 +895,18 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
             Snap '31-sync-ticket' 1500
             [SyncInput]::Chord(0x1B)
 
-            # 用上以后还能接着改：地址写在那一行里，点开时已经填好。
+            # 用上以后还能接着改：地址写在那一行里，点开时已经填好。小卡片里也有一个「更改…」，等它关好再点。
+            [void](Wait-Until '小卡片关好' { $null -eq (Find-Element $settings '^4 号机$' 1) })
             [void](Require-Element $settings '127\.0\.0\.1:45711' '写着现在用的是哪一台服务器')
             Press '^更改…$'
             $filled = (Require-Element $settings '^服务器地址$' '改服务器的表单').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
             Assert ($filled -match '45711') '原来的地址已经填好'
             [void](Require-Element $settings '^保存$' '按钮写的是保存')
+            Scroll-Page -120
             Snap '31-sync-server-change'
             Press '^取消$'
             [void](Require-Element $settings '^更改…$' '取消以后什么都没变')
+            Scroll-Page 120
 
             # 两台不在同一个网络，今天的流量又用完了：没传完的留着，恢复后自动接着传。
             [void](Wait-Until '另一台也连上服务器' { $script:peerStatus.relay -eq 'Online' })
