@@ -149,6 +149,9 @@ func (s *session) close(code int, reason string) {
 
 	timer.Stop()
 	server := s.server
+	if code == closePolicy || code == closeBusy {
+		server.refused.add("session", reason)
+	}
 	server.mu.Lock()
 	delete(server.sessions, s)
 	for _, token := range s.tokens {
@@ -184,6 +187,7 @@ func (s *server) serveSession(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if seat == nil {
 		release()
+		s.refused.add("session", "unknown")
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
@@ -469,7 +473,17 @@ func (l boundedListener) Accept() (net.Conn, error) {
 		if !s.config.trustProxy {
 			source = sourceKey(conn.RemoteAddr().String())
 		}
-		if s.conns.Add(1) > s.maxConns || s.guard.at(noConnections) || !s.welcome(source) {
+		reason := ""
+		switch {
+		case s.conns.Add(1) > s.maxConns:
+			reason = "full"
+		case s.guard.at(noConnections):
+			reason = "memory"
+		case !s.welcome(source):
+			reason = "crowded"
+		}
+		if reason != "" {
+			s.refused.add("connect", reason)
 			s.conns.Add(-1)
 			conn.Close()
 			continue

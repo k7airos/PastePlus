@@ -97,6 +97,8 @@ type memoryGuard struct {
 	limit int64
 	usage func() int64
 	level atomic.Int32
+	// 上次问过以后，最紧张的时候到了哪一步。
+	peak atomic.Int32
 }
 
 func (g *memoryGuard) check() pressure {
@@ -111,8 +113,13 @@ func (g *memoryGuard) check() pressure {
 		level = noBulk
 	}
 	g.level.Store(int32(level))
+	if int32(level) > g.peak.Load() {
+		g.peak.Store(int32(level))
+	}
 	return level
 }
+
+func (g *memoryGuard) worst() pressure { return pressure(g.peak.Swap(g.level.Load())) }
 
 func (g *memoryGuard) at(level pressure) bool { return pressure(g.level.Load()) >= level }
 
@@ -237,7 +244,8 @@ const (
 	failureEntries = 20_000
 )
 
-func (f *failures) add(key string) {
+// add 记一次。刚好猜满次数、从现在起不再理它时返回 true。
+func (f *failures) add(key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.m == nil {
@@ -245,7 +253,7 @@ func (f *failures) add(key string) {
 	}
 	if entry := f.m[key]; entry != nil && time.Since(entry.since) < failureWindow {
 		entry.count++
-		return
+		return entry.count == maxFailures
 	}
 	if len(f.m) >= failureEntries {
 		for old, entry := range f.m {
@@ -255,6 +263,7 @@ func (f *failures) add(key string) {
 		}
 	}
 	f.m[key] = &failure{count: 1, since: time.Now()}
+	return false
 }
 
 func (f *failures) blocked(key string) bool {

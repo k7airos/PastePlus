@@ -23,7 +23,7 @@ docker compose up -d --build
 curl https://你的域名/healthz   # 看到 ok 就好了，第一次要等几秒申请证书
 ```
 
-然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 不在同一 Wi-Fi 也能同步」，在「自己的服务器」里填上域名和准入码。其他电脑会自动跟上。
+然后在任意一台电脑上打开「PastePlus → 设置 → 同步 → 更多 → 用自己的服务器」，填上域名和准入码。其他开着的电脑会自动跟上；原来用早早集市的，也是在这里直接换。
 
 要添加不在同一个网络的新电脑：在已有的电脑上点「添加设备 → 生成连接码」，在新电脑上点「加入已有的设备」，把连接码整段粘贴进去。它自己会带上服务器的地址，不用另外填准入码。
 
@@ -129,6 +129,21 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 - 先不够用的几乎总是带宽，不是内存或处理器。
 - 上面 2 GB 那一行是按同样的算法推出来的，没有带 HTTPS 实测。
 
+## 看它好不好
+
+日志每分钟一行总数：在线几台、内存、流量、试用和付费各多少份。拒绝过谁的话再多一行，只有原因和次数，例如 `refused signin:access=3 session:quota=1`，不写地址、设备和准入码。
+
+| 前半段 | 什么时候 |
+| --- | --- |
+| `connect` | 还没登录就挡住：`crowded` 同一来源连接太多，`blocked` 猜错太多次，`full` 总连接数满了，`memory` 内存紧张 |
+| `signin` `redeem` `trial` `meet` | 登录、填卡号、领试用、用连接码加入：`access` 不对或停用，`expired` 到期，`devices` 台数满了，`full` 名额满了，`invite` 连接码不对 |
+| `open` `session` `drop` `invite` | 请求接通、传到一半、被请下线、登记连接码：`quota` 今天的流量用完，`month` 这个月的用完，`closed` 整台服务器的用完，`offline` 对方不在 |
+| `shop` `guess` | 店铺接口被拒；`guess` 是有来源猜满了次数，刚刚被挡住 |
+
+把 `RELAY_ALERT_WEBHOOK` 填成飞书群机器人的地址，下面这些会发到群里，同一件事隔一阵子才再说一次：有人反复试卡号、最近一小时的流量是平均的 3 倍以上、整台服务器的流量用到 80%、内存紧张、试用名额快满或今天的发完了。机器人的安全设置选「自定义关键词」，填「提醒」。没填的话只写进日志。
+
+服务器断网或停机时，它自己发不出消息。要在另一台机器上定时看 `GET /healthz`。
+
 ## 不用 Docker
 
 需要 Go 1.27 以上。`go build -o pasteplus-relay .`，然后：
@@ -173,7 +188,7 @@ cp .env.example .env      # set your domain and an access code
 docker compose up -d --build
 ```
 
-Then open PastePlus → Settings → Sync → Sync Across Different Networks on one computer, choose Your Own Server, and enter the domain and access code. Your other computers follow automatically. To add a computer on another network, click Add Device, then Get a Code, and paste the whole code on the new computer.
+Then open PastePlus → Settings → Sync → More → Use Your Own Server on one computer, and enter the domain and access code. You can switch from Z-Market here too. Your other computers follow automatically. To add a computer on another network, click Add Device, then Get a Code, and paste the whole code on the new computer.
 
 To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes and turn them off over HTTPS, as in the `curl` examples above. Set `RELAY_ADMIN_FROM` to your shop's address as well, and everyone else gets 404. The tables above list all limits and measured capacity.
 
@@ -184,3 +199,5 @@ When someone enters a new code in PastePlus, they choose Renew or Switch. Renew 
 In PastePlus, the access code is called an invite code.
 
 Avoid putting another reverse proxy in front: its memory isn't covered by the relay's limits.
+
+Once a minute the log gets one line of totals and, if anyone was turned away, one more line such as `refused signin:access=3 session:quota=1`: reasons and counts only, never addresses, devices or codes. Set `RELAY_ALERT_WEBHOOK` to a Feishu or Lark group bot to be told about code guessing, unusual traffic, tight memory and trials running out (messages are in Chinese and always contain “提醒”, which you can use as the bot's keyword). A server that is down can't send anything, so check `GET /healthz` from another machine.

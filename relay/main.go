@@ -82,6 +82,7 @@ func serve(arguments []string) error {
 	text(flags, &c.code, "code", "", "a single access code shared by all your devices")
 	text(flags, &c.adminKey, "admin-key", "", "lets a shop create codes and turn them off over HTTPS; at least 32 characters, empty for off")
 	text(flags, &adminFrom, "admin-from", "", "addresses that may use -admin-key, separated by commas, for example 203.0.113.7 or 203.0.113.0/24; everyone else gets 404, empty for anyone")
+	text(flags, &c.alertWebhook, "alert-webhook", "", "Feishu or Lark group bot address that gets a message when something looks wrong, empty for log only")
 	toggle(flags, &c.open, "open", "let anyone in without a code; quotas then apply per address")
 	text(flags, &c.usageFile, "usage", "", "file that keeps daily and monthly traffic per code")
 	toggle(flags, &c.trustProxy, "trust-proxy", "take the client address from X-Forwarded-For")
@@ -102,6 +103,9 @@ func serve(arguments []string) error {
 	number(flags, &memoryMB, "memory-mb", 0, "memory this process may use, 0 to detect")
 	flags.Parse(arguments)
 
+	if c.alertWebhook != "" && !strings.HasPrefix(c.alertWebhook, "https://") {
+		return errors.New("-alert-webhook must start with https://")
+	}
 	c.host = hostName(c.host)
 	c.perAddress = int(perAddress)
 	c.memory = memoryMB << 20

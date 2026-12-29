@@ -30,6 +30,8 @@ type config struct {
 	adminFrom []netip.Prefix
 	code      string
 	open      bool
+	// 飞书群机器人的地址，不对劲时发一条过去。空的只写日志。
+	alertWebhook string
 
 	usageFile  string
 	trustProxy bool
@@ -100,6 +102,9 @@ type server struct {
 	failures, adminFailures failures
 	// 每个来源现在开着几条，最近一分钟新开了几条。
 	perAddr, arrivals counters
+	// 拒绝了谁不记，只记为什么、几次。
+	refused  tally
+	watchman watchman
 
 	bandwidth *bucket
 	maxConns  int64
@@ -191,6 +196,15 @@ func (s *server) report() {
 	log.Printf("devices=%d sessions=%d bulk=%d connections=%d memory=%dMB forwarded=%dMB month=%.1fGB trials=%d (%.1fGB, %d/%d places) plans=%d",
 		controls, sessions, s.bulks.Load(), s.conns.Load(), s.guard.usage()>>20, s.forwarded.Load()>>20, float64(s.meter.bytes.Load())/1e9,
 		trials, float64(s.meter.trials.Load())/1e9, seats, s.config.trialsMax, paid)
+	refused := s.refused.take()
+	if len(refused) > 0 {
+		log.Printf("refused %s", describe(refused))
+	}
+	seen := sample{refused: refused, memory: s.guard.worst(), traffic: s.meter.usage(), limit: s.meter.limit, seats: seats}
+	if s.config.trialDays > 0 {
+		seen.places = s.config.trialsMax
+	}
+	s.watch(time.Now(), seen)
 }
 
 // isLow 剩下的流量要留给文字，这份额度先不传大内容。
@@ -243,6 +257,7 @@ func (s *server) expel() {
 	}
 	s.mu.Unlock()
 	for control, reason := range controls {
+		s.refused.add("drop", reason)
 		control.deny(reason)
 	}
 	for session, reason := range sessions {
@@ -332,11 +347,13 @@ func (s *server) welcome(source string) bool {
 func (s *server) admit(w http.ResponseWriter, r *http.Request, failures *failures) (string, func(), bool) {
 	source := sourceKey(s.origin(r))
 	if s.guard.at(noConnections) {
+		s.refused.add("connect", "memory")
 		w.Header().Set("Retry-After", "30")
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return "", nil, false
 	}
 	if failures.blocked(source) {
+		s.refused.add("connect", "blocked")
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return "", nil, false
 	}
@@ -345,6 +362,7 @@ func (s *server) admit(w http.ResponseWriter, r *http.Request, failures *failure
 		return source, func() {}, true
 	}
 	if !s.welcome(source) {
+		s.refused.add("connect", "crowded")
 		http.Error(w, "too many connections", http.StatusTooManyRequests)
 		return "", nil, false
 	}
@@ -513,14 +531,18 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		return
 	}
 	// 说完这一句就断开。
+	purpose := "signin"
 	finish := func(last message) {
 		code := websocket.CloseNormalClosure
 		if last.Reason != "" {
+			s.refused.add(purpose, last.Reason)
 			code = closePolicy
 		}
 		// 猜错太多次的，先不让它再猜。
 		if last.Reason == "access" || last.Reason == "invite" || last.Reason == "signature" {
-			s.failures.add(source)
+			if s.failures.add(source) {
+				s.refused.add("guess", "blocked")
+			}
 		}
 		ws.WriteJSON(last)
 		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, last.Reason), time.Now().Add(time.Second))
@@ -543,10 +565,12 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 	}
 	switch login.Type {
 	case "trial":
+		purpose = "trial"
 		code, term, refusal := s.accounts.trial(source, time.Now())
 		finish(result(message{Type: "redeemed", Access: code, Plan: term}, refusal))
 		return
 	case "redeem":
+		purpose = "redeem"
 		term, refusal := s.accounts.redeem(login.Access, login.Previous, login.Renews, time.Now())
 		if refusal == "" {
 			// 还连在原来那份额度上的，马上换过来。
@@ -555,6 +579,7 @@ func (s *server) converse(ws *websocket.Conn, host, source string) {
 		finish(result(message{Type: "redeemed", Plan: term}, refusal))
 		return
 	case "meet":
+		purpose = "meet"
 		token, refusal := s.meet(login.ID)
 		finish(result(message{Type: "session", Token: token}, refusal))
 		return
@@ -753,7 +778,10 @@ func (s *server) leave(c *control) {
 
 // open 给两台设备各发一张一次性的入场券，让它们各开一条连接过来接通。
 func (s *server) open(c *control, m message) {
-	refuse := func(reason string) { c.send(message{Type: "refused", ID: m.ID, Reason: reason}) }
+	refuse := func(reason string) {
+		s.refused.add("open", reason)
+		c.send(message{Type: "refused", ID: m.ID, Reason: reason})
+	}
 	isBulk := m.Kind == "bulk"
 	if len(m.ID) == 0 || len(m.ID) > 32 || m.Space < 0 || m.Space >= len(c.spaces) || (!isBulk && m.Kind != "main") {
 		c.close()
@@ -842,6 +870,7 @@ func (s *server) invite(c *control, id string) {
 	s.mu.Unlock()
 	answer := message{Type: "invited", ID: id}
 	if !isFree {
+		s.refused.add("invite", "taken")
 		answer.Reason = "taken"
 	}
 	c.send(answer)

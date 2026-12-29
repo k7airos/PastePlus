@@ -45,6 +45,7 @@ func (s *server) serveAdmin(handle func(adminRequest) (adminResult, error)) http
 	return func(w http.ResponseWriter, r *http.Request) {
 		address, _ := parseAddress(s.origin(r))
 		if from := s.config.adminFrom; len(from) > 0 && !slices.ContainsFunc(from, func(range_ netip.Prefix) bool { return range_.Contains(address) }) {
+			s.refused.add("shop", "address")
 			http.NotFound(w, r)
 			return
 		}
@@ -55,7 +56,10 @@ func (s *server) serveAdmin(handle func(adminRequest) (adminResult, error)) http
 		defer release()
 		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if got := sha256.Sum256([]byte(key)); subtle.ConstantTimeCompare(got[:], expected[:]) != 1 {
-			s.adminFailures.add(source)
+			s.refused.add("shop", "key")
+			if s.adminFailures.add(source) {
+				s.refused.add("guess", "shop")
+			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
