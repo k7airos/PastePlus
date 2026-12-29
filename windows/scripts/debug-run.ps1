@@ -22,7 +22,8 @@ if ($Stop) { return }
 if (-not $NoBuild) {
     dotnet build (Join-Path $root 'src\PastePlus.App') -c Debug -r win-x64 -p:Platform=x64 -p:PastePlusDebugTools=true -v q --nologo
     if ($LASTEXITCODE -ne 0) { throw '编译失败' }
-    dotnet build (Join-Path $root 'tools\PastePlus.DebugCli') -c Debug -v q --nologo
+    # 对所有项目统一传 PastePlusDebugTools：只传给一部分时，PastePlus.Sync 会同时编译两份、写同一个文件而失败（CS2012）。
+    dotnet build (Join-Path $root 'tools\PastePlus.DebugCli') -c Debug -p:PastePlusDebugTools=true -v q --nologo
     if ($LASTEXITCODE -ne 0) { throw '调试命令行编译失败' }
 }
 

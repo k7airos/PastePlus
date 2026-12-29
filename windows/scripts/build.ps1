@@ -52,7 +52,8 @@ if ($DebugTools -and $hits.Count -eq 0) {
 }
 
 if ($DebugTools) {
-    dotnet publish (Join-Path $root 'tools\PastePlus.DebugCli') -c Release -r "win-$Arch" --self-contained true -p:PublishSingleFile=true -o $output
+    # 对所有项目统一传 PastePlusDebugTools：只传给一部分时，PastePlus.Sync 会同时编译两份、写同一个文件而失败（CS2012）。
+    dotnet publish (Join-Path $root 'tools\PastePlus.DebugCli') -c Release -r "win-$Arch" -p:PastePlusDebugTools=true --self-contained true -p:PublishSingleFile=true -o $output
     if ($LASTEXITCODE -ne 0) { throw 'pasteplus-debug-cli 发布失败' }
     Write-Host "已发布自调试版到 $output（含 PastePlus.exe 与 pasteplus-debug-cli.exe）。"
 } else {
