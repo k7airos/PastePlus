@@ -23,6 +23,7 @@ struct SyncConnectPanel: View {
 
     private var isAlone: Bool { sync.status.devices.isEmpty }
     private var relay: SyncRelayStatus { sync.status.relay }
+    private var isChangingServer: Bool { desk.draft.choice == .own && !relay.address.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -77,7 +78,10 @@ struct SyncConnectPanel: View {
 
     private var remote: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let invite = sync.status.invite?.invite {
+            if isChangingServer {
+                instruction(SyncMarket.isOfficial(relay.address) ? L("换成自己的服务器", "Switch to Your Own Server") : L("更改服务器", "Change Server"))
+                SyncMarketJoin(desk: desk, relay: relay)
+            } else if let invite = sync.status.invite?.invite {
                 instruction(L("在另一台电脑上点“连接另一台电脑 → 不在同一个 Wi-Fi”，填上它", "On the other computer, click Connect Another Computer, then On a different network, and enter this"))
                 HStack(spacing: 12) {
                     Text(invite.text(omitting: SyncMarket.officialAddress))
@@ -119,20 +123,25 @@ struct SyncConnectPanel: View {
                 }
                 SyncMarketJoin(desk: desk, relay: relay)
             }
-            HStack(spacing: 8) {
-                Button { step = .nearby } label: { Label(L("就在旁边", "It's nearby"), appSymbol: "arrow.uturn.backward", pointSize: 11) }
+            // 换服务器的表单自己带着「取消」。
+            if !isChangingServer {
+                HStack(spacing: 8) {
+                    Button { step = .nearby } label: { Label(L("就在旁边", "It's nearby"), appSymbol: "arrow.uturn.backward", pointSize: 11) }
+                        .buttonStyle(CapsuleActionButtonStyle())
+                    Spacer(minLength: 8)
+                    Menu {
+                        Button(relay.address.isEmpty || SyncMarket.isOfficial(relay.address) ? L("用自己的服务器…", "Use Your Own Server…") : L("更改服务器…", "Change Server…")) {
+                            desk.edit(.own)
+                        }
+                        if isAlone { Button(L("用备用钥匙加入…", "Join with the Spare Key…"), action: onRecoveryCode) }
+                    } label: {
+                        Text(L("其他方式", "Other Ways"))
+                    }
                     .buttonStyle(CapsuleActionButtonStyle())
-                Spacer(minLength: 8)
-                Menu {
-                    Button(L("用自己的服务器…", "Use Your Own Server…")) { desk.edit(.own) }.disabled(!relay.address.isEmpty)
-                    if isAlone { Button(L("用备用钥匙加入…", "Join with the Spare Key…"), action: onRecoveryCode) }
-                } label: {
-                    Text(L("其他方式", "Other Ways"))
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    Button(L("取消", "Cancel"), action: onCancel).buttonStyle(CapsuleActionButtonStyle())
                 }
-                .buttonStyle(CapsuleActionButtonStyle())
-                .menuIndicator(.hidden)
-                .fixedSize()
-                Button(L("取消", "Cancel"), action: onCancel).buttonStyle(CapsuleActionButtonStyle())
             }
         }
     }

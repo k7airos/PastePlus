@@ -57,7 +57,7 @@ public sealed partial class SettingsWindow
 
     // ───────────── 不在同一个 Wi-Fi ─────────────
 
-    private enum SyncRemoteState { Offer, Making }
+    private enum SyncRemoteState { Offer, Making, Changing }
 
     private StackPanel BuildSyncRemote(SyncPart part)
     {
@@ -75,12 +75,15 @@ public sealed partial class SettingsWindow
         menu.Items.Add(recovery);
         menu.Opening += (_, _) =>
         {
-            own.IsEnabled = _sync.Status.Relay.Address.Length == 0;
+            own.Text = IsUsingOwnServer ? L("更改服务器…", "Change Server…") : L("用自己的服务器…", "Use Your Own Server…");
             recovery.Visibility = IsSyncAlone ? Visibility.Visible : Visibility.Collapsed;
         };
         others.Flyout = menu;
         var back = ActionButton(L("就在旁边", "It's Nearby"), accent: false, () => SetSyncStep(SyncStep.Nearby));
         back.HorizontalAlignment = HorizontalAlignment.Left;
+        var footer = SyncLine(back, Buttons(others, SyncCancelButton()));
+        // 换服务器的表单自己带着「取消」。
+        part.OnRefresh(() => footer.Visibility = RemoteState() is SyncRemoteState.Changing ? Visibility.Collapsed : Visibility.Visible);
 
         return new StackPanel
         {
@@ -91,16 +94,31 @@ public sealed partial class SettingsWindow
                 part.Nested(RemoteState, body => RemoteState() switch
                 {
                     SyncInvite invite => BuildSyncInvite(invite),
+                    SyncRemoteState.Changing => BuildSyncServerChange(body),
                     SyncRemoteState.Making => SyncBusy(L("正在生成连接码…", "Getting a connection code…"), _palette.TextPrimary),
                     _ => BuildSyncOffer(body),
                 }),
-                SyncLine(back, Buttons(others, SyncCancelButton())),
+                footer,
             },
         };
 
-        object RemoteState() => _sync.Status.Invite?.Invite is { } invite ? invite
+        object RemoteState() => _syncMarketDraft?.Choice == MarketChoice.Own && _sync.Status.Relay.Address.Length > 0 ? SyncRemoteState.Changing
+            : _sync.Status.Invite?.Invite is { } invite ? invite
             : _sync.Status.Relay is { State: SyncRelayState.Online } or { State: SyncRelayState.Connecting, Address.Length: > 0 } ? SyncRemoteState.Making : SyncRemoteState.Offer;
     }
+
+    private bool IsUsingOwnServer => _sync.Status.Relay.Address is { Length: > 0 } address && !SyncMarket.IsOfficial(address);
+
+    /// <summary>已经有服务器在用，换成另一台。</summary>
+    private StackPanel BuildSyncServerChange(SyncPart part) => new()
+    {
+        Spacing = 14,
+        Children =
+        {
+            SyncMessage(IsUsingOwnServer ? L("更改服务器", "Change Server") : L("换成自己的服务器", "Switch to Your Own Server")),
+            BuildSyncMarketJoin(part),
+        },
+    };
 
     /// <summary>还没有服务器可用：在这台上开通。</summary>
     private StackPanel BuildSyncOffer(SyncPart part)

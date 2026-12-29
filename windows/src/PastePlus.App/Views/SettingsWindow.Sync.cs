@@ -300,11 +300,11 @@ public sealed partial class SettingsWindow
                 content.Children.Add(SyncText(L(
                     $"在同一个 Wi-Fi 下，打开那台上的 PastePlus 就会连上。不在一起的话，用{SyncMarket.OfficialName}就能连。",
                     $"On the same network, just open PastePlus over there. Otherwise {SyncMarket.OfficialName} connects you.")));
-                content.Children.Add(BuildSyncMarketJoin(part));
+                content.Children.Add(BuildSyncMarketJoin(part, takesOwnServer: false));
                 break;
             default:
                 content.Children.Add(SyncMessage(guide.Text));
-                if (guide.Kind == SyncGuide.Market) content.Children.Add(BuildSyncMarketJoin(part, isRenewing: true));
+                if (guide.Kind == SyncGuide.Market) content.Children.Add(BuildSyncMarketJoin(part, isRenewing: true, takesOwnServer: false));
                 break;
         }
         return content;
@@ -559,25 +559,35 @@ public sealed partial class SettingsWindow
                     return true;
                 }),
                 error,
-                part.Nested(() => _sync.Status.Relay.Address.Length == 0 ? true : null, BuildSyncOwnServer),
+                part.Nested(() => _sync.Status.Relay.Address, BuildSyncOwnServer),
                 SettingsDivider(),
                 BuildSyncLeaving(),
             },
         };
     }
 
+    /// <summary>小卡片或者上面那一步里正在填的话，这里不重复。</summary>
+    private bool IsEditingOwnServer => _syncMarketDraft?.Choice == MarketChoice.Own && CurrentSyncStep is null && _renderSyncDetail is null;
+
     private StackPanel BuildSyncOwnServer(SyncPart part) => new()
     {
         Children =
         {
             SettingsDivider(),
-            Row(L("用自己的服务器", "Use Your Own Server"), L("自己搭一个，一直免费", "Host it yourself. Always free"), part.Nested(() => _syncMarketDraft?.Choice == MarketChoice.Own ? null : true, set =>
+            Row(
+                IsUsingOwnServer ? L("自己的服务器", "Your Own Server") : L("用自己的服务器", "Use Your Own Server"),
+                IsUsingOwnServer ? _sync.Status.Relay.Address.Replace("https://", "", StringComparison.Ordinal) : L("自己搭一个，一直免费", "Host it yourself. Always free"),
+                part.Nested(() => IsEditingOwnServer ? null : true, set =>
             {
-                var button = ActionButton(L("设置…", "Set Up…"), accent: false, () => EditSyncMarket(MarketChoice.Own));
+                var button = ActionButton(IsUsingOwnServer ? L("更改…", "Change…") : L("设置…", "Set Up…"), accent: false, () =>
+                {
+                    if (CurrentSyncStep is not null) StopConnectingSync();
+                    EditSyncMarket(MarketChoice.Own);
+                });
                 set.OnRefresh(() => button.IsEnabled = IsSyncOn);
                 return button;
             })),
-            part.Nested(() => _syncMarketDraft?.Choice == MarketChoice.Own && CurrentSyncStep is null ? true : null,
+            part.Nested(() => IsEditingOwnServer ? true : null,
                 form => new Border { Padding = new Thickness(16, 0, 16, 14), Child = BuildSyncMarketJoin(form) }),
         },
     };

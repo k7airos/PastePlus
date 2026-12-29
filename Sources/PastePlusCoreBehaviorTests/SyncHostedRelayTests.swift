@@ -10,6 +10,7 @@ extension SyncRelayTests {
         ("both click connect", bothClickConnect),
         ("renewal", renewalReachesEveryDevice),
         ("another pass", anotherPassIsNotARenewal),
+        ("own server replaces a pass", ownServerReplacesAPass),
         ("expiry", expiryIsExplainedOnce),
         ("connection code", connectionCodeAddsADevice),
         ("used connection code", connectionCodeWorksOnce),
@@ -19,6 +20,7 @@ extension SyncRelayTests {
 
     static let hostedWindowsTests: [(String, @Sendable (String, String) async throws -> Void)] = [
         ("windows trial", windowsStartsATrial),
+        ("windows changes servers", windowsChangesServers),
         ("windows finds trials full", windowsFindsTrialsFull),
         ("windows brings a paid code", windowsBringsAPaidCode),
         ("windows follows a trial after a refund", windowsFollowsATrialAfterARefund),
@@ -84,6 +86,61 @@ extension SyncRelayTests {
     }
 
     private static func days(_ plan: SyncRelayPlan?) -> Int? { plan.map { Int(($0.end.timeIntervalSinceNow / 86400).rounded()) } }
+
+    /// 正用着上网卡，直接换成自己的服务器。两台只靠服务器相连，另一台也要跟着换过去，不能留在原来那边。
+    private static func ownServerReplacesAPass(_ program: String) async throws {
+        let shop = try await Shop(program), own = try await SyncTestRelay(program)
+        let a = try device("甲"), b = try device("乙")
+        defer { [a, b].forEach { $0.shutDown() }; shop.close(); own.stop() }
+        await a.createSpace()
+        expectNil(await a.engine.useRelay(address: shop.relay.address, code: try shop.sell(days: 30)))
+        await a.expect("登录中继") { $0.status.relay.state == .online }
+        try await connect(b, to: a)
+        await expectRelayed(a, b)
+        // 填错了就还在原来那边。
+        expectEqual(await a.engine.useRelay(address: own.address, code: "wrong-code-0000"), .accessDenied)
+        expectEqual(a.status.relay.address, shop.relay.address)
+        expectNil(await a.engine.useRelay(address: own.address, code: SyncTestRelay.code))
+        for each in [a, b] {
+            await each.expect("都换到自己的服务器") {
+                $0.status.relay.address == own.address && $0.status.relay.state == .online && $0.status.devices.first?.connection.isConnected == true
+            }
+            expectNil(each.status.relay.plan)
+        }
+        let fingerprint = try await b.copy("换过去以后")
+        await a.expect("照常收到") { $0.clipboard == fingerprint }
+    }
+
+    /// 哪一台换都行：PC 换到自己的服务器，Mac 跟过去；Mac 再换到另一台，PC 也跟过去。
+    private static func windowsChangesServers(_ program: String, _ windows: String) async throws {
+        let shop = try await Shop(program), own = try await SyncTestRelay(program), another = try await SyncTestRelay(program)
+        let mac = try device("Mac"), pc = try SyncWindowsPeer("PC", program: windows, sharesAddresses: false)
+        defer { mac.shutDown(); pc.shutDown(); shop.close(); own.stop(); another.stop() }
+        await pc.expect("启动") { $0.status?.id != nil }
+        await mac.createSpace()
+        expectNil(await mac.engine.useRelay(address: shop.relay.address, code: try shop.sell(days: 30)))
+        await mac.expect("登录中继") { $0.status.relay.state == .online }
+        mac.engine.createInvite()
+        await mac.expect("有了连接码") { $0.status.invite != nil }
+        pc.run("enter", ["code": mac.status.invite!.invite.text(omitting: nil)])
+        await expectRelayed(mac, pc)
+        await pc.expect("用着上网卡") { $0.status?.relay == "Online" && $0.status?.plan != nil }
+        expectEqual(await pc.ask("use", ["relay": own.address, "access": "wrong-code-0000"]).reason, "AccessDenied")
+        expectEqual(await pc.ask("use", ["relay": own.address, "access": SyncTestRelay.code]).reason, nil)
+        await mac.expect("Mac 跟过去") { $0.status.relay.address == own.address && $0.status.relay.state == .online && $0.status.relay.plan == nil }
+        // 原来那台关掉也不影响，说明真的不再靠它了。
+        shop.relay.stop()
+        await expectRelayed(mac, pc)
+        expectNil(await mac.engine.useRelay(address: another.address, code: SyncTestRelay.code))
+        await mac.expect("Mac 换好") { $0.status.relay.address == another.address && $0.status.relay.state == .online }
+        await waitUntil("PC 跟过去", within: 20) { mac.status.relay.onlineDevices.count == 2 }
+        own.stop()
+        await expectRelayed(mac, pc)
+        let fromMac = try await mac.copy("换过去以后")
+        await pc.expect("收到") { $0.clipboard == fromMac }
+        let fromPC = await pc.copy("PC 也照常")
+        await mac.expect("收到") { $0.clipboard == fromPC }
+    }
 
     /// 第一台开始试用，用连接码加入的第二台什么都不用填。
     private static func trialStartsWithoutACode(_ program: String) async throws {

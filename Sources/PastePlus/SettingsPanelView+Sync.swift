@@ -59,6 +59,11 @@ struct SyncSettingsView: View {
             security
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: layout)
+        .onAppear { desk.confirmSwitch = confirmSwitchingToOwnServer }
+        // 点开早早集市的小卡片看到的是它自己的样子，不接着填别处的表单。
+        .onChange(of: showsMarket) { _, isShown in
+            if isShown, desk.draft.choice == .own, SyncMarket.isOfficial(sync.status.relay.address) { desk.close() }
+        }
         .onChange(of: isPanelVisible, initial: true) { _, isVisible in
             guard isVisible else { return leavePage() }
             sync.watchConnections(true)
@@ -265,7 +270,7 @@ struct SyncSettingsView: View {
             case let .note(text): message(text)
             case let .market(text):
                 message(text)
-                SyncMarketJoin(desk: desk, relay: sync.status.relay, isRenewing: true)
+                SyncMarketJoin(desk: desk, relay: sync.status.relay, isRenewing: true, takesOwnServer: false)
             case let .unreachable(name):
                 message(L("连不上“\(name)”？", "Can't reach “\(name)”?"))
                 Text(L("在同一个 Wi-Fi 下，打开那台上的 PastePlus 就会连上。不在一起的话，用\(SyncMarket.officialName)就能连。",
@@ -273,7 +278,7 @@ struct SyncSettingsView: View {
                     .font(PanelDesign.captionFont)
                     .foregroundStyle(PanelDesign.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                SyncMarketJoin(desk: desk, relay: sync.status.relay)
+                SyncMarketJoin(desk: desk, relay: sync.status.relay, takesOwnServer: false)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -467,6 +472,18 @@ struct SyncSettingsView: View {
         ) { sync.leaveRelay() }
     }
 
+    /// 开着的电脑会自动跟过来；没开的还停在原来那边，要到同一个 Wi-Fi 下才知道。
+    private func confirmSwitchingToOwnServer(_ start: @escaping () -> Void) {
+        let isTrial = sync.status.relay.plan?.isTrial == true
+        ask(
+            L("换成自己的服务器？", "Switch to your own server?"),
+            L("所有电脑都会跟着换，请先让它们都开着、连着网。", "All your computers switch too, so make sure they're on and online first. ")
+                + (isTrial ? L("换走以后，剩下的试用不能再用。", "You won't be able to go back to the free trial.")
+                    : L("上网卡不会作废，想换回来要重新填卡号，请先存好。", "Your pass stays valid. Save its number first, as you'll need it to switch back.")),
+            action: L("切换", "Switch"), isDestructive: false, perform: start
+        )
+    }
+
     private var clipboardOptions: some View {
         SettingsGroup(
             title: L("实时剪贴板", "Realtime Clipboard"),
@@ -549,10 +566,8 @@ struct SyncSettingsView: View {
                 }
                 .id("sync_network")
                 if let inputError, !usesRecoveryCode { errorText(inputError).padding(.horizontal, 12).padding(.bottom, 10) }
-                if sync.status.relay.address.isEmpty {
-                    SettingsDivider()
-                    ownServer
-                }
+                SettingsDivider()
+                ownServer
                 SettingsDivider()
                 SettingsRow(
                     title: L("退出同步", "Leave Sync"),
@@ -566,15 +581,25 @@ struct SyncSettingsView: View {
     }
 
     private var ownServer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsRow(title: L("用自己的服务器", "Use Your Own Server"), detail: L("自己搭一个，一直免费", "Host it yourself. Always free")) {
-                if desk.draft.choice != .own {
-                    Button(L("设置…", "Set Up…")) { desk.edit(.own) }
-                        .buttonStyle(CapsuleActionButtonStyle())
-                        .disabled(!isEnabled)
+        let address = sync.status.relay.address
+        let isUsed = !address.isEmpty && !SyncMarket.isOfficial(address)
+        // 小卡片或者上面那一步里正在填的话，这里不重复。
+        let isEditing = desk.draft.choice == .own && step == nil && !showsMarket
+        return VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(
+                title: isUsed ? L("自己的服务器", "Your Own Server") : L("用自己的服务器", "Use Your Own Server"),
+                detail: isUsed ? address.replacingOccurrences(of: "https://", with: "") : L("自己搭一个，一直免费", "Host it yourself. Always free")
+            ) {
+                if !isEditing {
+                    Button(isUsed ? L("更改…", "Change…") : L("设置…", "Set Up…")) {
+                        if step != nil { stopConnecting() }
+                        desk.edit(.own)
+                    }
+                    .buttonStyle(CapsuleActionButtonStyle())
+                    .disabled(!isEnabled)
                 }
             }
-            if desk.draft.choice == .own, step == nil {
+            if isEditing {
                 SyncMarketJoin(desk: desk, relay: sync.status.relay).padding(.horizontal, 16).padding(.bottom, 14)
             }
         }
@@ -643,9 +668,9 @@ struct SyncSettingsView: View {
 
     // MARK: - 小部件
 
-    private func ask(_ title: String, _ detail: String, action: String, perform: @escaping () -> Void) {
+    private func ask(_ title: String, _ detail: String, action: String, isDestructive: Bool = true, perform: @escaping () -> Void) {
         confirm(SettingsConfirmation(
-            config: PanelConfirmationConfig(title: title, message: detail, confirmTitle: action)
+            config: PanelConfirmationConfig(title: title, message: detail, confirmTitle: action, isDestructive: isDestructive)
         ) { _ in perform() })
     }
 

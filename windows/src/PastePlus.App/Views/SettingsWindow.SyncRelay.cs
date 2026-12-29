@@ -33,19 +33,21 @@ public sealed partial class SettingsWindow
 
     /// <summary>开通用的按钮和输入框。平时只有一两个按钮，点「我有上网卡」才展开。</summary>
     /// <param name="isRenewing">已经在用，这次是续费或者换码。</param>
-    private StackPanel BuildSyncMarketJoin(SyncPart part, bool isRenewing = false)
+    /// <param name="takesOwnServer">别处正在填自己的服务器时，这里不跟着变，免得同一份表单出现两次。</param>
+    private StackPanel BuildSyncMarketJoin(SyncPart part, bool isRenewing = false, bool takesOwnServer = true)
     {
+        MarketDraft? Draft() => _syncMarketDraft is { } draft && (takesOwnServer || draft.Choice != MarketChoice.Own) ? draft : null;
         var error = SyncErrorText();
         error.Margin = new Thickness(0);
-        part.OnRefresh(() => ShowSyncError(error, _syncMarketError));
+        part.OnRefresh(() => ShowSyncError(error, takesOwnServer || _syncMarketDraft?.Choice != MarketChoice.Own ? _syncMarketError : null));
         return new StackPanel
         {
             Spacing = 10,
             Children =
             {
                 part.Nested(
-                    () => _syncMarketDraft is { } draft ? draft : (_sync.Status.Relay.IsPaused, _sync.Status.Relay.HasTried),
-                    form => _syncMarketDraft is { } draft ? BuildSyncMarketForm(form, draft) : BuildSyncMarketChoices(form, isRenewing)),
+                    () => Draft() is { } draft ? draft : (_sync.Status.Relay.IsPaused, _sync.Status.Relay.HasTried),
+                    form => Draft() is { } draft ? BuildSyncMarketForm(form, draft) : BuildSyncMarketChoices(form, isRenewing)),
                 error,
             },
         };
@@ -76,7 +78,8 @@ public sealed partial class SettingsWindow
             if (fields.Settings is { } chosen)
             {
                 var isRenewal = _syncMarketRenews;
-                AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code, isRenewal), printsTicket: choice == MarketChoice.Official);
+                void Start() => AskSyncMarket(choice == MarketChoice.Official, () => _sync.UseRelayAsync(chosen.Address, chosen.Code, isRenewal), printsTicket: choice == MarketChoice.Official);
+                if (choice == MarketChoice.Own && SyncMarket.IsOfficial(_sync.Status.Relay.Address)) ConfirmOwnServer(Start); else Start();
                 return;
             }
             _syncMarketError = SyncMarketFields.InvalidAddress;
@@ -104,14 +107,20 @@ public sealed partial class SettingsWindow
         }
         content.Children.Add(SyncLine(help, Buttons(
             SyncMarketButton(form, L("取消", "Cancel"), accent: false, () => ShowSyncMarketEditor(null)),
-            SyncAskButton(form, L("开通", "Activate"), save, fields))));
+            SyncAskButton(form, SyncMarketAction(draft.Choice), save, fields))));
         return content;
     }
+
+    private string SyncMarketAction(MarketChoice choice) =>
+        choice != MarketChoice.Own || _sync.Status.Relay.Address.Length == 0 ? L("开通", "Activate")
+            : SyncMarket.IsOfficial(_sync.Status.Relay.Address) ? L("切换", "Switch") : L("保存", "Save");
 
     /// <summary>点开早早集市看到的小卡片：谁在用这张卡、流量和期限各剩多少，续费和停用也在这里。</summary>
     /// <remarks>填卡号时在原地换成另一页，不比原来矮，底下的按钮留在同一个地方。</remarks>
     private Flyout BuildSyncMarketDetail()
     {
+        // 点开看到的是它自己的样子，不接着填别处的表单。
+        if (_syncMarketDraft?.Choice == MarketChoice.Own && SyncMarket.IsOfficial(_sync.Status.Relay.Address)) ShowSyncMarketEditor(null);
         var flyout = SyncFlyout();
         var height = 0.0;
         var part = new SyncPart(() => _syncMarketDraft is { } draft ? draft : _sync.Status.Relay, detail =>
@@ -497,6 +506,17 @@ public sealed partial class SettingsWindow
             try { await _sync.LeaveRelayAsync(); }
             catch (Exception error) { Log.Error("停用集市失败", error); }
         });
+
+    /// <summary>开着的电脑会自动跟过来；没开的还停在原来那边，要到同一个 Wi-Fi 下才知道。</summary>
+    private void ConfirmOwnServer(Action start) => ConfirmIrreversible(
+        L("换成自己的服务器？", "Switch to your own server?"),
+        L("所有电脑都会跟着换，请先让它们都开着、连着网。", "All your computers switch too, so make sure they're on and online first. ")
+            + (_sync.Status.Relay.Plan?.IsTrial == true
+                ? L("换走以后，剩下的试用不能再用。", "You won't be able to go back to the free trial.")
+                : L("上网卡不会作废，想换回来要重新填卡号，请先存好。", "Your pass stays valid. Save its number first, as you'll need it to switch back.")),
+        L("切换", "Switch"),
+        start,
+        ConfirmationTone.Warning);
 
     /// <summary>地址和邀请码，加入同步时和设置里用的是同一组输入框。官方集市只要填卡号。</summary>
     private sealed class SyncMarketFields

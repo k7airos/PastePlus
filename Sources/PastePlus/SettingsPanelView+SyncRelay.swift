@@ -13,6 +13,8 @@ final class SyncMarketDesk: ObservableObject {
     @Published private(set) var isAsking = false
     /// 刚开通或者续上，那张票还没有打印给用户看过。
     @Published var hasNewTicket = false
+    /// 从早早集市换到自己的服务器之前，由页面先问一声。
+    var confirmSwitch: ((@escaping () -> Void) -> Void)?
 
     private var sync: SyncController { .shared }
     private var status: SyncRelayStatus { sync.status.relay }
@@ -43,8 +45,11 @@ final class SyncMarketDesk: ObservableObject {
             error = SyncMarketDraft.invalidAddress
             return
         }
-        let isRenewal = draft.purpose == .renew
-        ask(printsTicket: draft.choice == .official) { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code, isRenewal: isRenewal) }
+        let isRenewal = draft.purpose == .renew, printsTicket = draft.choice == .official
+        let start = { [self] in
+            ask(printsTicket: printsTicket) { [sync] in await sync.useRelay(address: chosen.address, code: chosen.code, isRenewal: isRenewal) }
+        }
+        if draft.choice == .own, SyncMarket.isOfficial(status.address), let confirmSwitch { confirmSwitch(start) } else { start() }
     }
 
     func startTrial() { ask(printsTicket: true) { [sync] in await sync.startTrial() } }
@@ -134,11 +139,13 @@ struct SyncMarketJoin: View {
     let relay: SyncRelayStatus
     /// 已经在用，这次是续费或者换码。
     var isRenewing = false
+    /// 别处正在填自己的服务器时，这里不跟着变，免得同一份表单出现两次。
+    var takesOwnServer = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if desk.draft.choice == .none { choices } else { entry }
-            if let error = desk.error {
+            if desk.draft.choice == .none || desk.draft.choice == .own && !takesOwnServer { choices } else { entry }
+            if let error = desk.error, desk.draft.choice != .own || takesOwnServer {
                 Text(error)
                     .font(PanelDesign.captionFont)
                     .foregroundStyle(PanelDesign.danger)
@@ -180,10 +187,15 @@ struct SyncMarketJoin: View {
                 Spacer(minLength: 0)
                 Button(L("取消", "Cancel"), action: desk.close)
                     .buttonStyle(CapsuleActionButtonStyle())
-                askButton(L("开通", "Activate"), action: desk.save)
+                askButton(action, action: desk.save)
                     .disabled(!desk.draft.isComplete)
             }
         }
+    }
+
+    private var action: String {
+        guard desk.draft.choice == .own, !relay.address.isEmpty else { return L("开通", "Activate") }
+        return SyncMarket.isOfficial(relay.address) ? L("切换", "Switch") : L("保存", "Save")
     }
 
     private func askButton(_ title: String, action: @escaping () -> Void) -> some View {
