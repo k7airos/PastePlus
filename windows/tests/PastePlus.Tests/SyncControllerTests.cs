@@ -66,7 +66,7 @@ public sealed class SyncControllerTests : IDisposable
         await b.Until("收到文件", me => me.Clipboard.ReceivedFiles is not null);
         var received = Assert.Single(b.Read(me => me.Clipboard.ReceivedFiles)!);
         Assert.Equal(("报告.txt", "内容"), (Path.GetFileName(received), await File.ReadAllTextAsync(received)));
-        Assert.StartsWith(b.Controller.ReceivedDirectory!, received, StringComparison.Ordinal);
+        Assert.StartsWith(b.Controller.ReceivedFiles.Directory, received, StringComparison.Ordinal);
         Assert.Equal([1, 0, 0, 0], b.Read(me => me.Clipboard.Data("Preferred DropEffect")));
 
         // 聊天软件复制图片时只给一个缓存文件：历史里是图片，在另一台上则应该能粘贴出文件。
@@ -75,6 +75,44 @@ public sealed class SyncControllerTests : IDisposable
         a.Copy(new ClipboardPayload.Image(png) { SourceFile = cached });
         await b.Until("收到缓存里的图片文件", me => me.Clipboard.ReceivedFiles is [var path] && Path.GetFileName(path) == "照片.png");
         await a.Until("本机历史记成图片", me => me.Records[0].Kind == ClipboardKind.Image);
+    }
+
+    /// <summary>删掉卡片，文件也删；还在剪贴板上的先留着。</summary>
+    [Fact]
+    public async Task ReceivedFilesGoWithTheirCards()
+    {
+        var (a, b) = await SyncDesktop.PairAsync(_bench);
+        var file = Path.Combine(_bench.NewFolder(), "报告.txt");
+        await File.WriteAllTextAsync(file, "内容");
+        a.Copy(new ClipboardPayload.Files([file]));
+        await b.Until("记进历史", me => me.Records is [{ Kind: ClipboardKind.File }]);
+        var received = Assert.Single(b.Read(me => me.Clipboard.ReceivedFiles)!);
+        b.Do(me => me.Controller.ReceivedFiles = new SyncReceivedFiles(me.Directory) { Grace = 0 });
+        await b.DoAsync(me => me.Controller.TidyReceivedFilesAsync());
+        Assert.True(File.Exists(received));
+
+        b.Do(me => me.History.Delete(me.Records[0]));
+        await b.DoAsync(me => me.Controller.TidyReceivedFilesAsync());
+        Assert.True(File.Exists(received));
+
+        // 剪贴板换了内容，历史又少了一条，自己就会清理。
+        b.Copy("别的内容");
+        await b.Until("记下新的复制", me => me.Records.Count == 1);
+        await Task.Delay(2200);
+        b.Do(me => me.History.Delete(me.Records[0]));
+        await _bench.UntilAsync("文件跟着卡片删掉", () => !File.Exists(received));
+    }
+
+    /// <summary>第一次用：点「连接另一台电脑」，另一台马上就能来配对。</summary>
+    [Fact]
+    public async Task ConnectingForTheFirstTimeOpensThePairingWindow()
+    {
+        var (a, b) = (_bench.Desktop("甲"), _bench.Desktop("乙"));
+        a.Do(me => me.Controller.MeetAnotherComputer());
+        await a.Until("正在监听", me => me.Controller.Status is { IsConfigured: true, Port: not null });
+        await a.Until("等另一台来", me => me.Controller.Pairing is SyncPairingState.Hosting);
+        b.Do(me => me.Controller.PairAt(new SyncEndpoint("127.0.0.1", (ushort)a.Read(me => me.Controller.Status.Port!.Value))));
+        await b.Until("看到数字", me => me.Controller.Pairing is SyncPairingState.Verifying);
     }
 
     [Fact]
@@ -173,6 +211,24 @@ public sealed class SyncControllerTests : IDisposable
         Assert.Equal([("不一样的", "甲 · 记事本"), ("一样的", "记事本")], b.Records.Select(record => (record.Text, record.Source.Label)));
     }
 
+    /// <summary>剪贴板上还有、历史里已经删掉的内容，别的电脑又复制了一次：能粘贴，历史里也要找得到。</summary>
+    [Fact]
+    public async Task DeletedCardComesBackWhenCopiedAgainElsewhere()
+    {
+        var (a, b) = await SyncDesktop.PairAsync(_bench);
+        // 乙不发送，自己也复制了同样的内容，又从历史里删掉。
+        b.Settings.Update(settings => settings with { Sync = settings.Sync with { SendsClipboard = false } });
+        b.Copy("一样的");
+        await b.Until("处理完自己的复制", me => me.Records.Count == 1);
+        b.Do(me => me.History.Delete(me.Records[0]));
+
+        a.Copy("一样的");
+        await b.Until("重新记进历史", me => me.Records.Count == 1);
+        Assert.Equal(("一样的", "甲 · 记事本"), (b.Records[0].Text, b.Records[0].Source.Label));
+        // 剪贴板上本来就是它，不用重写。
+        Assert.Equal(0, b.Read(me => me.Clipboard.ReceivedCount));
+    }
+
     // ───────────── 别的工具也在搬运剪贴板 ─────────────
 
     /// <summary>远程桌面之类的工具也把内容搬到了乙，这时乙上开着的正好是 PastePlus 自己：历史里不能变成“未知来源”，也不能再发回去。</summary>
@@ -252,6 +308,50 @@ public sealed class SyncControllerTests : IDisposable
         Assert.Equal(await File.ReadAllBytesAsync(file), await File.ReadAllBytesAsync(Assert.Single(record.FilePaths)));
         // 剪贴板上仍然是乙后来复制的。
         Assert.Equal(0, b.Read(me => me.Clipboard.ReceivedCount));
+    }
+
+    /// <summary>没连上时的几次复制：最近的一次可以直接粘贴，其余的按当时的时间排进历史，只说一声。</summary>
+    [Fact]
+    public async Task MissedCopiesAreFiledUnderTheirOwnTime()
+    {
+        SyncTestCable? cable = null;
+        var (a, b) = await SyncDesktop.PairAsync(_bench, target => cable = _bench.Cable(target));
+        a.Copy("断开之前的");
+        await b.ReceivedTextAsync("断开之前的");
+        cable!.Cut();
+        await a.Until("发现乙离线", me => me.Controller.Status.Devices.All(device => !device.IsConnected));
+
+        var file = Path.Combine(_bench.NewFolder(), "报告.pdf");
+        await File.WriteAllBytesAsync(file, RandomNumberGenerator.GetBytes(30_000));
+        ClipboardPayload[] copies =
+        [
+            new ClipboardPayload.Text("第一条"), new ClipboardPayload.Image(TestData.Png(30, 20, 7)), new ClipboardPayload.Text("后来删掉的"),
+            new ClipboardPayload.Files([file]), new ClipboardPayload.Text("最后一条"),
+        ];
+        var start = DateTimeOffset.UtcNow;
+        for (var index = 0; index < copies.Length; index++)
+        {
+            a.Copy(copies[index]);
+            await a.Until("记进历史", me => me.Records.Count == index + 2);
+        }
+        a.Do(me => me.History.Delete(me.Records.Single(record => record.Text == "后来删掉的")));
+        var end = DateTimeOffset.UtcNow;
+        await Task.Delay(50);
+        cable.Restore();
+
+        await b.ReceivedTextAsync("最后一条");
+        await b.Until("其余的补进历史", me => me.Records.Count == 5);
+        Assert.Equal([ClipboardKind.Text, ClipboardKind.File, ClipboardKind.Image, ClipboardKind.Text, ClipboardKind.Text], b.Records.Select(record => record.Kind));
+        Assert.Equal(["最后一条", "第一条", "断开之前的"], b.Records.Where(record => record.Kind == ClipboardKind.Text).Select(record => record.Text));
+        Assert.All(b.Records.Skip(1).Take(3), record =>
+        {
+            Assert.InRange(record.CreatedAt, start.AddMilliseconds(-5), end);
+            Assert.Equal("甲", record.SourceDevice?.Name);
+        });
+        Assert.Equal(await File.ReadAllBytesAsync(file), await File.ReadAllBytesAsync(Assert.Single(b.Records[1].FilePaths)));
+        // 剪贴板只换过两次：断开之前的，和最后一条。
+        Assert.Equal(2, b.Read(me => me.Clipboard.ReceivedCount));
+        await b.Until("说一声", me => me.Controller.Hud.Messages.Any(message => message.Icon == SyncHudIcon.History && message.Title.Contains('3')));
     }
 
     [Fact]

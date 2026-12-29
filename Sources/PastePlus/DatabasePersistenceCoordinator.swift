@@ -297,22 +297,26 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
         (try? await onQueue { [self] in fetchRecordOnQueue(id: id) }) ?? nil
     }
 
+    /// 按内容指纹读取，在持久化队列上进行。
+    func fetchRecordAsync(contentHash: String) async -> ClipboardRecord? {
+        (try? await onQueue { [self] in
+            guard case let .sqlite(store) = backend else { return fetchJSONRecord { $0.contentHash == contentHash } }
+            return try store.fetchRecord(contentHash: contentHash).map(resolveSQLiteRecordPaths)
+        }) ?? nil
+    }
+
     private func fetchRecordOnQueue(id: UUID) -> ClipboardRecord? {
-        guard let backend else { return nil }
-        switch backend {
-        case let .sqlite(store):
-            return (try? store.fetchRecord(id: id)).map(resolveSQLiteRecordPaths)
-        case let .json(store):
-            guard let database = try? currentJSON(store),
-                  let persistent = database.records.first(where: { $0.id == id }) else {
-                return nil
-            }
-            var record = persistent.domainRecord
-            if let path = persistent.imagePath {
-                record.imagePath = resolveStoredPath(path, under: AppPaths.imagesDirectory)
-            }
-            return record
+        guard case let .sqlite(store) = backend else { return fetchJSONRecord { $0.id == id } }
+        return (try? store.fetchRecord(id: id)).map(resolveSQLiteRecordPaths)
+    }
+
+    private func fetchJSONRecord(where isWanted: (PersistentClipboardRecord) -> Bool) -> ClipboardRecord? {
+        guard case let .json(store) = backend, let persistent = (try? currentJSON(store))?.records.first(where: isWanted) else { return nil }
+        var record = persistent.domainRecord
+        if let path = persistent.imagePath {
+            record.imagePath = resolveStoredPath(path, under: AppPaths.imagesDirectory)
         }
+        return record
     }
 
     func updateLastUsedAsync(id: UUID, date: Date, preserveOrder: Bool = false) async throws {
@@ -633,6 +637,20 @@ final class DatabasePersistenceCoordinator: @unchecked Sendable {
                     resolveStoredPath($0, under: AppPaths.qrCodesDirectory)
                 }
                 return (Set(images), Set(qrCodes))
+            }
+        }
+    }
+
+    /// 历史里的全部文件路径，以及是否收藏。
+    func filePaths() async throws -> [(paths: [String], isFavorite: Bool)] {
+        try await onQueue { [self] in
+            guard let backend else { throw SQLiteDatabaseError.openFailed(L("持久化尚未初始化", "Persistence is not initialized")) }
+            switch backend {
+            case let .sqlite(store): return try store.filePaths()
+            case let .json(store):
+                return try currentJSON(store).records.filter { $0.kindRawValue == ClipboardKind.file.rawValue }.map {
+                    (($0.text ?? "").split(separator: "\n").map(String.init), $0.favoritedAt != nil)
+                }
             }
         }
     }

@@ -3,13 +3,16 @@
 # 再把线路变慢，看没传完的内容怎样在三种历史面板里占着位置、传完后换成真正的记录。
 # 在每种面板里按住鼠标把卡片拖到设备上，拎起、靠近、移开、取消、发送和送到都要有回应；右键、多选和快捷键也各发一次。
 # 两边都在这台机器上，走 127.0.0.1：局域网发现、防火墙和睡眠唤醒仍要用两台真机检查。
+# 给了 -Relay 时再走一遍服务器：开通、当天流量用完后收发两边都停在半路、流量恢复后接着传完。
 # 每个状态截一张图放进 -Out。结束时退出同步并删掉这次的数据，不影响后面的检查。
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [Parameter(Mandatory)] [string] $Data,
     # 编译好的 PastePlus.SyncPeer.dll
     [Parameter(Mandatory)] [string] $Peer,
-    [Parameter(Mandatory)] [string] $Out
+    [Parameter(Mandatory)] [string] $Out,
+    # 编译好的中继（relay/）。不给就不看经过服务器同步的界面。
+    [string] $Relay
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -154,6 +157,16 @@ function Read-Peer {
         if ($message.event -eq 'pairing') { $script:peerPairing = $message }
         if ($message.event -eq 'clip') { $script:clips.Add($message) }
     }
+}
+
+function Test-Relayed { @($script:peerStatus.devices | Where-Object { $_.isConnected -and $_.route -eq 'Relay' }).Count -gt 0 }
+
+# 改这张卡每天的流量。服务器每 10 秒看一次名单，不用重启。
+function Set-DailyLimit([int] $megabytes) {
+    $list = Get-Content -LiteralPath $codes -Raw | ConvertFrom-Json
+    $list.codes[0].dailyMB = $megabytes
+    [IO.File]::WriteAllText($codes, ($list | ConvertTo-Json -Depth 5))
+    Wait-Briefly 11000
 }
 
 function Test-Connected { @($script:peerStatus.devices | Where-Object { $_.isConnected }).Count -gt 0 }
@@ -360,7 +373,7 @@ function Show-SyncPage {
     # 刚启动的 PastePlus 可能还没准备好接收命令，没打开就再说一次。
     for ($try = 1; $try -le 5; $try++) {
         Start-Process $Exe -ArgumentList '--settings', 'sync'
-        $page = Find-Element $settings '跨设备剪贴板|Clipboard Across Devices|我的设备|My Devices' 4000
+        $page = Find-Element $settings '^(我的电脑|My Computers)$' 4000
         if ($null -ne $page) { break }
     }
     Assert ($null -ne $page) '打开了同步页'
@@ -508,7 +521,7 @@ try {
     New-Item -ItemType Directory -Force $work | Out-Null
     $received = Join-Path $Data 'Sync'
 
-    # 1. 从这台电脑开始
+    # 1. 点「连接另一台电脑」
     [SyncInput]::Animate($true)
     Stop-App
     $script:oldLogLength = (Read-AppLog).Length
@@ -517,23 +530,20 @@ try {
     Show-SyncPage
     Assert (-not (Test-Path $received)) '没有开始同步时，不创建任何文件'
     Snap '20-sync-start'
-    Press '^(从这台电脑开始|Start with This Computer)$'
-    [void](Require-Element $settings '^(我的设备|My Devices)$' '开始同步')
+    Press '^(连接另一台电脑|Connect Another Computer)$'
+    [void](Require-Element $settings '在另一台电脑上也打开这一页|Open this page on the other computer' '说明另一台电脑上要做什么')
     [void](Wait-Until '保存密钥' { Test-Path (Join-Path $received 'sync-secrets.bin') })
     [void](Wait-Until '监听端口' { Get-NetTCPConnection -LocalPort 47823 -State Listen -ErrorAction SilentlyContinue })
     Assert $true '密钥已保存，正在监听'
-    Snap '21-sync-ready'
+    Snap '22-sync-waiting'
 
     # 2. 另一台电脑来配对，两边核对数字
-    Press '^(添加设备|Add Device)$'
-    [void](Require-Element $settings '正在等待另一台电脑|Waiting for the other computer' '等待添加设备')
-    Snap '22-sync-waiting'
     Start-Peer
     Send-Peer @{ do = 'open'; directory = (Join-Path $work 'peer'); name = '办公室的电脑'; limit = 1GB; sharesAddresses = $false }
-    # 正式版不理会从本机回环来的连接，所以和用户手动输入一样，用页面上写的地址。
-    $hint = Require-Element $settings '输入这台电脑的地址|enter this computer.s address' '页面上写着这台电脑的地址'
+    # 正式版不理会从本机回环来的连接，所以用这台电脑在网络里的地址。
+    $address = (Get-NetIPConfiguration | Where-Object { $null -ne $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address[0].IPAddress
     # 中间隔一条线路，后面要让它变慢。
-    Send-Peer @{ do = 'line'; host = [regex]::Match($hint.Current.Name, '\d+(\.\d+){3}').Value; port = 47823 }
+    Send-Peer @{ do = 'line'; host = $address; port = 47823 }
     Send-Peer @{ do = 'pair'; port = (Wait-Until '接好线路' { $script:peerLine }) }
     $digits = Wait-Until '另一台显示数字' { $script:peerPairing.digits }
     [void](Require-Element $settings "^$($digits.ToCharArray() -join ' ')$" "两边的数字一致：$digits")
@@ -541,7 +551,7 @@ try {
     Send-Peer @{ do = 'confirm' }
     Press '^(一样|They Match)$'
     [void](Wait-Until '连上' { Test-Connected })
-    [void](Require-Element $settings '已经和「办公室的电脑」连上|Connected to “办公室的电脑”' '配对完成')
+    [void](Require-Element $settings '连上了！|Connected!' '配对完成')
     Snap '24-sync-connected'
     Press '^(好|OK)$'
 
@@ -856,11 +866,131 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
     $log -split "`n" | Where-Object { $_ -match '同步' } | Select-Object -Last 60 | Out-Host
     Assert ($log -notmatch '\[ERROR\]') '日志里没有错误'
 
-    # 13. 另一台把这台移出同步
+    # 13. 经过自己的服务器：填上地址，图标站到线上，点开是一张四联票。官方的只差名字，不在这里连，免得占用线上的试用名额。
+    $server = $null
+    if ($Relay) {
+        $codes = Join-Path $work 'relay-codes.json'
+        $access = (& $Relay code -file $codes -name ci -devices 4 -days 365 -daily-mb 200 -monthly-mb 3072).Trim()
+        # Start-Process 不会给带空格的路径加引号。
+        $serverLog = Join-Path $work 'relay.log'
+        $server = Start-Process $Relay -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog -ArgumentList "-listen 127.0.0.1:45711 -host 127.0.0.1:45711 -codes `"$codes`" -usage `"$(Join-Path $work 'relay-usage.json')`""
+        [void](Wait-Until '自己的服务器启动' {
+            if ($server.HasExited) { Fail "自己的服务器退出了：$(Get-Content -LiteralPath $serverLog -Raw)" }
+            Get-NetTCPConnection -LocalPort 45711 -State Listen -ErrorAction SilentlyContinue
+        })
+        Show-SyncPage
+        Press '^更多，已收起$'
+        Press '^设置…$'
+        foreach ($field in @('服务器地址', 'http://127.0.0.1:45711'), @('邀请码', $access)) {
+            (Require-Element $settings "^$($field[0])$" "可以填$($field[0])").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($field[1])
+        }
+        Scroll-Page -120
+        Snap '31-sync-server-form'
+        Press '^开通$'
+        Scroll-Page 120
+        [void](Require-Element $settings '，\d / 4 台在用' '连上了自己的服务器' 20000)
+        Snap '31-sync-server'
+        Press '，\d / 4 台在用'
+        [void](Require-Element $settings '^4 号机$' '点开是四联票')
+        Snap '31-sync-ticket' 1500
+        [SyncInput]::Chord(0x1B)
+
+        # 用上以后还能接着改：地址写在那一行里，点开时已经填好。小卡片里也有一个「更改…」，等它关好再点。
+        [void](Wait-Until '小卡片关好' { $null -eq (Find-Element $settings '^4 号机$' 1) })
+        [void](Require-Element $settings '127\.0\.0\.1:45711' '写着现在用的是哪一台服务器')
+        Press '^更改…$'
+        $filled = (Require-Element $settings '^服务器地址$' '改服务器的表单').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        Assert ($filled -match '45711') '原来的地址已经填好'
+        [void](Require-Element $settings '^保存$' '按钮写的是保存')
+        Scroll-Page -120
+        Snap '31-sync-server-change'
+        Press '^取消$'
+        [void](Require-Element $settings '^更改…$' '取消以后什么都没变')
+        Scroll-Page 120
+
+        # 两台不在同一个网络，今天的流量又用完了：没传完的留着，恢复后自动接着传。
+        [void](Wait-Until '另一台也连上服务器' { $script:peerStatus.relay -eq 'Online' })
+        Send-Peer @{ do = 'restart'; direct = $false }
+        [void](Wait-Until '改走服务器' { Test-Relayed } 30000)
+        Set-DailyLimit 6
+        $video = Join-Path $work '会后采访.mp4'
+        [IO.File]::WriteAllBytes($video, [Security.Cryptography.RandomNumberGenerator]::GetBytes(10MB))
+        Send-Peer @{ do = 'copy'; kind = 'files'; files = @($video) }
+        [void](Require-Element $cards '^今天的流量用完了$' '流量用完：角落里说一声' 40000)
+        Snap '60-hold-hud'
+        Start-Process $Exe
+        $panel = '^PastePlus$'
+        [void](Require-Element $panel '^等待继续，会后采访' '流量用完：卡片还占着位置')
+        Wait-Briefly 800
+        Snap '61-hold-receive'
+        $sent = $script:clips.Count
+        Click-Element (Require-Element $panel '会议录像-cards' '找到要发送的文件') -Right
+        Click-Element (Require-Element '' '^发送到「办公室的电脑」$' '右键菜单里有发送到设备')
+        [void](Require-Element $bar '^等流量恢复$' '流量用完：设备上写着等流量恢复')
+        Snap '62-hold-send'
+        Wait-BarGone '停在半路的发送'
+        [void](Require-Element $panel '等流量恢复$' '流量用完：原来的卡片上接着显示')
+        Snap '63-hold-send-card'
+
+        # 重开以后还在，五种主题都看一眼
+        foreach ($look in @('glass', 'clothesline', 'zh-Hans'), @('cyberpunk', 'cursor', 'zh-Hans'), @('pixel', 'cards', 'zh-Hans'), @('brutalism', 'cards', 'en'), @('standard', 'cards', 'zh-Hans')) {
+            Stop-App
+            Set-Setting 'themeStyle' $look[0]; Set-Setting 'historyPanelStyle' $look[1]; Set-Setting 'language' $look[2]
+            [void](Wait-Until '另一台发现断开' { -not (Test-Connected) })
+            Start-App
+            [void](Wait-Until '重启后又经过服务器连上' { Test-Relayed } 30000)
+            Start-Process $Exe
+            [void](Require-Element '^PastePlus( 托盘| Tray)?$' '^(等待继续|Waiting).*会后采访' "$($look[0])：重开后还停在半路" 15000)
+            Snap "64-hold-$($look[0])" 1000
+        }
+
+        $sequence = [SyncInput]::GetClipboardSequenceNumber()
+        Set-DailyLimit 200
+        $arrived = Wait-Until '流量恢复后接着收完' { Get-ChildItem (Join-Path $received 'Received') -Recurse -Filter '会后采访.mp4' -ErrorAction SilentlyContinue } 40000
+        Assert ((Get-FileHash -LiteralPath $arrived.FullName).Hash -eq (Get-FileHash -LiteralPath $video).Hash) '分两次收完的文件内容一致'
+        [void](Wait-Until '占着的位置让出来' { $null -eq (Find-Element $panel '^(等待继续|正在接收)' 1) })
+        [void](Require-Element $panel '会后采访' '换成了真正的记录')
+        Assert ([SyncInput]::GetClipboardSequenceNumber() -eq $sequence) '重开过应用，迟到的文件只进历史，不动剪贴板'
+        Wait-Clips ($sent + 1) '流量恢复后接着发完'
+        Snap '65-hold-resumed'
+        Send-Peer @{ do = 'restart'; direct = $true }
+        [void](Wait-Until '回到同一个网络' { (Test-Connected) -and -not (Test-Relayed) } 30000)
+    }
+
+    # 14. 另一台把这台移出同步
     Show-SyncPage
     Send-Peer @{ do = 'remove'; id = $script:peerStatus.devices[0].id }
     [void](Require-Element $settings '已被其他设备移出同步|was removed from sync' '被移出后有提示')
     Snap '36-sync-removed'
+
+    # 15. 单机已经连上服务器时，点「不在同一个 Wi-Fi」既有自己的连接码，也能填另一台的连接码加入
+    if ($Relay) {
+        Press '^连接另一台电脑$'
+        Press '^不在同一个 Wi-Fi$'
+        Press '^其他方式$'
+        Click-Element (Require-Element '' '^用自己的服务器…$' '其他方式里有自己的服务器')
+        foreach ($field in @('服务器地址', 'http://127.0.0.1:45711'), @('邀请码', $access)) {
+            (Require-Element $settings "^$($field[0])$" "单机可以填$($field[0])").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($field[1])
+        }
+        Press '^开通$'
+        [void](Require-Element $settings '^这台电脑的连接码$' '单机连上服务器后生成了连接码' 20000)
+        $entry = Require-Element $settings '^连接码$' '单机连上服务器后也能看到连接码输入框'
+        Snap '37-sync-alone-remote'
+        Press '^复制$'
+        Wait-Briefly 300
+        $ownCode = "$(Read-Clipboard { $Clipboard::GetText() })".Trim()
+        Assert ($ownCode -match '^[A-Z0-9]{5}-[A-Z0-9]{5}@') "复制出了自己的连接码：$ownCode"
+        $entry.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($ownCode)
+        Press '^连接$'
+        [void](Require-Element $settings '这是这台电脑自己的连接码' '填自己的连接码会提醒')
+        [void](Wait-Until '另一台还在服务器上' { $script:peerStatus.relay -eq 'Online' } 20000)
+        Send-Peer @{ do = 'invite' }
+        [void](Wait-Until '另一台生成了连接码' { -not [string]::IsNullOrEmpty($script:peerStatus.invite) } 10000)
+        $entry.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($script:peerStatus.invite)
+        Press '^连接$'
+        [void](Wait-Until '单机开着服务器也能凭连接码加入另一台' { Test-Connected } 25000)
+        Snap '38-sync-alone-joined'
+    }
     Write-Host '同步回归通过'
 }
 catch {
@@ -889,9 +1019,10 @@ finally {
     $editor.Close()
     [SyncInput]::Animate($false)
     $shell.UndoMinimizeALL()
+    if ($null -ne $server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
     if ($null -ne $script:peerProcess -and -not $script:peerProcess.HasExited) { $script:peerProcess.Kill() }
     Stop-App
     Remove-Item (Join-Path $Data 'Sync') -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path (Join-Path $Data 'database.sqlite3')) { Set-Setting 'language' 'system'; Set-Setting 'quickActions' '[]'; Set-Setting 'lastHistoryTab' 'all' }
+    if (Test-Path (Join-Path $Data 'database.sqlite3')) { Set-Setting 'language' 'system'; Set-Setting 'quickActions' '[]'; Set-Setting 'lastHistoryTab' 'all'; Set-Setting 'themeStyle' 'standard'; Set-Setting 'historyPanelStyle' 'cards' }
 }

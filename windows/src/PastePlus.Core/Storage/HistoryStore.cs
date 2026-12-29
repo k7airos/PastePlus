@@ -313,15 +313,14 @@ public sealed partial class HistoryStore : IDisposable
         }
     }
 
-    /// <summary>收藏的记录引用的全部文件。一次读完，不分页：清理文件时漏掉一个就会误删。</summary>
-    public IReadOnlyList<string> FetchFavoriteFiles()
+    /// <summary>历史里的全部文件，以及其中收藏了的。一次读完，不分页：清理文件时漏掉一个就会误删。</summary>
+    public (IReadOnlyList<string> All, IReadOnlyList<string> Favorites) FetchFiles()
     {
         lock (_gate)
         {
             ThrowIfDisposed();
-            return ReadRecords($"SELECT {RecordColumns} FROM clipboard_records WHERE kind = 'file' AND favorited_at IS NOT NULL", [])
-                .SelectMany(record => record.FilePaths)
-                .ToList();
+            var records = ReadRecords($"SELECT {RecordColumns} FROM clipboard_records WHERE kind = 'file'", []).ToList();
+            return ([.. records.SelectMany(record => record.FilePaths)], [.. records.Where(record => record.IsFavorite).SelectMany(record => record.FilePaths)]);
         }
     }
 
@@ -1404,6 +1403,15 @@ public sealed partial class HistoryStore : IDisposable
         ReadRecords(
             $"SELECT {RecordColumns} FROM clipboard_records WHERE id = $id LIMIT 1",
             [("$id", Key(id))]).FirstOrDefault();
+
+    public ClipboardRecord? FindByContent(string contentHash)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            return FindByHash(contentHash);
+        }
+    }
 
     private ClipboardRecord? FindByHash(string hash) =>
         ReadRecords(

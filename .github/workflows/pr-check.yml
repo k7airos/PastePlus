@@ -8,6 +8,7 @@ on:
       - 'Package.swift'
       - 'Package.resolved'
       - 'windows/**'
+      - 'relay/**'
 
 permissions:
   contents: read
@@ -22,6 +23,7 @@ jobs:
     outputs:
       macos: ${{ steps.filter.outputs.macos }}
       windows: ${{ steps.filter.outputs.windows }}
+      relay: ${{ steps.filter.outputs.relay }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,6 +42,11 @@ jobs:
             echo "windows=true" >> "$GITHUB_OUTPUT"
           else
             echo "windows=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$CHANGED" | grep -q '^relay/'; then
+            echo "relay=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "relay=false" >> "$GITHUB_OUTPUT"
           fi
 
   macos-check:
@@ -72,3 +79,21 @@ jobs:
           LANG: zh_CN.UTF-8
           LC_ALL: zh_CN.UTF-8
         run: dotnet test --no-build windows/tests/PastePlus.Tests
+
+  relay-check:
+    needs: changes
+    if: needs.changes.outputs.relay == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race .
+      - run: docker build .

@@ -24,9 +24,12 @@ package struct SyncPairingMessage: Codable, Equatable, Sendable {
     package var value: Data?
     package var device: SyncDeviceRecord?
     package var space: SyncRekey?
+    /// 用连接码加入时，连同中继的设置一起交过去，之后才连得上。
+    package var relay: SyncRelaySettings?
 
     package init(
-        step: Step, name: String? = nil, platform: SyncPlatform? = nil, value: Data? = nil, device: SyncDeviceRecord? = nil, space: SyncRekey? = nil
+        step: Step, name: String? = nil, platform: SyncPlatform? = nil, value: Data? = nil, device: SyncDeviceRecord? = nil, space: SyncRekey? = nil,
+        relay: SyncRelaySettings? = nil
     ) {
         self.step = step
         self.name = name
@@ -34,10 +37,11 @@ package struct SyncPairingMessage: Codable, Equatable, Sendable {
         self.value = value
         self.device = device
         self.space = space
+        self.relay = relay
     }
 
     enum CodingKeys: String, CodingKey {
-        case step, name, platform = "os", value, device, space
+        case step, name, platform = "os", value, device, space, relay
     }
 }
 
@@ -64,10 +68,15 @@ struct SyncPairingContext {
     fileprivate(set) var windowUntil: Date?
     fileprivate(set) var session: SyncPairingSession?
     fileprivate var attempt: SyncLink?
+    /// 正在用连接码加入，每次的编号都不同。取消以后，那一次的结果就不理了。
+    fileprivate var visit: Int?
     fileprivate var failures: [TimeInterval] = []
 
+    /// 本机刚去连别人，数字还没出来。
+    var isReachingOut: Bool { attempt != nil || session.map { !$0.isHost && $0.digits == nil } ?? false }
+
     /// 只在窗口打开、且没有别的设备正在配对时才接受。
-    var acceptsConnections: Bool { session == nil && (windowUntil.map { $0 > Date() } ?? false) }
+    var acceptsConnections: Bool { (session == nil || isReachingOut) && (windowUntil.map { $0 > Date() } ?? false) }
 }
 
 extension SyncEngine {
@@ -109,7 +118,7 @@ extension SyncEngine {
         queue.async { self.transport.browseForPairing(enabled) }
     }
 
-    /// 加入附近那台设备所在的同步空间。
+    /// 加入附近那台设备所在的同步空间。自己先建了一个、还没有别的设备时也可以，原来的不要了。
     public func pair(withNearby id: String) {
         queue.async {
             guard let endpoint = self.transport.endpoint(ofNearby: id) else { return self.emit(.failed(.cannotConnect)) }
@@ -149,25 +158,49 @@ extension SyncEngine {
     // MARK: - 流程
 
     func closePairing() {
-        guard pairing.windowUntil != nil || pairing.session != nil || pairing.attempt != nil else { return }
+        guard pairing.windowUntil != nil || pairing.session != nil || pairing.attempt != nil || pairing.visit != nil else { return }
         if let session = pairing.session {
             send(.init(step: .cancel), session)
             session.link.closeAfterSending()
         }
+        pairing.attempt?.onClose = nil
         pairing.attempt?.close()
         endPairing(countsAsFailure: false)
     }
 
+    /// 开始用连接码加入。正在配对时返回 nil。
+    func beginVisit() -> Int? {
+        guard pairing.session == nil, pairing.attempt == nil, pairing.visit == nil else { return nil }
+        pairing.visit = makeLinkNumber()
+        emit(.connecting)
+        return pairing.visit
+    }
+
+    func isVisiting(_ visit: Int) -> Bool { pairing.visit == visit }
+    func hold(_ link: SyncLink) { pairing.attempt = link }
+
+    func endVisit(_ failure: SyncPairingFailure) {
+        endPairing(countsAsFailure: false)
+        emit(.failed(failure))
+    }
+
+    /// 正等着局域网里的电脑，它却用连接码加入了：不用再等。
+    func finishWaiting(_ guest: SyncDeviceRecord) {
+        guard pairing.windowUntil != nil, pairing.session == nil else { return }
+        endPairing(countsAsFailure: false)
+        emit(.finished(deviceName: guest.name))
+    }
+
     private func endPairing(countsAsFailure: Bool) {
         if countsAsFailure { pairing.failures.append(SyncClock.now) }
-        (pairing.session, pairing.windowUntil, pairing.attempt) = (nil, nil, nil)
+        (pairing.session, pairing.windowUntil, pairing.attempt, pairing.visit) = (nil, nil, nil, nil)
         transport.refreshAdvertisement()
     }
 
     private func emit(_ state: SyncPairingState) { emitter.yield(.pairing(state)) }
 
     private func beginJoining(_ endpoint: NWEndpoint) {
-        guard !vault.isConfigured, pairing.session == nil, pairing.attempt == nil else { return }
+        guard vault.state.devices.isEmpty, pairing.session == nil, pairing.attempt == nil, pairing.visit == nil else { return }
         emit(.connecting)
         let link = SyncLink(number: makeLinkNumber(), dialing: endpoint, mode: .pairing, identity: vault.identity, queue: queue)
         pairing.attempt = link
@@ -189,6 +222,18 @@ extension SyncEngine {
 
     func hostPairing(on link: SyncLink) {
         guard pairing.acceptsConnections else { return link.close() }
+        // 两台同时点了对方。只留一条，两边算出来的是同一条。
+        if pairing.isReachingOut {
+            guard let theirs = link.remotePublicKey, theirs.lexicographicallyPrecedes(vault.identity.publicKey) else {
+                // 让它自己收起这一条。真是另一台来连，过一会儿再回绝。
+                return queue.asyncAfter(deadline: .now() + 3) { link.close() }
+            }
+            for own in [pairing.attempt, pairing.session?.link] {
+                own?.onClose = nil
+                own?.close()
+            }
+            (pairing.attempt, pairing.session) = (nil, nil)
+        }
         _ = beginSession(link, isHost: true)
         transport.refreshAdvertisement()
     }
@@ -198,9 +243,7 @@ extension SyncEngine {
         pairing.session = session
         link.onFrame = { [weak self] link, frame in
             guard let self, let session = self.pairing.session, session.link === link else { return }
-            guard case let .pairing(data) = frame, let message = try? SyncJSON.decode(SyncPairingMessage.self, from: data) else {
-                return link.close(.malformed)
-            }
+            guard let message = Self.pairingMessage(in: frame) else { return link.close(.malformed) }
             self.receive(message, session)
         }
         link.onClose = { [weak self] link, _ in
@@ -220,9 +263,15 @@ extension SyncEngine {
         return session
     }
 
-    private func send(_ message: SyncPairingMessage, _ session: SyncPairingSession) {
-        guard let data = try? SyncJSON.encode(message) else { return }
-        session.link.send(pairing: data)
+    private func send(_ message: SyncPairingMessage, _ session: SyncPairingSession) { send(message, on: session.link) }
+
+    func send(_ message: SyncPairingMessage, on link: SyncLink) {
+        if let data = try? SyncJSON.encode(message) { link.send(pairing: data) }
+    }
+
+    static func pairingMessage(in frame: SyncLink.Frame) -> SyncPairingMessage? {
+        guard case let .pairing(data) = frame else { return nil }
+        return try? SyncJSON.decode(SyncPairingMessage.self, from: data)
     }
 
     private func receive(_ message: SyncPairingMessage, _ session: SyncPairingSession) {
@@ -280,32 +329,73 @@ extension SyncEngine {
     private func welcomeIfReady(_ session: SyncPairingSession) {
         guard session.isConfirmed, session.peerRecord != nil, !session.sentWelcome, let space = vault.space else { return }
         session.sentWelcome = true
-        send(.init(step: .welcome, space: SyncRekey(
-            epoch: vault.state.epoch, seed: space.seed, devices: [selfRecord] + vault.state.devices, removed: vault.state.removed
-        )), session)
+        send(.init(step: .welcome, space: handover(space)), session)
     }
 
     private func finishHosting(_ session: SyncPairingSession) {
-        if let record = session.peerRecord, record.id != vault.identity.id, !vault.state.devices.contains(where: { $0.id == record.id }) {
-            vault.state.devices.append(record)
-            saveSoon()
-            broadcastInfo()
-        }
+        if let record = session.peerRecord, record.id != vault.identity.id { admit(record) }
         endPairing(countsAsFailure: false)
-        emitStatus()
         emit(.finished(deviceName: session.peerName))
     }
 
     private func join(_ session: SyncPairingSession, _ space: SyncRekey?) {
-        guard let space, let key = SyncSpaceKey(seed: space.seed), SyncProtocol.epochs.contains(space.epoch),
-              let host = space.devices.first(where: { $0.publicKey == session.link.remotePublicKey }), space.devices.allSatisfy(\.isValid)
-        else { return session.link.close(.malformed) }
+        guard let handover = accept(space, from: session.link) else { return session.link.close(.malformed) }
         send(.init(step: .done), session)
-        vault.state.reachable[host.id] = session.link.remoteEndpoint
+        vault.state.reachable[handover.host.id] = session.link.remoteEndpoint
         session.link.onClose = nil
         session.link.closeAfterSending()
+        move(into: handover, relay: nil)
+    }
+
+    // MARK: - 交接
+
+    struct Handover {
+        let key: SyncSpaceKey
+        let space: SyncRekey
+        /// 交出钥匙的那台。
+        let host: SyncDeviceRecord
+    }
+
+    func handover(_ key: SyncSpaceKey) -> SyncRekey {
+        SyncRekey(epoch: vault.state.epoch, seed: key.seed, devices: [selfRecord] + vault.state.devices, removed: vault.state.removed)
+    }
+
+    /// 对方交来的空间。交出它的那台必须在名单里。
+    func accept(_ space: SyncRekey?, from link: SyncLink) -> Handover? {
+        guard let space, let key = SyncSpaceKey(seed: space.seed), SyncProtocol.epochs.contains(space.epoch),
+              let host = space.devices.first(where: { $0.publicKey == link.remotePublicKey }), space.devices.allSatisfy(\.isValid)
+        else { return nil }
+        return Handover(key: key, space: space, host: host)
+    }
+
+    /// 新电脑拿到了钥匙，记进名单。
+    func admit(_ record: SyncDeviceRecord) {
+        if self.record(record.id) == nil {
+            vault.state.devices.append(record)
+            saveSoon()
+            broadcastInfo()
+        }
+        emitStatus()
+    }
+
+    func move(into handover: Handover, relay: SyncRelaySettings?) {
         endPairing(countsAsFailure: false)
-        join(key, epoch: space.epoch, devices: space.devices, removed: space.removed)
-        emit(.finished(deviceName: session.peerName))
+        if vault.isConfigured {
+            // 自己先建了一个，还没有别的电脑。正等着加入它的，拿的是旧恢复码。
+            for approval in Array(approvals.values) { approval.link.close() }
+            closeInvite()
+            forgetCopies()
+            vault.abandonSpace()
+        }
+        // 用那一组正在用的中继。它们没有时，把自己的带过去；它们只是试用、自己的是买来的，也带过去。
+        let theirs = relay.flatMap { $0.isValid ? $0 : nil }
+        var own = vault.relay
+        own?.changedAt = 1
+        let bringsOwn = theirs == nil || own?.outranksTrials == true && theirs?.isTrial == true
+        vault.relay = bringsOwn ? own : theirs
+        heldTrial = bringsOwn ? theirs : nil
+        let space = handover.space
+        join(handover.key, epoch: space.epoch, devices: space.devices, removed: space.removed)
+        emit(.finished(deviceName: handover.host.name))
     }
 }

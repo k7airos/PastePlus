@@ -3,7 +3,7 @@ import Foundation
 // 信封里的消息。字段名尽量短，两端必须一致；新增字段要允许缺省，旧版本会忽略不认识的字段和类型。
 
 package enum SyncMessageType: String {
-    case hello, info, clip, ack, want, fetch, dial, rekey, bye, direct
+    case hello, info, clip, ack, want, fetch, dial, rekey, bye, direct, wait, hold
 }
 
 private struct SyncMessageTag: Decodable {
@@ -26,6 +26,10 @@ package enum SyncMessage: Sendable {
     case bye(SyncRejection)
     /// 指定发给一台设备的内容，两边互相告诉进展。
     case direct(SyncDirectReport)
+    /// 正在问用户同不同意对方加入。
+    case wait(SyncWait)
+    /// 流量用完，停在半路。
+    case hold(SyncHold)
     /// 更高版本新增的消息，忽略即可。
     case unknown
 
@@ -54,6 +58,8 @@ package enum SyncMessage: Sendable {
         case let .rekey(value): (try SyncJSON.encode(Tagged(type: .rekey, value: value)), Data())
         case let .bye(reason): (try SyncJSON.encode(Tagged(type: .bye, value: Bye(reason: reason.rawValue))), Data())
         case let .direct(value): (try SyncJSON.encode(Tagged(type: .direct, value: value)), Data())
+        case let .wait(value): (try SyncJSON.encode(Tagged(type: .wait, value: value)), Data())
+        case let .hold(value): (try SyncJSON.encode(Tagged(type: .hold, value: value)), Data())
         case .unknown: throw SyncError.malformed
         }
     }
@@ -76,6 +82,8 @@ package enum SyncMessage: Sendable {
             let reason = try SyncJSON.decode(Bye.self, from: meta).reason
             self = .bye(SyncRejection(rawValue: reason) ?? .stopped)
         case .direct: self = .direct(try SyncJSON.decode(SyncDirectReport.self, from: meta))
+        case .wait: self = .wait(try SyncJSON.decode(SyncWait.self, from: meta))
+        case .hold: self = .hold(try SyncJSON.decode(SyncHold.self, from: meta))
         }
     }
 }
@@ -95,14 +103,29 @@ package struct SyncHello: Codable, Equatable, Sendable {
     package var purpose: Purpose
     /// 每次启动都不同。钥匙相同而它不同，说明有另一台电脑用着同一个身份。
     package var instance: String
+    /// 经过中继时带上，对方不认识这台设备的话，要拿给用户看。
+    package var name: String?
+    package var platform: SyncPlatform?
 
-    package init(device: String, epoch: Int, keyID: String, purpose: Purpose, instance: String) {
+    enum CodingKeys: String, CodingKey { case device, epoch, keyID, purpose, instance, name, platform = "os" }
+
+    package init(
+        device: String, epoch: Int, keyID: String, purpose: Purpose, instance: String, name: String? = nil, platform: SyncPlatform? = nil
+    ) {
+        (self.name, self.platform) = (name, platform)
         self.device = device
         self.epoch = epoch
         self.keyID = keyID
         self.purpose = purpose
         self.instance = instance
     }
+}
+
+/// 新设备要等用户同意时，告诉它在哪台设备上等。
+package struct SyncWait: Codable, Equatable, Sendable {
+    package var name: String
+
+    package init(name: String) { self.name = name }
 }
 
 /// 确认是同一空间的设备以后才交换的内容。
@@ -118,6 +141,19 @@ package struct SyncInfo: Codable, Equatable, Sendable {
         }
     }
 
+    /// 对方不在时本机复制的一份内容。
+    package struct Missed: Codable, Equatable, Sendable {
+        package var id: SyncTimestamp
+        /// 同上，多少毫秒以前复制的。
+        package var age: Int64
+        /// 要另外传的字节数。很小的随事件一起到，没有这一项。
+        package var size: Int64?
+
+        package init(id: SyncTimestamp, age: Int64, size: Int64? = nil) {
+            (self.id, self.age, self.size) = (id, age, size)
+        }
+    }
+
     package var devices: [SyncDeviceRecord]
     package var removed: [String]
     /// 见过的最大时刻。两台电脑的时钟可能差几小时，对齐之后，后复制的才总是排在后面。
@@ -126,8 +162,17 @@ package struct SyncInfo: Codable, Equatable, Sendable {
     package var latest: Latest?
     /// 本机现在愿不愿意接收。没有这一项的是早期版本，还不认识「指定发给一台设备」。
     package var receives: Bool?
+    /// 中继的地址和准入码，整个空间共用。
+    package var relay: SyncRelaySettings?
+    /// 本机一天内的复制，新的在前。只在刚连上时带上，对方挑没见过的来要，补进历史。
+    package var recent: [Missed]?
 
-    package init(devices: [SyncDeviceRecord], removed: [String], clock: SyncTimestamp?, latest: Latest?, receives: Bool? = nil) {
+    package init(
+        devices: [SyncDeviceRecord], removed: [String], clock: SyncTimestamp?, latest: Latest?, receives: Bool? = nil, relay: SyncRelaySettings? = nil,
+        recent: [Missed]? = nil
+    ) {
+        self.relay = relay
+        self.recent = recent
         self.devices = devices
         self.removed = removed
         self.clock = clock
@@ -278,7 +323,7 @@ package struct SyncDirectReport: Codable, Equatable, Sendable {
 
     package var error: SyncError { Self.reasons.first { $0.value == reason }?.key ?? .malformed }
 
-    private static let reasons: [SyncError: String] = [.diskFull: "diskFull", .sourceUnavailable: "source", .timedOut: "timedOut"]
+    private static let reasons: [SyncError: String] = [.diskFull: "diskFull", .sourceUnavailable: "source", .timedOut: "timedOut", .relayLimit: "relayLimit", .relayQuota: "relayQuota"]
 }
 
 package struct SyncRepresentation: Codable, Equatable, Sendable {

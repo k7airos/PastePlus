@@ -47,7 +47,7 @@ public sealed partial class SettingsWindow : Window
 
     private enum SidebarGroup { Preferences, Features, System }
 
-    private sealed record Section(string Key, SidebarGroup Group, string TitleZh, string TitleEn, string Glyph)
+    private sealed record Section(string Key, SidebarGroup Group, string TitleZh, string TitleEn, string Icon)
     {
         public string Title => L(TitleZh, TitleEn);
     }
@@ -56,16 +56,16 @@ public sealed partial class SettingsWindow : Window
     // 快速操作已并入「快捷键 › 高级设置」；Windows 不需要 mac 的「权限」分区。
     private static readonly Section[] Sections =
     [
-        new("general", SidebarGroup.Preferences, "通用", "General", Icons.Settings),
-        new("theme", SidebarGroup.Preferences, "外观", "Appearance", Icons.Palette),
-        new("hotkeys", SidebarGroup.Preferences, "快捷键", "Shortcuts", Icons.Keyboard),
-        new("panels", SidebarGroup.Features, "面板", "Panels", Icons.Grid),
-        new("storage", SidebarGroup.Features, "历史与存储", "History & Storage", Icons.Storage),
-        new("sync", SidebarGroup.Features, "同步", "Sync", Icons.Sync),
-        new("screenshot", SidebarGroup.Features, "截图", "Screenshot", Icons.Image),
-        new("recording", SidebarGroup.Features, "录屏", "Recording", Icons.Record),
-        new("agents", SidebarGroup.Features, "AI 与 Agent", "AI & Agents", "\uE99A"),
-        new("support", SidebarGroup.System, "关于与支持", "About & Support", Icons.Help),
+        new("general", SidebarGroup.Preferences, "通用", "General", LineIcons.Settings),
+        new("theme", SidebarGroup.Preferences, "外观", "Appearance", LineIcons.Palette),
+        new("hotkeys", SidebarGroup.Preferences, "快捷键", "Shortcuts", LineIcons.Keyboard),
+        new("panels", SidebarGroup.Features, "面板", "Panels", LineIcons.Panels),
+        new("storage", SidebarGroup.Features, "历史与存储", "History & Storage", LineIcons.Storage),
+        new("sync", SidebarGroup.Features, "同步", "Sync", LineIcons.Sync),
+        new("screenshot", SidebarGroup.Features, "截图", "Screenshot", LineIcons.Capture),
+        new("recording", SidebarGroup.Features, "录屏", "Recording", LineIcons.Video),
+        new("agents", SidebarGroup.Features, "AI 与 Agent", "AI & Agents", LineIcons.Sparkles),
+        new("support", SidebarGroup.System, "关于与支持", "About & Support", LineIcons.Help),
     ];
 
     private readonly SettingsService _settings;
@@ -153,14 +153,7 @@ public sealed partial class SettingsWindow : Window
         });
 
         Title = L("PastePlus 设置", "PastePlus Settings");
-        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
-        {
-            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
-            var scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
-            presenter.PreferredMinimumWidth = (int)(SettingsLayout.MinimumWidth * scale);
-            presenter.PreferredMinimumHeight = (int)(SettingsLayout.MinimumHeight * scale);
-        }
-        PlaceOnCurrentDisplay();
+        PlaceOnDisplay(CursorDisplay(), WindowWidth, WindowHeight);
         AppWindow.SetIcon(AppInfo.IconPath);
     }
 
@@ -169,13 +162,24 @@ public sealed partial class SettingsWindow : Window
     /// <summary>设置窗口是否就是用户正在用的前台窗口。</summary>
     public bool IsInUse => WindowHelper.IsForeground(Hwnd);
 
-    /// <summary>最小化或被别的窗口挡住时带回最前。</summary>
+    /// <summary>
+    /// 最小化或被别的窗口挡住时带回最前。在哪块屏幕上点设置，就在哪块屏幕上打开：
+    /// 窗口开在别的屏幕时移过来，已经在这块屏幕上就留在用户摆好的位置。
+    /// </summary>
     public void BringForward()
     {
-        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        var presenter = AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped
+            ? AppWindow.Presenter.As<OverlappedPresenter>()
+            : null;
+        if (presenter?.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        var display = CursorDisplay();
+        if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).DisplayId.Value != display.DisplayId.Value)
         {
-            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
-            if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+            var maximized = presenter?.State == OverlappedPresenterState.Maximized;
+            if (maximized) presenter!.Restore();
+            var scale = WindowHelper.ScaleFor(Hwnd);
+            PlaceOnDisplay(display, AppWindow.Size.Width / scale, AppWindow.Size.Height / scale);
+            if (maximized) presenter!.Maximize();
         }
         WindowHelper.BringToForeground(Hwnd);
     }
@@ -300,14 +304,27 @@ public sealed partial class SettingsWindow : Window
         if (_updates is not null) _ = _updates.CheckAndDownloadAsync();
     }
 
-    /// <summary>按显示器缩放换算窗口尺寸，屏幕较小时缩到工作区以内，并居中。</summary>
-    private void PlaceOnCurrentDisplay()
+    private static DisplayArea CursorDisplay()
     {
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-        var scale = WindowHelper.ScaleFor(Hwnd);
-        var width = Math.Min((int)(WindowWidth * scale), area.Width);
-        var height = Math.Min((int)(WindowHeight * scale), area.Height);
-        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        var (x, y) = WindowHelper.CursorPosition();
+        return DisplayArea.GetFromPoint(new PointInt32(x, y), DisplayAreaFallback.Nearest);
+    }
+
+    /// <summary>放到指定屏幕中间。宽高是与缩放无关的尺寸，按那块屏幕的缩放换算，放不下时缩到工作区以内。</summary>
+    private void PlaceOnDisplay(DisplayArea display, double width, double height)
+    {
+        var area = display.WorkArea;
+        // 先移过去，才能读到那块屏幕的缩放比例。
+        AppWindow.Move(new PointInt32(area.X, area.Y));
+        var scale = Math.Max(0.5, WindowHelper.ScaleFor(Hwnd));
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        {
+            var presenter = AppWindow.Presenter.As<OverlappedPresenter>();
+            presenter.PreferredMinimumWidth = (int)(SettingsLayout.MinimumWidth * scale);
+            presenter.PreferredMinimumHeight = (int)(SettingsLayout.MinimumHeight * scale);
+        }
+        var frame = SettingsLayout.CenteredFrame(area.X, area.Y, area.Width, area.Height, width, height, scale);
+        AppWindow.MoveAndResize(new RectInt32(frame.X, frame.Y, frame.Width, frame.Height));
     }
 
     // ───────────── 框架 ─────────────
@@ -490,10 +507,7 @@ public sealed partial class SettingsWindow : Window
         var hasUnseenBadge = HasUnseenSectionBadge(section.Key)
             || (section.Key == "support" && _updates?.State.Status is UpdateStatus.Available or UpdateStatus.ReadyToRestart);
         var navCorner = Math.Min(7, _palette.ControlCorner);
-        var glyph = Glyph(section.Glyph, 14, _palette.TextMuted);
-        glyph.Width = 18;
-        glyph.Height = 18;
-        glyph.VerticalAlignment = VerticalAlignment.Center;
+        var icon = new LineIcon(section.Icon, 14, Palette.Brush(_palette.TextMuted)) { Margin = new Thickness(2) };
         var text = Label(section.Title, 13, _palette.TextSecondary, FontWeights.Normal);
         text.VerticalAlignment = VerticalAlignment.Center;
 
@@ -501,7 +515,7 @@ public sealed partial class SettingsWindow : Window
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        content.Children.Add(glyph);
+        content.Children.Add(icon);
         Grid.SetColumn(text, 1);
         content.Children.Add(text);
         // BETA 标记和“有新功能”的小圆点可以同时出现。
@@ -541,10 +555,12 @@ public sealed partial class SettingsWindow : Window
             contentHorizontalAlignment: HorizontalAlignment.Stretch,
             customPainter: (palette, hover, _, selected) => (selected ? palette.SelectedFill : hover ? palette.BgHighlight : transparent, transparent, 0),
             stateHook: (_, _, _, _) => { });
+        // 系统按钮默认靠左、按内容定宽；选中底和点击范围要占满整行。
+        item.HorizontalAlignment = HorizontalAlignment.Stretch;
         void Paint()
         {
             var selected = !IsSearching && index == _section;
-            glyph.Foreground = Palette.Brush(selected ? _palette.Accent : _palette.TextMuted);
+            icon.Foreground = Palette.Brush(selected ? _palette.Accent : _palette.TextMuted);
             text.Foreground = Palette.Brush(selected ? _palette.TextPrimary : _palette.TextSecondary);
             text.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             selectionBar.Visibility = selected && showStyleBar ? Visibility.Visible : Visibility.Collapsed;

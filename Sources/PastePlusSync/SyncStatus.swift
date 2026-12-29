@@ -15,6 +15,16 @@ public struct SyncPreferences: Sendable, Equatable {
     }
 }
 
+/// 经过中继传大内容时，是谁让它慢下来的。
+public enum SyncSlowness: String, Sendable, Equatable {
+    /// 这台电脑的网络。
+    case here = "self"
+    /// 另一台的网络。
+    case there = "peer"
+    /// 中继给每个人限了速。
+    case limit
+}
+
 public struct SyncDeviceStatus: Sendable, Equatable, Identifiable {
     public enum Connection: Sendable, Equatable {
         case offline
@@ -24,12 +34,14 @@ public struct SyncDeviceStatus: Sendable, Equatable, Identifiable {
         case connecting
         case lan
         case tailscale
+        /// 经过中继服务器。
+        case relay
         /// 连着，但说不准走的是哪种网络，例如别的组网工具。
         case other
 
         public var isConnected: Bool {
             switch self {
-            case .lan, .tailscale, .other: true
+            case .lan, .tailscale, .relay, .other: true
             case .offline, .stopped, .connecting: false
             }
         }
@@ -54,6 +66,8 @@ public struct SyncDeviceStatus: Sendable, Equatable, Identifiable {
     public var connection: Connection
     public var lastSeen: Date?
     public var direct = Direct.unknown
+    /// 正在传的内容快不起来的原因，不慢时没有。
+    public var slowness: SyncSlowness?
 
     /// 现在就能发给它。
     public var takesDeliveries: Bool { connection.isConnected && direct == .ready }
@@ -65,6 +79,8 @@ public enum SyncIssue: Sendable, Equatable {
     case removed
     /// 输入的恢复码已经更换。
     case outdatedCode
+    /// 用恢复码加入时，其他设备上的人没有同意。
+    case declined
     /// macOS「本地网络」权限被拒绝。
     case localNetworkDenied
     case cannotListen
@@ -85,6 +101,15 @@ public struct SyncStatus: Sendable, Equatable {
     public var port: UInt16?
     /// 其他设备手动添加本机时可以输入的地址。
     public var addresses: [String] = []
+    public var relay = SyncRelayStatus()
+    /// 这台电脑连着网络。
+    public var hasNetwork = true
+    /// 想加入的新设备，要用户在这里同意或拒绝。
+    public var joinRequests: [SyncJoinRequest] = []
+    /// 本机正等着其他设备上的人同意。
+    public var joinWaits: [SyncJoinWait] = []
+    /// 给出去、还没有人用的连接码。
+    public var invite: SyncOpenInvite?
 
     public init() {}
 }
@@ -97,6 +122,10 @@ public enum SyncNotice: Sendable, Equatable {
     case anotherToolIsCarrying
     case sendingPaused
     case peerNeedsUpgrade(name: String)
+    /// 只能走中继，而这份内容太大，没有接收。
+    case tooLargeForRelay(name: String, limit: Int64)
+    /// 中继快到期了，或者刚到期。每个到期时间各说一次。
+    case relayPlan(SyncRelayPlan)
 }
 
 public struct SyncClipSummary: Sendable, Equatable {
@@ -114,6 +143,8 @@ public struct SyncOffer: Sendable, Equatable, Identifiable {
     public let id: SyncTimestamp
     public let origin: SyncClipOrigin
     public let summary: SyncClipSummary
+    /// 今天剩下的流量传不完，剩下的恢复后接着传。
+    public var exceedsToday = false
 }
 
 public struct SyncTransferStatus: Sendable, Equatable, Identifiable {
@@ -121,6 +152,8 @@ public struct SyncTransferStatus: Sendable, Equatable, Identifiable {
         case running
         /// 对方不在线，连上后继续。
         case waiting
+        /// 今天的流量用完了，恢复后自动接着传。
+        case paused
         case finished
         case cancelled
         case failed(SyncError)
@@ -137,6 +170,8 @@ public struct SyncTransferStatus: Sendable, Equatable, Identifiable {
     public let isRequested: Bool
     /// 另一台设备上的人指定发到这里来的。
     public var isDirect = false
+    /// 今天剩下的流量传不完，剩下的恢复后接着传。
+    public var exceedsToday = false
 }
 
 /// 指定发给一台设备的内容，现在怎么样了。
@@ -145,6 +180,8 @@ public struct SyncDeliveryStatus: Sendable, Equatable, Identifiable {
         case running
         /// 对方刚断开，连上后继续。
         case waiting
+        /// 今天的流量用完了，恢复后自动接着传。
+        case paused
         /// 对方已经收全。
         case delivered
         /// 对方关了接收。
@@ -163,6 +200,8 @@ public struct SyncDeliveryStatus: Sendable, Equatable, Identifiable {
     public var completed: Int64 = 0
     public var bytesPerSecond: Int64?
     public var phase = Phase.running
+    /// 今天剩下的流量传不完，剩下的恢复后接着传。
+    public var exceedsToday = false
 
     public init(id: UUID, deviceID: String) {
         (self.id, self.deviceID) = (id, deviceID)
@@ -174,6 +213,8 @@ public struct SyncNearbyDevice: Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let platform: SyncPlatform
+
+    package init(id: String, name: String, platform: SyncPlatform) { (self.id, self.name, self.platform) = (id, name, platform) }
 }
 
 public enum SyncPairingFailure: Sendable, Equatable {
@@ -183,6 +224,8 @@ public enum SyncPairingFailure: Sendable, Equatable {
     /// 10 分钟内失败次数太多。
     case tooManyAttempts
     case connectionLost
+    /// 中继上没有这个连接码：输错了、用过了、过期了，或者给出它的电脑没有联网。
+    case unknownInvite
 }
 
 public enum SyncPairingState: Sendable, Equatable {

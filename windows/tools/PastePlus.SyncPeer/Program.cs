@@ -14,9 +14,11 @@ if (args is ["--samples"])
 
 var console = new Lock();
 var secrets = new MemorySecrets();
+var history = new System.Collections.Concurrent.ConcurrentDictionary<SyncTimestamp, SyncLocalClip>();
 SyncConfiguration? configuration = null;
 SyncEngine? engine = null;
 SyncTestCable? line = null;
+var isHome = false;
 
 while (Console.ReadLine() is { } input)
 {
@@ -47,25 +49,41 @@ async Task RunAsync(JsonObject command)
                 Host = Text("name")!,
                 Preferences = new SyncPreferences(AutomaticLimit: command["limit"]!.GetValue<long>()),
                 Log = text => Send("log", new() { ["text"] = text }),
+                Recall = id => Task.FromResult(history.GetValueOrDefault(id)),
                 Port = 0,
                 IsLoopbackOnly = true,
                 SharesAddresses = command["sharesAddresses"]!.GetValue<bool>(),
-                Timing = new SyncTiming { Heartbeat = 0.6, Probe = 2, Housekeeping = 0.1, Retry = [(double.PositiveInfinity, 0.15)] },
+                // 检查换路时，把 ::1 当成组网工具，127.0.0.1 当成局域网；还没有「回到家」时两个都算组网工具。
+                Kind = host => command["overlay"]?.GetValue<bool>() != true ? SyncAddress.Kind(host)
+                    : host == "::1" || !isHome ? SyncNetworkKind.Overlay : SyncNetworkKind.Lan,
+                Timing = new SyncTiming { Heartbeat = 0.6, Probe = 2, Housekeeping = 0.1, DirectRetry = 0.3, QuotaSpread = 0.2, Retry = [(double.PositiveInfinity, 0.15)] },
             };
             engine = Open(configuration);
             engine.Start();
             break;
         case "restart":
             engine!.Stop();
+            // 给出 direct 时，换成和对方在同一个网络（或者不在）。
+            if (command["direct"]?.GetValue<bool>() is { } isDirect) configuration = configuration! with { DialsDirectly = isDirect };
             engine = Open(configuration!);
             engine.Start();
             break;
         case "start": engine!.Start(); break;
         case "stop": engine!.Stop(); break;
         case "create": engine!.CreateSpace(); break;
-        case "join": engine!.JoinSpace(Text("code")!); break;
+        case "join": engine!.JoinSpace(Text("code")!, Text("relay") is { } relay ? (relay, Text("access")!) : null); break;
+        case "relay": engine!.SetRelay(Text("relay")!, Text("access")!); break;
+        case "use": Send("use", new() { ["reason"] = (await engine!.UseRelayAsync(Text("relay")!, Text("access")!, command["renews"]?.GetValue<bool>() == true))?.ToString() }); break;
+        case "trial": Send("trial", new() { ["reason"] = (await engine!.StartTrialAsync(Text("relay")!))?.ToString() }); break;
+        case "invite": engine!.CreateInvite(); break;
+        case "enter": engine!.JoinWith(SyncInvite.Parse(Text("code")!, relay: null)!); break;
+        case "answer": engine!.AnswerJoinRequest(Text("id")!, command["approves"]!.GetValue<bool>()); break;
         case "code": Send("code", new() { ["text"] = await engine!.RecoveryCodeAsync() }); break;
         case "connect": engine!.Connect(Endpoint()); break;
+        case "arrive":
+            isHome = true;
+            engine!.RefreshConnections();
+            break;
         case "refresh": engine!.RefreshConnections(); break;
         case "line":
             // 和对方中间隔一条线路，之后拨回答里的端口。用 speed 限速，单位是字节每秒，不给出就不限。
@@ -98,7 +116,9 @@ async Task RunAsync(JsonObject command)
     async Task CopyAsync()
     {
         var clip = Prepare();
-        Send("copied", new() { ["fingerprint"] = clip.Fingerprint, ["isSent"] = (await engine!.PublishAsync(clip)).IsSent });
+        var publication = await engine!.PublishAsync(clip);
+        if (publication.Id is { } id) history[id] = clip;
+        Send("copied", new() { ["fingerprint"] = clip.Fingerprint, ["isSent"] = publication.IsSent });
     }
 
     SyncLocalClip Prepare()
@@ -133,11 +153,17 @@ async Task ReadAsync(SyncEngine from)
                 Send("status", new()
                 {
                     ["id"] = status.DeviceId, ["name"] = status.DeviceName, ["color"] = status.DeviceColor, ["isConfigured"] = status.IsConfigured, ["port"] = status.Port,
+                    ["relay"] = status.Relay.State.ToString(), ["quota"] = status.Relay.Exhaustion?.ToString(),
+                    ["online"] = $"{status.Relay.OnlineDevices?.Count ?? 0} of {status.Relay.Usage?.Devices}/{status.Relay.Usage?.DeviceLimit}",
+                    ["plan"] = status.Relay.Plan is { } plan ? new JsonObject { ["until"] = plan.Until, ["trial"] = plan.IsTrial } : null,
+                    ["invite"] = status.Invite?.Invite.Text(official: null),
+                    ["requests"] = new JsonArray([.. status.JoinRequests.Select(item => new JsonObject { ["id"] = item.Id, ["name"] = item.Name, ["digits"] = item.Digits })]),
+                    ["waits"] = new JsonArray([.. status.JoinWaits.Select(item => new JsonObject { ["name"] = item.Name, ["digits"] = item.Digits })]),
                     ["issues"] = new JsonArray([.. status.Issues.Select(issue => (JsonNode)issue.ToString())]),
                     ["devices"] = new JsonArray([.. status.Devices.Select(device => new JsonObject
                     {
                         ["id"] = device.Id, ["name"] = device.Name, ["platform"] = device.Platform.ToString(),
-                        ["color"] = device.Color, ["isConnected"] = device.IsConnected, ["direct"] = device.Direct.ToString(),
+                        ["color"] = device.Color, ["isConnected"] = device.IsConnected, ["route"] = device.Connection.ToString(), ["direct"] = device.Direct.ToString(), ["slowness"] = device.Slowness?.ToString(),
                     })]),
                 });
                 break;
@@ -145,6 +171,7 @@ async Task ReadAsync(SyncEngine from)
                 Send("clip", new()
                 {
                     ["id"] = clip.Id.ToString(), ["fingerprint"] = clip.Fingerprint, ["isCurrent"] = await from.IsCurrentAsync(clip.Id), ["isDirect"] = clip.IsDirect,
+                    ["copiedAt"] = clip.CopiedAt?.ToUnixTimeMilliseconds(),
                     ["name"] = clip.Origin.DeviceName, ["application"] = clip.Origin.Application, ["applicationID"] = clip.Origin.ApplicationId,
                     ["kind"] = clip.Content.Kind.ToString().ToLowerInvariant(), ["text"] = clip.Content.Text, ["url"] = clip.Content.Url,
                     ["html"] = Base64(clip.Content.Html), ["rtf"] = Base64(clip.Content.Rtf), ["native"] = Base64(clip.Content.Native),
@@ -174,7 +201,7 @@ async Task ReadAsync(SyncEngine from)
                 });
                 break;
             case SyncEvent.Notice notice:
-                Send("notice", new() { ["text"] = notice.Kind.ToString(), ["name"] = notice.DeviceName });
+                Send("notice", new() { ["text"] = notice.Kind.ToString(), ["name"] = notice.DeviceName, ["size"] = notice.Limit });
                 break;
         }
     }

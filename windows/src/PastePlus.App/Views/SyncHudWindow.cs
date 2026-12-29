@@ -30,6 +30,7 @@ internal sealed class SyncHudWindow : Window
 
     private readonly SyncHud _hud;
     private readonly Func<string, Color> _colorOf;
+    private readonly Func<string, SyncSlowness?> _slownessOf;
     private readonly StackPanel _cards = new()
     {
         Width = CardWidth, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
@@ -39,10 +40,11 @@ internal sealed class SyncHudWindow : Window
     private RectInt32 _frame;
 
     /// <param name="colorOf">设备的颜色。</param>
-    public SyncHudWindow(SyncHud hud, Palette palette, Func<string, Color> colorOf)
+    public SyncHudWindow(SyncHud hud, Palette palette, Func<string, Color> colorOf, Func<string, SyncSlowness?> slownessOf)
     {
         _hud = hud;
         _colorOf = colorOf;
+        _slownessOf = slownessOf;
         _palette = palette;
         Title = L("PastePlus 同步", "PastePlus Sync");
         _cards.RequestedTheme = palette.ElementTheme;
@@ -146,7 +148,7 @@ internal sealed class SyncHudWindow : Window
     // ───────────── 卡片 ─────────────
 
     private Card OfferCard(string key, SyncEvent.Offered offer) => new(key, Surface(Row(
-        SyncHud.Icon(offer.Summary), TitleText(L($"来自「{offer.Origin.DeviceName}」", $"From “{offer.Origin.DeviceName}”")), DetailText(SyncHud.Line(offer.Summary)),
+        SyncHud.Icon(offer.Summary), TitleText(L($"来自「{offer.Origin.DeviceName}」", $"From “{offer.Origin.DeviceName}”")), DetailText(SyncHud.Detail(offer)),
         ActionPillButton(_palette, L("接收", "Receive"), null, () => _hud.Accept(offer.Id), prominent: true),
         CloseButton(L("忽略", "Ignore"), () => _hud.Dismiss(offer.Id)))));
 
@@ -166,7 +168,7 @@ internal sealed class SyncHudWindow : Window
             title.Text = transfer.Phase == SyncTransferPhase.Waiting
                 ? L($"「{transfer.Origin.DeviceName}」不在线", $"“{transfer.Origin.DeviceName}” is offline")
                 : L($"正在接收 · {transfer.Origin.DeviceName}", $"Receiving · {transfer.Origin.DeviceName}");
-            detail.Text = SyncHud.Progress(transfer);
+            detail.Text = SyncHud.Progress(transfer, _slownessOf(transfer.Origin.DeviceId));
             fill.Width = Math.Max(4, ProgressWidth * SyncHud.Fraction(transfer));
         });
     }
@@ -182,7 +184,7 @@ internal sealed class SyncHudWindow : Window
         return new Card(key, Surface(content), Refresh: () =>
         {
             var isMoving = !delivery.Phase.IsFinished();
-            (title.Text, detail.Text) = (SyncHud.Title(delivery), SyncHud.Detail(delivery));
+            (title.Text, detail.Text) = (SyncHud.Title(delivery), SyncHud.Detail(delivery, _slownessOf(delivery.DeviceId)));
             icon.Glyph = GlyphOf(SyncHud.Icon(delivery));
             icon.Foreground = Palette.Brush(delivery.Phase switch
             {
@@ -233,7 +235,7 @@ internal sealed class SyncHudWindow : Window
     {
         var label = Label(text, 12, _palette.TextMuted);
         label.TextWrapping = TextWrapping.Wrap;
-        label.MaxLines = 4;
+        label.MaxLines = 5;
         return label;
     }
 
@@ -294,6 +296,9 @@ internal sealed class SyncHudWindow : Window
         SyncHudIcon.Paused => Icons.Pause,
         SyncHudIcon.Send => Icons.Send,
         SyncHudIcon.Cancelled => Icons.Close,
+        SyncHudIcon.History => Icons.History,
+        SyncHudIcon.Market => Icons.Market,
+        SyncHudIcon.Clock => Icons.Clock,
         _ => Icons.Warning,
     };
 }

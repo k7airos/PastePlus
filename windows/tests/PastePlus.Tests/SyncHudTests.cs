@@ -181,4 +181,132 @@ public sealed class SyncHudTests
         using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans)) Assert.EndsWith("等 3 个", SyncHud.Label(several), StringComparison.Ordinal);
         using (WithResolvedLanguage(ResolvedAppLanguage.En)) Assert.EndsWith("and 2 more", SyncHud.Label(several), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void JoinRequestsAreAnnouncedOnceAndPutAwayWhenAnswered()
+    {
+        SyncJoinRequest[] asked = [new("a", "新电脑", SyncPlatform.Windows, "123456")];
+        _hud.Update([], asked);
+        Assert.IsType<SyncHudAction.OpenSettings>(Assert.Single(_hud.Messages).Action);
+
+        var refreshes = _refreshes;
+        _hud.Update(asked, asked);
+        Assert.Equal(refreshes, _refreshes);
+
+        _hud.Update(asked, []);
+        Assert.True(_hud.IsEmpty);
+    }
+
+    /// <summary>补收的一条接一条地来，停下来以后合在一起说一次。</summary>
+    [Fact]
+    public void CatchingUpIsReportedOnce()
+    {
+        _hud.DidCatchUp("x", "书房的 Mac");
+        _hud.DidCatchUp("x", "书房的 Mac");
+        _hud.DidCatchUp("y", "公司的电脑");
+        Assert.True(_hud.IsEmpty);
+        RunScheduled();
+        Assert.Equal(2, _hud.Messages.Count);
+        Assert.Contains("2", _hud.Messages[0].Title);
+        Assert.Contains("1", _hud.Messages[1].Title);
+
+        // 下一次重新数。
+        _hud.DidCatchUp("x", "书房的 Mac");
+        RunScheduled();
+        Assert.Contains("1", _hud.Messages[^1].Title);
+    }
+
+    /// <summary>离开了几天回来，只看到最新的那句。</summary>
+    [Fact]
+    public void NewerPlanReminderReplacesTheOlderOne()
+    {
+        _hud.Remind("还有 2 天到期", "照常同步");
+        _hud.Remind("已到期", "照常同步");
+        var message = Assert.Single(_hud.Messages);
+        Assert.Equal("已到期", message.Title);
+        Assert.IsType<SyncHudAction.OpenSettings>(message.Action);
+    }
+
+    [Theory]
+    [InlineData(SyncError.RelayLimit)]
+    [InlineData(SyncError.RelayQuota)]
+    public void RelayLimitsAreExplained(SyncError error)
+    {
+        _hud.Update(Transfer(1, SyncTransferPhase.Failed, failure: error));
+        Assert.Contains(AppLocalization.L("服务器", "the server's"), Assert.Single(_hud.Messages).Detail);
+    }
+
+    [Fact]
+    public void SlowTransfersSayWhichSideIsSlow()
+    {
+        var transfer = Transfer(1, SyncTransferPhase.Running, speed: 500_000);
+        Assert.DoesNotContain(SyncMarket.Brief(SyncSlowness.There), SyncHud.Progress(transfer));
+        Assert.EndsWith(SyncMarket.Brief(SyncSlowness.There), SyncHud.Progress(transfer, SyncSlowness.There));
+        // 小卡片最多四行。
+        Assert.Equal(4, SyncHud.Progress(transfer, SyncSlowness.Limit).Split('\n').Length);
+        Assert.Equal(3, Enum.GetValues<SyncSlowness>().Select(SyncMarket.Explain).Distinct().Count());
+    }
+
+    /// <summary>可能要等到明天，不一直占着屏幕：说一声就收起。恢复后重新显示，收完照样说一声。</summary>
+    [Fact]
+    public void PausedTransfersStepAsideAndComeBack()
+    {
+        using (WithResolvedLanguage(ResolvedAppLanguage.ZhHans))
+        {
+            var running = Transfer(1, SyncTransferPhase.Running, isRequested: true, speed: 20_000) with { ExceedsToday = true };
+            _hud.Update(running);
+            Assert.EndsWith("\n今天的流量不够，剩下的恢复后自动继续", SyncHud.Progress(running, SyncSlowness.Limit));
+            Assert.Equal(4, SyncHud.Progress(running, SyncSlowness.Limit).Split('\n').Length);
+
+            _hud.Update(running with { Phase = SyncTransferPhase.Paused });
+            _hud.Update(running with { Phase = SyncTransferPhase.Paused });
+            Assert.Empty(_hud.Transfers);
+            var message = Assert.Single(_hud.Messages);
+            Assert.Equal(("今天的流量用完了", SyncHudIcon.Clock), (message.Title, message.Icon));
+            Assert.Equal("报告.pdf · 1\u00A0MB / 3\u00A0MB\n流量恢复后自动继续", message.Detail);
+
+            _hud.Update(running);
+            Assert.Single(_hud.Transfers);
+            _hud.DidReceive(Clip(1, @"C:\报告.pdf"), isOnClipboard: false);
+            _hud.Update(running with { Phase = SyncTransferPhase.Finished });
+            Assert.Contains(_hud.Messages, item => item.Icon == SyncHudIcon.Done);
+
+            var offer = new SyncEvent.Offered(Id(2), running.Origin, running.Summary, ExceedsToday: true);
+            Assert.Equal("报告.pdf · 3\u00A0MB\n今天的流量不够，剩下的恢复后自动继续", SyncHud.Detail(offer));
+        }
+    }
+
+    [Fact]
+    public void PausedDeliveriesLeaveTheScreenAfterAWhile()
+    {
+        var record = new PastePlus.Core.Models.ClipboardRecord { Kind = PastePlus.Core.Models.ClipboardKind.File, Preview = "a", Text = "a", ContentHash = "a", CreatedAt = DateTimeOffset.UnixEpoch };
+        var deliveries = new OutgoingDeliveries((_, _) => { });
+        deliveries.Changed += _hud.Update;
+        deliveries.Paused += _hud.DidPause;
+        _hud.SteppedAside += deliveries.ShowOnCards;
+        var delivery = new OutgoingDelivery([record], "mini", "Mac mini");
+        deliveries.Add(delivery);
+        _hud.Follow(delivery);
+        SyncDeliveryStatus Status(SyncDeliveryPhase phase) => new(delivery.TokenOf(record.Id), "mini", 100, 40, Phase: phase, ExceedsToday: true);
+
+        // 马上又恢复了，不收起。
+        deliveries.Handle(Status(SyncDeliveryPhase.Paused));
+        deliveries.Handle(Status(SyncDeliveryPhase.Running));
+        RunScheduled();
+        Assert.Single(_hud.Outgoing);
+
+        deliveries.Handle(Status(SyncDeliveryPhase.Paused));
+        deliveries.Handle(Status(SyncDeliveryPhase.Paused));
+        Assert.Equal((OutgoingPhase.Paused, SyncHudIcon.Clock), (delivery.Phase, SyncHud.Icon(delivery)));
+        Assert.Same(delivery, deliveries.Active(record.Id));
+        Assert.Equal(TimeSpan.FromSeconds(9), Assert.Single(_later).Delay);
+        RunScheduled();
+        Assert.True(_hud.IsEmpty);
+        Assert.True(delivery.ShowsOnCards);
+
+        // 面板里拖过去的没有占着角落，也要说一声。
+        deliveries.Handle(Status(SyncDeliveryPhase.Running));
+        deliveries.Handle(Status(SyncDeliveryPhase.Paused));
+        Assert.Equal(SyncHudIcon.Clock, Assert.Single(_hud.Messages).Icon);
+    }
 }

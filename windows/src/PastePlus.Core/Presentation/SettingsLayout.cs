@@ -34,6 +34,15 @@ public static class SettingsLayout
     /// <summary>分段选择最多几项，超过就用下拉。</summary>
     public const int MaximumSegments = 4;
 
+    /// <summary>窗口在工作区里居中后的位置（物理像素）；宽高按缩放换算，放不下时缩到工作区以内。</summary>
+    public static (int X, int Y, int Width, int Height) CenteredFrame(
+        int areaX, int areaY, int areaWidth, int areaHeight, double width, double height, double scale)
+    {
+        var pixelWidth = Math.Min((int)Math.Round(width * scale), areaWidth);
+        var pixelHeight = Math.Min((int)Math.Round(height * scale), areaHeight);
+        return (areaX + (areaWidth - pixelWidth) / 2, areaY + (areaHeight - pixelHeight) / 2, pixelWidth, pixelHeight);
+    }
+
     /// <summary>路径从中间省略：开头的盘符和末尾的文件夹名都看得见。</summary>
     public static string MiddleTruncate(string text, int maximumLength)
     {

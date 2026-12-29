@@ -136,6 +136,64 @@ public class SyncProtocolTests
         Assert.All(events, id => Assert.False(policy.IsCurrent(id)));
     }
 
+    /// <summary>停在半路的文件，重开应用后从记下的位置接着写。</summary>
+    [Fact]
+    public void ReceivedFilesContinueWhereTheyStopped()
+    {
+        using var directory = new TestData.TempDirectory();
+        var (workspace, destination) = (directory.File("Incoming"), directory.File("Received"));
+        SyncFileItem[] items = [new("a", 3), new("文件夹", IsDirectory: true), new("文件夹/b", 4), new("空", 0), new("c", 2)];
+        SyncFileReceiver Receiver(long? written) => new(items, workspace, destination, written);
+        for (var stop = 0; stop <= 9; stop++)
+        {
+            // 记下位置以后又多写了一点才被关掉，多出来的不算。
+            var first = Receiver(null);
+            first.Write("123456789"u8[..stop]);
+            Assert.Equal(stop, first.Settle());
+            first.Write("123456789"u8[stop..Math.Min(stop + 2, 9)]);
+            first.Suspend();
+
+            var second = Receiver(stop);
+            second.Write("123456789"u8[stop..]);
+            second.Finish();
+            Assert.Equal(["123", "4567", "", "89"], new[] { "a", "文件夹/b", "空", "c" }.Select(name => File.ReadAllText(Path.Combine(destination, name))));
+            Directory.Delete(destination, recursive: true);
+        }
+
+        // 写好的部分被人删了或者截短了，不能拼出一份残缺的。
+        var broken = Receiver(null);
+        broken.Write("12345"u8);
+        broken.Suspend();
+        File.WriteAllText(Path.Combine(workspace, "文件夹", "b"), "4");
+        Rejects(SyncError.SourceUnavailable, () => Receiver(5));
+        Directory.Delete(workspace, recursive: true);
+        Rejects(SyncError.SourceUnavailable, () => Receiver(5));
+    }
+
+    [Fact]
+    public void HeldTransfersSurviveOnDiskForThreeDays()
+    {
+        using var directory = new TestData.TempDirectory();
+        var store = new SyncHeldStore(directory.File("Sync"));
+        const long now = 1_800_000_000_000;
+        SyncHeldTransfer Held(long id, long touchedAt, string[]? paths = null) => new(
+            new SyncClipEvent(new SyncTimestamp(id, 0, "bb"), "fp", [], new SyncClipSource("甲")), [1, 2, 3], "a1b2c3d4e5f60718", touchedAt,
+            Folder: paths is null ? "收着" : null, Received: paths is null ? 42 : null, Paths: paths);
+        Assert.Empty(store.Load(now));
+        store.Save(Held(2, now, [@"D:\资料\报告.pdf"]));
+        store.Save(Held(1, now - 1));
+        store.Save(Held(3, now - SyncHeldStore.Lifetime));
+        File.WriteAllText(Path.Combine(directory.File("Sync"), "Held", "in-坏的.json"), "{");
+        var found = store.Load(now);
+        Assert.Equal([1L, 2L], found.Select(item => item.Event.Id.Millis));
+        Assert.Equal((42L, "收着", null), (found[0].Received, found[0].Folder, found[0].Paths));
+        Assert.Equal([1, 2, 3], found[0].Body);
+        Assert.Equal([@"D:\资料\报告.pdf"], found[1].Paths);
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(directory.File("Sync"), "Held")).Length);
+        store.Remove(found[0]);
+        Assert.Equal(2, Assert.Single(store.Load(now)).Event.Id.Millis);
+    }
+
     [Fact]
     public void ReceivedFilesStayInTheirFolder()
     {

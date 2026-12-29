@@ -1360,7 +1360,7 @@ public enum DrawerScreenSelection {
         return fallbackFrame ?? screenFrames.first
     }
 
-    private static func bestMatchingScreen(
+    fileprivate static func bestMatchingScreen(
         for frame: PanelScreenFrame,
         in screenFrames: [PanelScreenFrame]
     ) -> PanelScreenFrame? {
@@ -1369,6 +1369,41 @@ public enum DrawerScreenSelection {
             .filter { $0.1 > 0 }
             .max { $0.1 < $1.1 }?
             .0
+    }
+}
+
+/// 设置、拼图这类独立窗口：在哪块屏幕上点，就在哪块屏幕上打开。
+public enum WindowScreenFollowPolicy {
+    public struct Screen: Equatable, Sendable {
+        public var frame: PanelScreenFrame
+        /// 去掉菜单栏和程序坞之后能放窗口的区域。
+        public var visibleFrame: PanelScreenFrame
+
+        public init(frame: PanelScreenFrame, visibleFrame: PanelScreenFrame) {
+            self.frame = frame
+            self.visibleFrame = visibleFrame
+        }
+    }
+
+    /// 返回窗口该移到的位置；已经在鼠标所在的屏幕上时返回 nil，保留用户摆好的位置。
+    public static func targetFrame(
+        windowFrame: PanelScreenFrame,
+        mouseLocation: PanelPoint,
+        screens: [Screen]
+    ) -> PanelScreenFrame? {
+        guard let target = screens.first(where: { $0.frame.contains(mouseLocation) }) else { return nil }
+        if DrawerScreenSelection.bestMatchingScreen(for: windowFrame, in: screens.map(\.frame)) == target.frame {
+            return nil
+        }
+        let area = target.visibleFrame
+        let width = min(windowFrame.width, area.width)
+        let height = min(windowFrame.height, area.height)
+        return PanelScreenFrame(
+            x: (area.x + (area.width - width) / 2).rounded(),
+            y: (area.y + (area.height - height) / 2).rounded(),
+            width: width,
+            height: height
+        )
     }
 }
 

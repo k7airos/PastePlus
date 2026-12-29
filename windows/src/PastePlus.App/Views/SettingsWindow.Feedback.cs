@@ -20,7 +20,7 @@ public sealed partial class SettingsWindow
     private UiTimer? _noticeTimer;
     private Action? _noticeUndo;
 
-    private void ConfirmIrreversible(string title, string detail, string confirmText, Action confirm)
+    private void ConfirmIrreversible(string title, string detail, string confirmText, Action confirm, ConfirmationTone tone = ConfirmationTone.Danger)
     {
         if (_closed || _confirmDialog is not null || _clearDialog is not null) return;
         var previous = _root.XamlRoot is null ? null : FocusManager.GetFocusedElement(_root.XamlRoot) as Control;
@@ -34,7 +34,8 @@ public sealed partial class SettingsWindow
         _confirmDialog = new PanelConfirmationView(_palette, new PanelConfirmationConfig(
             title, detail, confirmText,
             OnConfirm: () => { Close(); confirm(); },
-            OnCancel: Close));
+            OnCancel: Close,
+            Tone: tone));
         Grid.SetColumnSpan(_confirmDialog.Element, 3);
         _root.Children.Add(_confirmDialog.Element);
     }

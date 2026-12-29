@@ -305,5 +305,6 @@ public sealed class FileRecordSummaryTests
         var gone = PastePlus.Core.Presentation.FileRecordSummary.For([@"C:\a\gone.txt"], Info);
         Assert.Equal("文件已不存在", gone.TypeTitle);
         Assert.True(gone.IsMissing);
+        Assert.Equal("文件已清理", PastePlus.Core.Presentation.FileRecordSummary.For([@"C:\a\gone.txt"], Info, path => path.EndsWith("gone.txt", StringComparison.Ordinal)).TypeTitle);
     }
 }

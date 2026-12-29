@@ -40,6 +40,9 @@ final class SyncHUDController: ObservableObject {
     private var received: [SyncTimestamp: (isOnClipboard: Bool, files: [URL])] = [:]
     /// 同一台设备接连指定发来几份时合在一起说。
     private var announced: (device: String, count: Int, at: TimeInterval)?
+    /// 刚补收了几条，按设备分开数。
+    private var caughtUp: [String: Int] = [:]
+    private var catchingUp: Task<Void, Never>?
     private var panel: NSPanel?
     private var size = CGSize.zero
     #if PASTEPLUS_DEBUG_TOOLS
@@ -86,6 +89,12 @@ final class SyncHUDController: ObservableObject {
                     refresh()
                 }
             }
+        case .paused:
+            // 可能要等到明天，不一直占着屏幕：说一声就收起，历史里的卡片还在。
+            guard finish(id) else { return }
+            show(
+                L("今天的流量用完了", "Today's data is used up"), detail: "\(transfer.summary.label) · \(transfer.amount)\n\(SyncClipSummary.resumesLater)", symbol: "hourglass"
+            )
         case .finished:
             let wasShown = finish(id)
             let arrival = received.removeValue(forKey: id)
@@ -133,12 +142,48 @@ final class SyncHUDController: ObservableObject {
         )
     }
 
+    /// 补收的一条接一条地来，停下来以后合在一起说。
+    func didCatchUp(with device: String) {
+        caughtUp[device, default: 0] += 1
+        catchingUp?.cancel()
+        catchingUp = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            for (device, count) in caughtUp {
+                let name = SyncDeviceDirectory.shared.name(ofDevice: device)
+                show(
+                    L("补收了“\(name)”的 \(count) 条复制", count == 1 ? "Caught up on 1 copy from “\(name)”" : "Caught up on \(count) copies from “\(name)”"),
+                    detail: L("是没连上的时候复制的，已经放进历史", "Copied while the two were apart. Saved to History."),
+                    symbol: "clock.arrow.circlepath"
+                )
+            }
+            caughtUp = [:]
+        }
+    }
+
     // MARK: - 发出去的内容
 
     func follow(_ delivery: OutgoingDelivery) {
         delivery.isInHUD = true
         outgoing.append(delivery)
         refresh()
+    }
+
+    /// 可能要等到明天，不一直占着屏幕，转到原来的卡片上接着显示。
+    func didPause(_ delivery: OutgoingDelivery) {
+        guard delivery.isInHUD else {
+            return show(
+                L("今天的流量用完了", "Today's data is used up"), detail: "\(delivery.label)\n\(SyncClipSummary.resumesLater)", symbol: "hourglass"
+            )
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(9))
+            guard delivery.phase == .paused else { return }
+            delivery.isInHUD = false
+            delivery.showsOnCards = true
+            outgoing.removeAll { $0 === delivery }
+            refresh()
+        }
     }
 
     /// - Parameter isPanelVisible: 历史面板还开着的话，送到了由卡片上的勾来说，这里只说没送到的。
@@ -173,6 +218,8 @@ final class SyncHUDController: ObservableObject {
     private static func explain(_ error: SyncError) -> String {
         switch error {
         case .diskFull: L("磁盘空间不够。", "Not enough disk space.")
+        case .relayLimit: L("超过了服务器的单次上限。连同一个 Wi-Fi 后再复制一次。", "It's over the server's size limit. Copy it again once both computers are on the same network.")
+        case .relayQuota: L("服务器流量用完了。等流量恢复，或者连同一个 Wi-Fi 再试。", "You've used up the server's data limit. Wait until it resets, or put both computers on the same network.")
         case .sourceUnavailable: L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there.")
         case .malformed, .authenticationFailed, .tooLarge: L("内容校验不通过，已丢弃。", "The content failed verification and was discarded.")
         default: L("连接中断。", "The connection was lost.")
@@ -275,7 +322,7 @@ private struct SyncHUDView: View {
         let _ = theme.revision
         VStack(spacing: 8) {
             ForEach(hud.offers) { offer in
-                SyncHUDCard(offer.summary.symbol, L("来自“\(offer.origin.deviceName)”", "From “\(offer.origin.deviceName)”"), detail: offer.summary.line) {
+                SyncHUDCard(offer.summary.symbol, L("来自“\(offer.origin.deviceName)”", "From “\(offer.origin.deviceName)”"), detail: [offer.summary.line, offer.exceedsToday ? SyncClipSummary.exceedsToday : nil].compactMap(\.self).joined(separator: "\n")) {
                     Button(L("接收", "Receive")) { hud.accept(offer) }
                         .buttonStyle(SyncHUDPrimaryButtonStyle())
                     closeButton(L("忽略", "Ignore")) { hud.dismiss(offer) }
@@ -337,7 +384,7 @@ private struct SyncHUDView: View {
         var text = "\(transfer.summary.label)\n\(transfer.amount)"
         guard let outlook = transfer.outlook else { return text }
         if transfer.phase == .running, let speed = transfer.bytesPerSecond { text += " · \(SyncClipSummary.format(speed))/s" }
-        return "\(text)\n\(outlook)"
+        return [text, outlook, transfer.exceedsToday ? SyncClipSummary.exceedsToday : slowness(of: transfer.origin.deviceID)].compactMap(\.self).joined(separator: "\n")
     }
 
     private func closeButton(_ label: String, action: @escaping () -> Void) -> some View {
@@ -377,7 +424,7 @@ private struct SyncHUDCard<Actions: View>: View {
                     Text(detail)
                         .font(PanelDesign.captionFont)
                         .foregroundStyle(PanelDesign.textMuted)
-                        .lineLimit(4)
+                        .lineLimit(5)
                         .truncationMode(.middle)
                 }
             }
@@ -422,6 +469,7 @@ private struct SyncHUDOutgoingCard: View {
         switch delivery.phase {
         case .sending: L("正在发送到“\(name)”", "Sending to “\(name)”")
         case .waiting: L("“\(name)”不在线", "“\(name)” is offline")
+        case .paused: L("今天的流量用完了", "Today's data is used up")
         case .delivered: L("已送到“\(name)”", "Delivered to “\(name)”")
         case .cancelled: L("已取消发送", "Sending cancelled")
         case .failed: L("没有送到“\(name)”", "Not delivered to “\(name)”")
@@ -432,6 +480,9 @@ private struct SyncHUDOutgoingCard: View {
         switch delivery.phase {
         case let .failed(reason): delivery.count > 1 ? reason : "\(delivery.label)\n\(reason)"
         case .waiting: "\(delivery.label)\n\(L("对方上线后继续", "Resumes when it's back online"))"
+        case .paused: "\([delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "))\n\(SyncClipSummary.resumesLater)"
+        case .sending:
+            [[delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · "), delivery.exceedsToday ? SyncClipSummary.exceedsToday : slowness(of: delivery.deviceID)].compactMap(\.self).joined(separator: "\n")
         default: [delivery.label, delivery.percent].compactMap(\.self).joined(separator: " · ")
         }
     }
@@ -439,6 +490,7 @@ private struct SyncHUDOutgoingCard: View {
     private var symbol: String {
         switch delivery.phase {
         case .sending, .waiting: "paperplane"
+        case .paused: "hourglass"
         case .delivered: "checkmark.circle"
         case .cancelled: "xmark.circle"
         case .failed: "exclamationmark.triangle"
@@ -447,7 +499,7 @@ private struct SyncHUDOutgoingCard: View {
 
     private var tint: Color {
         switch delivery.phase {
-        case .sending, .waiting: SyncDeviceDirectory.shared.color(ofDevice: delivery.deviceID)
+        case .sending, .waiting, .paused: SyncDeviceDirectory.shared.color(ofDevice: delivery.deviceID)
         case .delivered: PanelDesign.success
         case .cancelled: PanelDesign.textMuted
         case .failed: PanelDesign.danger
@@ -495,6 +547,11 @@ private struct SyncHUDCardSurface: ViewModifier {
                 PanelChromeBorder(role: .card, color: PanelDesign.hairline, calibrationColor: PanelDesign.accent)
             )
     }
+}
+
+/// 经过集市传得慢时，说说慢在哪里。
+@MainActor private func slowness(of device: String) -> String? {
+    SyncController.shared.status.devices.first { $0.id == device }?.slowness.map(SyncMarket.brief)
 }
 
 extension SyncClipSummary {

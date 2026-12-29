@@ -6,9 +6,10 @@ import Foundation
 /// 一次要得太多，后来的复制就得排在几兆旧内容后面，慢线路上一等就是几分钟。
 package struct SyncFetchQueue {
     private(set) var pending: [(blob: String, index: Int, askedAt: TimeInterval)] = []
-    package private(set) var window = 1
+    package private(set) var window: Int
 
-    package init() {}
+    /// - Parameter window: 一开始就要几块。经过中继时一个来回要小半秒，一块一块地试太慢。
+    package init(window: Int = 1) { self.window = window }
 
     package mutating func ask(_ blob: String, _ index: Int, at now: TimeInterval) { pending.append((blob, index, now)) }
 

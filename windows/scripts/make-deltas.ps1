@@ -17,7 +17,9 @@ $ErrorActionPreference = 'Stop'
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $root = Split-Path $PSScriptRoot -Parent
 $Releases = (Resolve-Path $Releases).Path
-$full = Join-Path $Releases "PastePlus-$Version-full.nupkg"
+# 正式通道的包名不带通道，测试通道的带：PastePlus-0.25.0-beta.1-win-beta-full.nupkg。
+$suffix = $Channel -eq 'win' ? '' : "-$Channel"
+$full = Join-Path $Releases "PastePlus-$Version$suffix-full.nupkg"
 if (-not (Test-Path $full)) { throw "没有完整包 $full" }
 $work = Join-Path ([IO.Path]::GetTempPath()) "pasteplus-deltas-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $work | Out-Null
@@ -38,7 +40,7 @@ try {
         $ErrorActionPreference = 'Stop'
         gh release download "windows-v$_" --repo $using:Repository --pattern '*-full.nupkg' --dir (Join-Path $using:work $_)
         if ($LASTEXITCODE -ne 0) { throw "下载 $_ 的完整包失败" }
-        $old = Join-Path $using:work $_ "PastePlus-$_-full.nupkg"
+        $old = (Get-ChildItem (Join-Path $using:work $_) -Filter '*-full.nupkg').FullName
         $delta = Join-Path $using:Releases "PastePlus-$using:Version-from-$_-delta.nupkg"
         $log = vpk delta generate --mode BestSize --base $old --new $using:full --output $delta 2>&1
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $delta)) { throw "生成 $_ 的小包失败：$($log -join "`n")" }
@@ -56,7 +58,7 @@ try {
     Expand-Archive (Join-Path $Releases "PastePlus-$Channel-Portable.zip") $portable
     $updater = Join-Path $portable 'Update.exe'
     if (-not (Test-Path $updater)) { throw '便携包里没有 Update.exe' }
-    $packages = @($bases | ForEach-Object { "$_=$(Join-Path $work $_ "PastePlus-$_-full.nupkg")" })
+    $packages = @($bases | ForEach-Object { "$_=$((Get-ChildItem (Join-Path $work $_) -Filter '*-full.nupkg').FullName)" })
     dotnet $signer check-deltas $Releases $Channel $updater @packages
     if ($LASTEXITCODE -ne 0) { throw '小包更新核对失败' }
     Write-Host "小包已生成并核对，用时 $([int]$watch.Elapsed.TotalSeconds) 秒（完整包 $([math]::Round((Get-Item $full).Length / 1MB, 1)) MB）"

@@ -189,6 +189,15 @@ internal sealed class SyncRelayPolicy
         Share(id, fingerprint, now);
     }
 
+    /// <summary>见过了，但不当成现在的内容：只补进历史，或者这时不接收。</summary>
+    public void Pass(SyncTimestamp id)
+    {
+        Remember(id);
+        Observe(id);
+    }
+
+    public bool HasSeen(SyncTimestamp id) => _seenEvents.Contains(id);
+
     /// <summary>得知其他设备见过的时刻。即使不接收它的内容也要跟上，否则时钟较慢的一方后复制的会被当成旧的。</summary>
     public void Observe(SyncTimestamp id)
     {

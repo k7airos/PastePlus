@@ -20,6 +20,10 @@ public enum SyncError
     /// <summary>来源内容在传输途中变了，或已经不在了。</summary>
     SourceUnavailable,
     DiskFull,
+    /// <summary>对方只能经过中继连上，而这份内容超过了中继允许的大小。</summary>
+    RelayLimit,
+    /// <summary>中继今天的流量用完了。</summary>
+    RelayQuota,
 }
 
 public sealed class SyncException(SyncError error, int version = 0) : Exception(error.ToString())
@@ -43,6 +47,8 @@ public enum SyncRejection
     Stopped,
     /// <summary>对方退出了同步空间。</summary>
     Left,
+    /// <summary>对方的用户没有同意这台新设备加入。</summary>
+    Declined,
 }
 
 /// <summary>按大端序读取。协议里的整数都是大端序。</summary>

@@ -44,6 +44,12 @@ struct HistoryCardContent: View {
     @Environment(\.isHistoryMultiSelecting) private var isMultiSelecting
     private var themeRevision: UInt { themeController.revision }
     @State private var fileSummary: FileRecordSummary?
+    @State private var fileCheck = 0
+
+    private struct FileCheck: Hashable {
+        var record: ClipboardRecord.ID
+        var number: Int
+    }
 
     private var isColorCard: Bool { colorInfo != nil }
 
@@ -54,7 +60,11 @@ struct HistoryCardContent: View {
     var body: some View {
         let _ = themeRevision
         content
-            .task(id: record.id) {
+            .onReceive(SyncController.shared.$receivedSize.dropFirst()) { _ in
+                // 面板一直留着，收到的文件被清理后，卡片要跟着写明。
+                if record.kind == .file { fileCheck &+= 1 }
+            }
+            .task(id: FileCheck(record: record.id, number: fileCheck)) {
                 guard record.kind == .file else { return }
                 let paths = record.filePaths
                 fileSummary = await Task.detached(priority: .utility) {

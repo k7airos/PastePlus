@@ -23,7 +23,7 @@ final class IncomingTransfer: ObservableObject {
     }
 
     var title: String {
-        status.phase == .waiting ? L("等待继续", "Waiting") : L("正在接收", "Receiving")
+        status.phase == .running ? L("正在接收", "Receiving") : L("等待继续", "Waiting")
     }
 
     var percent: String { "\(Int(status.fraction * 100))%" }
@@ -83,8 +83,10 @@ struct IncomingCardContent: View {
 /// 下拉面板里的一行。
 struct IncomingHistoryRow: View {
     @ObservedObject var transfer: IncomingTransfer
+    @ObservedObject private var theme = PanelThemeController.shared
 
     var body: some View {
+        let _ = theme.revision
         HStack(spacing: 8) {
             AppIcon(systemName: transfer.item.kind.panelFooterIcon, size: .xs, style: .badge(PanelDesign.textDim))
             Text(transfer.item.title)
@@ -114,8 +116,10 @@ struct IncomingHistoryRow: View {
 /// 下拉面板图片网格里的一格。
 struct IncomingHistoryTile: View {
     @ObservedObject var transfer: IncomingTransfer
+    @ObservedObject private var theme = PanelThemeController.shared
 
     var body: some View {
+        let _ = theme.revision
         let shape = PanelChromeShape(role: .card, corner: PanelDesign.tileCorner)
         shape
             .fill(PanelDesign.bgHighlight)
@@ -134,14 +138,16 @@ struct IncomingHistoryTile: View {
 /// 中间写着百分比的一圈进度。
 private struct IncomingProgressRing: View {
     @ObservedObject var transfer: IncomingTransfer
+    @ObservedObject private var theme = PanelThemeController.shared
     let side: CGFloat
 
     var body: some View {
+        let _ = theme.revision
         ZStack {
             Circle().stroke(PanelDesign.textMuted.opacity(0.2), lineWidth: 3)
             Circle()
                 .trim(from: 0, to: transfer.status.fraction)
-                .stroke(PanelDesign.accent.opacity(transfer.status.phase == .waiting ? 0.4 : 1), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(PanelDesign.accent.opacity(transfer.status.phase == .running ? 1 : 0.4), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Text(transfer.percent)
                 .font(.system(size: (side * 0.26).rounded(), weight: .semibold))
@@ -189,6 +195,12 @@ private extension View {
     }
 }
 
+extension SyncClipSummary {
+    static var resumesLater: String { L("流量恢复后自动继续", "Resumes when data resets") }
+    /// 发之前就知道今天传不完。
+    static var exceedsToday: String { L("今天的流量不够，剩下的恢复后自动继续", "Not enough data for today. The rest resumes when it resets.") }
+}
+
 extension SyncTransferStatus {
     var fraction: Double { Double(completed) / Double(max(summary.size, completed, 1)) }
 
@@ -198,6 +210,7 @@ extension SyncTransferStatus {
     /// 接下来还要多久。速度说不准时没有。
     var outlook: String? {
         if phase == .waiting { return L("对方上线后继续", "Resumes when it's back online") }
+        if phase == .paused { return SyncClipSummary.resumesLater }
         guard let bytesPerSecond, bytesPerSecond > 0 else { return nil }
         let minutes = Double(summary.size - completed) / Double(bytesPerSecond) / 60
         if minutes < 1 { return L("还需不到 1 分钟", "Less than a minute left") }

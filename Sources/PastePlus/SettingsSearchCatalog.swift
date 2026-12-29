@@ -316,7 +316,7 @@ enum SettingsSearchCatalog {
                 groupTitle: L("保留与容量", "Retention & Capacity"),
                 title: L("历史保留时间与记录条数上限", "Retention Period & Max History Items"),
                 summary: L("设置 7 天 / 30 天 / 90 天 / 永久保留及最大记录条数", "Keep items for 7d, 30d, 90d, Forever, or custom limits"),
-                keywords: "retention days limit count 保留 天数 条数 容量 上限",
+                keywords: "retention days limit count received files 保留 天数 条数 容量 上限 收到的文件",
                 targetID: "history_retention"
             ),
             SettingsSearchEntry(
@@ -377,29 +377,38 @@ enum SettingsSearchCatalog {
                 targetID: "sync_send"
             ),
             SettingsSearchEntry(
+                id: "sync.relay",
+                section: .sync,
+                groupTitle: L("不在同一 Wi-Fi 也能同步", "Sync Across Different Networks"),
+                title: SyncMarket.officialAddress == nil ? L("自己的服务器", "Your Own Server") : L("早早集市和自己的服务器", "Z-Market and Your Own Server"),
+                summary: L("通过服务器同步，全程加密", "Sync through a server, fully encrypted"),
+                keywords: "z-market zaozao relay server self-host access invite entry code quota data 早早集市 集市 邀请码 入场码 流量 中继 中转 服务器 自建 自己搭 准入码 外网 异地 公司 不在同一 wifi",
+                targetID: "sync_relay"
+            ),
+            SettingsSearchEntry(
                 id: "sync.limit",
                 section: .sync,
                 groupTitle: L("实时剪贴板", "Realtime Clipboard"),
                 title: L("自动接收的大小上限", "Receive Automatically Up To"),
                 summary: L("更大的文件和图片会先询问", "You'll be asked before receiving anything larger"),
-                keywords: "size limit 大文件 上限 大小 询问 下载 收到的文件",
+                keywords: "size limit 大文件 上限 大小 询问 下载",
                 targetID: "sync_limit"
             ),
             SettingsSearchEntry(
                 id: "sync.recovery",
                 section: .sync,
-                groupTitle: L("恢复码", "Recovery Code"),
-                title: L("查看恢复码与退出同步", "Recovery Code & Leaving Sync"),
-                summary: L("在新电脑上用恢复码直接加入", "Join from a new computer with the recovery code"),
-                keywords: "recovery code leave 恢复码 密钥 退出",
+                groupTitle: L("备用钥匙", "Spare Key"),
+                title: L("查看备用钥匙与退出同步", "Spare Key & Leaving Sync"),
+                summary: L("在新电脑上用备用钥匙直接加入", "Join from a new computer with the spare key"),
+                keywords: "spare key recovery code leave 备用钥匙 恢复码 密钥 退出",
                 targetID: "sync_recovery"
             ),
             SettingsSearchEntry(
                 id: "sync.network",
                 section: .sync,
-                groupTitle: L("支持的连接方式", "Supported Connections"),
+                groupTitle: L("连接方式", "Ways to Connect"),
                 title: L("可以用哪些网络同步", "Networks You Can Sync Over"),
-                summary: L("同一个局域网，或 Tailscale、ZeroTier 等组网工具", "The same local network, or Tailscale, ZeroTier and similar"),
+                summary: L("同一 Wi-Fi、Tailscale，或者通过服务器", "Same Wi-Fi, Tailscale, or through a server"),
                 keywords: "network vpn wireguard 局域网 wifi tailscale zerotier 组网 异地 icloud 网盘 手机",
                 targetID: "sync_network"
             ),
@@ -407,9 +416,9 @@ enum SettingsSearchCatalog {
                 id: "sync.security",
                 section: .sync,
                 groupTitle: L("安全与隐私", "Security & Privacy"),
-                title: L("同步的内容会经过哪里", "Where Synced Content Goes"),
-                summary: L("电脑之间直接传送，端到端加密，不经过我们的服务器", "Directly between your computers, end-to-end encrypted"),
-                keywords: "security privacy encryption server 安全 隐私 加密 服务器 中转 账号",
+                title: L("谁能看到同步的内容", "Who Can See Synced Content"),
+                summary: L("全程加密，服务器看不到内容，代码公开", "End-to-end encrypted. The server can't read it, and the code is public"),
+                keywords: "security privacy encryption server open source audit github e2ee 源码 开源 审核 端到端 安全 隐私 加密 服务器 中转 账号",
                 targetID: "sync_security"
             ),
 

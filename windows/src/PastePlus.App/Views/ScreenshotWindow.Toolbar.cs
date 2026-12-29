@@ -23,31 +23,6 @@ internal sealed partial class ScreenshotWindow
     private const double ToolbarMinimumWidth = 760;
     private const double ScreenMargin = 12;
 
-    private static class CaptureIcons
-    {
-        public const string Line = "";
-        public const string Pen = "";
-        public const string Rectangle = "";
-        public const string Ellipse = "\uEA3A";
-        public const string Arrow = ""; // 向右箭头，旋转 -45° 后是 mac 的 arrow.up.right
-        public const string Highlighter = "\uE7E6";
-        public const string Mosaic = "";
-        public const string Spotlight = "\uEA80";
-        public const string Text = "";
-        public const string Eraser = "\uE75C";
-        public const string Record = "";
-        public const string LongScreenshot = "";
-        public const string Ocr = "";
-        public const string Translate = "\uE8C1";
-        public const string Copy = "";
-        public const string Cancel = "";
-        public const string Stroke = "";
-        public const string Corner = "";
-        public const string Padding = "";
-        public const string Shadow = "";
-        public const string Appearance = "\uE9E9"; // Equalizer：外观与边框
-    }
-
     private CaptureChrome _chrome = null!;
     private readonly Dictionary<CaptureTool, CaptureButton> _toolButtons = [];
     private CaptureButton _undoButton = null!;
@@ -96,69 +71,62 @@ internal sealed partial class ScreenshotWindow
         var annotate = Group();
         foreach (var (tool, glyph, title) in new[]
         {
-            (CaptureTool.Line, CaptureIcons.Line, L("直线：绘制直线标注（L）", "Line: draw straight line annotations (L)")),
-            (CaptureTool.Pen, CaptureIcons.Pen, L("画笔：自由手绘标注（B）", "Pen: freehand draw annotations (B)")),
-            (CaptureTool.Rectangle, CaptureIcons.Rectangle, L("矩形：框选高亮重点区域（R）", "Rectangle: highlight areas with a box (R)")),
-            (CaptureTool.Ellipse, CaptureIcons.Ellipse, L("椭圆：绘制椭圆或圆圈标注（O）", "Ellipse: draw oval or circle annotations (O)")),
-            (CaptureTool.Arrow, CaptureIcons.Arrow, L("箭头：用箭头指向重点（A）", "Arrow: point to details with an arrow (A)")),
-            (CaptureTool.Highlighter, CaptureIcons.Highlighter, L("荧光笔：半透明高亮重点内容，按住 Shift 画直线（H）", "Highlighter: translucent highlight; hold Shift for straight line (H)")),
-            (CaptureTool.Mosaic, CaptureIcons.Mosaic, L("遮挡：马赛克或高斯模糊遮挡敏感信息（M）", "Redact: mosaic or gaussian blur sensitive content (M)")),
-            (CaptureTool.Spotlight, CaptureIcons.Spotlight, L("聚光灯：框选一个或多个高亮焦点，统一压暗其余背景（F）", "Spotlight: highlight one or more focus areas and dim the rest (F)")),
-            (CaptureTool.Text, CaptureIcons.Text, L("文字：在截图上添加文字说明（T）", "Text: add text labels to the capture (T)")),
-            (CaptureTool.StepStamp, "①", L("步数图章：单击放置编号圆标（N）", "Step Stamp: click to place numbered badges (N)")),
-            (CaptureTool.Eraser, CaptureIcons.Eraser, L("橡皮擦：擦除已有标注或局部还原原图（E）", "Eraser: remove annotations or restore original pixels (E)")),
+            (CaptureTool.Line, LineIcons.Line, L("直线：绘制直线标注（L）", "Line: draw straight line annotations (L)")),
+            (CaptureTool.Pen, LineIcons.Pen, L("画笔：自由手绘标注（B）", "Pen: freehand draw annotations (B)")),
+            (CaptureTool.Rectangle, LineIcons.Rectangle, L("矩形：框选高亮重点区域（R）", "Rectangle: highlight areas with a box (R)")),
+            (CaptureTool.Ellipse, LineIcons.Ellipse, L("椭圆：绘制椭圆或圆圈标注（O）", "Ellipse: draw oval or circle annotations (O)")),
+            (CaptureTool.Arrow, LineIcons.Arrow, L("箭头：用箭头指向重点（A）", "Arrow: point to details with an arrow (A)")),
+            (CaptureTool.Highlighter, LineIcons.Highlighter, L("荧光笔：半透明高亮重点内容，按住 Shift 画直线（H）", "Highlighter: translucent highlight; hold Shift for straight line (H)")),
+            (CaptureTool.Mosaic, LineIcons.Mosaic, L("遮挡：马赛克或高斯模糊遮挡敏感信息（M）", "Redact: mosaic or gaussian blur sensitive content (M)")),
+            (CaptureTool.Spotlight, LineIcons.Spotlight, L("聚光灯：框选一个或多个高亮焦点，统一压暗其余背景（F）", "Spotlight: highlight one or more focus areas and dim the rest (F)")),
+            (CaptureTool.Text, LineIcons.Text, L("文字：在截图上添加文字说明（T）", "Text: add text labels to the capture (T)")),
+            (CaptureTool.StepStamp, LineIcons.StepStamp, L("步数图章：单击放置编号圆标（N）", "Step Stamp: click to place numbered badges (N)")),
+            (CaptureTool.Eraser, LineIcons.Eraser, L("橡皮擦：擦除已有标注或局部还原原图（E）", "Eraser: remove annotations or restore original pixels (E)")),
         })
         {
-            var button = tool == CaptureTool.StepStamp
-                ? _chrome.TextToolButton(glyph, title, () => SetTool(tool, fromUser: true))
-                : _chrome.ToolButton(glyph, title, () => SetTool(tool, fromUser: true));
-            if (tool == CaptureTool.Arrow && button.Content is FontIcon arrow)
-            {
-                arrow.RenderTransformOrigin = new Point(0.5, 0.5);
-                arrow.RenderTransform = new RotateTransform { Angle = -45 };
-            }
+            var button = _chrome.ToolButton(glyph, title, () => SetTool(tool, fromUser: true));
             _toolButtons.Add(tool, button);
             annotate.Children.Add(button.Element);
         }
         var hotKeys = _settings.Current;
-        _pickButton = _chrome.ToolButton(Icons.Palette, PickerTooltip(active: false), TogglePicker);
+        _pickButton = _chrome.ToolButton(LineIcons.Eyedropper, PickerTooltip(active: false), TogglePicker);
         annotate.Children.Add(_pickButton.Element);
         // 长截图和钉图标注是另外拿到的图，没有指针可显示；跨屏合成图带着指针补丁时才给开关。
         if (_pinEdit is null && (!_imageMode || _cursorPatch is not null))
         {
-            _cursorButton = _chrome.PointerButton(CursorTooltip(_settings.Current.ScreenshotShowsCursor), ToggleCursor);
+            _cursorButton = _chrome.ToolButton(LineIcons.Pointer, CursorTooltip(_settings.Current.ScreenshotShowsCursor), ToggleCursor);
             RefreshCursorButton();
             annotate.Children.Add(_cursorButton.Element);
         }
 
         var history = Group();
-        _undoButton = _chrome.ToolButton(Icons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText()) { _document.Undo(); Redraw(); } });
-        _redoButton = _chrome.ToolButton(Icons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
+        _undoButton = _chrome.ToolButton(LineIcons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText()) { _document.Undo(); Redraw(); } });
+        _redoButton = _chrome.ToolButton(LineIcons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
         history.Children.Add(_undoButton.Element);
         history.Children.Add(_redoButton.Element);
 
         var recognition = Group();
-        _ocrButton = _chrome.ToolButton(CaptureIcons.Ocr, OcrTooltip(hotKeys.ScreenshotOcrHotKey), SafeAsync("识别文字失败", RecognizeAsync));
+        _ocrButton = _chrome.ToolButton(LineIcons.Ocr, OcrTooltip(hotKeys.ScreenshotOcrHotKey), SafeAsync("识别文字失败", RecognizeAsync));
         recognition.Children.Add(_ocrButton.Element);
-        _translateButton = _chrome.ToolButton(CaptureIcons.Translate, TranslateTooltip(hotKeys.ScreenshotTranslateHotKey), SafeAsync("翻译文字失败", TranslateAsync));
+        _translateButton = _chrome.ToolButton(LineIcons.Translate, TranslateTooltip(hotKeys.ScreenshotTranslateHotKey), SafeAsync("翻译文字失败", TranslateAsync));
         recognition.Children.Add(_translateButton.Element);
         recognition.Children.Add(BuildAgentButton());
 
         var capture = Group();
-        var longButton = _chrome.ToolButton(CaptureIcons.LongScreenshot, LongCaptureTooltip(hotKeys.ScreenshotLongCaptureHotKey), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
+        var longButton = _chrome.ToolButton(LineIcons.LongScreenshot, LongCaptureTooltip(hotKeys.ScreenshotLongCaptureHotKey), SafeAsync("启动长截图失败", BeginScrollingCaptureAsync));
         longButton.Enabled = !_imageMode;
         capture.Children.Add(longButton.Element);
-        _recordButton = _chrome.ToolButton(CaptureIcons.Record, RecordTooltip(hotKeys.ScreenshotRecordHotKey), () => { ExitOcrMode(); ShowRecordSettings(); });
+        _recordButton = _chrome.ToolButton(LineIcons.Video, RecordTooltip(hotKeys.ScreenshotRecordHotKey), () => { ExitOcrMode(); ShowRecordSettings(); });
         _recordButton.Enabled = !_imageMode;
         capture.Children.Add(_recordButton.Element);
 
         var output = Group();
-        _appearanceButton = _chrome.ToolButton(CaptureIcons.Appearance, L("外观与边框：圆角、留白、阴影", "Appearance & frame: radius, padding, shadow"), ToggleAppearance);
+        _appearanceButton = _chrome.ToolButton(LineIcons.Palette, L("外观与边框：圆角、留白、阴影", "Appearance & frame: radius, padding, shadow"), ToggleAppearance);
         output.Children.Add(_appearanceButton.Element);
-        output.Children.Add(_chrome.ToolButton(Icons.Download, SaveTooltip(hotKeys.ScreenshotSaveHotKey), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
+        output.Children.Add(_chrome.ToolButton(LineIcons.Download, SaveTooltip(hotKeys.ScreenshotSaveHotKey), SafeAsync("保存截图失败", () => CompleteAsync("save"))).Element);
         var pinKey = hotKeys.PinHotKey;
         var copyKey = hotKeys.CopyHotKey;
-        var pinButton = _chrome.ToolButton(Icons.Pin, _pinEdit is not null
+        var pinButton = _chrome.ToolButton(LineIcons.Pin, _pinEdit is not null
             ? L("完成并更新钉图（Enter）", "Done & Update Pin (Enter)")
             : pinKey.IsAssigned
                 ? L($"钉到屏幕：将截图置顶悬浮在桌面（{pinKey}）", $"Pin: float capture above other windows ({pinKey})")
@@ -166,13 +134,13 @@ internal sealed partial class ScreenshotWindow
         // 一排只有一颗实底主按钮：平时是复制，编辑钉图时是“更新钉图”。
         if (_pinEdit is not null) pinButton.Primary = true;
         output.Children.Add(pinButton.Element);
-        var copy = _chrome.ToolButton(CaptureIcons.Copy, L(
+        var copy = _chrome.ToolButton(LineIcons.Copy, L(
             $"复制：复制到剪贴板（{(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / 双击选区）",
             $"Copy: copy capture to clipboard ({(copyKey.IsAssigned ? copyKey + " / " : "")}Enter / Double-click)"), SafeAsync("复制截图失败", () => CompleteAsync("copy")));
         if (_pinEdit is null) copy.Primary = true;
         output.Children.Add(copy.Element);
 
-        Group().Children.Add(_chrome.ToolButton(CaptureIcons.Cancel, L("取消：退出截图（Esc / 右键）", "Cancel: exit capture (Esc / Right-click)"), ExitByEscape).Element);
+        Group().Children.Add(_chrome.ToolButton(LineIcons.Close, L("取消：退出截图（Esc / 右键）", "Cancel: exit capture (Esc / Right-click)"), ExitByEscape).Element);
 
         _options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Height = 28, HorizontalAlignment = HorizontalAlignment.Center };
         var rows = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
@@ -307,7 +275,7 @@ internal sealed partial class ScreenshotWindow
         switch (_tool)
         {
             case CaptureTool.Text:
-                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Text, L("字号", "Size"), 10, 72, _textSize, 56, value =>
+                _options.Children.Add(_chrome.SliderChip(LineIcons.Text, L("字号", "Size"), 10, 72, _textSize, 56, value =>
                 {
                     if (_composing) return;
                     _textSize = Math.Round(value);
@@ -336,7 +304,7 @@ internal sealed partial class ScreenshotWindow
                         BuildOptions();
                     }, horizontalPadding: 7).Element));
                 _options.Children.Add(_chrome.SliderChip(
-                    CaptureIcons.Mosaic,
+                    LineIcons.Mosaic,
                     _mosaicStyle == MosaicStyle.GaussianBlur ? L("强度", "Blur") : L("颗粒", "Block"),
                     6,
                     36,
@@ -347,7 +315,7 @@ internal sealed partial class ScreenshotWindow
                 break;
             case CaptureTool.Spotlight:
                 _options.Children.Add(_chrome.SliderChip(
-                    CaptureIcons.Shadow,
+                    LineIcons.Opacity,
                     L("压暗", "Dim"),
                     20,
                     85,
@@ -362,7 +330,7 @@ internal sealed partial class ScreenshotWindow
                     },
                     value => $"{Math.Round(value):0}%"));
                 _options.Children.Add(_chrome.SliderChip(
-                    CaptureIcons.Corner,
+                    LineIcons.Corner,
                     L("圆角", "Radius"),
                     0,
                     40,
@@ -378,7 +346,7 @@ internal sealed partial class ScreenshotWindow
                     value => $"{Math.Round(value):0}"));
                 break;
             case CaptureTool.StepStamp:
-                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Stroke, L("大小", "Size"), 1, 20, _size, 56, value =>
+                _options.Children.Add(_chrome.SliderChip(LineIcons.Line, L("大小", "Size"), 1, 20, _size, 56, value =>
                 {
                     _size = Math.Round(value);
                     _toolSizesDirty = true;
@@ -396,8 +364,8 @@ internal sealed partial class ScreenshotWindow
                         BuildOptions();
                     }, horizontalPadding: 7).Element));
                 if (_highlighterStyle == HighlighterStyle.Freehand)
-                    _options.Children.Add(_chrome.SliderChip(CaptureIcons.Highlighter, L("宽度", "Width"), 6, 40, _highlighterSize, 48, value => _highlighterSize = Math.Round(value), value => $"{Math.Round(value):0}"));
-                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Shadow, L("浓度", "Opacity"), 20, 70, _highlighterOpacity * 100, 48, value =>
+                    _options.Children.Add(_chrome.SliderChip(LineIcons.Highlighter, L("宽度", "Width"), 6, 40, _highlighterSize, 48, value => _highlighterSize = Math.Round(value), value => $"{Math.Round(value):0}"));
+                _options.Children.Add(_chrome.SliderChip(LineIcons.Opacity, L("浓度", "Opacity"), 20, 70, _highlighterOpacity * 100, 48, value =>
                 {
                     _highlighterOpacity = CaptureAnnotation.ClampHighlighterOpacity(value / 100.0);
                     _annotationPrefsDirty = true;
@@ -415,10 +383,10 @@ internal sealed partial class ScreenshotWindow
                         BuildOptions();
                     }, horizontalPadding: 7).Element));
                 if (_eraserMode == EraserMode.RestoreMask)
-                    _options.Children.Add(_chrome.SliderChip(CaptureIcons.Eraser, L("大小", "Size"), 8, 48, _eraserSize, 56, value => _eraserSize = Math.Round(value), value => $"{Math.Round(value):0}"));
+                    _options.Children.Add(_chrome.SliderChip(LineIcons.Eraser, L("大小", "Size"), 8, 48, _eraserSize, 56, value => _eraserSize = Math.Round(value), value => $"{Math.Round(value):0}"));
                 break;
             default:
-                _options.Children.Add(_chrome.SliderChip(CaptureIcons.Stroke, L("粗细", "Stroke"), 1, 20, _size, 56, value =>
+                _options.Children.Add(_chrome.SliderChip(LineIcons.Line, L("粗细", "Stroke"), 1, 20, _size, 56, value =>
                 {
                     _size = Math.Round(value);
                     _toolSizesDirty = true;
@@ -430,7 +398,7 @@ internal sealed partial class ScreenshotWindow
                     _options.Children.Add(_chrome.ToggleChip(_chrome.Text("⤴", 12, _chrome.LabelColor), L("弧度", "Curve"), _curved, value => _curved = value, L("弧形箭头", "Curved arrow")));
                 if (_tool is CaptureTool.Line or CaptureTool.Rectangle or CaptureTool.Ellipse or CaptureTool.Arrow) _options.Children.Add(NumberChip());
                 if (_tool == CaptureTool.Rectangle)
-                    _options.Children.Add(_chrome.SliderChip(CaptureIcons.Corner, L("圆角", "Radius"), 0, 40, _cornerRadius, 48, value =>
+                    _options.Children.Add(_chrome.SliderChip(LineIcons.Corner, L("圆角", "Radius"), 0, 40, _cornerRadius, 48, value =>
                     {
                         _cornerRadius = Math.Round(value);
                         _annotationPrefsDirty = true;

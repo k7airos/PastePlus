@@ -27,7 +27,7 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
     internal const int SeedSize = 19;
 
     /// <summary>去掉了容易看错的 I、L、O、U。</summary>
-    private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    internal const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
     private static readonly byte[] ChecksumLabel = "pasteplus-recovery-v1"u8.ToArray();
     private static readonly byte[] Salt = "pasteplus-sync-v1"u8.ToArray();
@@ -39,6 +39,7 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
         EnvelopeKey = Derive("envelope");
         LinkKeys = [Derive("link-psk0"), Derive("link-psk3")];
         LanTagKey = Derive("lan-tag");
+        RelayTagKey = Derive("relay-tag");
     }
 
     /// <summary>19 字节，最后 2 比特恒为 0。</summary>
@@ -50,6 +51,7 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
     internal byte[] EnvelopeKey { get; }
     internal byte[][] LinkKeys { get; }
     private byte[] LanTagKey { get; }
+    private byte[] RelayTagKey { get; }
 
     public static SyncSpaceKey Create()
     {
@@ -61,17 +63,23 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
     internal static SyncSpaceKey? FromSeed(byte[] seed) =>
         seed.Length == SeedSize && (seed[^1] & 0b11) == 0 ? new SyncSpaceKey([.. seed]) : null;
 
-    /// <summary>接受大小写、空格和短横线的任意写法，并把常见的看错字符纠正过来。</summary>
-    public static SyncSpaceKey FromRecoveryCode(string code)
+    /// <summary>把用户抄写的字符变成数字，每个 0 到 31。接受大小写、空格和短横线的任意写法，并把常见的看错字符纠正过来。</summary>
+    internal static List<int> Symbols(string text)
     {
         var values = new List<int>(32);
-        foreach (var character in code.ToUpperInvariant())
+        foreach (var character in text.ToUpperInvariant())
         {
             if (char.IsWhiteSpace(character) || character is '-' or '–' or '—') continue;
             var index = Alphabet.IndexOf(character switch { 'O' => '0', 'I' or 'L' => '1', _ => character });
             if (index < 0) throw new SyncCodeException(SyncCodeError.InvalidCharacter);
             values.Add(index);
         }
+        return values;
+    }
+
+    public static SyncSpaceKey FromRecoveryCode(string code)
+    {
+        var values = Symbols(code);
         if (values.Count != 32) throw new SyncCodeException(SyncCodeError.WrongLength);
         var packed = new byte[20];
         for (var position = 0; position < 160; position++)
@@ -112,6 +120,16 @@ public sealed class SyncSpaceKey : IEquatable<SyncSpaceKey>
         var digest = SyncBytes.Sha256(ChecksumLabel, seed);
         return digest[0] << 2 | digest[1] >> 6;
     }
+
+    /// <summary>登录中继用的 Ed25519 私钥。</summary>
+    internal byte[] RelayKey => Derive("relay-auth");
+
+    /// <summary>设备在中继上的代号。只有同一空间的设备对得上是谁，换钥匙后跟着变。</summary>
+    internal string RelayTag(string device) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(RelayTagKey, Encoding.UTF8.GetBytes(device)).AsSpan(0, 16));
+
+    /// <summary>连接码在中继上的代号，见 <see cref="SyncInvite"/>。</summary>
+    internal string InviteId => Convert.ToHexStringLower(Derive("invite", 16));
 
     private byte[] Derive(string info, int count = 32) =>
         HKDF.DeriveKey(HashAlgorithmName.SHA256, Seed, count, Salt, Encoding.UTF8.GetBytes(info));

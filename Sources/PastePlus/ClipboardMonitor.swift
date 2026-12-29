@@ -352,11 +352,14 @@ final class ClipboardCoordinator {
     /// 把本机的复制交给其他设备。`payload` 必须就是剪贴板上现在的内容。
     /// - Returns: 内容其实来自哪台设备，见 `SyncController.share`。
     @discardableResult
-    private func share(_ payload: ClipboardPayload, source: ClipboardSource, presence: SyncPresence? = nil) -> Task<ClipboardSource?, Never>? {
+    private func share(
+        _ payload: ClipboardPayload, recordedAs recorded: ClipboardPayload? = nil, source: ClipboardSource, presence: SyncPresence? = nil
+    ) -> Task<ClipboardSource?, Never>? {
         guard SyncController.shared.tracksClipboard else { return nil }
         let isFromElsewhere = pasteboard.availableType(from: [Self.remoteClipboardType]) != nil
         return SyncController.shared.share(
             ClipboardSyncContent.outgoing(payload, from: pasteboard),
+            recordedAs: recorded ?? payload,
             changeCount: lastChangeCount,
             presence: presence ?? (isFromElsewhere ? .away : Self.presence()),
             source: source
@@ -375,7 +378,9 @@ final class ClipboardCoordinator {
         let source = ClipboardSource(
             applicationName: sourceApplicationName, applicationBundleIdentifier: sourceApplicationBundleIdentifier
         )
-        enqueueClipboardPayload(payload, source: source, playsSound: playsSound, origin: share(shared ?? payload, source: source))
+        enqueueClipboardPayload(
+            payload, source: source, playsSound: playsSound, origin: share(shared ?? payload, recordedAs: payload, source: source)
+        )
     }
 
     // MARK: - 轮询

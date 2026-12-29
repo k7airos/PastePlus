@@ -32,7 +32,7 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 - **mac 的 pt = WinUI 的有效像素（epx），数值 1:1 照搬**。现有界面就是这样对齐的，截图对比已确认大小一致。
 - **字体不设置 `FontFamily`**，用系统默认（Segoe UI Variable，中文回退微软雅黑 UI）。mac 的 `.rounded` 字形在 Windows 上没有对应，不要找圆体替代。
 - 等宽字体（颜色值、快捷键、技术信息）：`new FontFamily("Cascadia Mono, Consolas")`。
-- 图标字体：`FontIcon`（Windows 11 是 Segoe Fluent Icons，Windows 10 自动回退 Segoe MDL2 Assets），不要写死字体名。
+- 图标：设置侧栏和截图工具栏用 `LineIcon`（与 mac 相同的 Lucide 矢量图标，见第 5 节）；其余用图标字体 `FontIcon`（Windows 11 是 Segoe Fluent Icons，Windows 10 自动回退 Segoe MDL2 Assets），不要写死字体名。
 
 ### 字号表
 
@@ -127,7 +127,7 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 | 实底按钮悬停 / 按下 | `Palette.SolidButtonFill(fill, foreground, pressed)`：按前景色明暗叠加反色层（悬停 `0.08` / 按下 `0.14`），交互时文字对比度只升不降 |
 | Tier A 控件选中描边（筛选胶囊、顶栏开关按钮、主题形态卡、配色芯片） | `Accent @1.0`（`Palette.ControlSelectedBorderOpacity = 1.0`），线宽 `SelectionBorderWidth`（常规 `1.5`，像素/粗野主义 `2.0`） |
 | Tier B 内容卡片选中（历史卡片、托盘项、收藏夹卡片） | 保持 `BgElevated` 抬升底色（非像素叠 5% 强调柔光 `Palette.CardSurfaceBrush`，严禁浅色模式替换为半透明 `SelectedFill`）+ `Accent @0.80`（`Palette.CardSelectedBorderOpacity = 0.80`）描边 + `AccentBarWidth` 左侧竖条 |
-| 设置侧栏导航项 | 常态、悬停、选中均**零描边**，单色图标；常态透明底，悬停 `BgHighlight`，选中 `SelectedFill` + `TextPrimary SemiBold`（仅赛博朋克/粗野主义附加左侧竖条） |
+| 设置侧栏导航项 | 常态、悬停、选中均**零描边**，单色图标；常态透明底（取悬停色的透明版，`SurfaceButton` 统一处理；用透明黑会在过渡中途闪一层灰），悬停 `BgHighlight`，选中 `SelectedFill` + `TextPrimary SemiBold`（仅赛博朋克/粗野主义附加左侧竖条） |
 | 图标按钮悬停描边 | `Accent @0.48` |
 | 分段选择选中块描边 | `Accent @0.38` |
 | 搜索框聚焦描边 | `Accent @0.75` |
@@ -154,6 +154,7 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 - **粗野主义（`Brutalism`：`brutalDark` / `brutalLight`）**：`ElevatedShadowOpacity = 0`，完全关闭阴影；`RoundedShadow.Update` 在 `opacity <= 0` 时清空底板画刷与阴影，不残留底板色块。
 - **像素背包（`Pixel`：`pixelNight`）**：`UsesHardShadow = true`，使用 `#0B0D18` 硬偏移阴影（`radius: 0`，`offsetX: 3`，`offsetY: 3`）；按钮使用 2×2 实色硬影并在按下时下沉收起。
 - **半透明表面（`IsTranslucent` / `Glass`）**：`ApplyShadow` 先通过 `Palette.OpaqueComposite(fill, BgBase)` 合成不透明底板，避免半透明底板在 Composition Layer 上产生发灰伪影。
+- 钉图的主题色阴影由 `PinShadow` 自己画：按高斯模糊后的边缘算（贴边处约为设定浓度的一半），和 mac 的 `CALayer` 阴影一样淡。
 - 常规主题阴影颜色为黑色；WinUI 的阴影比 mac 看起来硬一些，宁可淡也不要重。
 
 **例外**：颜色值卡片的色块用记录本身的颜色（`ColorValue`）；收藏夹分组色点/色带取自 `ClipboardGroupPalette` 固定分组色板。设置侧栏导航图标为单色（`TextMuted` / `Accent`），不再使用彩色图标底。
@@ -199,9 +200,9 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 
 | 项 | 值 |
 | :--- | :--- |
-| 窗口 | 默认 812 × 600，最小 700 × 460 |
+| 窗口 | 默认 812 × 600，最小 700 × 460；在鼠标所在的屏幕上打开，已经在这块屏幕上就不动 |
 | 侧栏 | 宽 212，右侧 1 像素分隔线；搜索框和侧栏项高 32 |
-| 侧栏项 | 常态无框无底；`BETA` 标记和 6 × 6 提醒圆点可同时出现（权限类提醒用 `Warning`） |
+| 侧栏项 | 常态无框无底；选中、悬停的底色和点击范围占满整行；`BETA` 标记和 6 × 6 提醒圆点可同时出现（权限类提醒用 `Warning`） |
 | 阅读列 | 最宽 600，页边距左右 24、上 24、下 28 |
 | 分组之间 | 20；分组标题、卡片、脚注间距 8 |
 | 设置行 | 左右 16，上下 10；单行最小高 44，带说明 56 |
@@ -252,7 +253,9 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 
 ## 5. 图标
 
-- 线性图标，`FontIcon` 字形放在 `PanelControls.Icons`，注释写清对应 mac 的哪个图标。新图标加在这里，不在业务代码里写字形码。
+- 线性图标，注释写清对应 mac 的哪个图标。两种来源，不在业务代码里写字形码或路径：
+  - `LineIcon` + `LineIcons`：与 mac 同版本的 Lucide 路径，尺寸和粗细跟 mac 一致。设置侧栏、截图工具栏、同步图上的 Tailscale 标记用它；同一排图标不要混用两种来源。
+  - `FontIcon` + `PanelControls.Icons`：系统图标字体，其余界面用。
 - 不用 emoji，不用彩色位图图标（应用自身图标和来源应用图标除外）。
 - 尺寸（字形 / 容器），对应 mac `AppIconSize`：
 
@@ -264,7 +267,7 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 | lg | 15 | 28 / 30 | 紧凑工具栏（`28 × 28`）/ 标准操作区（`30 × 30`） |
 | xl | 22 | 44 | 空状态徽章 |
 
-- 紧凑顶栏与截图工具栏图标按钮固定 **28 × 28**（字形 13～14）；设置页与标准表单区图标按钮默认 **30 × 30**。
+- 紧凑顶栏图标按钮固定 **28 × 28**（字形 13～14）；截图工具栏按钮 **28 × 28**（`LineIcon` 15），第二行胶囊里的图标 10、左右内边距 6；设置页与标准表单区图标按钮默认 **30 × 30**。
 - 图标颜色：常态 `TextMuted` 或 `TextSecondary`，装饰 `TextDim`，选中 / 聚焦 `Accent`，危险操作 `Danger`。
 - Segoe Fluent 的字形视觉上比 Lucide 略大，同尺寸看起来偏重时可以小 1 号。
 

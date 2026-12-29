@@ -695,17 +695,17 @@ internal sealed partial class ScreenshotWindow
             L("复制所选", "Copy Selected"),
             L("复制当前划选的文字（Ctrl+C）", "Copy selected text (Ctrl+C)"),
             SafeAsync("复制选中文字失败", CopyOcrSelectionAsync),
-            CaptureIcons.Copy);
+            LineIcons.Copy);
         _ocrCopySelectedButton.Selected = true;
 
         _ocrCopyAllButton = _chrome.TextButton(
             L("复制全部", "Copy All"),
             L("复制全部识别文字", "Copy all recognized text"),
             SafeAsync("复制全部文字失败", CopyAllOcrTextAsync),
-            CaptureIcons.Copy);
+            LineIcons.Copy);
 
         var translateContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        translateContent.Children.Add(Glyph(CaptureIcons.Translate, 12, _chrome.LabelColor));
+        translateContent.Children.Add(new LineIcon(LineIcons.Translate, 12, Palette.Brush(_chrome.LabelColor)));
         _ocrTranslateActionLabel = _chrome.Text(L("翻译全文", "Translate All"), 12, _chrome.LabelColor);
         translateContent.Children.Add(_ocrTranslateActionLabel);
         _ocrTranslateActionButton = new CaptureButton(
@@ -719,13 +719,13 @@ internal sealed partial class ScreenshotWindow
             L("查看全文", "Full Text"),
             L("打开全文编辑与 Markdown 表格 / TSV / 去行号代码视图", "Open full text editor with Markdown table, TSV, and clean code copy"),
             SafeAsync("查看全文失败", OpenOcrFullTextDialogAsync),
-            Icons.Document);
+            LineIcons.Document);
 
         var exitButton = _chrome.TextButton(
             L("退出选字", "Exit"),
             L("退出原图选字模式（Esc）", "Exit text selection mode (Esc)"),
             () => ExitOcrMode(),
-            CaptureIcons.Cancel);
+            LineIcons.Close);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(_ocrCopySelectedButton.Element);

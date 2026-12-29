@@ -390,7 +390,11 @@ final class ControlPlaneRouter {
         case "settings":
             let width = params["width"]?.doubleValue.map { CGFloat($0) }
             let height = params["height"]?.doubleValue.map { CGFloat($0) }
-            appDelegate.debugShowSettingsPanel(on: screen, width: width, height: height)
+            if params["screen"]?.stringValue == "mouse" {
+                appDelegate.debugOpenSettingsAtMouse()
+            } else {
+                appDelegate.debugShowSettingsPanel(on: screen, width: width, height: height)
+            }
             if let section = params["section"]?.stringValue {
                 appState.debugUIControl.selectSettingsSection(section)
             }

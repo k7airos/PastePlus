@@ -73,7 +73,6 @@ public static class PinShadow
         var srcR = (byte)((accentRgb >> 16) & 0xFF);
         var srcG = (byte)((accentRgb >> 8) & 0xFF);
         var srcB = (byte)(accentRgb & 0xFF);
-        var twoSigmaSq = 2.0 * sigma * sigma;
         var fadeBand = Math.Max(1.0, padDip * 0.5);
         var halfPixelDip = 0.5 / tileScale;
 
@@ -92,8 +91,7 @@ public static class PinShadow
 
                     var outsideMask = Math.Clamp(dImgPx + 0.5, 0.0, 1.0);
                     var dShadow = RoundedRectSdf(x, y - offsetY, imgW, imgH, corner);
-                    var dPos = Math.Max(0.0, dShadow);
-                    var gaussian = opacity * Math.Exp(-(dPos * dPos) / twoSigmaSq);
+                    var gaussian = opacity * BlurredEdge(dShadow / sigma);
 
                     var edgeDist = Math.Min(Math.Min(x + padDip, imgW + padDip - x), Math.Min(y + padDip, imgH + padDip - y));
                     var t = Math.Clamp((edgeDist - halfPixelDip) / fadeBand, 0.0, 1.0);
@@ -131,6 +129,20 @@ public static class PinShadow
             BottomLeft: Render(sideSlicePx, bottomSlicePx, LeftX, BottomY),
             Bottom: Render(1, bottomSlicePx, _ => midX, BottomY),
             BottomRight: Render(sideSlicePx, bottomSlicePx, RightX, BottomY));
+    }
+
+    /// <summary>
+    /// 实心形状做高斯模糊后，离边缘 <paramref name="distance"/> 个 sigma 处还剩多少（外侧为正）。边缘正好一半，
+    /// 往外很快变淡，与 mac 的 CALayer 阴影一致。直接用 exp(-d²/2σ²) 会在边缘浓一倍、往外浓好几倍。
+    /// </summary>
+    private static double BlurredEdge(double distance)
+    {
+        // 标准正态分布右尾，Abramowitz & Stegun 26.2.17，误差小于 1e-7。
+        var x = Math.Abs(distance);
+        var t = 1.0 / (1.0 + 0.2316419 * x);
+        var tail = Math.Exp(-x * x / 2.0) / Math.Sqrt(2.0 * Math.PI)
+            * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+        return distance >= 0 ? tail : 1.0 - tail;
     }
 
     private static double RoundedRectSdf(double x, double y, double width, double height, double radius)

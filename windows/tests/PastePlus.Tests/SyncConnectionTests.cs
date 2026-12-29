@@ -30,7 +30,8 @@ public class SyncConnectionTests
         await bench.ConnectedAsync(a, b);
         await Task.Delay(100);
         Assert.Equal(newest, b.Now.Clipboard);
-        Assert.Single(b.Now.Received);
+        // 较旧的只补进历史。
+        Assert.Single(b.Now.Received, clip => clip.CopiedAt is null);
 
         // 重新连接很多次，同一条也只送一次。
         for (var round = 0; round < 5; round++)
@@ -39,6 +40,68 @@ public class SyncConnectionTests
             await bench.ConnectedAsync(a, b);
         }
         Assert.Single(a.Now.Received);
+    }
+
+    /// <summary>断开期间那台复制过好几次：最近的一次照常写进剪贴板，其余的只补进历史。</summary>
+    [Fact]
+    public async Task MissedCopiesReachTheHistory()
+    {
+        using var bench = new SyncTestBench();
+        var (a, b, cable) = await bench.CabledPairAsync();
+        a.KeepsHistory = true;
+        await b.ReceivedAsync(await a.CopyAsync("断开之前的"));
+
+        cable.Cut();
+        await a.Until("发现乙离线", now => now.Device("乙")?.IsConnected == false);
+        var start = DateTimeOffset.UtcNow;
+        var picture = new SyncClipContent { Kind = SyncClipKind.Image, Image = new SyncImage("image/png", RandomNumberGenerator.GetBytes(2_400_000)) };
+        var (file, bytes) = (Path.Combine(bench.NewFolder(), "报告.bin"), RandomNumberGenerator.GetBytes(3 << 20));
+        await File.WriteAllBytesAsync(file, bytes);
+        await a.CopyAsync("第一条");
+        // 复制的时间由对方按「多久以前」换算，断线重连后会差几毫秒。人也不会同一刻复制两样。
+        await Task.Delay(200);
+        await a.CopyAsync(picture);
+        await Task.Delay(200);
+        var (_, deleted) = await a.CaptureAsync(new SyncClipContent { Kind = SyncClipKind.Text, Text = "后来从历史里删掉的" });
+        a.Forget(deleted.Id!.Value);
+        await a.CopyFilesAsync(file);
+        var last = await a.CopyAsync("最后一条");
+        // 图片传到一半又断了一次：下次连上接着补。
+        cable.Restore();
+        cable.SnapAfter(500_000);
+        await b.ReceivedAsync(last);
+        await bench.UntilAsync("其余的补进历史", () => Missed().Count == 3, within: 30);
+        Assert.Equal(0, cable.SnapsLeft);
+        var missed = Missed();
+        Assert.Equal([SyncClipKind.Text, SyncClipKind.Image, SyncClipKind.Files], missed.Select(clip => clip.Content.Kind));
+        Assert.Equal(("第一条", "甲"), (missed[0].Content.Text, missed[0].Origin.DeviceName));
+        Assert.Equal(picture.Image.Data, missed[1].Content.Image!.Data);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(missed[2].Content.Files[0]));
+        Assert.All(missed, clip => Assert.InRange(clip.CopiedAt!.Value, start.AddSeconds(-1), DateTimeOffset.UtcNow));
+        Assert.Equal(last, b.Now.Clipboard);
+        Assert.Empty(b.Now.Transfers);
+
+        // 关着接收时错过的，以后打开也不补。
+        b.Engine.Update(new SyncPreferences(Receives: false));
+        cable.Cut();
+        await a.Until("发现乙离线", now => now.Device("乙")?.IsConnected == false);
+        await a.CopyAsync("乙不想收的");
+        cable.Restore();
+        await bench.ConnectedAsync(a, b);
+        await a.CopyAsync("乙也不想收这条");
+        await bench.UntilAsync("乙看到了，但是没有接收", () => bench.Count("receiving is off") == 1);
+        b.Engine.Update(new SyncPreferences());
+        // 重新连接，也不会再送一遍。
+        var count = b.Now.Received.Count;
+        for (var round = 0; round < 3; round++)
+        {
+            cable.Snap();
+            await bench.ConnectedAsync(a, b);
+        }
+        await b.ReceivedAsync(await a.CopyAsync("之后的照常"));
+        Assert.Equal(count + 1, b.Now.Received.Count);
+
+        List<SyncIncomingClip> Missed() => [.. b.Now.Received.Where(clip => clip.CopiedAt is not null).OrderBy(clip => clip.CopiedAt)];
     }
 
     /// <summary>只同步新内容：加入之前复制的，一条也不传给新设备。</summary>

@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace PastePlus.Sync;
 
 /// <summary>一次正在进行的配对。只在引擎的队列上使用。</summary>
@@ -27,9 +25,14 @@ public sealed partial class SyncEngine
     private DateTimeOffset? _pairingUntil;
     private SyncPairingSession? _pairing;
     private SyncLink? _pairingAttempt;
+    /// <summary>正在用连接码加入，每次的编号都不同。取消以后，那一次的结果就不理了。</summary>
+    private int? _visit;
 
     /// <summary>只在窗口打开、且没有别的设备正在配对时才接受。</summary>
-    internal bool AcceptsPairing => _pairing is null && _pairingUntil > DateTimeOffset.UtcNow;
+    internal bool AcceptsPairing => (_pairing is null || IsReachingOut) && _pairingUntil > DateTimeOffset.UtcNow;
+
+    /// <summary>本机刚去连别人，数字还没出来。</summary>
+    private bool IsReachingOut => _pairingAttempt is not null || _pairing is { IsHost: false, Digits: null };
 
     // MARK: 公开方法
 
@@ -66,7 +69,7 @@ public sealed partial class SyncEngine
     /// <summary>在局域网里寻找正在等待配对的设备，结果通过 <see cref="SyncEvent.NearbyChanged"/> 给出。</summary>
     public void BrowseForNearbyDevices(bool isEnabled) => Queue.Post(() => _transport.BrowseForPairing(isEnabled));
 
-    /// <summary>加入附近那台设备所在的同步空间。</summary>
+    /// <summary>加入附近那台设备所在的同步空间。自己先建了一个、还没有别的设备时也可以，原来的不要了。</summary>
     public void PairWithNearby(string id) => Queue.Post(() => BeginJoining(_transport.EndpointsOfNearby(id)));
 
     /// <summary>按地址加入，用于 Tailscale 等发现不了对方的网络。</summary>
@@ -98,26 +101,53 @@ public sealed partial class SyncEngine
 
     private void ClosePairing()
     {
-        if (_pairingUntil is null && _pairing is null && _pairingAttempt is null) return;
+        if (_pairingUntil is null && _pairing is null && _pairingAttempt is null && _visit is null) return;
         if (_pairing is { } session)
         {
             Send(new SyncPairingMessage(SyncPairingStep.Cancel), session);
             session.Link.CloseAfterSending();
         }
-        _pairingAttempt?.Close();
+        if (_pairingAttempt is { } attempt)
+        {
+            attempt.OnClose = null;
+            attempt.Close();
+        }
         EndPairing(countsAsFailure: false);
+    }
+
+    /// <summary>开始用连接码加入。正在配对时返回 null。</summary>
+    private int? BeginVisit()
+    {
+        if (_pairing is not null || _pairingAttempt is not null || _visit is not null) return null;
+        _visit = MakeLinkNumber();
+        Show(new SyncPairingState.Connecting());
+        return _visit;
+    }
+
+    private void EndVisit(SyncPairingFailure failure)
+    {
+        EndPairing(countsAsFailure: false);
+        Fail(failure);
+    }
+
+    /// <summary>正等着局域网里的电脑，它却用连接码加入了：不用再等。</summary>
+    private void FinishWaiting(SyncDeviceRecord guest)
+    {
+        if (_pairingUntil is null || _pairing is not null) return;
+        EndPairing(countsAsFailure: false);
+        Show(new SyncPairingState.Finished(guest.Name));
     }
 
     private void EndPairing(bool countsAsFailure)
     {
         if (countsAsFailure) _pairingFailures.Add(SyncClock.Now);
-        (_pairing, _pairingUntil, _pairingAttempt) = (null, null, null);
+        (_pairing, _pairingUntil, _pairingAttempt, _visit) = (null, null, null, null);
         _transport.RefreshAdvertisement();
     }
 
     private void BeginJoining(IReadOnlyList<SyncEndpoint> endpoints)
     {
-        if (Vault.IsConfigured || _pairing is not null || _pairingAttempt is not null) return;
+        if (Vault.State.Devices.Count > 0 || _pairing is not null || _pairingAttempt is not null || _visit is not null) return;
         if (endpoints.Count == 0)
         {
             Fail(SyncPairingFailure.CannotConnect);
@@ -154,6 +184,23 @@ public sealed partial class SyncEngine
             link.Close();
             return;
         }
+        // 两台同时点了对方。只留一条，两边算出来的是同一条。
+        if (IsReachingOut)
+        {
+            if (link.RemotePublicKey is not { } theirs || theirs.AsSpan().SequenceCompareTo(Vault.Identity.PublicKey) >= 0)
+            {
+                // 让它自己收起这一条。真是另一台来连，过一会儿再回绝。
+                Queue.PostDelayed(3, () => link.Close());
+                return;
+            }
+            foreach (var own in new[] { _pairingAttempt, _pairing?.Link })
+            {
+                if (own is null) continue;
+                own.OnClose = null;
+                own.Close();
+            }
+            (_pairingAttempt, _pairing) = (null, null);
+        }
         BeginSession(link, isHost: true);
         _transport.RefreshAdvertisement();
     }
@@ -167,8 +214,7 @@ public sealed partial class SyncEngine
             if (_pairing != session) return;
             try
             {
-                if (frame is not SyncFrame.Pairing(var data)) throw new SyncException(SyncError.Malformed);
-                Receive(SyncJson.Decode(data.Span, SyncJson.Wire.SyncPairingMessage), session);
+                Receive(PairingMessage(frame) ?? throw new SyncException(SyncError.Malformed), session);
             }
             catch (SyncException error)
             {
@@ -197,8 +243,22 @@ public sealed partial class SyncEngine
         return session;
     }
 
-    private static void Send(SyncPairingMessage message, SyncPairingSession session) =>
-        session.Link.SendPairing(JsonSerializer.SerializeToUtf8Bytes(message, SyncJson.Wire.SyncPairingMessage));
+    private static void Send(SyncPairingMessage message, SyncPairingSession session) => Send(message, session.Link);
+
+    private static void Send(SyncPairingMessage message, SyncLink link) => link.SendPairing(SyncJson.Encode(message, SyncJson.Wire.SyncPairingMessage));
+
+    /// <summary>不是配对的消息，或者读不懂时返回 null。</summary>
+    private static SyncPairingMessage? PairingMessage(SyncFrame frame)
+    {
+        try
+        {
+            return frame is SyncFrame.Pairing(var data) ? SyncJson.Decode(data.Span, SyncJson.Wire.SyncPairingMessage) : null;
+        }
+        catch (SyncException)
+        {
+            return null;
+        }
+    }
 
     private void Receive(SyncPairingMessage message, SyncPairingSession session)
     {
@@ -227,8 +287,8 @@ public sealed partial class SyncEngine
                 session.PeerRecord = record;
                 WelcomeIfReady(session);
                 break;
-            case SyncPairingStep.Welcome when session is { IsHost: false, IsConfirmed: true } && message.Space is { } space:
-                Join(session, space);
+            case SyncPairingStep.Welcome when session is { IsHost: false, IsConfirmed: true }:
+                Join(session, message.Space);
                 break;
             case SyncPairingStep.Done when session.DidSendWelcome:
                 session.Link.Close();
@@ -261,36 +321,69 @@ public sealed partial class SyncEngine
     {
         if (session is not { IsConfirmed: true, PeerRecord: not null, DidSendWelcome: false } || Vault.Space is not { } space) return;
         session.DidSendWelcome = true;
-        Send(new SyncPairingMessage(SyncPairingStep.Welcome, Space: new SyncRekey(
-            Vault.State.Epoch, space.Seed, [SelfRecord, .. Vault.State.Devices], Vault.State.Removed)), session);
+        Send(new SyncPairingMessage(SyncPairingStep.Welcome, Space: Handover(space)), session);
     }
 
     private void FinishHosting(SyncPairingSession session)
     {
-        if (session.PeerRecord is { } record && record.Id != Vault.Identity.Id && Record(record.Id) is null)
+        if (session.PeerRecord is { } record && record.Id != Vault.Identity.Id) Admit(record);
+        EndPairing(countsAsFailure: false);
+        Show(new SyncPairingState.Finished(session.PeerName));
+    }
+
+    private void Join(SyncPairingSession session, SyncRekey? space)
+    {
+        if (Accept(space, session.Link) is not { } accepted) throw new SyncException(SyncError.Malformed);
+        Send(new SyncPairingMessage(SyncPairingStep.Done), session);
+        session.Link.OnClose = null;
+        session.Link.CloseAfterSending();
+        if (session.Link.RemoteEndpoint is { } endpoint) Vault.State.Reachable[accepted.Host.Id] = endpoint;
+        Move(accepted, relay: null);
+    }
+
+    // MARK: 交接
+
+    /// <param name="Host">交出钥匙的那台。</param>
+    private sealed record AcceptedSpace(SyncSpaceKey Key, SyncRekey Space, SyncDeviceRecord Host);
+
+    private SyncRekey Handover(SyncSpaceKey key) => new(Vault.State.Epoch, key.Seed, [SelfRecord, .. Vault.State.Devices], Vault.State.Removed);
+
+    /// <summary>对方交来的空间。交出它的那台必须在名单里。</summary>
+    private static AcceptedSpace? Accept(SyncRekey? space, SyncLink link) =>
+        space is { Epoch: >= 0 and <= SyncProtocol.MaximumEpoch } && SyncSpaceKey.FromSeed(space.Seed) is { } key && space.Devices.All(device => device.IsValid)
+        && space.Devices.FirstOrDefault(device => device.PublicKey.AsSpan().SequenceEqual(link.RemotePublicKey)) is { } host
+            ? new AcceptedSpace(key, space, host) : null;
+
+    /// <summary>新电脑拿到了钥匙，记进名单。</summary>
+    private void Admit(SyncDeviceRecord record)
+    {
+        if (Record(record.Id) is null)
         {
             Vault.State.Devices.Add(record);
             SaveSoon();
             BroadcastInfo();
         }
-        EndPairing(countsAsFailure: false);
         EmitStatus();
-        Show(new SyncPairingState.Finished(session.PeerName));
     }
 
-    private void Join(SyncPairingSession session, SyncRekey space)
+    private void Move(AcceptedSpace accepted, SyncRelaySettings? relay)
     {
-        var host = space.Devices.FirstOrDefault(device => device.PublicKey.AsSpan().SequenceEqual(session.Link.RemotePublicKey));
-        if (SyncSpaceKey.FromSeed(space.Seed) is not { } key || space.Epoch is < 0 or > SyncProtocol.MaximumEpoch
-            || host is null || !space.Devices.All(device => device.IsValid))
-        {
-            throw new SyncException(SyncError.Malformed);
-        }
-        Send(new SyncPairingMessage(SyncPairingStep.Done), session);
         EndPairing(countsAsFailure: false);
-        session.Link.CloseAfterSending();
-        if (session.Link.RemoteEndpoint is { } endpoint) Vault.State.Reachable[host.Id] = endpoint;
-        Join(key, space.Epoch, space.Devices, space.Removed);
-        Show(new SyncPairingState.Finished(session.PeerName));
+        if (Vault.IsConfigured)
+        {
+            // 自己先建了一个，还没有别的电脑。正等着加入它的，拿的是旧恢复码。
+            foreach (var approval in _approvals.Values.ToList()) approval.Link.Close();
+            CloseInvite();
+            ForgetCopies();
+            Vault.AbandonSpace();
+        }
+        // 用那一组正在用的中继。它们没有时，把自己的带过去；它们只是试用、自己的是买来的，也带过去。
+        var theirs = relay is { IsValid: true } ? relay : null;
+        var own = Vault.Relay is { } used ? used with { ChangedAt = 1 } : null;
+        var bringsOwn = theirs is null || (own is { OutranksTrials: true } && theirs.IsTrial);
+        Vault.Relay = bringsOwn ? own : theirs;
+        _heldTrial = bringsOwn ? theirs : null;
+        Join(accepted.Key, accepted.Space.Epoch, accepted.Space.Devices, accepted.Space.Removed);
+        Show(new SyncPairingState.Finished(accepted.Host.Name));
     }
 }

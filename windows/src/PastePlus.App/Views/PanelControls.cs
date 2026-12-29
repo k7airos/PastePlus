@@ -384,9 +384,9 @@ internal sealed partial class SurfaceButton : Button
             Opacity = dimmed ? Palette.DisabledOpacity : 1.0;
         }
 
-        var (fill, border, borderWidth) = _customPainter is not null
-            ? _customPainter(_palette, hover, pressed, _selected)
-            : ResolveToneColors(_palette, _tone, hover, pressed, _selected);
+        var (fill, border, borderWidth) = ResolveSurface(hover, pressed);
+        // 透明底要用悬停色的透明版：从透明黑过渡到浅色，中途会先闪一层灰。
+        if (fill.A == 0) fill = Palette.Alpha(ResolveSurface(hover: true, pressed: false).Fill, 0);
 
         // 只有底色能过渡：WinUI 的 Border 没有描边画刷过渡。
         Surface.BackgroundTransition = Motion.ColorTransition(pressed ? Motion.PressMs : Motion.HoverMs);
@@ -438,6 +438,10 @@ internal sealed partial class SurfaceButton : Button
             _transform.ScaleY = targetScale;
         }
     }
+
+    private (Color Fill, Color Border, double BorderWidth) ResolveSurface(bool hover, bool pressed) => _customPainter is not null
+        ? _customPainter(_palette, hover, pressed, _selected)
+        : ResolveToneColors(_palette, _tone, hover, pressed, _selected);
 
     /// <summary>中性控件悬停：常态底色叠 TextPrimary@0.08（Spec §5.1）。</summary>
     internal static Color NeutralHoverFill(Palette palette) =>
@@ -555,6 +559,7 @@ internal static class PanelControls
     /// <summary>Segoe Fluent Icons 字形，对应 mac 版用到的 Lucide 图标。</summary>
     public static class Icons
     {
+        public const string Person = "\uE77B"; // mac person.fill
         public const string BackToStart = "\uE892"; // mac arrow.left.to.line（回到最新记录）
         public const string Refresh = "";
         public const string Search = "";
@@ -608,8 +613,9 @@ internal static class PanelControls
         public const string Pause = "\uE769";       // mac pause.circle
         public const string Send = "\uE724";        // mac paperplane.fill（发送到设备）
         public const string Lock = "\uE72E";        // mac lock.fill（还没传完的内容）
+        public const string Market = "\uE719";      // mac storefront（集市）
+        public const string Clock = "\uE823";       // mac hourglass（等流量恢复）
         public const string Wifi = "\uE701";        // mac wifi（局域网）
-        public const string Network = "\uE968";     // mac point.3.connected.trianglepath.dotted（组网工具）
     }
 
     /// <summary>清空 WinUI Button 控件模板内置的灰底闪烁与默认边框画刷。</summary>

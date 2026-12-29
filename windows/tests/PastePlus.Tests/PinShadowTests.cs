@@ -67,6 +67,18 @@ public class PinShadowTests
         Assert.True(elevatedPeak > normalPeak, $"Expected elevated peak ({elevatedPeak}) > normal peak ({normalPeak})");
     }
 
+    /// <summary>mac 是整张图模糊后的阴影：贴边处约为设定浓度的一半，5 像素外只剩 16%。</summary>
+    [Fact]
+    public void ShadowFadesLikeMacBlurInsteadOfStayingDenseOutsideTheEdge()
+    {
+        var left = PinShadow.RenderSlices(0x4C62CCu, cornerRadiusDip: 4, scale: 1.0, elevated: false).Left;
+        double Opacity(int distance) => AlphaAt(left, PinShadow.ShadowPad - 1 - distance, 0) / 255.0;
+
+        Assert.InRange(Opacity(0), 0.17, 0.20);
+        Assert.InRange(Opacity(5), 0.04, 0.065);
+        Assert.InRange(Opacity(8), 0.0, 0.02);
+    }
+
     [Fact]
     public void ClampCornerRadiusHandlesInvalidAndSmallBounds()
     {

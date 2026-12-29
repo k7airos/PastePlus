@@ -21,6 +21,8 @@ internal abstract record SyncMessage
         SyncDial => ("""{"type":"dial"}"""u8.ToArray(), []),
         SyncRekey value => (Tagged("rekey", value, SyncJson.Wire.SyncRekey), []),
         SyncDirectReport value => (Tagged("direct", value, SyncJson.Wire.SyncDirectReport), []),
+        SyncWait value => (Tagged("wait", value, SyncJson.Wire.SyncWait), []),
+        SyncHold value => (Tagged("hold", value, SyncJson.Wire.SyncHold), []),
         SyncBye value => (Tagged("bye", new SyncByeReason(SyncJson.Name(value.Reason)), SyncJson.Wire.SyncByeReason), []),
         _ => throw new SyncException(SyncError.Malformed),
     };
@@ -36,6 +38,8 @@ internal abstract record SyncMessage
         "dial" => new SyncDial(),
         "rekey" => SyncJson.Decode(meta, SyncJson.Wire.SyncRekey),
         "direct" => SyncJson.Decode(meta, SyncJson.Wire.SyncDirectReport),
+        "wait" => SyncJson.Decode(meta, SyncJson.Wire.SyncWait),
+        "hold" => SyncJson.Decode(meta, SyncJson.Wire.SyncHold),
         "bye" => new SyncBye(SyncJson.Rejection(SyncJson.Decode(meta, SyncJson.Wire.SyncByeReason).Reason)),
         // 更高版本新增的消息，忽略即可。
         _ => new SyncUnknownMessage(),
@@ -63,25 +67,38 @@ internal enum SyncLinkPurpose
 /// <summary>握手后的第一条消息。对方可能还拿着旧钥匙，甚至已经被移除，所以只放确认身份必需的内容。</summary>
 /// <param name="Epoch">第几代空间密钥；用恢复码加入、还不知道是第几代时为 0。</param>
 /// <param name="Instance">每次启动都不同。钥匙相同而它不同，说明有另一台电脑用着同一个身份。</param>
-internal sealed record SyncHello(string Device, int Epoch, string KeyID, SyncLinkPurpose Purpose, string Instance) : SyncMessage;
+/// <param name="Name">经过中继时带上，对方不认识这台设备的话，要拿给用户看。</param>
+internal sealed record SyncHello(
+    string Device, int Epoch, string KeyID, SyncLinkPurpose Purpose, string Instance,
+    string? Name = null, [property: JsonPropertyName("os")] SyncPlatform? Platform = null) : SyncMessage;
+
+/// <summary>新设备要等用户同意时，告诉它在哪台设备上等。</summary>
+internal sealed record SyncWait(string Name) : SyncMessage;
 
 /// <summary>确认是同一空间的设备以后才交换的内容。</summary>
 /// <param name="Clock">见过的最大时刻。两台电脑的时钟可能差几小时，对齐之后，后复制的才总是排在后面。</param>
 /// <param name="Latest">本机自己最近的一次复制，只在它仍是当前共享内容时才带上。</param>
+/// <param name="Relay">中继的地址和准入码，整个空间共用。</param>
 /// <param name="Receives">本机现在愿不愿意接收。没有这一项的是早期版本，还不认识「指定发给一台设备」。</param>
+/// <param name="Recent">本机一天内的复制，新的在前。只在刚连上时带上，对方挑没见过的来要，补进历史。</param>
 internal sealed record SyncInfo(
     IReadOnlyList<SyncDeviceRecord> Devices, IReadOnlyList<string> Removed, SyncTimestamp? Clock = null, SyncLatest? Latest = null,
-    bool? Receives = null) : SyncMessage;
+    bool? Receives = null, SyncRelaySettings? Relay = null, IReadOnlyList<SyncMissed>? Recent = null) : SyncMessage;
 
 /// <param name="Age">多少毫秒以前复制的，由发送方按自己的时钟算好，不跨设备比较时钟。</param>
 internal sealed record SyncLatest(SyncTimestamp Id, long Age);
+
+/// <summary>对方不在时本机复制的一份内容。</summary>
+/// <param name="Age">同上，多少毫秒以前复制的。</param>
+/// <param name="Size">要另外传的字节数。很小的随事件一起到，没有这一项。</param>
+internal sealed record SyncMissed(SyncTimestamp Id, long Age, long? Size = null);
 
 internal sealed record SyncClipMessage(SyncClipEvent Event, byte[] Body) : SyncMessage;
 
 /// <summary>已经收到这个事件。</summary>
 internal sealed record SyncAck(SyncTimestamp Id) : SyncMessage;
 
-/// <summary>连接建立后，向最初复制的那台设备要它最近的一次复制。</summary>
+/// <summary>连接建立后，向最初复制的那台设备要它最近的一次复制，或者错过的。</summary>
 internal sealed record SyncWant(SyncTimestamp Id) : SyncMessage;
 
 /// <summary>取一份大内容里的一段。</summary>
@@ -177,6 +194,8 @@ internal sealed record SyncDirectReport(
         SyncError.DiskFull => "diskFull",
         SyncError.SourceUnavailable => "source",
         SyncError.TimedOut => "timedOut",
+        SyncError.RelayLimit => "relayLimit",
+        SyncError.RelayQuota => "relayQuota",
         _ => "malformed",
     });
 
@@ -197,6 +216,8 @@ internal sealed record SyncDirectReport(
         "diskFull" => SyncError.DiskFull,
         "source" => SyncError.SourceUnavailable,
         "timedOut" => SyncError.TimedOut,
+        "relayLimit" => SyncError.RelayLimit,
+        "relayQuota" => SyncError.RelayQuota,
         _ => SyncError.Malformed,
     };
 }
@@ -250,7 +271,9 @@ internal sealed record SyncPairingMessage(
     [property: JsonPropertyName("os")] SyncPlatform? Platform = null,
     byte[]? Value = null,
     SyncDeviceRecord? Device = null,
-    SyncRekey? Space = null);
+    SyncRekey? Space = null,
+    // 用连接码加入时，连同中继的设置一起交过去，之后才连得上。
+    SyncRelaySettings? Relay = null);
 
 internal enum SyncPairingStep
 {

@@ -11,7 +11,7 @@ public struct SyncSpaceKey: Equatable, Sendable {
     }
 
     /// 去掉了容易看错的 I、L、O、U。
-    private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     private static let checksumLabel = Data("pasteplus-recovery-v1".utf8)
     private static let salt = Data("pasteplus-sync-v1".utf8)
 
@@ -29,18 +29,21 @@ public struct SyncSpaceKey: Equatable, Sendable {
         self.seed = Data(seed)
     }
 
-    /// 接受大小写、空格和短横线的任意写法，并把常见的看错字符纠正过来。
-    public init(recoveryCode: String) throws {
-        var values: [UInt8] = []
-        for character in recoveryCode.uppercased() where !character.isWhitespace && character != "-" && character != "–" && character != "—" {
+    /// 把用户抄写的字符变成数字，每个 0 到 31。接受大小写、空格和短横线的任意写法，并把常见的看错字符纠正过来。
+    static func symbols(in text: String) throws -> [UInt8] {
+        try text.uppercased().filter { !$0.isWhitespace && !"-–—".contains($0) }.map { character in
             let corrected: Character = switch character {
             case "O": "0"
             case "I", "L": "1"
             default: character
             }
-            guard let index = Self.alphabet.firstIndex(of: corrected) else { throw CodeError.invalidCharacter }
-            values.append(UInt8(index))
+            guard let index = alphabet.firstIndex(of: corrected) else { throw CodeError.invalidCharacter }
+            return UInt8(index)
         }
+    }
+
+    public init(recoveryCode: String) throws {
+        let values = try Self.symbols(in: recoveryCode)
         guard values.count == 32 else { throw CodeError.wrongLength }
         var packed = Data(count: 20)
         for (index, value) in values.enumerated() {

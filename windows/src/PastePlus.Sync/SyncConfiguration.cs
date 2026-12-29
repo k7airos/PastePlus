@@ -15,11 +15,11 @@ public sealed record SyncConfiguration
     /// <summary>诊断日志。只写发生了什么和设备编号，不写内容、名字和密钥。</summary>
     public Action<string> Log { get; init; } = _ => { };
 
-    /// <summary>清理收到的文件之前问一声：哪些还要留着，例如收藏了的。暂时说不准就返回 null。</summary>
-    public Func<Task<IReadOnlyList<string>?>> FilesToKeep { get; init; } = () => Task.FromResult<IReadOnlyList<string>?>([]);
-
     /// <summary>接收之前问一声：剪贴板上是不是已经有这份内容了。参数是内容指纹。不能抛异常。</summary>
     public Func<string, Task<bool>> IsOnClipboard { get; init; } = _ => Task.FromResult(false);
+
+    /// <summary>有设备来补收本机以前的一次复制，从历史里重新读。已经删掉的返回 null，就不发了。不能抛异常。</summary>
+    public Func<SyncTimestamp, Task<SyncLocalClip?>> Recall { get; init; } = _ => Task.FromResult<SyncLocalClip?>(null);
 
     internal ushort Port { get; init; } = SyncProtocol.DefaultPort;
     internal SyncTiming Timing { get; init; } = new();
@@ -29,8 +29,12 @@ public sealed record SyncConfiguration
     internal bool DiscoversOnLoopback { get; init; }
     /// <summary>只在测试里关闭：不告诉其他设备自己的地址，让它们只能走指定的线路。</summary>
     internal bool SharesAddresses { get; init; } = true;
+    /// <summary>只在测试里关闭：假装和其他设备不在同一个网络，只能走中继。</summary>
+    internal bool DialsDirectly { get; init; } = true;
     /// <summary>只在测试里指定：多大以内的内容随事件一起发。平时看线路决定。</summary>
     internal int? InlineBudget { get; init; }
+    /// <summary>只在测试里改：把某个本机地址当成组网工具的，用来检查换路。</summary>
+    internal Func<string, SyncNetworkKind> Kind { get; init; } = SyncAddress.Kind;
 }
 
 /// <summary>各种等待时间，单位都是秒。</summary>
@@ -43,6 +47,10 @@ internal sealed record SyncTiming
     public double Doubt { get; init; } = 3;
     public double Handshake { get; init; } = 15;
     public double DialStagger { get; init; } = 0.15;
+    /// <summary>直连先试这么久，还没通就同时请中继接通。</summary>
+    public double RelayDelay { get; init; } = 0.6;
+    /// <summary>走上中继或组网工具以后，过多久再找一次更近的路。</summary>
+    public double DirectRetry { get; init; } = 10;
     public double Housekeeping { get; init; } = 5;
     /// <summary>断开不久的设备重试得勤一些，之后逐步放慢。</summary>
     public IReadOnlyList<(double Within, double Delay)> Retry { get; init; } = [(20, 1.5), (120, 5), (600, 15), (double.PositiveInfinity, 60)];
@@ -55,6 +63,7 @@ internal sealed record SyncTiming
     public double BulkPatience { get; init; } = 5;
     /// <summary>传到一半对方离线了，最多等它多久。</summary>
     public double TransferPatience { get; init; } = SyncEngine.ContentLifetime;
+    /// <summary>新的一天流量恢复时，各台电脑在这段时间里随机错开。</summary>
+    public double QuotaSpread { get; init; } = 300;
     public double PairingWindow { get; init; } = 300;
-    public double ReceivedFiles { get; init; } = 7 * 24 * 3600;
 }

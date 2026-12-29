@@ -30,6 +30,7 @@ enum SyncEngineTests {
         ("cheating joiner", cheatingJoinerIsCutOff),
         ("strangers", strangersGetNothing),
         ("recovery code", recoveryCodeJoinsEveryDevice),
+        ("saved pass", savedPassSurvivesUpdates),
         ("indirect devices", changesReachIndirectDevices),
         ("colors", devicesAgreeOnColors),
         ("states", connectionStatesAreAccurate),
@@ -37,7 +38,7 @@ enum SyncEngineTests {
         ("broken messages", brokenMessagesAreHarmless),
         ("content", everyKindOfContentArrivesIntact),
         ("files", foldersArriveIntact),
-        ("received files", oldReceivedFilesAreCleaned),
+        ("received files", receivedFilesFollowHistory),
         ("large content", largeContentWaitsForTheUser),
         ("interrupted transfer", interruptedTransferContinues),
         ("lost connection", transferSurvivesLosingItsConnection),
@@ -49,12 +50,16 @@ enum SyncEngineTests {
         ("copied back", copiesDoNotComeBack),
         ("other tools", otherToolsDoNotChangeTheOrigin),
         ("catch up", missedCopyArrivesAfterReconnecting),
+        ("missed copies", missedCopiesReachTheHistory),
         ("late joiner", newDeviceGetsOnlyNewCopies),
         ("half-open connection", silentConnectionIsReplaced),
         ("quiet connection", quietConnectionIsReplacedBeforeGivingUp),
         ("slow line", slowLineIsNotMistakenForALostOne),
         ("busy line", busyLineIsNotMistakenForALostOne),
         ("simultaneous dialing", simultaneousDialingKeepsOneConnection),
+        ("coming home", localNetworkReplacesTheOverlay),
+        ("leaving home", overlayTakesOverWhenTheLocalNetworkIsLost),
+        ("coming home to an older version", olderVersionsSettleToo),
         ("occupied port", occupiedPortIsReplaced),
         ("removal", removedDeviceLosesAccess),
         ("removal while offline", offlineDevicesLearnAboutRemoval),
@@ -72,6 +77,120 @@ enum SyncEngineTests {
         ("refused delivery", deliveryNeedsAWillingDevice),
         ("merged delivery", deliveryJoinsTheRunningTransfer),
     ]
+
+    // MARK: - 换到更近的路
+
+    /// 把 `::1` 当成组网工具，`127.0.0.1` 当成局域网。还没有「回到家」时，两个都算组网工具的。
+    private static func traveller(_ name: String, isHome: OSAllocatedUnfairLock<Bool>, sharesAddresses: Bool = true) throws -> SyncTestDevice {
+        try SyncTestDevice(name) {
+            $0.sharesAddresses = sharesAddresses
+            $0.kind = { host in host == "::1" || !isHome.withLock { $0 } ? .overlay : .lan }
+            $0.timing.directRetry = 0.3
+        }
+    }
+
+    /// 走着组网工具的两台电脑到了同一个网络里：自动换成局域网，正在传的接着传，换完就不再变。
+    private static func localNetworkReplacesTheOverlay() async throws {
+        let isHome = OSAllocatedUnfairLock(initialState: false)
+        let (a, b) = (try traveller("甲", isHome: isHome), try traveller("乙", isHome: isHome))
+        let source = try temporaryFolder()
+        defer {
+            [a, b].forEach { $0.shutDown() }
+            try? FileManager.default.removeItem(at: source)
+        }
+        await a.createSpace()
+        let cable = try await SyncTestCable(to: SyncEndpoint(host: "::1", port: a.endpoint.port))
+        defer { cable.close() }
+        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
+        b.engine.connect(to: SyncEndpoint(host: "::1", port: cable.endpoint.port))
+        await expectConnected([a, b])
+        await expectSettled([a, b])
+        let log = SyncTestLog.current
+        expectFalse(log.contains("via lan"), "不在同一个网络里，不换")
+
+        cable.slowDown(to: 1 << 20)
+        let file = source.appendingPathComponent("路上开始传.bin")
+        let content = try write(12 << 20, to: file)
+        try await a.copy(SyncClipContent(kind: .files, files: [file]))
+        await b.expect("传了一部分") { $0.transfers.contains { $0.completed > 1 << 20 } }
+        isHome.withLock { $0 = true }
+        let start = SyncClock.now
+        for device in [a, b] { device.engine.refreshConnections() }
+        // 换路的同时一直在复制，最后一份不能丢。
+        var last = ""
+        for index in 0..<20 {
+            last = try await a.copy("换路时复制的第 \(index) 段")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        await b.expect("最后一份收到了") { $0.clipboard == last }
+        await waitUntil("换成局域网") { log.count(of: "via lan") >= 2 }
+        await b.expect("文件收全") { $0.received.contains { $0.content.files.count == 1 } }
+        expectTrue(SyncClock.now - start < 6, "剩下的走局域网，不受组网工具的速度限制")
+        expectEqual(try Data(contentsOf: b.now.received.first { $0.content.files.count == 1 }!.content.files[0]), content)
+
+        await expectConnected([a, b])
+        let count = log.count(of: "connected #")
+        try await Task.sleep(for: .seconds(1.5))
+        expectEqual(log.count(of: "connected #"), count, "换完就稳定下来，不来回换")
+    }
+
+    /// 有局域网时，对方从组网工具拨进来也不换过去；局域网断了，再用组网工具接上。
+    private static func overlayTakesOverWhenTheLocalNetworkIsLost() async throws {
+        // 两边都不说自己的地址，只有下面两条路。
+        let isHome = OSAllocatedUnfairLock(initialState: true)
+        let (a, b) = (try traveller("甲", isHome: isHome, sharesAddresses: false), try traveller("乙", isHome: isHome, sharesAddresses: false))
+        defer { [a, b].forEach { $0.shutDown() } }
+        let log = SyncTestLog.current
+        await a.createSpace()
+        let cable = try await SyncTestCable(to: a.endpoint)
+        defer { cable.close() }
+        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
+        b.engine.connect(to: cable.endpoint)
+        await expectConnected([a, b])
+        b.engine.connect(to: SyncEndpoint(host: "::1", port: a.endpoint.port))
+        try await Task.sleep(for: .seconds(1.5))
+        await expectConnected([a, b])
+        expectFalse(log.contains("via overlay"), "有局域网就不换成组网工具")
+        cable.cut()
+        b.engine.refreshConnections()
+        await waitUntil("改走组网工具") { log.count(of: "via overlay") >= 2 && a.isConnected(to: b) && b.isConnected(to: a) }
+        let text = try await a.copy("出门以后")
+        await b.expect("收到") { $0.clipboard == text }
+    }
+
+    /// 旧版分不出哪条路更近，只按「谁拨的」来选，有时不肯换。和它相连不能来回换，也不能断。
+    private static func olderVersionsSettleToo() async throws {
+        // 留哪条和两台设备的编号、谁先拨的都有关，编号是随机的，所以多试几对。
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<6 {
+                group.addTask {
+                    let log = SyncTestLog()
+                    try await SyncTestLog.$current.withValue(log) {
+                        let isHome = OSAllocatedUnfairLock(initialState: false)
+                        let new = try traveller("新版", isHome: isHome)
+                        let old = try SyncTestDevice("旧版") { $0.kind = { _ in .lan } }
+                        defer { [new, old].forEach { $0.shutDown() } }
+                        let (host, joiner) = index.isMultiple(of: 2) ? (new, old) : (old, new)
+                        await host.createSpace()
+                        try joiner.engine.joinSpace(recoveryCode: host.engine.recoveryCode!)
+                        joiner.engine.connect(to: SyncEndpoint(host: "::1", port: host.endpoint.port))
+                        await expectConnected([new, old])
+                        isHome.withLock { $0 = true }
+                        new.engine.refreshConnections()
+                        // 旧版最多花一秒决定留哪条，换不成的再试一次。
+                        try await Task.sleep(for: .seconds(3))
+                        await expectConnected([new, old])
+                        let count = log.count(of: "connected #")
+                        try await Task.sleep(for: .seconds(1.5))
+                        expectEqual(log.count(of: "connected #"), count, "不来回换")
+                        let text = try await old.copy("旧版复制的")
+                        await new.expect("收到") { $0.clipboard == text }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
 
     // MARK: - 指定发给一台设备
 
@@ -417,6 +536,26 @@ enum SyncEngineTests {
         // 重启之后不用再配对。
         try await b.restart()
         await expectConnected([a, b])
+
+        // 两台都点过「从这台电脑开始」，照样能连到一起。
+        await c.createSpace()
+        a.engine.openPairingWindow()
+        await a.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+        c.engine.pair(at: a.endpoint)
+        await waitUntil("两边都显示数字") { verification(a) != nil && verification(c) != nil }
+        a.engine.confirmPairing(matches: true)
+        c.engine.confirmPairing(matches: true)
+        await expectConnected([a, b, c])
+        expectEqual(c.engine.recoveryCode, a.engine.recoveryCode)
+        // 已经有别的电脑的，不会被拉到另一组去。
+        let other = try SyncTestDevice("另一组")
+        defer { other.shutDown() }
+        await other.createSpace()
+        other.engine.openPairingWindow()
+        await other.expect("等待配对") { if case .hosting = $0.pairing { true } else { false } }
+        c.engine.pair(at: other.endpoint)
+        try await Task.sleep(for: .milliseconds(200))
+        expectNil(verification(other))
     }
 
     private static func rejectedPairingSharesNothing() async throws {
@@ -531,6 +670,24 @@ enum SyncEngineTests {
                 connection.cancel()
                 continuation.resume(returning: data ?? Data())
             }
+        }
+    }
+
+    /// 测试版里保存的上网卡，换成正式版以后要原样读得出来。下面这段是第一个测试版写进钥匙串的样子，不能跟着代码改。
+    private static func savedPassSurvivesUpdates() async throws {
+        let key = Data(repeating: 7, count: 32).base64EncodedString(), seed = Data(repeating: 8, count: 19).base64EncodedString()
+        for (extra, isTrial) in [("", false), (#","trial":true"#, true)] {
+            let a = try SyncTestDevice("甲")
+            defer { a.shutDown() }
+            await a.createSpace()
+            a.engine.stop()
+            let id = a.status.deviceID
+            try a.secrets.write(Data(#"{"deviceID":"\#(id)","privateKey":"\#(key)","seed":"\#(seed)","retired":[],"relay":{"url":"https://relay.akang.store","code":"K7M2Q-9XRTB-4HNWE-6PZDC","at":1798300000000\#(extra)}}"#.utf8))
+            try await a.restart()
+            expectEqual(a.engine.relaySettings?.address, "https://relay.akang.store")
+            expectEqual(a.engine.relaySettings?.code, "K7M2Q-9XRTB-4HNWE-6PZDC")
+            expectEqual(a.engine.relaySettings?.isTrial, isTrial)
+            expectTrue(a.status.isConfigured)
         }
     }
 
@@ -1002,12 +1159,9 @@ enum SyncEngineTests {
         return url
     }
 
-    private static func oldReceivedFilesAreCleaned() async throws {
-        let wanted = OSAllocatedUnfairLock<[URL]?>(initialState: [])
-        let devices = try await space("甲", "乙") {
-            $0.timing.receivedFiles = 0
-            $0.filesToKeep = { wanted.withLock { $0 } }
-        }
+    /// 收到的文件跟着历史走：卡片没了就删，还在就一直留着；占满上限时从最早的开始删，收藏的不动。
+    private static func receivedFilesFollowHistory() async throws {
+        let devices = try await space("甲", "乙")
         let source = try temporaryFolder()
         defer {
             devices.forEach { $0.shutDown() }
@@ -1015,25 +1169,33 @@ enum SyncEngineTests {
         }
         let (a, b) = (devices[0], devices[1])
         var received: [URL] = []
-        for name in ["收藏了.txt", "没人要.txt"] {
+        for name in ["收藏了.txt", "最早.txt", "后来.txt", "没有卡片.txt"] {
             let file = source.appendingPathComponent(name)
-            try Data(name.utf8).write(to: file)
+            try Data(repeating: 1, count: 40_000).write(to: file)
             let fingerprint = try await a.copy(SyncClipContent(kind: .files, files: [file]))
             await b.expect("收到 \(name)") { $0.clipboard == fingerprint }
             received.append(b.now.received.last!.content.files[0])
+            // 按收到的时间排先后，系统只记到秒。
+            try await Task.sleep(for: .milliseconds(1100))
         }
-        func exists(_ index: Int) -> Bool { FileManager.default.fileExists(atPath: received[index].path) }
+        func left() -> [Bool] { received.map { FileManager.default.fileExists(atPath: $0.path) } }
+        var files = SyncReceivedFiles(in: received[0].deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        expectTrue(files.contains(received[0].path) && !files.contains(source.path) && files.size >= 160_000)
+        // 历史里记的可能是同一个文件夹的另一种写法，例如经过符号链接。
+        let recorded = received.map { URL(fileURLWithPath: "/另一种写法/\($0.deletingLastPathComponent().lastPathComponent)/\($0.lastPathComponent)") }
+        let use = SyncReceivedFiles.Use(history: [recorded[0], recorded[1], received[2]], favorites: [recorded[0]])
 
-        // 说不准哪些要留时一个也不删；之后只留收藏了的。
-        wanted.withLock { $0 = nil }
-        try await b.restart()
-        try await Task.sleep(for: .milliseconds(200))
-        expectTrue(exists(0) && exists(1))
-        let favorite = received[0]
-        wanted.withLock { $0 = [favorite] }
-        try await b.restart()
-        await waitUntil("没人要的被清掉") { !exists(1) }
-        expectTrue(exists(0))
+        // 刚收到的先留着，哪怕历史里还没有。
+        files.clean(keeping: .init(history: [], favorites: []))
+        expectEqual(left(), [true, true, true, true])
+        files.grace = 0
+        files.clean(keeping: use)
+        expectEqual(left(), [true, true, true, false])
+        files.limit = 60_000
+        files.clean(keeping: use)
+        expectEqual(left(), [true, false, true, false])
+        files.clean(keeping: .init(history: [], favorites: []))
+        expectTrue(files.isEmpty && files.size == 0)
     }
 
     private static func changedSourceIsReported() async throws {
@@ -1336,7 +1498,7 @@ enum SyncEngineTests {
         await expectConnected([a, b])
         try await Task.sleep(for: .milliseconds(100))
         expectEqual(b.now.clipboard, newest)
-        expectEqual(b.now.received.count, 1, "较旧的内容不该再送过来")
+        expectEqual(b.now.received.count { $0.copiedAt == nil }, 1, "较旧的只补进历史")
 
         // 重新连接很多次，同一条也只送一次。
         for _ in 0..<5 {
@@ -1344,6 +1506,86 @@ enum SyncEngineTests {
             await expectConnected([a, b])
         }
         expectEqual(a.now.received.count, 1)
+    }
+
+    /// 断开期间那台复制过好几次：最近的一次照常写进剪贴板，其余的只补进历史。
+    private static func missedCopiesReachTheHistory() async throws {
+        let a = try SyncTestDevice("甲") { $0.sharesAddresses = false }
+        let b = try SyncTestDevice("乙") { $0.sharesAddresses = false }
+        let source = try temporaryFolder()
+        defer {
+            [a, b].forEach { $0.shutDown() }
+            try? FileManager.default.removeItem(at: source)
+        }
+        a.keepsHistory = true
+        await a.createSpace()
+        let cable = try await SyncTestCable(to: a.endpoint)
+        defer { cable.close() }
+        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
+        b.engine.connect(to: cable.endpoint)
+        await expectConnected([a, b])
+        let seen = try await a.copy("断开之前的")
+        await b.expect("收到") { $0.clipboard == seen }
+
+        func missed() -> [SyncIncomingClip] { b.now.received.filter { $0.copiedAt != nil }.sorted { $0.copiedAt! < $1.copiedAt! } }
+        cable.cut()
+        await a.expect("发现乙离线") { $0.status.devices.first?.connection.isConnected == false }
+        let start = Date()
+        let picture = noise(900, 700), file = source.appendingPathComponent("报告.bin")
+        let bytes = try write(3 << 20, to: file)
+        try await a.copy("第一条")
+        // 复制的时间由对方按「多久以前」换算，断线重连后会差几毫秒。人也不会同一刻复制两样。
+        try await Task.sleep(for: .milliseconds(200))
+        try await a.copy(picture)
+        try await Task.sleep(for: .milliseconds(200))
+        let deleted = try await a.capture(SyncClipContent(kind: .text, text: "后来从历史里删掉的")).publication.id!
+        a.forget(deleted)
+        try await a.copy(SyncClipContent(kind: .files, files: [file]))
+        let last = try await a.copy("最后一条")
+        // 图片传到一半又断了一次：下次连上接着补。
+        cable.restore()
+        cable.snap(after: [500_000])
+        await b.expect("最近的一条写进剪贴板") { $0.clipboard == last }
+        await waitUntil("其余的补进历史", within: 30) { missed().count == 3 }
+        expectEqual(cable.snapsLeft, 0, "确实断过")
+        expectEqual(missed().map(\.content.kind), [.text, .image, .files], "记得各是什么时候复制的")
+        expectEqual(text(missed()[0]), "第一条")
+        expectEqual(missed()[1].content.image, picture.image)
+        expectEqual(try Data(contentsOf: missed()[2].content.files[0]), bytes)
+        expectTrue(missed().allSatisfy { $0.copiedAt! > start.addingTimeInterval(-1) && $0.copiedAt! < Date() })
+        expectEqual(missed()[0].origin.deviceName, "甲")
+        expectEqual(b.now.clipboard, last, "不动剪贴板")
+        expectTrue(b.now.transfers.isEmpty, "不显示进度")
+
+        // 断开期间两边都复制过：乙的较新，甲的只进历史。
+        cable.cut()
+        await b.expect("发现甲离线") { $0.status.devices.first?.connection.isConnected == false }
+        try await a.copy("甲先复制")
+        try await Task.sleep(for: .milliseconds(5))
+        let newest = try await b.copy("乙后复制")
+        cable.restore()
+        await waitUntil("甲的也进历史") { missed().last.flatMap(text) == "甲先复制" }
+        expectEqual(b.now.clipboard, newest)
+
+        // 关着接收时错过的，以后打开也不补。
+        b.engine.update(preferences: SyncPreferences(receives: false))
+        cable.cut()
+        await a.expect("发现乙离线") { $0.status.devices.first?.connection.isConnected == false }
+        try await a.copy("乙不想收的")
+        cable.restore()
+        await expectConnected([a, b])
+        try await a.copy("乙也不想收这条")
+        await waitUntil("乙看到了，但是没有接收") { SyncTestLog.current.contains("receiving is off") }
+        b.engine.update(preferences: SyncPreferences())
+        // 重新连接、重启，都不会再送一遍。
+        let count = b.now.received.count
+        for _ in 0..<3 {
+            cable.snap()
+            await expectConnected([a, b])
+        }
+        let after = try await a.copy("之后的照常")
+        await b.expect("收到") { $0.clipboard == after }
+        expectEqual(b.now.received.count, count + 1)
     }
 
     /// 只同步新内容：加入之前复制的，一条也不传给新设备。

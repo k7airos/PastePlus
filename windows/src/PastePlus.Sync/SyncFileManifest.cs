@@ -37,6 +37,15 @@ internal sealed class SyncFileManifest
         TotalSize = Items.Sum(item => item.StreamSize);
     }
 
+    /// <summary>上次停在半路的，按当时的清单接着发。文件后来变了的话，读的时候会发现。</summary>
+    public SyncFileManifest(IReadOnlyList<SyncFileItem> items, IReadOnlyList<string> locations)
+    {
+        Items = items;
+        _locations.AddRange(locations);
+        TotalSize = items.Sum(item => item.StreamSize);
+    }
+
+    public IReadOnlyList<string> Locations => _locations;
     public IReadOnlyList<SyncFileItem> Items { get; private set; }
     public long TotalSize { get; }
 
@@ -158,7 +167,8 @@ internal sealed class SyncFileReceiver
 
     /// <param name="workspace">临时文件夹，与 <paramref name="destination"/> 在同一个磁盘上。</param>
     /// <param name="destination">完成后的文件夹，此时还不存在。</param>
-    public SyncFileReceiver(IReadOnlyList<SyncFileItem> items, string workspace, string destination)
+    /// <param name="written">上次停在半路时已经写好的字节数，从这里接着写。</param>
+    public SyncFileReceiver(IReadOnlyList<SyncFileItem> items, string workspace, string destination, long? written = null)
     {
         _workspace = workspace;
         _destination = destination;
@@ -178,8 +188,63 @@ internal sealed class SyncFileReceiver
             _targets.Add((item, Path.Combine(workspace, local)));
         }
         if (_topLevel.Count == 0) throw new SyncException(SyncError.Malformed);
-        if (Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true);
+        if (written is null && Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true);
         Directory.CreateDirectory(workspace);
+        if (written is { } done) Skip(done);
+    }
+
+    /// <summary>前面写好的核对一遍大小，停在半路的那个文件从断开的地方打开，后面的都重来。</summary>
+    private void Skip(long remaining)
+    {
+        for (; remaining > 0; _current++)
+        {
+            if (_current == _targets.Count) throw new SyncException(SyncError.Malformed);
+            var (item, location) = _targets[_current];
+            if (item.IsDirectory) continue;
+            var file = new FileInfo(location);
+            if (!file.Exists || file.LinkTarget is not null || file.Length < Math.Min(item.Size, remaining)) throw new SyncException(SyncError.SourceUnavailable);
+            if (item.Size > remaining)
+            {
+                _open = new FileStream(location, FileMode.Open, FileAccess.Write, FileShare.None, bufferSize: 0);
+                _open.SetLength(remaining);
+                _open.Seek(0, SeekOrigin.End);
+                _written = remaining;
+                break;
+            }
+            remaining -= item.Size;
+        }
+        foreach (var (item, location) in _targets.Skip(_open is null ? _current : _current + 1))
+        {
+            if (!item.IsDirectory && File.Exists(location)) File.Delete(location);
+        }
+    }
+
+    /// <summary>让写好的内容真正落到磁盘上，断电也不丢。返回一共写好了多少字节。</summary>
+    public long Settle()
+    {
+        var written = _open is null ? 0 : _written;
+        _open?.Flush(flushToDisk: true);
+        foreach (var (item, location) in _targets.Take(_current).Where(target => !target.Item.IsDirectory))
+        {
+            written += item.Size;
+            try
+            {
+                using var handle = File.OpenHandle(location, FileMode.Open, FileAccess.ReadWrite);
+                RandomAccess.FlushToDisk(handle);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // 杀毒软件正在扫描它。内容已经交给系统了，只有马上断电才会丢。
+            }
+        }
+        return written;
+    }
+
+    /// <summary>先放下，写好的留着，以后接着写。</summary>
+    public void Suspend()
+    {
+        _open?.Dispose();
+        _open = null;
     }
 
     /// <summary>按顺序写入下一段。</summary>
@@ -245,6 +310,8 @@ internal sealed class SyncFileReceiver
             if (item.IsDirectory && Modified(item) is { } time) Directory.SetLastWriteTimeUtc(location, time);
         }
         Directory.CreateDirectory(Path.GetDirectoryName(_destination)!);
+        // 文件夹是开始传时建的。从传完算起，多久以前收到的才对。
+        Directory.SetCreationTimeUtc(_workspace, DateTime.UtcNow);
         Move(_workspace, _destination);
         return _topLevel;
     }

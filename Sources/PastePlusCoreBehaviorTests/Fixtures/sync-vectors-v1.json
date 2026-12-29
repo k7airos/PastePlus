@@ -90,7 +90,7 @@
       },
       "index" : 1,
       "plain" : "30313233343536373839",
-      "sealed" : "CPHZvi610u3AU63WGX6DnXhJCsyti+57aYOp0UBjFU38ho2jWyE=",
+      "sealed" : "NQWXntmdZS6O5a627eENhrurD1zZTlSYBuxXUEiWBAQ7hFAR7bg=",
       "writer" : "swift"
     },
     {
@@ -101,7 +101,7 @@
       },
       "index" : 1,
       "plain" : "39383736353433323130",
-      "sealed" : "gzWu\/X1DdtKHMnwO152kgHvb1ozWx2aFYVDUVyL0Xntpgf+cfKw=",
+      "sealed" : "gzWu/X1DdtKHMnwO152kgHvb1ozWx2aFYVDUVyL0Xntpgf+cfKw=",
       "writer" : "csharp"
     }
   ],
@@ -184,7 +184,7 @@
       },
       "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
       "meta" : "{\"type\":\"test\"}",
-      "sealed" : "UFBFMQAAAFp7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAwIiwidG8iOiIqIiwidiI6MX2gVAjEBpCKkxWlrmQWrAXhwurn8lQXq2C9v7lVlIbotWw5QXDCf6W4RphRFzXneaEsXcI170VAy9awlp55UkFijc/D9b7R25DoiBRiWZyhMxEclUH9H6TDQZJf21+oIMZj3Wyabsm/zjGWzPG6rHSyZAREwHZFwXUYq4mp+fbW8fu+iZKaDZp9ORc/1JyI9r7ZYbFuuFcjyApMpCD97/Y2sNkv4GAXxQMkH3vuN1pTesEtYhrX+96l/3ktrfxJ1JNlhiPEtnFyZHXz1C//5UbEpG3PdVAWpnKjLPleHHF+eQA6oZn9R5zUJMOMMn0WfvJg8iOUP2KM5/vu/MyPg6pi9s/PevOPbf6ifO/TgsYSmXmq6v81K04ZRij+4A==",
+      "sealed" : "UFBFMQAAAFp7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAwIiwidG8iOiIqIiwidiI6MX3maNSV90nxodJ3okF5j4J7ntaEmT+gyalYj3pFS9Xr++lmfpo0M20l6XM1jGXclyaQKqMvf0rqt2lDyPjfV45PpD8IUyoMPc/O6UeD3UluUxWJZBDxi+YbdtDlZoZ5dHsaGRVlzb7/uBN6LxkPGFw/4WwM4duph7RNmSU4+/AlM4ViT8sAaMdeixZJsJsT3QstoDKwAu7SLRoOU4ldfS5t4tlZ5dSIZBJd6Rv0CnReVGicMyd3rI/4hj6p0YlKyS/fgRyY3/EEy8jykEwthDzxgj+c/HwzAd1ltaKlWGKEKuDHL+IP7/Bpor2xBPmASoCjlghd6TyeOdzwD86sZ0FwRYF92r4mVBAEOID5N0VItT/aavllaMLEoFn4bA==",
       "writer" : "swift"
     },
     {
@@ -198,7 +198,7 @@
       },
       "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
       "meta" : "{\"type\":\"test\"}",
-      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAxIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX2ycyy4ktjE+z9mOSvZzHpojX0mmZl5nzPEAeg8LrZpVH9yi3ptnxy769fLmbx0Fz+hQWOLpeZQ8JGA0Ok+cO3PpNphDWGfyhNJQn4gLREZqAQ5fN5ivUH5pPzY7Y9SjzkO+ygipZCrKBp35FI1drRULyTNSoYYOtfJceg5h5WYQvOjpl0cZZAqPrS4OP/yyEsvbAiofUmcVMcWC1mYPRyfmah0+9+mOVmH4d6KM3o/i7GSURcQ9efeT3X8wcjWszXYeeY7PEokOrh26OzNIE4eB72TY6aAXE34AvXnoRDpv1Zrp5oVk8aA8vCB7Yt6M6BjTJBPLOGhcE7JVWKupO+g0h4gW1TX9xzoENyeobXTIGzVpQ0K4yrhZyOnXg==",
+      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAxIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX2/RU+HZflvgedd3rpTUwei+sTjXvvft5G5h6Xo0uRV94eNqNcfOp7l1DxmBI2CZvJGFJV5QIG/AHmN3uKkLSw6M9BP07DSGJdr/hM0OSgUOANnBB+BHvltavWWcjfkiJso6BaRjifJgu5Pp49pQgi7enLDOKnbIJ/qFCIO7Y2xDQhsDjPCmoClcRr/w2empxhyxhDdm0OJFQ03rW6qSzix3+iFB2aRVPtZDh6+qOO2xkYBhn/eb7kg9AsgYNXS2lhDhXFNpdOYWmtmXTRNx3rx85BPW4C9mZ3UXRcurFFMF2OnsWAfmz3gOwFuzFzRFTPvFZ4QGsCJ21iIsB9OMs0xxF6/0c+EZjegSjkICSR/ouJ9aE7ZWCUfvcsE+Q==",
       "writer" : "swift"
     },
     {
@@ -212,7 +212,7 @@
       },
       "key" : "400edcaa2c32ae657cb4f16d8a14ecdb231fea47e013837739ab60f7a9f6a79b",
       "meta" : "{\"type\":\"test\"}",
-      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAyIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX1wJzMOmXDgGNZzMapoMdGiAWKqBQjSZ5yRpktjUMBJdhAS/T9wNyJ+o1ybSNLSdf2iRCvWz/RzAywiamrXbck74He7Vp1uhb8d3dowQHs4Q3eGhB4j5gZaoGXPf1ooK47Jhuil9FPXWOC05382u/+RIoTfDCaaWSyof8wgq5d+BxdEc+/zpmhpqsnTVujqzz7K88lumtv4KpiWkxztowxeGcN9Pwk3CutMDPUfOo+d84CDKDgzYCDPDnD6HJF0gcx3xy1WimkMTYpKnwk8soLZt1mWVPNNAAB9ha9ErbIk/0twnGrIrTxBr9iFvD5jJc+gN0dYkUf5dFLCMHCzfjKmYXwgjJKKEdG5iohyQrhTgz4cow/uPP2XAdHODg==",
+      "sealed" : "UFBFMQAAAGl7ImZyb20iOiJhMWIyYzNkNGU1ZjYwNzE4IiwiayI6ImE1YmU2OWJkODIyZThlZWYiLCJtaWQiOiIwMDAwMDAwMDAwMDAwMDAyIiwidG8iOiIxMTIyMzM0NDU1NjY3Nzg4IiwidiI6MX2MtTyTwPezJN+IY/7X9kzaWC91kmsUQq8cxm9wJcSRx4yPEyiu79hTR+tA/aiITQ4OfYNIZLAW/EiIafNb29cExeycrf++qu9tmOpH3uzrZ45BpCt/ZItwOxzGbcjzdjjEgihFySPvJGMAKYJiPbagh7ay8egXTGYaHPonoeYMICccaDI64bSbSdfjE0kbwIGilfqlMuzf3EiOOxd+6jc9BtADuaieOWc+NagVU+LBsdUXRlewt/Dzm2wsLISrxzXVEZMtx2LtvLEZiN2+Yh0AJawRgAP4iuxLwCqPV34SrPNGNDJH/B+TeWvqa34L67O61wNEuaPBTglhi6JrBB18kNf0Qid/PMlbHcbgY6lnhWSSLiOPmiRRIOD3lg==",
       "writer" : "swift"
     },
     {
@@ -496,6 +496,71 @@
       ]
     }
   ],
+  "invites" : [
+    {
+      "code" : "K7M2P-9QXRT",
+      "id" : "adcb77749944122fb685963758faf408",
+      "input" : "K7M2P-9QXRT",
+      "relay" : "https://relay.example.com",
+      "seed" : "889f63faa709cb08950fdfb74370eccb2129f8"
+    },
+    {
+      "code" : "00000-0000Z",
+      "id" : "f1a1049838ad94b17bbc35e6c21a51f7",
+      "input" : "00000-0000Z@relay.example.net:8443",
+      "relay" : "https://relay.example.net:8443",
+      "seed" : "987e9068eb13b93c4f088625795d69d95cdd44"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : " k7m2p 9qxrt ",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : "K7M2P9QXRT",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "code" : "0011M-N2345",
+      "input" : "O0ILM-N2345",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : "K7M2P-9QXRT@",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "input" : "K7M2P-9QXRT@a b"
+    },
+    {
+      "input" : "K7M2P-9QXR"
+    },
+    {
+      "input" : "K7M2P-9QXRTT"
+    },
+    {
+      "input" : "KMMMP-QQXRT"
+    },
+    {
+      "input" : "192.168.1.5"
+    },
+    {
+      "input" : "kairos-mac1"
+    },
+    {
+      "code" : "K7M2P-9QXRT",
+      "input" : "K7M2P–9QXRT",
+      "relay" : "https://relay.example.com"
+    },
+    {
+      "input" : ""
+    },
+    {
+      "input" : "你好"
+    }
+  ],
   "messages" : [
     "{\"device\":\"a1b2c3d4e5f60718\",\"epoch\":3,\"instance\":\"ab\",\"keyID\":\"0011223344556677\",\"purpose\":\"bulk\",\"type\":\"hello\"}",
     "{\"clock\":\"1766500000123-0000-a1b2c3d4e5f60718\",\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5},{\"addedAt\":2,\"addrs\":[],\"addrsAt\":0,\"id\":\"ffeeddccbbaa0099\",\"name\":\"\\\"手机\\\" \\\\ /\",\"os\":\"ios\",\"pub\":\"+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s=\",\"renamedAt\":6}],\"latest\":{\"age\":1500,\"id\":\"1766500000123-0000-a1b2c3d4e5f60718\"},\"removed\":[\"ffffffffffffffff\"],\"type\":\"info\"}",
@@ -506,7 +571,12 @@
     "{\"blob\":\"00112233445566ff\",\"index\":4,\"type\":\"fetch\"}",
     "{\"type\":\"dial\"}",
     "{\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5}],\"epoch\":4,\"removed\":[],\"seed\":\"BAQEBAQEBAQEBAQEBAQEBAQEBA==\",\"type\":\"rekey\"}",
-    "{\"reason\":\"outdated\",\"type\":\"bye\"}"
+    "{\"reason\":\"outdated\",\"type\":\"bye\"}",
+    "{\"device\":\"a1b2c3d4e5f60718\",\"epoch\":0,\"instance\":\"ab\",\"keyID\":\"0011223344556677\",\"name\":\"新电脑\",\"os\":\"win\",\"purpose\":\"main\",\"type\":\"hello\"}",
+    "{\"devices\":[],\"receives\":true,\"relay\":{\"at\":7,\"code\":\"pp-1\",\"url\":\"https://relay.example.com\"},\"removed\":[],\"type\":\"info\"}",
+    "{\"name\":\"书房的 Mac\",\"type\":\"wait\"}",
+    "{\"reason\":\"declined\",\"type\":\"bye\"}",
+    "{\"devices\":[],\"receives\":true,\"recent\":[{\"age\":90000,\"id\":\"1766500000123-0000-a1b2c3d4e5f60718\",\"size\":1024},{\"age\":95000,\"id\":\"1766500000123-0000-a1b2c3d4e5f60718\"}],\"removed\":[],\"type\":\"info\"}"
   ],
   "noise" : [
     {
@@ -613,7 +683,8 @@
     "{\"device\":{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5},\"step\":\"confirm\"}",
     "{\"space\":{\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5}],\"epoch\":2,\"removed\":[\"ffffffffffffffff\"],\"seed\":\"BAQEBAQEBAQEBAQEBAQEBAQEBA==\"},\"step\":\"welcome\"}",
     "{\"step\":\"done\"}",
-    "{\"step\":\"cancel\"}"
+    "{\"step\":\"cancel\"}",
+    "{\"relay\":{\"at\":7,\"code\":\"pp-1\",\"url\":\"https://relay.example.com\"},\"space\":{\"devices\":[{\"addedAt\":1,\"addrs\":[{\"host\":\"192.168.1.5\",\"port\":47823}],\"addrsAt\":9,\"color\":4,\"colorAt\":7,\"id\":\"a1b2c3d4e5f60718\",\"name\":\"书房的 Mac\",\"os\":\"mac\",\"pub\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\",\"renamedAt\":5}],\"epoch\":2,\"removed\":[],\"seed\":\"BAQEBAQEBAQEBAQEBAQEBAQEBA==\"},\"step\":\"welcome\"}"
   ],
   "pixelFingerprints" : [
     {
@@ -4742,6 +4813,101 @@
     {
       "input" : "你好",
       "result" : "invalidCharacter"
+    }
+  ],
+  "relay" : [
+    {
+      "device" : "a1b2c3d4e5f60718",
+      "digits" : "860930",
+      "host" : "relay.example.com",
+      "nonce" : "0606060606060606060606060606060606060606060606060606060606060606",
+      "publicKey" : "d2b963b59d5fa7ba64b7bbdae7d21c626d6ef7d4bfa9821d11b23e9454a6c4d7",
+      "seed" : "00000000000000000000000000000000000000",
+      "signature" : "a8576b486dbb04164b8ec8d557a74e40413c1224f2cdc20e144cd75cd5cf69a60b805ca1acad0a3b006e0c9419acfcb57a607f31706f22af02e67921c0502b04",
+      "tag" : "051c8e0a314e4a8c7d4cc3dd400c189f",
+      "transcript" : "0808080808080808080808080808080808080808080808080808080808080808"
+    },
+    {
+      "device" : "a1b2c3d4e5f60718",
+      "digits" : "860930",
+      "host" : "relay.example.com",
+      "nonce" : "0606060606060606060606060606060606060606060606060606060606060606",
+      "publicKey" : "6b3d48dd9b88cd5bbb56a038bea62aa30e08c37cf7f83b7e2f6cc29489bc3f51",
+      "seed" : "fffffffffffffffffffffffffffffffffffffc",
+      "signature" : "3e9fc1c788ac98adb3c5007d0d83de05c9c689f6b0021b5ca7a39519c30c0bd0199824ff3dc68174828973aa958103a550d271cce98dcc1fe41d999c04cd1006",
+      "tag" : "2309b3953457c8e7da88573dfedb918d",
+      "transcript" : "0808080808080808080808080808080808080808080808080808080808080808"
+    },
+    {
+      "device" : "a1b2c3d4e5f60718",
+      "digits" : "860930",
+      "host" : "relay.example.com",
+      "nonce" : "0606060606060606060606060606060606060606060606060606060606060606",
+      "publicKey" : "156abdfbd179c7d070c47e360e28fb21d490b4fc0238fd572ddcc0e2ec7d722c",
+      "seed" : "0123456789abcdeffedcba98765432100f1e2c",
+      "signature" : "8c9b3be1bb1eaafd51722f188d288093bc8dbec5924cd86f0eda57223bbf11a789f9191cfc66c92d34af5e5e0867b9df25df70fc00cb1e777ba637f7a7b6a80e",
+      "tag" : "89e9c16a4f4feb4cf45c5d62837fa066",
+      "transcript" : "0808080808080808080808080808080808080808080808080808080808080808"
+    }
+  ],
+  "relayAddresses" : [
+    {
+      "address" : "https://relay.example.com",
+      "input" : "relay.example.com"
+    },
+    {
+      "address" : "https://relay.example.com",
+      "input" : " https://Relay.Example.com/ "
+    },
+    {
+      "address" : "https://relay.example.com:8443",
+      "input" : "wss://relay.example.com:8443"
+    },
+    {
+      "address" : "https://relay.example.com",
+      "input" : "relay.example.com:443"
+    },
+    {
+      "input" : "http://relay.example.com"
+    },
+    {
+      "address" : "http://192.168.1.5:8080",
+      "input" : "ws://192.168.1.5:8080"
+    },
+    {
+      "address" : "http://127.0.0.1",
+      "input" : "http://127.0.0.1"
+    },
+    {
+      "address" : "http://100.64.0.3",
+      "input" : "http://100.64.0.3:80"
+    },
+    {
+      "address" : "https://[fd7a::1]:8443",
+      "input" : "https://[fd7a::1]:8443"
+    },
+    {
+      "address" : "https://[fd7a::1]",
+      "input" : "[fd7a::1]"
+    },
+    {
+      "input" : "fd7a::1"
+    },
+    {
+      "input" : "ftp://x"
+    },
+    {
+      "input" : "relay.example.com/path"
+    },
+    {
+      "input" : ""
+    },
+    {
+      "input" : "a b"
+    },
+    {
+      "address" : "https://1.2.3.4",
+      "input" : "1.2.3.4"
     }
   ],
   "spaceKeys" : [

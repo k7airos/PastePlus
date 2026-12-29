@@ -16,6 +16,9 @@ public enum SyncHudIcon
     Warning,
     Send,
     Cancelled,
+    History,
+    Market,
+    Clock,
 }
 
 /// <summary>卡片上的按钮。</summary>
@@ -52,6 +55,8 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     private readonly List<OutgoingDelivery> _outgoing = [];
     /// <summary>同一台设备接连指定发来几份时合在一起说。</summary>
     private (string Device, int Count, double At)? _announced;
+    /// <summary>刚补收了几条，按设备分开数。</summary>
+    private readonly Dictionary<string, int> _caughtUp = [];
 
     public IReadOnlyList<SyncEvent.Offered> Offers => _offers;
     public IReadOnlyList<SyncTransferStatus> Transfers => _transfers;
@@ -68,6 +73,8 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     public event Action<SyncTimestamp>? Cancelled;
     public event Action<SyncHudAction>? ActionRequested;
     public event Action<OutgoingDelivery>? DeliveryCancelled;
+    /// <summary>停在半路的发送不再占着角落了。</summary>
+    public event Action<OutgoingDelivery>? SteppedAside;
 
     // ───────────── 大内容 ─────────────
 
@@ -121,6 +128,10 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
                     _schedule(TimeSpan.FromSeconds(1), () => Reveal(id));
                 }
                 break;
+            case SyncTransferPhase.Paused:
+                // 可能要等到明天，不一直占着屏幕：说一声就收起，历史里的卡片还在。
+                if (Finish(id)) Show(OutOfData, $"{Label(transfer.Summary)} · {Amount(transfer)}\n{ResumesLater}", SyncHudIcon.Clock);
+                break;
             case SyncTransferPhase.Finished:
                 var wasShown = Finish(id);
                 // 指定发来的内容，到的时候已经说过了。
@@ -173,11 +184,32 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     private static string Explain(SyncError? error) => error switch
     {
         SyncError.DiskFull => L("磁盘空间不够。", "Not enough disk space."),
+        SyncError.RelayLimit => L("超过了服务器的单次上限。连同一个 Wi-Fi 后再复制一次。", "It's over the server's size limit. Copy it again once both computers are on the same network."),
+        SyncError.RelayQuota => L("服务器流量用完了。等流量恢复，或者连同一个 Wi-Fi 再试。", "You've used up the server's data limit. Wait until it resets, or put both computers on the same network."),
         SyncError.SourceUnavailable => L("那边已经没有这份内容了，请在那边重新复制一次。", "The other computer no longer has it. Copy it again there."),
         SyncError.Malformed or SyncError.AuthenticationFailed or SyncError.TooLarge =>
             L("内容校验不通过，已丢弃。", "The content failed verification and was discarded."),
         _ => L("连接中断。", "The connection was lost."),
     };
+
+    // ───────────── 想加入的设备 ─────────────
+
+    /// <summary>有新设备想加入时说一声，处理完就收起来，免得还留着一张已经没用的卡片。</summary>
+    public void Update(IReadOnlyList<SyncJoinRequest> before, IReadOnlyList<SyncJoinRequest> now)
+    {
+        foreach (var request in now.Where(request => before.All(item => item.Id != request.Id)))
+        {
+            Show(
+                Title(request), L("是你在操作的话，请到设置里核对数字并同意。", "If this is you, compare the numbers in Settings and allow it."),
+                SyncHudIcon.Device, new SyncHudAction.OpenSettings());
+        }
+        foreach (var request in before.Where(request => now.All(item => item.Id != request.Id)))
+        {
+            if (_messages.Find(message => message.Title == Title(request)) is { } message) Dismiss(message);
+        }
+    }
+
+    private static string Title(SyncJoinRequest request) => L($"「{request.Name}」想加入同步", $"“{request.Name}” wants to join sync");
 
     // ───────────── 指定发来的内容 ─────────────
 
@@ -204,6 +236,23 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
             icon, files.Count > 0 ? new SyncHudAction.Reveal(files[0]) : null, device);
     }
 
+    // ───────────── 错过之后补收的内容 ─────────────
+
+    /// <summary>补收的一条接一条地来，停下来以后合在一起说。</summary>
+    public void DidCatchUp(string device, string name)
+    {
+        var count = _caughtUp[device] = _caughtUp.GetValueOrDefault(device) + 1;
+        _schedule(TimeSpan.FromSeconds(3), () =>
+        {
+            if (_caughtUp.GetValueOrDefault(device) != count) return;
+            _caughtUp.Remove(device);
+            Show(
+                L($"补收了「{name}」的 {count} 条复制", count == 1 ? $"Caught up on 1 copy from “{name}”" : $"Caught up on {count} copies from “{name}”"),
+                L("是没连上的时候复制的，已经放进历史", "Copied while the two were apart. Saved to History."),
+                SyncHudIcon.History);
+        });
+    }
+
     // ───────────── 发出去的内容 ─────────────
 
     public void Follow(OutgoingDelivery delivery)
@@ -218,6 +267,23 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     internal void Update(OutgoingDelivery delivery)
     {
         if (_outgoing.Contains(delivery)) Refresh();
+    }
+
+    /// <summary>可能要等到明天，不一直占着屏幕，转到原来的卡片上接着显示。</summary>
+    public void DidPause(OutgoingDelivery delivery)
+    {
+        if (!delivery.IsInHud)
+        {
+            Show(OutOfData, $"{delivery.Label}\n{ResumesLater}", SyncHudIcon.Clock);
+            return;
+        }
+        _schedule(TimeSpan.FromSeconds(9), () =>
+        {
+            if (delivery.Phase != OutgoingPhase.Paused) return;
+            delivery.IsInHud = false;
+            if (_outgoing.Remove(delivery)) Refresh();
+            SteppedAside?.Invoke(delivery);
+        });
     }
 
     /// <summary>一次发送有了结果，而设备栏已经不在了。</summary>
@@ -243,25 +309,37 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     {
         OutgoingPhase.Sending => L($"正在发送到「{delivery.DeviceName}」", $"Sending to “{delivery.DeviceName}”"),
         OutgoingPhase.Waiting => L($"「{delivery.DeviceName}」不在线", $"“{delivery.DeviceName}” is offline"),
+        OutgoingPhase.Paused => OutOfData,
         OutgoingPhase.Delivered => L($"已送到「{delivery.DeviceName}」", $"Delivered to “{delivery.DeviceName}”"),
         OutgoingPhase.Cancelled => L("已取消发送", "Sending cancelled"),
         _ => L($"没有送到「{delivery.DeviceName}」", $"Not delivered to “{delivery.DeviceName}”"),
     };
 
-    public static string Detail(OutgoingDelivery delivery) => delivery.Phase switch
+    public static string Detail(OutgoingDelivery delivery, SyncSlowness? slowness = null) => delivery.Phase switch
     {
         // 好几条时，原因里已经说了一共几条。
         OutgoingPhase.Failed => delivery.Count > 1 ? delivery.Failure! : $"{delivery.Label}\n{delivery.Failure}",
         OutgoingPhase.Waiting => $"{delivery.Label}\n{L("对方上线后继续", "Resumes when it's back online")}",
-        OutgoingPhase.Sending when delivery.Percent is { } percent => $"{delivery.Label} · {percent}",
+        OutgoingPhase.Paused => $"{Portion(delivery)}\n{ResumesLater}",
+        OutgoingPhase.Sending => Lines(Portion(delivery), Remark(delivery.ExceedsToday, slowness)),
         _ => delivery.Label,
     };
+
+    /// <summary>例如“3 条内容 · 35%”。</summary>
+    private static string Portion(OutgoingDelivery delivery) => delivery.Percent is { } percent ? $"{delivery.Label} · {percent}" : delivery.Label;
+
+    /// <summary>小卡片最多四行，只说更要紧的那一句。</summary>
+    private static string? Remark(bool exceedsToday, SyncSlowness? slowness) =>
+        exceedsToday ? RunsOutToday : slowness is { } cause ? SyncMarket.Brief(cause) : null;
+
+    private static string Lines(params string?[] lines) => string.Join('\n', lines.Where(line => line is not null));
 
     public static SyncHudIcon Icon(OutgoingDelivery delivery) => delivery.Phase switch
     {
         OutgoingPhase.Delivered => SyncHudIcon.Done,
         OutgoingPhase.Cancelled => SyncHudIcon.Cancelled,
         OutgoingPhase.Failed => SyncHudIcon.Warning,
+        OutgoingPhase.Paused => SyncHudIcon.Clock,
         _ => SyncHudIcon.Send,
     };
 
@@ -275,6 +353,13 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
         _messages.Add(message);
         Refresh();
         DismissLater(message);
+    }
+
+    /// <summary>服务器快到期或者到期了。上一次说的还没有人看到的话，已经过时了。</summary>
+    public void Remind(string title, string detail)
+    {
+        _messages.RemoveAll(message => message.Icon == SyncHudIcon.Market);
+        Show(title, detail, SyncHudIcon.Market, new SyncHudAction.OpenSettings());
     }
 
     private void DismissLater(Message message)
@@ -316,6 +401,14 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
 
     // ───────────── 文案 ─────────────
 
+    private static string OutOfData => L("今天的流量用完了", "Today's data is used up");
+    private static string ResumesLater => L("流量恢复后自动继续", "Resumes when data resets");
+    /// <summary>发之前就知道今天传不完。</summary>
+    private static string RunsOutToday => L("今天的流量不够，剩下的恢复后自动继续", "Not enough data for today. The rest resumes when it resets.");
+
+    /// <summary>等用户决定的那份内容的说明。</summary>
+    public static string Detail(SyncEvent.Offered offer) => Lines(Line(offer.Summary), offer.ExceedsToday ? RunsOutToday : null);
+
     public static SyncHudIcon Icon(SyncClipSummary summary) => summary.Kind switch
     {
         SyncClipKind.Text => SyncHudIcon.Text,
@@ -345,12 +438,13 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     public static string Line(SyncClipSummary summary) => $"{Label(summary)} · {Size(summary.Size)}";
 
     /// <summary>右上角卡片里的说明：是什么、传了多少，速度说得准时再加上速度和剩余时间。对方不在线时说明什么时候继续。</summary>
-    public static string Progress(SyncTransferStatus transfer)
+    /// <param name="slowness">经过集市传得慢时，慢在哪里。</param>
+    public static string Progress(SyncTransferStatus transfer, SyncSlowness? slowness = null)
     {
         var text = $"{Label(transfer.Summary)}\n{Amount(transfer)}";
         if (Outlook(transfer) is not { } outlook) return text;
         if (transfer is { Phase: SyncTransferPhase.Running, BytesPerSecond: { } speed }) text += $" · {Size(speed)}/s";
-        return $"{text}\n{outlook}";
+        return Lines(text, outlook, Remark(transfer.ExceedsToday, slowness));
     }
 
     /// <summary>传了几分之几，0 到 1。</summary>
@@ -364,6 +458,7 @@ public sealed class SyncHud(Func<double> secondsSinceInput, Action<TimeSpan, Act
     public static string? Outlook(SyncTransferStatus transfer)
     {
         if (transfer.Phase == SyncTransferPhase.Waiting) return L("对方上线后继续", "Resumes when it's back online");
+        if (transfer.Phase == SyncTransferPhase.Paused) return ResumesLater;
         if (transfer.BytesPerSecond is not > 0) return null;
         var minutes = (transfer.Summary.Size - transfer.Completed) / (double)transfer.BytesPerSecond / 60;
         switch (minutes)

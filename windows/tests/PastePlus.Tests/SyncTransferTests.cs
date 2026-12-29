@@ -229,35 +229,38 @@ public class SyncTransferTests
         return path;
     }
 
+    /// <summary>收到的文件跟着历史走：卡片没了就删，还在就一直留着；占满上限时从最早的开始删，收藏的不动。</summary>
     [Fact]
-    public async Task OldReceivedFilesAreCleaned()
+    public async Task ReceivedFilesFollowHistory()
     {
         using var bench = new SyncTestBench();
-        IReadOnlyList<string>? wanted = [];
-        var devices = await bench.SpaceAsync(["甲", "乙"], configuration => configuration with
-        {
-            Timing = configuration.Timing with { ReceivedFiles = 0 },
-            FilesToKeep = () => Task.FromResult<IReadOnlyList<string>?>(Volatile.Read(ref wanted)),
-        });
+        var devices = await bench.SpaceAsync(["甲", "乙"]);
         var (a, b) = (devices[0], devices[1]);
         List<string> received = [];
-        foreach (var name in new[] { "收藏了.txt", "没人要.txt" })
+        foreach (var name in new[] { "收藏了.txt", "最早.txt", "后来.txt", "没有卡片.txt" })
         {
-            var file = Path.Combine(bench.NewFolder(), name);
-            File.WriteAllText(file, name);
-            await b.ReceivedAsync(await a.CopyFilesAsync(file));
+            await b.ReceivedAsync(await a.CopyFilesAsync(Sparse(bench, name, 40_000)));
             received.Add(b.Now.Received[^1].Content.Files[0]);
         }
+        var folders = received.Select(file => Path.GetDirectoryName(file)!).ToList();
+        for (var i = 0; i < folders.Count; i++) Directory.SetCreationTimeUtc(folders[i], DateTime.UtcNow.AddMinutes(i - 10));
+        var state = Path.GetDirectoryName(Path.GetDirectoryName(folders[0]))!;
+        bool[] Left() => [.. received.Select(File.Exists)];
+        // 历史里记的可能是同一个文件夹的另一种写法，例如经过链接。
+        var recorded = received.Select(file => Path.Combine(Path.GetTempPath(), "另一种写法", Path.GetFileName(Path.GetDirectoryName(file)!), Path.GetFileName(file))).ToList();
+        var use = new SyncReceivedFileUse([recorded[0], recorded[1], received[2]], [recorded[0]]);
 
-        // 说不准哪些要留时一个也不删；之后只留收藏了的。
-        Volatile.Write(ref wanted, null);
-        await b.RestartAsync();
-        await Task.Delay(200);
-        Assert.All(received, file => Assert.True(File.Exists(file)));
-        Volatile.Write(ref wanted, [received[0]]);
-        await b.RestartAsync();
-        await bench.UntilAsync("没人要的被清掉", () => !File.Exists(received[1]));
-        Assert.True(File.Exists(received[0]));
+        // 刚收到的先留着，哪怕历史里还没有。
+        var files = new SyncReceivedFiles(state);
+        Assert.True(files.Contains(received[0]) && !files.Contains(state) && files.Size() == 160_000);
+        files.Clean(new([], []));
+        Assert.Equal([true, true, true, true], Left());
+        new SyncReceivedFiles(state) { Grace = 0 }.Clean(use);
+        Assert.Equal([true, true, true, false], Left());
+        new SyncReceivedFiles(state) { Grace = 0, Limit = 60_000 }.Clean(use);
+        Assert.Equal([true, false, true, false], Left());
+        new SyncReceivedFiles(state) { Grace = 0 }.Clean(new([], []));
+        Assert.True(files.IsEmpty && files.Size() == 0);
     }
 
     [Fact]
@@ -465,7 +468,7 @@ public class SyncTransferTests
         var copiedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 500;
         var early = Noise(700_000);
         var (print, first) = await b.CaptureAsync(early);
-        Assert.Equal(new SyncPublication(IsSent: true), first);
+        Assert.Equal((true, null), (first.IsSent, first.Origin));
         await c.SendAsync(new SyncClipMessage(new SyncClipEvent(
             new SyncTimestamp(copiedAt, 0, c.Identity.Id), print,
             [new SyncRepresentation("image/png", Blob: SyncBlobReference.Create(early.Image!.Data.Length))], new SyncClipSource("截图", "com.apple.screencaptureui")), []), key);

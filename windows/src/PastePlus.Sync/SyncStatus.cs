@@ -14,6 +14,8 @@ public enum SyncConnection
     Connecting,
     Lan,
     Tailscale,
+    /// <summary>经过中继服务器。</summary>
+    Relay,
     /// <summary>连着，但说不准走的是哪种网络，例如别的组网工具。</summary>
     Other,
 }
@@ -30,15 +32,27 @@ public enum SyncDirectSupport
     Outdated,
 }
 
+/// <summary>经过中继传大内容时，是谁让它慢下来的。</summary>
+public enum SyncSlowness
+{
+    /// <summary>这台电脑的网络。</summary>
+    Here,
+    /// <summary>另一台的网络。</summary>
+    There,
+    /// <summary>中继给每个人限了速。</summary>
+    Limit,
+}
+
 /// <param name="Color">颜色的编号。没有选过的，是自动分到的那一种。</param>
+/// <param name="Slowness">正在传的内容快不起来的原因，不慢时没有。</param>
 public sealed record SyncDeviceStatus(
     string Id, string Name, int Color, SyncPlatform Platform, SyncConnection Connection, DateTimeOffset? LastSeen,
-    SyncDirectSupport Direct = SyncDirectSupport.Unknown)
+    SyncDirectSupport Direct = SyncDirectSupport.Unknown, SyncSlowness? Slowness = null)
 {
     /// <summary>现在就能指定发给它。</summary>
     public bool TakesDeliveries => IsConnected && Direct == SyncDirectSupport.Ready;
 
-    public bool IsConnected => Connection is SyncConnection.Lan or SyncConnection.Tailscale or SyncConnection.Other;
+    public bool IsConnected => Connection is SyncConnection.Lan or SyncConnection.Tailscale or SyncConnection.Relay or SyncConnection.Other;
 }
 
 /// <summary>需要用户处理的问题，一直显示到解决为止。</summary>
@@ -48,6 +62,8 @@ public enum SyncIssue
     Removed,
     /// <summary>输入的恢复码已经更换。</summary>
     OutdatedCode,
+    /// <summary>用恢复码加入时，其他设备上的人没有同意。</summary>
+    Declined,
     CannotListen,
     /// <summary>名单或钥匙存不进磁盘。这次运行期间照常同步，并且一直在重试。</summary>
     CannotSave,
@@ -55,6 +71,10 @@ public enum SyncIssue
 
 /// <param name="IsLookingForDevices">用恢复码加入后，还没有连上过任何设备。</param>
 /// <param name="Addresses">其他设备手动添加本机时可以输入的地址。</param>
+/// <param name="JoinRequests">想加入的新设备，要用户在这里同意或拒绝。</param>
+/// <param name="JoinWaits">本机正等着其他设备上的人同意。</param>
+/// <param name="HasNetwork">这台电脑连着网络。</param>
+/// <param name="Invite">给出去、还没有人用的连接码。</param>
 public sealed record SyncStatus(
     bool IsConfigured,
     bool IsRunning,
@@ -65,15 +85,21 @@ public sealed record SyncStatus(
     IReadOnlyList<SyncDeviceStatus> Devices,
     IReadOnlyList<SyncIssue> Issues,
     int? Port,
-    IReadOnlyList<string> Addresses)
+    IReadOnlyList<string> Addresses,
+    SyncRelayStatus Relay,
+    IReadOnlyList<SyncJoinRequest> JoinRequests,
+    IReadOnlyList<SyncJoinWait> JoinWaits,
+    bool HasNetwork = true,
+    SyncOpenInvite? Invite = null)
 {
-    public static readonly SyncStatus Empty = new(false, false, false, "", "", 0, [], [], null, []);
+    public static readonly SyncStatus Empty = new(false, false, false, "", "", 0, [], [], null, [], new(), [], []);
 
     /// <summary>记录类型默认按引用比较列表，这里要比较内容，没有变化就不通知界面。</summary>
     public bool Equals(SyncStatus? other) => other is not null
         && (IsConfigured, IsRunning, IsLookingForDevices, DeviceId, DeviceName, DeviceColor, Port)
             == (other.IsConfigured, other.IsRunning, other.IsLookingForDevices, other.DeviceId, other.DeviceName, other.DeviceColor, other.Port)
-        && Devices.SequenceEqual(other.Devices) && Issues.SequenceEqual(other.Issues) && Addresses.SequenceEqual(other.Addresses);
+        && Devices.SequenceEqual(other.Devices) && Issues.SequenceEqual(other.Issues) && Addresses.SequenceEqual(other.Addresses)
+        && Relay == other.Relay && HasNetwork == other.HasNetwork && Invite == other.Invite && JoinRequests.SequenceEqual(other.JoinRequests) && JoinWaits.SequenceEqual(other.JoinWaits);
 
     public override int GetHashCode() => HashCode.Combine(DeviceId, IsConfigured, IsRunning, Devices.Count);
 }
@@ -86,6 +112,10 @@ public enum SyncNoticeKind
     AnotherToolIsCarrying,
     SendingPaused,
     PeerNeedsUpgrade,
+    /// <summary>只能走中继，而这份内容太大，没有接收。</summary>
+    TooLargeForRelay,
+    /// <summary>中继快到期了，或者刚到期。每个到期时间各说一次。</summary>
+    RelayPlan,
 }
 
 /// <summary>收到的内容的概要，用在提示和卡片里。</summary>
@@ -98,6 +128,8 @@ public enum SyncTransferPhase
     Running,
     /// <summary>对方不在线，连上后继续。</summary>
     Waiting,
+    /// <summary>今天的流量用完了，恢复后自动接着传。</summary>
+    Paused,
     Finished,
     Cancelled,
     Failed,
@@ -107,15 +139,18 @@ public enum SyncTransferPhase
 /// <param name="Failure">失败的原因，只在 <see cref="SyncTransferPhase.Failed"/> 时有。</param>
 /// <param name="IsRequested">由用户点了「接收」。</param>
 /// <param name="IsDirect">另一台设备上的人指定发到这里来的。</param>
+/// <param name="ExceedsToday">今天剩下的流量传不完，剩下的恢复后接着传。</param>
 public sealed record SyncTransferStatus(
     SyncTimestamp Id, SyncClipOrigin Origin, SyncClipSummary Summary, long Completed, long? BytesPerSecond,
-    SyncTransferPhase Phase, SyncError? Failure, bool IsRequested, bool IsDirect = false);
+    SyncTransferPhase Phase, SyncError? Failure, bool IsRequested, bool IsDirect = false, bool ExceedsToday = false);
 
 public enum SyncDeliveryPhase
 {
     Running,
     /// <summary>对方刚断开，连上后继续。</summary>
     Waiting,
+    /// <summary>今天的流量用完了，恢复后自动接着传。</summary>
+    Paused,
     /// <summary>对方已经收全。</summary>
     Delivered,
     /// <summary>对方关了接收。</summary>
@@ -132,9 +167,10 @@ public enum SyncDeliveryPhase
 /// 只在 <see cref="SyncDeliveryPhase.Failed"/> 时有。<see cref="SyncError.Closed"/> 是对方不在线，
 /// <see cref="SyncError.SourceUnavailable"/> 是原文件变了或不在了。
 /// </param>
+/// <param name="ExceedsToday">今天剩下的流量传不完，剩下的恢复后接着传。</param>
 public sealed record SyncDeliveryStatus(
     Guid Id, string DeviceId, long Total = 0, long Completed = 0, long? BytesPerSecond = null,
-    SyncDeliveryPhase Phase = SyncDeliveryPhase.Running, SyncError? Failure = null);
+    SyncDeliveryPhase Phase = SyncDeliveryPhase.Running, SyncError? Failure = null, bool ExceedsToday = false);
 
 /// <summary>正在等待配对的设备。</summary>
 public sealed record SyncNearbyDevice(string Id, string Name, SyncPlatform Platform);
@@ -147,6 +183,8 @@ public enum SyncPairingFailure
     /// <summary>10 分钟内失败次数太多。</summary>
     TooManyAttempts,
     ConnectionLost,
+    /// <summary>中继上没有这个连接码：输错了、用过了、过期了，或者给出它的电脑没有联网。</summary>
+    UnknownInvite,
 }
 
 public abstract record SyncPairingState
@@ -171,12 +209,14 @@ public abstract record SyncEvent
     public sealed record StatusChanged(SyncStatus Status) : SyncEvent;
 
     /// <summary>一次性的提示。</summary>
-    public sealed record Notice(SyncNoticeKind Kind, string DeviceName = "") : SyncEvent;
+    /// <param name="Limit">中继允许的大小，只在 <see cref="SyncNoticeKind.TooLargeForRelay"/> 时有。</param>
+    /// <param name="Plan">只在 <see cref="SyncNoticeKind.RelayPlan"/> 时有。</param>
+    public sealed record Notice(SyncNoticeKind Kind, string DeviceName = "", long Limit = 0, SyncRelayPlan? Plan = null) : SyncEvent;
 
     public sealed record ClipReceived(SyncIncomingClip Clip) : SyncEvent;
 
     /// <summary>太大、没有自动接收的内容，等用户决定。</summary>
-    public sealed record Offered(SyncTimestamp Id, SyncClipOrigin Origin, SyncClipSummary Summary) : SyncEvent;
+    public sealed record Offered(SyncTimestamp Id, SyncClipOrigin Origin, SyncClipSummary Summary, bool ExceedsToday = false) : SyncEvent;
 
     /// <summary>有了更新的复制，或内容已经开始接收，之前的卡片可以收起。</summary>
     public sealed record OfferWithdrawn(SyncTimestamp Id) : SyncEvent;

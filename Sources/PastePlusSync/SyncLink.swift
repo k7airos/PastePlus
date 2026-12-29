@@ -8,7 +8,8 @@ extension SyncEndpoint {
     }
 }
 
-/// 两台设备之间的一条直连：分帧、握手、加解密。消息的含义由 `SyncEngine` 处理。
+/// 两台设备之间的一条连接：分帧、握手、加解密。消息的含义由 `SyncEngine` 处理。
+/// 直连和经过中继的完全一样，中继只是把字节原样递过去，看到的是握手之后的密文。
 ///
 /// 只在引擎的串行队列上使用；标成 Sendable 是因为系统的网络回调要求闭包可以跨线程传递，
 /// 而这些回调都投递到同一条队列。
@@ -40,6 +41,8 @@ final class SyncLink: @unchecked Sendable {
 
     let number: Int
     let isInitiator: Bool
+    /// 经过中继。
+    let isRelayed: Bool
     /// 主动拨号时用的地址。
     let endpoint: NWEndpoint?
     private(set) var mode: Mode?
@@ -59,8 +62,14 @@ final class SyncLink: @unchecked Sendable {
     var remoteHello: SyncHello?
     var didSendHello = false
     var isRegistered = false
+    /// 经过中继时，对方在中继上的代号。
+    var relayTag: String?
+    /// 正等着用户同意新设备加入。
+    var isWaitingForApproval = false
     /// 在这条连接上要过的内容。
     var fetches = SyncFetchQueue()
+    /// 上一次借传消息的连接传截图的时间。
+    var lastPicture = -TimeInterval.infinity
 
     var onOpen: ((SyncLink) -> Void)?
     var onFrame: ((SyncLink, Frame) -> Void)?
@@ -87,6 +96,7 @@ final class SyncLink: @unchecked Sendable {
         self.queue = queue
         self.mode = mode
         isInitiator = true
+        isRelayed = false
         incomingModes = nil
         connection = NWConnection(to: endpoint, using: Self.parameters())
     }
@@ -98,10 +108,25 @@ final class SyncLink: @unchecked Sendable {
         self.queue = queue
         endpoint = nil
         isInitiator = false
+        isRelayed = false
         incomingModes = modes
     }
 
-    static func parameters() -> NWParameters {
+    /// 中继接通的连接。已经知道该用哪把钥匙，两边都不用试。
+    init(number: Int, relayed connection: NWConnection, key: SyncSpaceKey, isInitiator: Bool, identity: SyncDeviceIdentity, queue: DispatchQueue) {
+        self.number = number
+        self.connection = connection
+        self.identity = identity
+        self.queue = queue
+        self.isInitiator = isInitiator
+        mode = isInitiator ? .link(key) : nil
+        endpoint = nil
+        isRelayed = true
+        incomingModes = isInitiator ? nil : { [.link(key)] }
+        fetches = SyncFetchQueue(window: 4)
+    }
+
+    static func parameters(tls: NWProtocolTLS.Options? = nil) -> NWParameters {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = Int(connectTimeout)
@@ -109,7 +134,7 @@ final class SyncLink: @unchecked Sendable {
         tcp.keepaliveIdle = 30
         tcp.keepaliveInterval = 10
         tcp.keepaliveCount = 3
-        let parameters = NWParameters(tls: nil, tcp: tcp)
+        let parameters = NWParameters(tls: tls, tcp: tcp)
         parameters.preferNoProxies = true
         parameters.includePeerToPeer = false
         return parameters
@@ -117,8 +142,8 @@ final class SyncLink: @unchecked Sendable {
 
     private var remote: NWEndpoint { connection.currentPath?.remoteEndpoint ?? connection.endpoint }
 
-    /// 对方的 IP，不带网卡后缀。
-    var remoteHost: String? { Self.host(of: remote) }
+    /// 对方的 IP，不带网卡后缀。经过中继时不知道。
+    var remoteHost: String? { isRelayed ? nil : Self.host(of: remote) }
 
     /// 下次还能直接用的 IP。IPv6 的链路本地地址离开网卡名就没有意义，不记。
     var lastingHost: String? { remoteHost.flatMap { $0.lowercased().hasPrefix("fe80") ? nil : $0 } }
@@ -325,17 +350,28 @@ final class SyncLink: @unchecked Sendable {
 
     private func transmit(_ data: Data) {
         lastSent = SyncClock.now
-        connection.send(content: Data.bigEndian(UInt32(data.count)) + data, completion: .contentProcessed { [weak self] error in
+        connection.send(content: Data.bigEndian(UInt32(data.count)) + data, contentContext: frameContext, isComplete: true, completion: .contentProcessed { [weak self] error in
             guard error != nil else { return }
             self?.close(.closed)
         })
     }
 
+    /// 中继用的是 WebSocket，一帧装在一条消息里。中继会把长的拆开，收的时候不看消息的边界。
+    private var frameContext: NWConnection.ContentContext {
+        isRelayed ? .init(identifier: "frame", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]) : .defaultMessage
+    }
+
     /// 等前面的数据都交给系统之后再断开，用于告别消息。
     func closeAfterSending() {
-        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
-            self?.close(.closed)
-        })
+        if isRelayed {
+            // WebSocket 的关闭通知紧跟着数据时，对面的系统组件偶尔会丢掉还没读的最后一句。
+            // 所以不由这边关，等对方听到告别后自己断开，这期间不再理会它说什么。
+            onFrame = nil
+        } else {
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+                self?.close(.closed)
+            })
+        }
         queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.close(.closed) }
     }
 

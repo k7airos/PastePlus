@@ -36,13 +36,18 @@ final class SyncController: ObservableObject {
     private var engine: SyncEngine?
     private var opening: Task<SyncEngine, Error>?
     private var current: Current?
+    /// `current` 记进历史后的内容哈希，用来看那条记录还在不在。没能记进去的为 nil。
+    private var recorded: (fingerprint: String, hash: Task<String?, Never>)?
     private var sharing: Task<ClipboardSource?, Never>?
     private var shareNumber = 0
     private var publishedNumber = 0
+    /// 发出去的复制在历史里的指纹。其他设备错过了、回头来补收时，靠它找到那条记录。
+    private var published: [(id: SyncTimestamp, hash: Task<String?, Never>)] = []
     private var recording: Task<Void, Never>?
     /// 正在接收的内容，包括刚开始、还没在历史里占位的。
     private var incoming: [SyncTimestamp: IncomingTransfer] = [:]
     private var activity: NSObjectProtocol?
+    private var historyWatch: AnyCancellable?
 
     private init() {
         hud.onAccept = { [weak self] in self?.engine?.acceptOffer($0) }
@@ -50,9 +55,10 @@ final class SyncController: ObservableObject {
         hud.onCancel = { [weak self] in self?.engine?.cancelTransfer($0) }
         hud.onCancelDelivery = { [weak self] in self?.cancel($0) }
         OutgoingDeliveries.shared.onFinish = { DeviceBar.shared.didFinish($0) }
+        OutgoingDeliveries.shared.onPause = { [hud] in hud.didPause($0) }
     }
 
-    private static var directory: URL { AppPaths.supportDirectory.appendingPathComponent("Sync", isDirectory: true) }
+    nonisolated private static var directory: URL { AppPaths.supportDirectory.appendingPathComponent("Sync", isDirectory: true) }
 
     private var settings: SyncSettings { appState?.settings.sync ?? .default }
 
@@ -65,6 +71,7 @@ final class SyncController: ObservableObject {
         ) { _ in
             Task { @MainActor in SyncController.shared.engine?.refreshConnections() }
         }
+        keepReceivedFilesTidy(with: appState)
         guard FileManager.default.fileExists(atPath: Self.directory.appendingPathComponent("sync-state.json").path) else { return }
         withEngine { [weak self] engine in
             if self?.settings.isEnabled == true { engine.start() }
@@ -122,12 +129,14 @@ final class SyncController: ObservableObject {
             directory: directory, secrets: secrets, deviceName: computerName, host: hostID, preferences: preferences
         )
         configuration.log = { DiagnosticLogger.info(.sync, $0) }
-        configuration.filesToKeep = { await shared.appState?.favoriteFiles() }
         configuration.isOnClipboard = { await shared.holds($0) }
+        configuration.recall = { await shared.recall($0) }
         #if PASTEPLUS_DEBUG_TOOLS
         if DebugToolsSession.syncLoopbackOnly {
             configuration.isLoopbackOnly = true
             configuration.port = 0
+            // 互相不知道地址，只能经过中继连上，用来检查那时的样子。
+            configuration.sharesAddresses = ProcessInfo.processInfo.environment["PASTEPLUS_SYNC_RELAY_ONLY"] == nil
         }
         #endif
         let ready = configuration
@@ -135,7 +144,7 @@ final class SyncController: ObservableObject {
     }
 
     /// 「系统设置 → 通用 → 关于」里的电脑名称。
-    private static var computerName: String {
+    static var computerName: String {
         SCDynamicStoreCopyComputerName(nil, nil) as String? ?? Host.current().localizedName ?? "Mac"
     }
 
@@ -159,7 +168,12 @@ final class SyncController: ObservableObject {
     private func handle(_ event: SyncEvent) async {
         switch event {
         case let .status(status):
+            let before = self.status.joinRequests
             self.status = status
+            for request in status.joinRequests where !before.contains(where: { $0.id == request.id }) { announce(request) }
+            for request in before where !status.joinRequests.contains(where: { $0.id == request.id }) {
+                hud.messages.first { $0.title == Self.title(of: request) }.map(hud.dismiss)
+            }
             SyncDeviceDirectory.shared.update(status)
             updateActivity()
         case let .pairing(state): pairing = state
@@ -188,8 +202,29 @@ final class SyncController: ObservableObject {
         }
     }
 
+    private static func title(of request: SyncJoinRequest) -> String {
+        L("“\(request.name)”想加入同步", "“\(request.name)” wants to join sync")
+    }
+
+    private func announce(_ request: SyncJoinRequest) {
+        hud.show(
+            Self.title(of: request),
+            detail: L("是你在操作的话，请到设置里核对数字并同意。", "If this is you, compare the numbers in Settings and allow it."),
+            symbol: "laptopcomputer", action: .openSettings
+        )
+    }
+
     private func show(_ notice: SyncNotice) {
         switch notice {
+        case let .tooLargeForRelay(name, limit):
+            hud.show(
+                L("“\(name)”复制的内容太大，没有接收", "A copy on “\(name)” was too large to receive"),
+                detail: L(
+                    "不在同一 Wi-Fi 时，一次最多传 \(limit >> 20) MB。连同一个 Wi-Fi 后再复制一次。",
+                    "On different networks, one copy can be up to \(limit >> 20) MB. Copy it again once both computers are on the same network."
+                ),
+                symbol: "exclamationmark.triangle"
+            )
         case let .deviceJoined(name):
             hud.show(
                 L("“\(name)”加入了同步", "“\(name)” joined sync"),
@@ -217,6 +252,18 @@ final class SyncController: ObservableObject {
                 L("“\(name)”的 PastePlus 版本不同，请更新到最新版", "“\(name)” runs a different PastePlus version. Please update."),
                 symbol: "square.and.arrow.down"
             )
+        case let .relayPlan(plan):
+            let name = SyncMarket.name(of: status.relay)
+            // 上一次说的还没有人看到，已经过时了。
+            hud.messages.filter { $0.symbol == "storefront" }.forEach(hud.dismiss)
+            hud.show(
+                L("\(name)：\(SyncMarket.describe(plan))", "\(name): \(SyncMarket.describe(plan))"),
+                detail: plan.isOver
+                    ? L("同一 Wi-Fi 下照常同步。想在别处也能用，可以续上，或者自己搭服务器。",
+                        "Sync still works on the same network. To use it anywhere, renew or host your own server.")
+                    : L("到期以后，同一 Wi-Fi 下照常同步。", "After that, sync still works on the same network."),
+                symbol: "storefront", action: .openSettings
+            )
         }
     }
 
@@ -235,9 +282,10 @@ final class SyncController: ObservableObject {
     var debugPresence: SyncPresence?
     #endif
 
+    /// - Parameter payload: 记进历史的样子。
     /// - Returns: 内容其实是别的设备复制、被其他工具搬到这里来的话，是在那台设备上的来源。
     func share(
-        _ content: SyncClipContent, changeCount: Int, presence: SyncPresence, source: ClipboardSource
+        _ content: SyncClipContent, recordedAs payload: ClipboardPayload, changeCount: Int, presence: SyncPresence, source: ClipboardSource
     ) -> Task<ClipboardSource?, Never>? {
         guard let engine else { return nil }
         let capturedAt = SyncClock.now
@@ -264,7 +312,10 @@ final class SyncController: ObservableObject {
             current = Current(
                 fingerprint: clip.fingerprint, changeCount: changeCount, isFormatted: content.html != nil || content.rtf != nil
             )
+            let hash = contentHash(of: payload)
+            recorded = (clip.fingerprint, hash)
             let publication = await engine.publish(clip)
+            if let id = publication.id { published = published.suffix(49) + [(id, hash)] }
             if publication.isSent {
                 for device in status.devices where device.connection.isConnected { pulses.send(SyncPulse(deviceID: device.id, isOutgoing: true)) }
             }
@@ -274,12 +325,39 @@ final class SyncController: ObservableObject {
         return task
     }
 
-    /// 剪贴板上现在是不是这份内容。
+    private func contentHash(of payload: ClipboardPayload) -> Task<String?, Never> {
+        let limits = settingsLimits
+        return Task.detached(priority: .utility) { try? ClipboardRecordFactory.record(from: payload, limits: limits).contentHash }
+    }
+
+    private var settingsLimits: ClipboardHistoryLimits { appState?.settings.historyLimits ?? .default }
+
+    /// 有设备错过了这次复制，现在来补收。已经从历史里删掉的就不给了。
+    private func recall(_ id: SyncTimestamp) async -> SyncLocalClip? {
+        guard let hash = await published.first(where: { $0.id == id })?.hash.value,
+              let record = await appState?.fetchRecord(contentHash: hash) else { return nil }
+        return try? await Self.clip(from: record, presence: .away)
+    }
+
+    /// 历史里的一条记录。要读图片和文件，在后台进行。
+    nonisolated private static func clip(from record: ClipboardRecord, presence: SyncPresence) async throws -> SyncLocalClip? {
+        try await Task.detached(priority: .userInitiated) {
+            try SyncLocalClip.prepare(
+                ClipboardSyncContent.prepared(ClipboardSyncContent.outgoing(record)), presence: presence, capturedAt: SyncClock.now,
+                application: record.sourceApplicationName, applicationID: record.sourceApplicationBundleIdentifier
+            )
+        }.value
+    }
+
+    /// 剪贴板上现在是不是这份内容，历史里也还有。历史里已经删掉的要再收一次，不然能粘贴却找不到。
     private func holds(_ fingerprint: String) async -> Bool {
         let clipboard = ClipboardCoordinator.shared
         clipboard.checkNow()
         _ = await Self.settle(sharing)
-        if let current, current.changeCount == clipboard.pasteboard.changeCount { return current.fingerprint == fingerprint }
+        if let current, current.changeCount == clipboard.pasteboard.changeCount {
+            guard current.fingerprint == fingerprint else { return false }
+            return await isStillRecorded(fingerprint)
+        }
         guard let content = clipboard.unsharedContent else { return false }
         return await Task.detached(priority: .userInitiated) {
             let clip = try? SyncLocalClip.prepare(
@@ -287,6 +365,13 @@ final class SyncController: ObservableObject {
             )
             return clip?.fingerprint == fingerprint
         }.value
+    }
+
+    /// 暂停记录，或者本来就没能记进去的，再收一次也不会有，算作还在。
+    private func isStillRecorded(_ fingerprint: String) async -> Bool {
+        guard let appState, !appState.settings.isMonitoringPaused,
+              let recorded, recorded.fingerprint == fingerprint, let hash = await recorded.hash.value else { return true }
+        return await appState.fetchRecord(contentHash: hash) != nil
     }
 
     private func explain(_ error: Error) {
@@ -343,12 +428,7 @@ final class SyncController: ObservableObject {
                 guard let token = delivery.token(for: record.id), delivery.unfinishedTokens.contains(token) else { continue }
                 do {
                     guard let engine else { throw SyncError.closed }
-                    let clip = try await Task.detached(priority: .userInitiated) {
-                        try SyncLocalClip.prepare(
-                            ClipboardSyncContent.prepared(ClipboardSyncContent.outgoing(record)), presence: .acting, capturedAt: SyncClock.now,
-                            application: record.sourceApplicationName, applicationID: record.sourceApplicationBundleIdentifier
-                        )
-                    }.value
+                    let clip = try await Self.clip(from: record, presence: .acting)
                     guard delivery.unfinishedTokens.contains(token) else { continue }
                     guard let clip else { throw SyncError.sourceUnavailable }
                     delivery.markStarted(token)
@@ -375,6 +455,9 @@ final class SyncController: ObservableObject {
     private func receive(_ clip: SyncIncomingClip) async {
         guard let engine else { return }
         pulse(from: clip.origin.deviceID)
+        if !clip.content.files.isEmpty { Task { await measureReceivedFiles() } }
+        // 错过之后补收的只进历史，剪贴板不动。
+        guard clip.copiedAt == nil else { return record(clip) }
         let isReady = await write(clip, from: engine)
         hud.didReceive(clip, isOnClipboard: isReady)
         if clip.isDirect { hud.announce(clip, isOnClipboard: isReady) }
@@ -419,16 +502,28 @@ final class SyncController: ObservableObject {
     /// 记进本机历史，来源是那台设备和当时在用的应用。一条一条来，不和本机的复制抢位置。
     private func record(_ clip: SyncIncomingClip) {
         // 有人指定发到这里来的，暂停记录时也要记下，不然找不到。
-        guard let appState, clip.isDirect || !appState.settings.isMonitoringPaused,
-              let payload = ClipboardSyncContent.payload(for: clip.content) else {
+        guard let appState, clip.isDirect || !appState.settings.isMonitoringPaused else {
+            DiagnosticLogger.info(.sync, "received \(clip.content.kind) not added to history: recording is paused")
+            return forget(clip.id)
+        }
+        guard let payload = ClipboardSyncContent.payload(for: clip.content) else {
+            DiagnosticLogger.warn(.sync, "received \(clip.content.kind) not added to history: unreadable")
             return forget(clip.id)
         }
         let transfer = incoming[clip.id]
         transfer?.hasArrived = true
         let previous = recording
-        recording = Task {
+        let saving = Task {
             await previous?.value
-            let saved = await appState.insertClipboardPayload(payload, source: clip.origin.source, replacing: transfer?.item)
+            return await appState.insertClipboardPayload(
+                payload, source: clip.origin.source, replacing: transfer?.item, copiedAt: clip.copiedAt
+            )
+        }
+        if clip.fingerprint == current?.fingerprint { recorded = (clip.fingerprint, Task { await saving.value?.contentHash }) }
+        recording = Task {
+            let saved = await saving.value
+            if saved == nil { DiagnosticLogger.warn(.sync, "received \(clip.content.kind) not added to history: rejected or save failed") }
+            if saved != nil, clip.copiedAt != nil { hud.didCatchUp(with: clip.origin.deviceID) }
             guard transfer != nil else { return }
             Task {
                 // 下拉面板稍后才读到这条记录，占位的卡片多留一会儿，中间不出现空档。
@@ -443,7 +538,7 @@ final class SyncController: ObservableObject {
     /// 一开始传就在历史里放一张锁着的卡片，传完后原地换成真正的记录。
     private func follow(_ status: SyncTransferStatus) {
         switch status.phase {
-        case .running, .waiting:
+        case .running, .waiting, .paused:
             if status.phase == .running { pulse(from: status.origin.deviceID) }
             if let transfer = incoming[status.id] {
                 transfer.status = status
@@ -485,19 +580,117 @@ final class SyncController: ObservableObject {
 
     var recoveryCode: String? { engine?.recoveryCode }
 
-    var receivedDirectory: URL? { engine?.receivedDirectory }
+    // MARK: - 收到的文件
+
+    nonisolated static let receivedFiles = SyncReceivedFiles(in: directory)
+
+    /// 收到的文件一共占了多少，0 表示一个也没有。
+    @Published private(set) var receivedSize: Int64 = 0
+
+    func measureReceivedFiles() async {
+        let size = await Task.detached(priority: .utility) { Self.receivedFiles.size }.value
+        if size != receivedSize { receivedSize = size }
+    }
+
+    /// 收到的文件跟着历史走：启动后、每小时，以及历史变少时各清理一次。关掉同步以后也一样。
+    private func keepReceivedFilesTidy(with appState: AppState) {
+        historyWatch = appState.$historyUsage.map(\.recordCount)
+            .scan((0, 0)) { ($0.1, $1) }
+            .filter { $0.1 < $0.0 }
+            .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in Task { await self?.tidyReceivedFiles() } }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            while let self {
+                await self.tidyReceivedFiles()
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+
+    func tidyReceivedFiles() async {
+        let files = Self.receivedFiles
+        // 说不准哪些还要用的时候，这次先不清理。
+        guard !files.isEmpty, let history = await appState?.historyFiles() else { return await measureReceivedFiles() }
+        // 卡片删了，文件可能还在剪贴板上等着粘贴。
+        let copied = ClipboardCoordinator.shared.pasteboard
+            .readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let use = SyncReceivedFiles.Use(history: history.all + copied, favorites: history.favorites)
+        await Task.detached(priority: .utility) { files.clean(keeping: use) }.value
+        await measureReceivedFiles()
+    }
+
+    #if PASTEPLUS_DEBUG_TOOLS
+    /// 隔离运行时找不到附近的电脑，放一台假的进来看样子。
+    func debugNearby(_ devices: [SyncNearbyDevice]) { nearby = devices }
+    #endif
 
     func createSpace() {
         turnOn()
         withEngine { $0.createSpace() }
     }
 
-    /// - Parameter address: 不在同一局域网时，另一台设备的地址。
-    func joinSpace(recoveryCode: String, address: SyncEndpoint?) throws {
+    /// 等另一台电脑来，同时也找它：两台都这样做，点哪一台都行。已经有设备的只能等，免得两组混在一起。
+    func meetAnotherComputer() {
+        turnOn()
+        withEngine { [weak self] engine in
+            engine.createSpace()
+            engine.openPairingWindow()
+            if self?.status.devices.isEmpty == true { engine.browseForNearbyDevices(true) }
+        }
+    }
+
+    /// 不加了。给出去的连接码也作废。
+    func stopMeeting() {
+        engine?.browseForNearbyDevices(false)
+        engine?.withdrawInvite()
+        engine?.cancelPairing()
+    }
+
+    var relaySettings: SyncRelaySettings? { engine?.relaySettings }
+
+    /// 先问过服务器，它说行才保存。
+    /// - Returns: 没有成功的原因。
+    func useRelay(address: String, code: String, isRenewal: Bool = false) async -> SyncRelayStatus.Problem? {
+        await engine?.useRelay(address: address, code: code, isRenewal: isRenewal)
+    }
+
+    func startTrial() async -> SyncRelayStatus.Problem? {
+        guard let address = SyncMarket.officialAddress else { return .trialUnavailable }
+        return await engine?.startTrial(at: address)
+    }
+
+    /// 停用，其他设备也跟着停用。官方的留着上网卡，之后点一下就能重新开启。
+    func leaveRelay() { setRelay(address: "", code: SyncMarket.isOfficial(status.relay.address) ? relaySettings?.code ?? "" : "") }
+
+    func resumeRelay() async -> SyncRelayStatus.Problem? {
+        guard let address = SyncMarket.officialAddress else { return .unreachable }
+        return await useRelay(address: address, code: relaySettings?.code ?? "")
+    }
+
+    /// 不先问服务器。
+    func setRelay(address: String, code: String) { engine?.setRelay(address: address, code: code) }
+
+    /// 给不在同一 Wi-Fi 的电脑一个连接码。要先连着服务器。
+    func createInvite() { engine?.createInvite() }
+
+    func withdrawInvite() { engine?.withdrawInvite() }
+
+    func join(with invite: SyncInvite) {
+        turnOn()
+        withEngine { $0.join(with: invite) }
+    }
+
+    func answer(_ request: SyncJoinRequest, approves: Bool) { engine?.answerJoinRequest(request.id, approves: approves) }
+
+    /// - Parameters:
+    ///   - address: 不在同一局域网时，另一台设备的地址。
+    ///   - relay: 两台连不上彼此时要经过的中继服务器。
+    func joinSpace(recoveryCode: String, address: SyncEndpoint?, relay: (address: String, code: String)? = nil) throws {
         _ = try SyncSpaceKey(recoveryCode: recoveryCode)
         turnOn()
         withEngine { engine in
-            try? engine.joinSpace(recoveryCode: recoveryCode)
+            try? engine.joinSpace(recoveryCode: recoveryCode, relay: relay)
             if let address { engine.connect(to: address) }
         }
     }

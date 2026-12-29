@@ -1,0 +1,47 @@
+# 自己的中继服务器。用法见 README.md：先把 .env.example 复制成 .env 填好，再运行 docker compose up -d --build。
+services:
+  relay:
+    build: .
+    image: pasteplus-relay
+    restart: unless-stopped
+    ports:
+      - "443:8443"
+    environment:
+      RELAY_LISTEN: ":8443"
+      RELAY_AUTO_TLS: /data/certificates
+      RELAY_HOST: ${RELAY_HOST:?set RELAY_HOST in .env}
+      RELAY_CODE: ${RELAY_CODE:-}
+      RELAY_CODES: ${RELAY_CODES:-}
+      RELAY_ADMIN_KEY: ${RELAY_ADMIN_KEY:-}
+      RELAY_ADMIN_FROM: ${RELAY_ADMIN_FROM:-}
+      RELAY_ALERT_WEBHOOK: ${RELAY_ALERT_WEBHOOK:-}
+      RELAY_USAGE: /data/usage.json
+      RELAY_DAILY_MB: ${RELAY_DAILY_MB:-1024}
+      RELAY_MONTHLY_MB: ${RELAY_MONTHLY_MB:-0}
+      RELAY_SERVER_MONTHLY_GB: ${RELAY_SERVER_MONTHLY_GB:-0}
+      RELAY_SERVER_MONTHLY_DAY: ${RELAY_SERVER_MONTHLY_DAY:-1}
+      RELAY_TRIAL_DAYS: ${RELAY_TRIAL_DAYS:-0}
+      RELAY_TRIALS_PER_DAY: ${RELAY_TRIALS_PER_DAY:-30}
+      RELAY_TRIALS_MAX: ${RELAY_TRIALS_MAX:-100}
+      RELAY_NAME: ${RELAY_NAME:-}
+      RELAY_RATE_KBPS: ${RELAY_RATE_KBPS:-2048}
+      RELAY_DEVICES: ${RELAY_DEVICES:-8}
+      RELAY_AUTO_MB: ${RELAY_AUTO_MB:-10}
+      RELAY_TRANSFER_MB: ${RELAY_TRANSFER_MB:-100}
+      RELAY_BANDWIDTH_MBPS: ${RELAY_BANDWIDTH_MBPS:-0}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - data:/data
+    # 中继按这个上限自己算能接多少连接。真的估错了，也只会重启它自己，不会拖垮整台机器。
+    mem_limit: ${RELAY_MEMORY:-256m}
+    memswap_limit: ${RELAY_MEMORY:-256m}
+    ulimits:
+      nofile: 65536
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      options: { max-size: 5m, max-file: "2" }
+
+volumes:
+  data:

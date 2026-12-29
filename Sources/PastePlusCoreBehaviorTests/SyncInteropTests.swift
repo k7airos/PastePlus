@@ -1,21 +1,27 @@
 import Foundation
+import os
 import PastePlusSync
 
 /// Windows 版的同步核心，跑在单独的进程里，用逐行的 JSON 操控。见 windows/tools/PastePlus.SyncPeer。
 final class SyncWindowsPeer: @unchecked Sendable {
-    struct Device: Decodable { let id, name, platform, direct: String; let color: Int; let isConnected: Bool }
+    struct Device: Decodable { let id, name, platform, direct, route: String; let slowness: String?; let color: Int; let isConnected: Bool }
+    struct Joining: Decodable { let id: String?; let name, digits: String }
+    struct Plan: Decodable { let until: Int64; let trial: Bool }
 
     /// 各种事件共用一个类型，没有的字段就是空的。
     struct Event: Decodable {
         let event: String
-        var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason: String?
+        var id, name, text, state, digits, phase, fingerprint, kind, url, imageType, application, applicationID, reason, relay, online: String?
+        var requests, waits: [Joining]?
+        var quota, invite: String?
+        var plan: Plan?
         var html, rtf, native, image: Data?
         var isConfigured, isCurrent, isSent, isDirect: Bool?
         var port: UInt16?
         var color: Int?
         var issues, files: [String]?
         var devices: [Device]?
-        var size, completed, memory: Int64?
+        var size, completed, memory, copiedAt: Int64?
         var links, collections: Int?
     }
 
@@ -27,6 +33,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
         var offers: [Event] = []
         var transfers: [Event] = []
         var deliveries: [Event] = []
+        var notices: [Event] = []
         /// 对命令的答复，按收到的顺序。
         var replies: [Event] = []
 
@@ -41,7 +48,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
     private var snapshot = Snapshot()
 
     /// - Parameter program: 编译好的 `PastePlus.SyncPeer.dll`。
-    init(_ name: String, program: String, sharesAddresses: Bool = true, automaticLimit: Int64 = 1 << 30) throws {
+    init(_ name: String, program: String, sharesAddresses: Bool = true, automaticLimit: Int64 = 1 << 30, overlay: Bool = false) throws {
         self.name = name
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("pasteplus-sync-peer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -68,7 +75,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
             }
         }
         reader.start()
-        run("open", ["directory": directory.path, "name": name, "sharesAddresses": sharesAddresses, "limit": automaticLimit])
+        run("open", ["directory": directory.path, "name": name, "sharesAddresses": sharesAddresses, "limit": automaticLimit, "overlay": overlay])
     }
 
     private func handle(_ event: Event) {
@@ -79,6 +86,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
             case "offer": snapshot.offers.append(event)
             case "transfer": snapshot.transfers.append(event)
             case "delivery": snapshot.deliveries.append(event)
+            case "notice": snapshot.notices.append(event)
             case "clip":
                 snapshot.clips.append(event)
                 if event.isCurrent == true { snapshot.clipboard = event.fingerprint }
@@ -122,7 +130,7 @@ final class SyncWindowsPeer: @unchecked Sendable {
 
     func shutDown() {
         try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
+        while process.isRunning { usleep(2000) }
         try? FileManager.default.removeItem(at: directory)
     }
 }
@@ -155,11 +163,83 @@ enum SyncInteropTests {
         ("files", filesArriveIntact),
         ("interrupted transfer", transfersContinueAfterDisconnecting),
         ("dialing", simultaneousDialingSettles),
+        ("coming home", localNetworkReplacesTheOverlay),
         ("busy", busyDevicesConverge),
         ("removal", removalChangesTheKeyEverywhere),
         ("large content", largeContentWaitsForTheUser),
         ("delivery", deliveriesWorkBothWays),
+        ("missed copies", missedCopiesReachTheHistory),
     ]
+
+    /// 走着组网工具的 Mac 和 PC 到了同一个网络里，两边都换成局域网，不来回换。
+    private static func localNetworkReplacesTheOverlay(_ program: String) async throws -> String {
+        let isHome = OSAllocatedUnfairLock(initialState: false)
+        let mac = try SyncTestDevice("Mac") {
+            $0.kind = { host in host == "::1" || !isHome.withLock { $0 } ? .overlay : .lan }
+            $0.timing.directRetry = 0.3
+        }
+        let pc = try SyncWindowsPeer("PC", program: program, overlay: true)
+        defer { mac.shutDown(); pc.shutDown() }
+        await mac.createSpace()
+        await pc.expect("启动") { $0.status?.id != nil }
+        pc.run("join", ["code": mac.engine.recoveryCode!])
+        pc.run("connect", ["host": "::1", "port": Int(mac.endpoint.port)])
+        await expectConnected(mac, pc)
+        let log = SyncTestLog.current
+        expectFalse(log.contains("via lan") || log.contains("via Lan"), "不在同一个网络里，不换")
+        isHome.withLock { $0 = true }
+        mac.engine.refreshConnections()
+        pc.run("arrive")
+        let start = SyncClock.now
+        await waitUntil("两边都换成局域网") { log.contains("via lan") && log.contains("via Lan") }
+        let elapsed = SyncClock.now - start
+        try await Task.sleep(for: .seconds(1))
+        await expectConnected(mac, pc)
+        let count = log.count(of: "connected #")
+        try await Task.sleep(for: .seconds(1.5))
+        expectEqual(log.count(of: "connected #"), count, "换完就稳定下来")
+        let text = await pc.copy("到家了")
+        await mac.expect("收到") { $0.clipboard == text }
+        try await mac.copy("我也到了")
+        await pc.expect("收到") { $0.clips.last?.text == "我也到了" }
+        return "\(String(format: "%.1f", elapsed)) s 换成局域网"
+    }
+
+    /// 一台关着的时候，另一台复制过好几次：最近的一次照常，其余的补进历史。
+    private static func missedCopiesReachTheHistory(_ program: String) async throws -> String {
+        let (mac, pc) = try await connected(program), source = try folder()
+        defer { mac.shutDown(); pc.shutDown(); try? FileManager.default.removeItem(at: source) }
+        mac.keepsHistory = true
+        let file = source.appendingPathComponent("报告.bin")
+        try write(2 << 20, to: file)
+
+        pc.run("stop")
+        await mac.expect("PC 离线") { $0.status.devices.first?.connection.isConnected == false }
+        try await mac.copy("Mac 第一条")
+        try await mac.copy(SyncClipContent(kind: .files, files: [file]))
+        let onMac = try await mac.copy("Mac 最后一条")
+        pc.run("start")
+        await pc.expect("最近的一条写进剪贴板") { $0.clipboard == onMac }
+        await pc.expect("其余的补进历史") { $0.clips.count { $0.copiedAt != nil } == 2 }
+        let onWindows = pc.now.clips.filter { $0.copiedAt != nil }
+        expectTrue(onWindows.contains { $0.text == "Mac 第一条" })
+        expectTrue(isSame(onWindows.compactMap(\.files?.first).first ?? "", file.path))
+        expectEqual(pc.now.clipboard, onMac)
+
+        mac.engine.stop()
+        await pc.expect("Mac 离线") { $0.status?.devices?.first?.isConnected == false }
+        _ = await pc.copy("PC 第一条")
+        _ = await pc.copy(["kind": "files", "files": [file.path]])
+        let last = await pc.copy("PC 最后一条")
+        mac.engine.start()
+        await mac.expect("最近的一条写进剪贴板") { $0.clipboard == last }
+        await mac.expect("其余的补进历史") { $0.received.count { $0.copiedAt != nil } == 2 }
+        let missed = mac.now.received.filter { $0.copiedAt != nil }
+        expectTrue(missed.contains { $0.content.text == "PC 第一条" })
+        expectTrue(isSame(missed.compactMap(\.content.files.first).first?.path ?? "", file.path))
+        expectEqual(mac.now.clipboard, last)
+        return "both ways"
+    }
 
     private static func space(_ program: String, sharesAddresses: Bool = true, limit: Int64 = 1 << 30) async throws -> (SyncTestDevice, SyncWindowsPeer) {
         let mac = try SyncTestDevice("Mac") {

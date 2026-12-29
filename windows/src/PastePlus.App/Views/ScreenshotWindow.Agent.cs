@@ -30,8 +30,6 @@ namespace PastePlus.App.Views;
 /// </summary>
 internal sealed partial class ScreenshotWindow
 {
-    /// <summary>四角星在 Segoe UI Symbol 里，Windows 10 / 11 都有；Fluent 图标里的同类字形只有 Windows 11 才有。</summary>
-    internal const string SparkleGlyph = "✦";
     private const double AgentDockReferenceHeight = 380;
     private static readonly TimeSpan AgentTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan BubbleLeaveIconDelay = TimeSpan.FromMilliseconds(190);
@@ -154,7 +152,7 @@ internal sealed partial class ScreenshotWindow
 
     private SurfaceButton BuildAgentButton()
     {
-        _agentButton = _chrome.TextToolButton(SparkleGlyph, L("AI 助手（Beta）：提问，或让 AI 打码、圈重点（Ctrl+K）", "AI Assistant (Beta): ask, redact or highlight with AI (Ctrl+K)"), ToggleAgentDock);
+        _agentButton = _chrome.ToolButton(LineIcons.Sparkles, L("AI 助手（Beta）：提问，或让 AI 打码、圈重点（Ctrl+K）", "AI Assistant (Beta): ask, redact or highlight with AI (Ctrl+K)"), ToggleAgentDock);
         _agentButton.Enabled = !_imageMode;
         if (_imageMode) return _agentButton.Element;
         // 悬停直接给出快捷气泡，再叠一个提示气泡会互相遮挡；名称仍保留给屏幕阅读器。
@@ -418,13 +416,13 @@ internal sealed partial class ScreenshotWindow
     private CursorGrid BuildAgentHeader()
     {
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
-        title.Children.Add(_chrome.Text(SparkleGlyph, 13, _palette.Accent));
+        title.Children.Add(new LineIcon(LineIcons.Sparkles, 13, Palette.Brush(_palette.Accent)));
         title.Children.Add(_chrome.Text(L("AI 助手", "AI Assistant"), 13, _palette.TextPrimary));
         title.Children.Add(AgentTag("BETA", _palette.Accent));
         title.Children.Add(AgentTag("Ctrl+K", _palette.TextMuted));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        buttons.Children.Add(_chrome.ToolButton(Icons.Delete, L("清空对话", "Clear Conversation"), ClearAgentConversation).Element);
-        buttons.Children.Add(_chrome.ToolButton(Icons.Close, L("收起（Esc）", "Close (Esc)"), CloseAgentDock).Element);
+        buttons.Children.Add(_chrome.ToolButton(LineIcons.Trash, L("清空对话", "Clear Conversation"), ClearAgentConversation).Element);
+        buttons.Children.Add(_chrome.ToolButton(LineIcons.Close, L("收起（Esc）", "Close (Esc)"), CloseAgentDock).Element);
         var header = new CursorGrid { Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1170,10 +1168,10 @@ internal sealed partial class ScreenshotWindow
     {
         _agentBadgeText = _chrome.Text("", 11, _chrome.LabelColor);
         _agentBadgeTime = _chrome.Text("", 11, _chrome.LabelMuted, semibold: false);
-        var body = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Children = { AgentSpinner(12), _chrome.Text(SparkleGlyph, 11, _palette.Accent), _agentBadgeText, _agentBadgeTime } };
+        var body = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)), Children = { AgentSpinner(12), new LineIcon(LineIcons.Sparkles, 11, Palette.Brush(_palette.Accent)), _agentBadgeText, _agentBadgeTime } };
         body.Tapped += (_, args) => { args.Handled = true; OpenAgentDock(); };
         _chrome.Tips.Set(body, L("点击查看 AI 助手详情", "Click to open AI Assistant"));
-        var stop = _chrome.ToolButton(Icons.Close, L("停止 AI 处理（Esc）", "Stop AI processing (Esc)"), () => CancelAgentRun(announce: true));
+        var stop = _chrome.ToolButton(LineIcons.Close, L("停止 AI 处理（Esc）", "Stop AI processing (Esc)"), () => CancelAgentRun(announce: true));
         stop.Element.Width = stop.Element.MinWidth = stop.Element.Height = 24;
         var badge = _chrome.Panel(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { body, stop.Element } }, new Thickness(10, 2, 4, 2), radius: 12, fill: _chrome.SettingsFill);
         BlockCanvasInput(badge);

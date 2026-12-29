@@ -256,7 +256,7 @@ internal sealed partial class ScreenshotWindow
 
         var actions = new Grid { Margin = new Microsoft.UI.Xaml.Thickness(0, 12, 0, 0) };
         var cancel = c.TextButton(L("取消", "Cancel"), L("取消录屏（Esc）", "Cancel Recording (Esc)"), CloseRecordSettings);
-        var start = c.TextButton(L("开始录制", "Record"), L("开始录制（回车）", "Start Recording (Enter)"), SafeAsync("开始录屏失败", StartRecordingAsync), CaptureIcons.Record);
+        var start = c.TextButton(L("开始录制", "Record"), L("开始录制（回车）", "Start Recording (Enter)"), SafeAsync("开始录屏失败", StartRecordingAsync), LineIcons.Video);
         start.Primary = true;
         cancel.Element.HorizontalAlignment = HorizontalAlignment.Left;
         start.Element.HorizontalAlignment = HorizontalAlignment.Right;

@@ -25,10 +25,18 @@
 
 ## 验证
 
-- 当前没有本机 Windows 虚拟机，不调用 `scripts/vm/`，不以恢复虚拟机或运行时验收阻塞开发。
-- 当前阶段以**成功生成 x64 安装包或便携包**作为验收通过标准；可使用 Windows x64 构建环境或 GitHub Actions 的 Windows x64 runner，产物须可获取。仅在 macOS 编译通过不等于打包通过。
+- 日常验证在 Windows 真机上做，不跑整轮 CI：
+  1. 改完推送到远程开发分支，真机拉取这个分支。
+  2. 跑 `dotnet test tests\PastePlus.Tests`；改了界面或系统集成，再用 `scripts\debug-run.ps1` 实际操作并截图核对（用法见 `README.md` 第 3 节）。
+  3. 发版前用 `scripts\build.ps1` 编译正式版（Native AOT，调试版发现不了裁剪问题），在真机上启动并走一遍这次改动的功能。
+  4. 维护者确认后才合并 `main`、推送版本标签，由 GitHub Actions 生成正式安装包。
+- 标签构建只做编译、单元测试、打包、安装启动和命令行接口检查，不再跑界面回归，也不跑同步回归，所以推标签前要先完成上面第 3 步。
+- 改了同步，推标签前对同一份代码跑一次 `scripts/ci/sync-regression.ps1`：真机跑不了时，手动运行 `windows-x64-package.yml`。
+- `scripts/ci/` 里的回归脚本会结束所有 PastePlus 进程、占用键盘和鼠标、改写或删除传给它的数据，只在 GitHub Actions 或专门用来测试的电脑上跑，不要在有人日常使用的电脑上跑。`debug-run.ps1` 用单独的数据，哪台都可以。
+- 没有真机可用时，以成功生成 x64 安装包或便携包为验收标准（手动运行 `windows-x64-package.yml`），界面和交互记为未验证。仅在 macOS 编译通过不等于打包通过。
+- 不使用本机 Windows 虚拟机，不调用 `scripts/vm/`。
 - 改了 Core 行为要补 xUnit 定向测试（`tests/PastePlus.Tests`），能与 mac 对齐的写成对齐测试；不额外重复全量检查。
-- 改了界面：按 `DESIGN.md` 第 10 节检查实现；无运行环境时，截图与交互验收记为未验证，不作为当前交付前置条件。
+- 改了界面：按 `DESIGN.md` 第 10 节检查实现。
 - 交接记录写明打包命令或 Actions run、对应提交和产物位置；打包成功与运行时验证分别记录，正式上传与发布仍需用户授权。
 
 ## 交给 UI 审查和代码审查

@@ -13,7 +13,11 @@ final class SyncTestLog: @unchecked Sendable {
     func add(_ line: String) {
         let time = String(format: "%7.3f ", SyncClock.now - start)
         lock.withLock { lines.append(time + line) }
+        if Self.isLive { FileHandle.standardError.write(Data((time + line + "\n").utf8)) }
     }
+
+    /// 边跑边打印，查时间花在哪一步时用。
+    private static let isLive = CommandLine.arguments.contains("--verbose")
 
     func contains(_ text: String) -> Bool { count(of: text) > 0 }
     func count(of text: String) -> Int { lock.withLock { lines.count { $0.contains(text) } } }
@@ -75,6 +79,9 @@ final class SyncTestDevice: @unchecked Sendable {
     private(set) var engine: SyncEngine
     /// 假剪贴板。直接改它，相当于换上了一份没有交给引擎的内容，例如从历史粘贴。
     let clipboard = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// 打开后像真实的应用一样记着自己复制过什么，别的设备来补收时拿得出来。
+    var keepsHistory = false
+    private let history = OSAllocatedUnfairLock<[SyncTimestamp: SyncLocalClip]>(initialState: [:])
     private let lock = NSLock()
     private var snapshot = Snapshot()
     private var reader: Task<Void, Never>?
@@ -100,6 +107,7 @@ final class SyncTestDevice: @unchecked Sendable {
         let log = SyncTestLog.current
         configuration.log = { log.add("\(name)  \($0)") }
         configuration.isOnClipboard = { [clipboard] fingerprint in clipboard.withLock { $0 == fingerprint } }
+        configuration.recall = { [history] id in history.withLock { $0[id] } }
         configure(&configuration)
         self.configuration = configuration
         engine = try SyncEngine(configuration: configuration)
@@ -218,10 +226,14 @@ final class SyncTestDevice: @unchecked Sendable {
         )!
         clipboard.withLock { $0 = clip.fingerprint }
         let publication = await engine.publish(clip)
+        if keepsHistory, let id = publication.id { history.withLock { $0[id] = clip } }
         // 先后按毫秒比较。真实的人不可能在一毫秒内换一台电脑再复制一次。
         try await Task.sleep(for: .milliseconds(2))
         return (clip.fingerprint, publication)
     }
+
+    /// 用户从历史里删掉了这一条。
+    func forget(_ id: SyncTimestamp) { history.withLock { $0[id] = nil } }
 
     @discardableResult
     func copy(_ text: String, presence: SyncPresence = .acting) async throws -> String {
@@ -264,8 +276,10 @@ final class SyncTestCable: @unchecked Sendable {
     private var isFrozen = false
     private var frozen: [NWConnection] = []
     private var bytesPerSecond: Int?
+    private var latency: TimeInterval?
     private(set) var carried = 0
     private var snapPoints: [Int] = []
+    private var tape: Data?
 
     init(to target: SyncEndpoint) async throws {
         self.target = target
@@ -280,6 +294,10 @@ final class SyncTestCable: @unchecked Sendable {
 
     var endpoint: SyncEndpoint { SyncEndpoint(host: "127.0.0.1", port: listener.port!.rawValue) }
     var bytesCarried: Int { queue.sync { carried } }
+
+    /// 从现在起录下另一头发回来的全部字节。
+    func record() { queue.sync { tape = Data() } }
+    var recording: Data { queue.sync { tape ?? Data() } }
 
     /// 断开现有连接，也不接受新的。
     func cut() {
@@ -320,6 +338,9 @@ final class SyncTestCable: @unchecked Sendable {
         }
     }
 
+    /// 每个方向都晚这么久才到，像隔着一片海。只对之后拨通的连接有效。
+    func delay(by seconds: TimeInterval) { queue.sync { latency = seconds } }
+
     /// 连接都还在，但什么也传不过去。
     func freeze() { queue.sync { isFrozen = true } }
 
@@ -344,8 +365,30 @@ final class SyncTestCable: @unchecked Sendable {
         pairs.append((incoming, outgoing))
         incoming.start(queue: queue)
         outgoing.start(queue: queue)
-        pump(incoming, outgoing)
-        pump(outgoing, incoming)
+        if let latency {
+            carry(incoming, outgoing, latency, Queued())
+            carry(outgoing, incoming, latency, Queued())
+        } else {
+            pump(incoming, outgoing)
+            pump(outgoing, incoming)
+        }
+    }
+
+    /// 还在路上的数据，先来的先到。nil 表示对方不再发了。
+    private final class Queued: @unchecked Sendable { var data: [Data?] = [] }
+
+    private func carry(_ from: NWConnection, _ to: NWConnection, _ latency: TimeInterval, _ line: Queued) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 256 << 10) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            let isOver = isComplete || error != nil
+            for item in [data.flatMap { $0.isEmpty ? nil : $0 }.map { $0 as Data? }, isOver ? .some(nil) : nil].compactMap(\.self) {
+                line.data.append(item)
+                self.queue.asyncAfter(deadline: .now() + latency) {
+                    if let data = line.data.removeFirst() { to.send(content: data, completion: .contentProcessed { _ in }) } else { to.cancel() }
+                }
+            }
+            if isOver { from.cancel() } else { self.carry(from, to, latency, line) }
+        }
     }
 
     private func pump(_ from: NWConnection, _ to: NWConnection) {
@@ -355,6 +398,7 @@ final class SyncTestCable: @unchecked Sendable {
             if self.isFrozen || self.frozen.contains(where: { $0 === from }) { return }
             if let data, !data.isEmpty {
                 self.carried += data.count
+                if self.tape != nil, self.pairs.contains(where: { $0.1 === from }) { self.tape?.append(data) }
                 if let point = self.snapPoints.first, self.carried >= point {
                     self.snapPoints.removeFirst()
                     for (a, b) in self.pairs { a.forceCancel(); b.forceCancel() }

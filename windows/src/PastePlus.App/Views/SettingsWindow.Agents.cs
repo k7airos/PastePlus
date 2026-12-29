@@ -110,7 +110,7 @@ public sealed partial class SettingsWindow
         var row = new Grid { ColumnSpacing = 10 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.Children.Add(Label(ScreenshotWindow.SparkleGlyph, 13, _palette.Accent));
+        row.Children.Add(new LineIcon(LineIcons.Sparkles, 13, Palette.Brush(_palette.Accent)));
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
         return new Border

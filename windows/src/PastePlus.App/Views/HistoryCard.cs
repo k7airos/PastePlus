@@ -153,6 +153,8 @@ internal sealed class HistoryCard : IPanelCard
         if (_age.Text != text) _age.Text = text;
         _source.Refresh();
         RefreshOutgoing();
+        // 卡片一直留着，收到的文件被清理后，再打开面板时要写明。
+        if (_fileSummary is { FirstExists: true } && Record.FilePaths is [var first, ..] files && _sync?.ReceivedFiles.Contains(first) == true) _ = LoadFileDetailsAsync([.. files]);
     }
 
     /// <summary>这条内容还在发往别的设备时，右下角显示进度。</summary>
@@ -314,7 +316,7 @@ internal sealed class HistoryCard : IPanelCard
     {
         try
         {
-            var summary = _fileSummary = await Task.Run(() => FileRecordSummary.For(files, FileRecordSummary.Read));
+            var summary = _fileSummary = await Task.Run(() => FileRecordSummary.For(files, FileRecordSummary.Read, path => _sync?.ReceivedFiles.Contains(path) == true));
             _title.Text = summary.TypeTitle;
             if (summary.IsMissing) _title.Foreground = Palette.Brush(_palette.Warning);
             if (summary.SizeText is { } size && _fileSize is not null)
@@ -322,7 +324,15 @@ internal sealed class HistoryCard : IPanelCard
                 _fileSize.Text = size;
                 _fileSize.Visibility = Visibility.Visible;
             }
-            if (!summary.FirstExists || _fileImage is null) return;
+            if (_fileSize is not null && summary.SizeText is null) _fileSize.Visibility = Visibility.Collapsed;
+            if (_fileImage is null) return;
+            if (!summary.FirstExists)
+            {
+                _fileImage.Visibility = Visibility.Collapsed;
+                if (_fileImage.Tag is FrameworkElement icon) icon.Visibility = Visibility.Visible;
+                return;
+            }
+            if (_fileImage.Source is not null) return;
             var thumbnail = await PastePlus.Native.Shell.FileThumbnails.GetAsync(files[0], (int)Math.Ceiling(ThumbnailSide * _scale));
             if (thumbnail is null) return;
             _fileImage.Source = await ImageRendering.FromPixelsAsync(thumbnail.Pixels, thumbnail.Width, thumbnail.Height, premultipliedAlpha: true);

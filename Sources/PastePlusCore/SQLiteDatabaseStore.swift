@@ -471,6 +471,12 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         return rows.first?.record
     }
 
+    /// 按内容指纹读取单条记录。
+    public func fetchRecord(contentHash: String) throws -> ClipboardRecord? {
+        try requireOpen()
+        return try fetchRecordByHash(contentHash)
+    }
+
     /// 读取尚未进行离线 OCR 索引的图片记录（最新优先）。
     public func fetchUnindexedImageRecords(limit: Int) throws -> [ClipboardRecord] {
         try requireOpen()
@@ -918,6 +924,14 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
     public func referencedImagePaths() throws -> Set<String> {
         try requireOpen()
         return Set(try queryRows("SELECT DISTINCT image_path FROM clipboard_records WHERE image_path IS NOT NULL") { row in row.text(at: 0) })
+    }
+
+    /// 历史里的全部文件路径，以及是否收藏。一次读完，不分页：清理文件时漏掉一条就会误删。
+    public func filePaths() throws -> [(paths: [String], isFavorite: Bool)] {
+        try requireOpen()
+        return try queryRows("SELECT text, favorited_at IS NOT NULL FROM clipboard_records WHERE kind = 'file'") { row in
+            (row.text(at: 0).split(separator: "\n").map(String.init), row.int64(at: 1) != 0)
+        }
     }
 
     public func referencedQRCodePaths() throws -> Set<String> {

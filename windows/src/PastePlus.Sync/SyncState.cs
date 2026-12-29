@@ -10,10 +10,15 @@ public interface ISyncSecretStore
 }
 
 /// <summary>不能写进普通文件的内容，见 <see cref="ISyncSecretStore"/>。</summary>
+/// <param name="Relay">准入码等于花钱的凭据，和钥匙放在一起。</param>
 /// <param name="Retired">换掉的旧钥匙，只用来认出还没换新钥匙的设备，30 天后删除。</param>
-internal sealed record SyncSecrets(string DeviceId, byte[] PrivateKey, byte[]? Seed, IReadOnlyList<SyncRetiredKey> Retired);
+/// <param name="Invite">拿到连接码就能加入，所以也放在这里。</param>
+internal sealed record SyncSecrets(
+    string DeviceId, byte[] PrivateKey, byte[]? Seed, IReadOnlyList<SyncRetiredKey> Retired, SyncRelaySettings? Relay = null, SyncOpenInvite? Invite = null);
 
 internal sealed record SyncRetiredKey(byte[] Seed, long RetiredAt);
+
+internal sealed record SyncPlanReminder(long Until, bool IsOver);
 
 /// <summary>不含密钥的本机状态：名单、去重记录和上次可用的地址。</summary>
 internal sealed class SyncState
@@ -36,6 +41,10 @@ internal sealed class SyncState
     /// <summary>每台设备上次连通的地址，下次先试它。</summary>
     public Dictionary<string, SyncEndpoint> Reachable { get; set; } = [];
     public Dictionary<string, long> LastSeen { get; set; } = [];
+    /// <summary>用过中继的免费试用。退出同步也记着，不再提供第二次。</summary>
+    public bool? HasTried { get; set; }
+    /// <summary>提醒过哪一个到期时间：快到时一次，到期时一次。</summary>
+    public SyncPlanReminder? RemindedPlan { get; set; }
 
     /// <summary>本机的名字和颜色改了。</summary>
     public void DescribeItselfAs(SyncDeviceRecord own) =>
@@ -63,6 +72,8 @@ internal sealed class SyncVault
         State = Load(_file) ?? new SyncState { Name = name, RenamedAt = now, Host = host };
         var stored = Decode(secrets.Read());
         Space = stored?.Seed is { } seed ? SyncSpaceKey.FromSeed(seed) : null;
+        (Relay, Invite) = (stored?.Relay, stored?.Invite);
+        _hasUnsavedSecrets = false;
         foreach (var item in stored?.Retired ?? [])
         {
             if (now - item.RetiredAt < RetiredKeyLifetime && SyncSpaceKey.FromSeed(item.Seed) is { } key) _retired.Add((key, item.RetiredAt));
@@ -80,6 +91,29 @@ internal sealed class SyncVault
     }
 
     public SyncState State { get; private set; }
+
+    /// <summary>中继的地址和准入码。</summary>
+    public SyncRelaySettings? Relay
+    {
+        get;
+        set
+        {
+            _hasUnsavedSecrets |= field != value;
+            field = value;
+        }
+    }
+
+    /// <summary>给出去、还没有人用的连接码。</summary>
+    public SyncOpenInvite? Invite
+    {
+        get;
+        set
+        {
+            _hasUnsavedSecrets |= field != value;
+            field = value;
+        }
+    }
+
     public SyncDeviceIdentity Identity { get; private set; }
     public SyncSpaceKey? Space { get; private set; }
 
@@ -106,11 +140,21 @@ internal sealed class SyncVault
     /// <summary>退出同步：忘掉钥匙和名单，换一个新身份，以后重新加入时就是一台新设备。</summary>
     public void Forget()
     {
-        Space = null;
-        _retired.Clear();
+        AbandonSpace();
+        Relay = null;
         Identity = SyncDeviceIdentity.Create();
         // 颜色也忘掉：下次加入的可能是另一组设备，要重新分一种没人用的。
-        State = new SyncState { Name = State.Name, RenamedAt = State.RenamedAt, Host = State.Host, Latest = State.Latest };
+        State = new SyncState
+        {
+            Name = State.Name, RenamedAt = State.RenamedAt, Host = State.Host, Latest = State.Latest, HasTried = State.HasTried, RemindedPlan = State.RemindedPlan,
+        };
+    }
+
+    /// <summary>自己先建了一个空间，还没有别的电脑，现在要加入另一个：原来的不要了。</summary>
+    public void AbandonSpace()
+    {
+        (Space, Invite) = (null, null);
+        _retired.Clear();
         _hasUnsavedSecrets = true;
     }
 
@@ -126,7 +170,7 @@ internal sealed class SyncVault
         if (_hasUnsavedSecrets)
         {
             var secrets = new SyncSecrets(
-                Identity.Id, Identity.PrivateKey.GetEncoded(), Space?.Seed, [.. _retired.Select(item => new SyncRetiredKey(item.Key.Seed, item.RetiredAt))]);
+                Identity.Id, Identity.PrivateKey.GetEncoded(), Space?.Seed, [.. _retired.Select(item => new SyncRetiredKey(item.Key.Seed, item.RetiredAt))], Relay, Invite);
             _secrets.Write(SyncJson.Encode(secrets, SyncJson.Wire.SyncSecrets));
             _hasUnsavedSecrets = false;
         }

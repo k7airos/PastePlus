@@ -115,7 +115,7 @@ public sealed class SyncClipboardFormatTests
     }
 
     [Fact]
-    public void FavoriteFilesAreListedForCleanup()
+    public void FilesAreListedForCleanup()
     {
         using var directory = new TestData.TempDirectory();
         using var store = HistoryStore.Open(directory.File("database.sqlite3"), new ImageFileStore(directory.File("Images")), TimeProvider.System);
@@ -125,7 +125,9 @@ public sealed class SyncClipboardFormatTests
         Add(root + "普通");
         store.SetFavorite(Add(root + "甲", root + "乙").Id, DateTimeOffset.UtcNow);
         store.SetFavorite(Add(root + "丙").Id, DateTimeOffset.UtcNow);
-        Assert.Equal([root + "丙", root + "乙", root + "甲"], store.FetchFavoriteFiles().Order(StringComparer.Ordinal));
+        var (all, favorites) = store.FetchFiles();
+        Assert.Equal([root + "丙", root + "乙", root + "甲"], favorites.Order(StringComparer.Ordinal));
+        Assert.Equal([root + "丙", root + "乙", root + "普通", root + "甲"], all.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -146,7 +148,7 @@ public sealed class SyncClipboardFormatTests
         var record = store.FindById(mixed.Id)!;
         Assert.Equal(moved, record.FilePaths);
         Assert.Equal((mixed.Preview, mixed.CreatedAt), (record.Preview, record.CreatedAt));
-        Assert.Equal(moved, store.FetchFavoriteFiles());
+        Assert.Equal(moved, store.FetchFiles().Favorites);
         Assert.Equal(untouched, store.FindById(untouched.Id));
         // 再次复制搬走之后的文件，仍然认得出是同一条。
         Assert.Equal(mixed.Id, Add(moved).Id);

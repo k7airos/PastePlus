@@ -32,6 +32,12 @@ struct SyncVectors: Codable {
     struct Endpoint: Codable { let input: String; let host: String?; let port: Int? }
     struct PolicyStep: Codable { let op, fingerprint: String; let id: String?; let presence: SyncPresence?; let now: Double; let wall: Int64?; let expect: String? }
 
+    /// 登录中继用的钥匙、代号和签名，以及新设备加入时两边显示的数字。
+    struct Relay: Codable { let seed, device, host, nonce, publicKey, tag, signature, transcript, digits: String }
+    struct RelayAddress: Codable { let input: String; let address: String? }
+    /// 连接码的各种写法，以及由它推导的临时钥匙和它在中继上的代号。
+    struct Invite: Codable { let input: String; let code, relay, seed, id: String? }
+
     var noise: [Noise]
     var spaceKeys: [SpaceKey]
     var recoveryInputs: [RecoveryInput]
@@ -50,6 +56,12 @@ struct SyncVectors: Codable {
     var messages: [String]
     /// 配对时每一步的消息样本。
     var pairingMessages: [String]
+    var relay: [Relay]
+    var relayAddresses: [RelayAddress]
+    var invites: [Invite]
+
+    /// 由 Windows 版写的样本。单独读：新加了一类对照数据时，旧文件整个读不出来，它们会跟着丢掉。
+    struct Kept: Decodable { let envelopes: [Envelope]; let chunks: [Chunk] }
 
     static func load() throws -> SyncVectors {
         guard let url = Bundle.module.url(forResource: "sync-vectors-v1", withExtension: "json", subdirectory: "Fixtures") else {
@@ -114,7 +126,7 @@ extension SyncVectors {
 
     // MARK: - 生成
 
-    static func generate(noise: [Noise], keeping old: SyncVectors?) throws -> SyncVectors {
+    static func generate(noise: [Noise], keeping old: Kept) throws -> SyncVectors {
         let seeds = ["00000000000000000000000000000000000000", "fffffffffffffffffffffffffffffffffffffc", "0123456789abcdeffedcba98765432100f1e2c"]
         let spaceKeys = seeds.map { seed in
             let key = SyncSpaceKey(seed: hex(seed))!
@@ -167,13 +179,13 @@ extension SyncVectors {
                 writer: "swift", key: envelopeKey.syncData.syncHex, header: header, meta: #"{"type":"test"}"#, body: body,
                 sealed: try SyncEnvelope.seal(header: header, meta: Data(#"{"type":"test"}"#.utf8), body: Data(body.utf8), key: envelopeKey)
             )
-        } + (old?.envelopes.filter { $0.writer != "swift" } ?? [])
+        } + old.envelopes.filter { $0.writer != "swift" }
 
         let blob = SyncBlobReference(id: "00112233445566ff", size: Int64(SyncProtocol.chunkSize) + 10, key: Data(repeating: 7, count: 32))
         let chunks = [Chunk(
             writer: "swift", blob: blob, index: 1, plain: Data("0123456789".utf8).syncHex,
             sealed: try SyncBlobCipher.seal(Data("0123456789".utf8), index: 1, of: blob)
-        )] + (old?.chunks.filter { $0.writer != "swift" } ?? [])
+        )] + old.chunks.filter { $0.writer != "swift" }
 
         let pathSets = [
             ["照片.jpg", "a/b/c.txt", "a/b/C.txt", "A/d.txt", "a/b"],
@@ -192,6 +204,21 @@ extension SyncVectors {
             "a b", "", "http://x", "-bad.com", "mac", "x..y", "[mac]:80", "1.2.3.4:",
         ]
 
+        let relay = try seeds.map { seed in
+            let key = SyncSpaceKey(seed: hex(seed))!, nonce = Data(repeating: 6, count: 32), transcript = Data(repeating: 8, count: 32)
+            let tag = key.relayTag(of: "a1b2c3d4e5f60718")
+            return Relay(
+                seed: seed, device: "a1b2c3d4e5f60718", host: "relay.example.com", nonce: nonce.syncHex,
+                publicKey: key.relayKey.publicKey.rawRepresentation.syncHex, tag: tag,
+                signature: try key.relayKey.signature(for: SyncSpaceKey.relayChallenge(host: "relay.example.com", nonce: nonce, tag: tag)).syncHex,
+                transcript: transcript.syncHex, digits: SyncEngine.approvalDigits(transcript)
+            )
+        }
+        let relays = [
+            "relay.example.com", " https://Relay.Example.com/ ", "wss://relay.example.com:8443", "relay.example.com:443", "http://relay.example.com",
+            "ws://192.168.1.5:8080", "http://127.0.0.1", "http://100.64.0.3:80", "https://[fd7a::1]:8443", "[fd7a::1]", "fd7a::1", "ftp://x", "relay.example.com/path", "", "a b", "1.2.3.4",
+        ]
+
         return SyncVectors(
             noise: noise, spaceKeys: spaceKeys, recoveryInputs: inputs.map { .init(input: $0, result: recoveryResult($0)) },
             pairingCodes: pairing, timestamps: timestamps,
@@ -204,8 +231,21 @@ extension SyncVectors {
             fileNames: pathSets.map { .init(paths: $0, mac: fileNameResults($0, .mac), windows: fileNameResults($0, .windows)) },
             addresses: hosts.map { .init(host: $0, kind: SyncAddress.kind(of: $0).rawValue) },
             endpoints: typed.map { let e = SyncEndpoint(userInput: $0); return .init(input: $0, host: e?.host, port: e.map { Int($0.port) }) },
-            policy: policyTrace(), messages: try messageSamples(), pairingMessages: try pairingSamples()
+            policy: policyTrace(), messages: try messageSamples(), pairingMessages: try pairingSamples(),
+            relay: relay, relayAddresses: relays.map { .init(input: $0, address: SyncRelayAddress(userInput: $0)?.text) },
+            invites: inviteInputs.map { inviteResult($0, derives: $0 == inviteInputs[0] || $0 == inviteInputs[1]) }
         )
+    }
+
+    private static let inviteInputs = [
+        "K7M2P-9QXRT", "00000-0000Z@relay.example.net:8443", " k7m2p 9qxrt ", "K7M2P9QXRT", "O0ILM-N2345", "K7M2P-9QXRT@", "K7M2P-9QXRT@a b", "K7M2P-9QXR", "K7M2P-9QXRTT",
+        "KMMMP-QQXRT", "192.168.1.5", "kairos-mac1", "K7M2P–9QXRT", "", "你好",
+    ]
+
+    private static func inviteResult(_ input: String, derives: Bool) -> Invite {
+        let invite = SyncInvite(userInput: input, relay: "https://relay.example.com")
+        let key = derives ? invite?.makeKey() : nil
+        return Invite(input: input, code: invite?.code, relay: invite?.relay, seed: key?.seed.syncHex, id: key?.inviteID)
     }
 
     /// 随机走 500 步，时间间隔有意落在各条规则的边界两侧。
@@ -277,6 +317,10 @@ extension SyncVectors {
             .info(SyncInfo(devices: [], removed: [], clock: nil, latest: nil)),
             .clip(event, body: Data()), .ack(id), .want(id), .fetch(SyncFetch(blob: "00112233445566ff", index: 4)), .dial,
             .rekey(SyncRekey(epoch: 4, seed: Data(repeating: 4, count: 19), devices: [device], removed: [])), .bye(.outdatedCode),
+            .hello(SyncHello(device: device.id, epoch: 0, keyID: "0011223344556677", purpose: .main, instance: "ab", name: "新电脑", platform: .windows)),
+            .info(SyncInfo(devices: [], removed: [], clock: nil, latest: nil, receives: true, relay: .init(address: "https://relay.example.com", code: "pp-1", changedAt: 7))),
+            .wait(SyncWait(name: "书房的 Mac")), .bye(.declined),
+            .info(SyncInfo(devices: [], removed: [], clock: nil, latest: nil, receives: true, recent: [.init(id: id, age: 90_000, size: 1024), .init(id: id, age: 95_000)])),
         ]
         return try samples.map { String(decoding: try $0.encoded().meta, as: UTF8.self) }
     }
@@ -288,6 +332,10 @@ extension SyncVectors {
             .init(step: .reveal, value: value), .init(step: .confirm, device: sampleDevice),
             .init(step: .welcome, space: SyncRekey(epoch: 2, seed: Data(repeating: 4, count: 19), devices: [sampleDevice], removed: ["ffffffffffffffff"])),
             .init(step: .done), .init(step: .cancel),
+            .init(
+                step: .welcome, space: SyncRekey(epoch: 2, seed: Data(repeating: 4, count: 19), devices: [sampleDevice], removed: []),
+                relay: .init(address: "https://relay.example.com", code: "pp-1", changedAt: 7)
+            ),
         ]
         return try samples.map { String(decoding: try SyncJSON.encode($0), as: UTF8.self) }
     }
@@ -295,7 +343,7 @@ extension SyncVectors {
     static func write(noisePath: String, to path: String) throws {
         let noise = try JSONDecoder().decode([Noise].self, from: Data(contentsOf: URL(fileURLWithPath: noisePath)))
         let output = URL(fileURLWithPath: path)
-        let old = try? JSONDecoder().decode(SyncVectors.self, from: Data(contentsOf: output))
+        let old = try JSONDecoder().decode(Kept.self, from: Data(contentsOf: output))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try (encoder.encode(generate(noise: noise, keeping: old)) + Data("\n".utf8)).write(to: output)
@@ -306,6 +354,9 @@ extension SyncVectors {
     func check() throws {
         expectEqual(noise.count, 2)
         for vector in noise { try Self.checkNoise(vector) }
+        for writer in ["swift", "csharp"] {
+            expectTrue(envelopes.contains { $0.writer == writer } && chunks.contains { $0.writer == writer }, "两边写的样本都要有")
+        }
         for vector in spaceKeys {
             let key = SyncSpaceKey(seed: Self.hex(vector.seed))!
             expectEqual(key.recoveryCode, vector.recoveryCode)
@@ -354,6 +405,19 @@ extension SyncVectors {
             let decoded = try SyncMessage(meta: Data(sample.utf8), body: Data())
             expectEqual(String(decoding: try decoded.encoded().meta, as: UTF8.self), sample)
         }
+        for vector in relay {
+            let key = SyncSpaceKey(seed: Self.hex(vector.seed))!
+            expectEqual(key.relayKey.publicKey.rawRepresentation.syncHex, vector.publicKey)
+            expectEqual(key.relayTag(of: vector.device), vector.tag)
+            let challenge = SyncSpaceKey.relayChallenge(host: vector.host, nonce: Self.hex(vector.nonce), tag: vector.tag)
+            expectTrue(key.relayKey.publicKey.isValidSignature(Self.hex(vector.signature), for: challenge))
+            expectEqual(SyncEngine.approvalDigits(Self.hex(vector.transcript)), vector.digits)
+        }
+        for vector in invites {
+            let result = Self.inviteResult(vector.input, derives: vector.seed != nil)
+            expectEqual([result.code, result.relay, result.seed, result.id], [vector.code, vector.relay, vector.seed, vector.id], "连接码：\(vector.input)")
+        }
+        for vector in relayAddresses { expectEqual(SyncRelayAddress(userInput: vector.input)?.text, vector.address, "中继地址：\(vector.input)") }
         if case .unknown = try SyncMessage(meta: Data(#"{"type":"future","x":1}"#.utf8), body: Data()) {} else { fatalError("不认识的消息应当忽略") }
         for sample in pairingMessages {
             let decoded = try SyncJSON.decode(SyncPairingMessage.self, from: Data(sample.utf8))
