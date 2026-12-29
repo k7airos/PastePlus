@@ -978,7 +978,7 @@ for row in sqlite3.connect(sys.argv[1]).execute('''SELECT source_device_name || 
         Snap '37-sync-alone-remote'
         Press '^复制$'
         Wait-Briefly 300
-        $ownCode = $Clipboard.GetText().Trim()
+        $ownCode = "$(Read-Clipboard { $Clipboard::GetText() })".Trim()
         Assert ($ownCode -match '^[A-Z0-9]{5}-[A-Z0-9]{5}@') "复制出了自己的连接码：$ownCode"
         $entry.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($ownCode)
         Press '^连接$'
