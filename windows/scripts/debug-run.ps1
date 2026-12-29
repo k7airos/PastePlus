@@ -26,9 +26,13 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw '调试命令行编译失败' }
 }
 
-Start-Process $app -ArgumentList '--control-plane', '--data-dir', "`"$Data`"", '--no-hotkeys', '--no-clipboard-monitor', '--no-updates', '--no-tray'
-foreach ($attempt in 1..30) {
+function Start-DebugApp { Start-Process $app -PassThru -ArgumentList '--control-plane', '--data-dir', "`"$Data`"", '--no-hotkeys', '--no-clipboard-monitor', '--no-updates', '--no-tray' }
+$process = Start-DebugApp
+$deadline = (Get-Date).AddSeconds(20)
+while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 500
+    # 上一个进程刚结束时单实例锁可能还没释放，新进程会直接退出，再开一次。
+    if ($process.HasExited) { $process = Start-DebugApp; continue }
     dotnet $cli --data-dir $Data status *> $null
     if ($LASTEXITCODE -eq 0) {
         Write-Host '调试版已启动。例如截一张设置页：'
@@ -37,4 +41,4 @@ foreach ($attempt in 1..30) {
         return
     }
 }
-throw "调试版没有在 15 秒内响应，日志在 $Data\Logs"
+throw "调试版没有在 20 秒内响应，日志在 $Data\Logs"
