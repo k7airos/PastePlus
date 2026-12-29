@@ -331,6 +331,8 @@ internal sealed class CaptureButton
 /// </summary>
 internal sealed class CompactSlider
 {
+    private const double KnobSize = 12;
+
     private readonly double _minimum;
     private readonly double _maximum;
     private readonly double _width;
@@ -348,7 +350,7 @@ internal sealed class CompactSlider
         _title = title;
         var track = new Rectangle { Width = width, Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = Palette.Brush(chrome.TrackIdle) };
         _fill = new Rectangle { Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = Palette.Brush(chrome.Palette.Accent) };
-        _knob = new Ellipse { Width = 12, Height = 12, Fill = Palette.Brush(Color.FromArgb(255, 255, 255, 255)), Stroke = Palette.Brush(Color.FromArgb(72, 0, 0, 0)), StrokeThickness = 1 };
+        _knob = new Ellipse { Width = KnobSize, Height = KnobSize, Fill = Palette.Brush(Color.FromArgb(255, 255, 255, 255)), Stroke = Palette.Brush(Color.FromArgb(72, 0, 0, 0)), StrokeThickness = 1 };
         Canvas.SetTop(track, 10.5); Canvas.SetTop(_fill, 10.5); Canvas.SetTop(_knob, 6);
         var canvas = new Canvas { Width = width, Height = 24, Background = Palette.Brush(Color.FromArgb(0, 0, 0, 0)) };
         canvas.Children.Add(track);
@@ -396,7 +398,10 @@ internal sealed class CompactSlider
 
     public event Action<double>? Changed;
 
-    private double FromX(double x) => _minimum + (_maximum - _minimum) * Math.Clamp(x / _width, 0, 1);
+    private double FromX(double x) => _minimum + (_maximum - _minimum) * Math.Clamp((x - KnobSize / 2) / Travel, 0, 1);
+
+    /// <summary>圆点始终落在轨道范围内，两端都不会盖住旁边的数值（与 mac 相同）。</summary>
+    private double Travel => _width - KnobSize;
 
     private void Set(double next)
     {
@@ -409,8 +414,8 @@ internal sealed class CompactSlider
     private void Layout()
     {
         var fraction = _maximum == _minimum ? 0 : (_value - _minimum) / (_maximum - _minimum);
-        _fill.Width = Math.Max(3, _width * fraction);
-        Canvas.SetLeft(_knob, _width * fraction - 6);
+        _fill.Width = Math.Max(3, Travel * fraction + KnobSize / 2);
+        Canvas.SetLeft(_knob, Travel * fraction);
         AutomationProperties.SetName(Element, $"{_title} {Math.Round(_value):0}".Trim());
     }
 }
