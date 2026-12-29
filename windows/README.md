@@ -63,6 +63,31 @@ dotnet run --project src\PastePlus.App     # 编译并启动（Debug，x64）
 dotnet run --project src\PastePlus.App -p:Platform=ARM64   # ARM64 设备
 ```
 
+### 和正在使用的 PastePlus 同时运行
+
+```powershell
+.\scripts\debug-run.ps1            # 编译调试版，用单独的数据启动
+.\scripts\debug-run.ps1 -NoBuild   # 直接启动上次编译的
+.\scripts\debug-run.ps1 -Stop      # 退出
+```
+
+数据放在 `publish\debug-data`，不读写日常的历史和设置，也不注册全局快捷键、不监听剪贴板。启动后会打印查看界面和截图的命令。
+
+### 从另一台电脑推送到这台 Windows
+
+不想为了试一处改动先推到 GitHub 时，可以直接用 Git 推到 Windows 上的仓库，工作区会跟着更新：
+
+```powershell
+git config receive.denyCurrentBranch updateInstead   # 在 Windows 的仓库里运行一次
+```
+
+```bash
+git remote add win <ssh 主机名>:D:/dev/PastePlus     # 在另一台电脑上运行一次
+git push win HEAD:<Windows 上当前的分支>
+```
+
+Windows 仓库里有没提交的改动时，推送会被拒绝，不会覆盖。通过 SSH 启动的程序不在桌面会话里，看不到窗口，要在桌面会话里运行 `debug-run.ps1`。
+
 ### 在 macOS / Linux 上验证
 
 ```bash
