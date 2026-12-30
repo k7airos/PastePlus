@@ -5341,17 +5341,324 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(manualClamped.frame.minX, ScreenshotToolbarPlacement.screenMargin)
         expectEqual(manualClamped.frame.minY, ScreenshotToolbarPlacement.screenMargin)
 
-        let avoidedBadge = ScreenshotToolbarPlacement.sizeBadgeCenter(
-            selection: ScreenshotRect(x: 200, y: 160, width: 800, height: 680),
+        // Toolbars above with space below: badge stays outside selection (below centered) instead of falling inside.
+        let avoidedSelection = ScreenshotRect(x: 200, y: 160, width: 800, height: 680)
+        let avoidedToolbar = ScreenshotRect(x: 230, y: 58, width: 740, height: 92)
+        let avoidedPlacement = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: avoidedSelection,
             previewPadding: 0,
             badgeWidth: 90,
             badgeHeight: 22,
-            toolbarFrame: ScreenshotRect(x: 230, y: 58, width: 740, height: 92),
+            toolbarFrame: avoidedToolbar,
             canvasWidth: 1440,
             canvasHeight: 900
         )
-        expectTrue(avoidedBadge.y >= 160)
-        expectTrue(avoidedBadge.x < 300)
+        expectFalse(avoidedPlacement.isInsideSelection)
+        expectEqual(avoidedPlacement.dock, .below)
+        expectTrue(avoidedPlacement.frame.intersection(with: avoidedSelection) == nil)
+        expectTrue(avoidedPlacement.frame.intersection(with: avoidedToolbar) == nil)
+
+        // Issue #32: bottom-left 512x231 corner with toolbar flipped above -> docks outside right, never inside.
+        let bottomLeftSel = ScreenshotRect(x: 10, y: 840, width: 512, height: 231)
+        let bottomLeftToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: bottomLeftSel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectEqual(bottomLeftToolbar.dock, .above)
+        let bottomLeftBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: bottomLeftSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: bottomLeftToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(bottomLeftBadge.isInsideSelection)
+        expectEqual(bottomLeftBadge.dock, .right)
+        expectTrue(bottomLeftBadge.frame.intersection(with: bottomLeftSel) == nil)
+        expectTrue(bottomLeftBadge.frame.intersection(with: bottomLeftToolbar.frame) == nil)
+        expectTrue(bottomLeftBadge.frame.minX >= ScreenshotToolbarPlacement.sizeBadgeScreenMargin)
+        expectTrue(bottomLeftBadge.frame.maxX <= 1920 - ScreenshotToolbarPlacement.sizeBadgeScreenMargin)
+
+        // Bottom-right corner with toolbar above -> docks outside left.
+        let bottomRightSel = ScreenshotRect(x: 1398, y: 840, width: 512, height: 231)
+        let bottomRightToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: bottomRightSel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        let bottomRightBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: bottomRightSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: bottomRightToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(bottomRightBadge.isInsideSelection)
+        expectEqual(bottomRightBadge.dock, .left)
+        expectTrue(bottomRightBadge.frame.intersection(with: bottomRightSel) == nil)
+        expectTrue(bottomRightBadge.frame.intersection(with: bottomRightToolbar.frame) == nil)
+
+        // Bottom-center with toolbar above and taskbar band (~49pt) below -> docks below centered.
+        let bottomTaskbarSel = ScreenshotRect(x: 700, y: 800, width: 512, height: 231)
+        let bottomTaskbarToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: bottomTaskbarSel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectEqual(bottomTaskbarToolbar.dock, .above)
+        let bottomTaskbarBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: bottomTaskbarSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: bottomTaskbarToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(bottomTaskbarBadge.isInsideSelection)
+        expectEqual(bottomTaskbarBadge.dock, .below)
+        expectEqual(bottomTaskbarBadge.centerX, bottomTaskbarSel.midX)
+
+        // Top-left & top-right corners (with toolbar below, and without toolbar during selection).
+        let topLeftSel = ScreenshotRect(x: 8, y: 8, width: 512, height: 231)
+        let topLeftToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: topLeftSel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectEqual(topLeftToolbar.dock, .below)
+        let topLeftWithToolbarBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: topLeftSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: topLeftToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(topLeftWithToolbarBadge.isInsideSelection)
+        expectEqual(topLeftWithToolbarBadge.dock, .right)
+        expectTrue(topLeftWithToolbarBadge.frame.intersection(with: topLeftSel) == nil)
+        expectTrue(topLeftWithToolbarBadge.frame.intersection(with: topLeftToolbar.frame) == nil)
+
+        let topLeftSelectingBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: topLeftSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: nil,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(topLeftSelectingBadge.isInsideSelection)
+        expectEqual(topLeftSelectingBadge.dock, .below)
+
+        let topRightSel = ScreenshotRect(x: 1400, y: 8, width: 512, height: 231)
+        let topRightToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: topRightSel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        let topRightBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: topRightSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: topRightToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(topRightBadge.isInsideSelection)
+        expectEqual(topRightBadge.dock, .left)
+
+        // Wide full-width strip at bottom -> docks above to the left of toolbar within screen margin.
+        let wideBottomSel = ScreenshotRect(x: 0, y: 840, width: 1920, height: 240)
+        let wideBottomToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: wideBottomSel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        let wideBottomBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: wideBottomSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: wideBottomToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(wideBottomBadge.isInsideSelection)
+        expectEqual(wideBottomBadge.dock, .above)
+        expectTrue(wideBottomBadge.frame.intersection(with: wideBottomSel) == nil)
+        expectTrue(wideBottomBadge.frame.intersection(with: wideBottomToolbar.frame) == nil)
+
+        // Wide bottom selection with narrow side margins -> hugs toolbar left edge while staying outside.
+        let huggingSel = ScreenshotRect(x: 50, y: 500, width: 860, height: 380)
+        let huggingToolbar = ScreenshotRect(x: 110, y: 398, width: 740, height: 92)
+        let huggingBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: huggingSel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: huggingToolbar,
+            canvasWidth: 960,
+            canvasHeight: 900
+        )
+        expectFalse(huggingBadge.isInsideSelection)
+        expectEqual(huggingBadge.dock, .above)
+        expectTrue(huggingBadge.frame.intersection(with: huggingSel) == nil)
+        expectTrue(huggingBadge.frame.intersection(with: huggingToolbar) == nil)
+
+        // Tiny top-left selection (30x20) with toolbar below -> stays outside (never covers tiny crop).
+        let tinySel = ScreenshotRect(x: 0, y: 0, width: 30, height: 20)
+        let tinyToolbar = ScreenshotToolbarPlacement.resolve(
+            selection: tinySel,
+            previewPadding: 0,
+            toolbarWidth: 760,
+            toolbarHeight: 88,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        let tinyBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: tinySel,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: tinyToolbar.frame,
+            canvasWidth: 1920,
+            canvasHeight: 1080
+        )
+        expectFalse(tinyBadge.isInsideSelection)
+        expectEqual(tinyBadge.dock, .right)
+        expectTrue(tinyBadge.frame.intersection(with: tinySel) == nil)
+        expectTrue(tinyBadge.frame.intersection(with: tinyToolbar.frame) == nil)
+
+        // Full-screen selection (all 4 outside edges blocked) -> falls back to inside corner.
+        let fullBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: fullScreenSelection,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: fullScreenInside.frame,
+            canvasWidth: 1440,
+            canvasHeight: 900
+        )
+        expectTrue(fullBadge.isInsideSelection)
+        expectEqual(fullBadge.dock, .insideTopLeft)
+        expectTrue(fullBadge.frame.intersection(with: fullScreenInside.frame) == nil)
+
+        // Full-screen with toolbar manually dragged onto top-left corner -> shifts to insideTopRight.
+        let topLeftManualToolbar = ScreenshotRect(x: 12, y: 12, width: 740, height: 92)
+        let fullAvoidManualBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
+            selection: fullScreenSelection,
+            previewPadding: 0,
+            badgeWidth: 90,
+            badgeHeight: 22,
+            toolbarFrame: topLeftManualToolbar,
+            canvasWidth: 1440,
+            canvasHeight: 900
+        )
+        expectTrue(fullAvoidManualBadge.isInsideSelection)
+        expectEqual(fullAvoidManualBadge.dock, .insideTopRight)
+        expectTrue(fullAvoidManualBadge.frame.intersection(with: topLeftManualToolbar) == nil)
+
+        // Size badge visibility & avoidance policy (aligned with Windows).
+        expectFalse(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: bottomLeftBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: true,
+                pointerLocation: (x: 200, y: 950)
+            )
+        )
+        expectTrue(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: bottomLeftBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: true,
+                hasActiveAnnotationTool: true,
+                pointerLocation: (x: 200, y: 950)
+            )
+        )
+        expectTrue(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: bottomLeftBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: true,
+                pointerLocation: (x: bottomLeftBadge.centerX, y: bottomLeftBadge.centerY)
+            )
+        )
+        expectTrue(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: fullBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: true,
+                pointerLocation: (x: 700, y: 500)
+            )
+        )
+        expectFalse(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: fullBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: false,
+                pointerLocation: (x: 700, y: 500)
+            )
+        )
+        expectTrue(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: fullBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: false,
+                pointerLocation: (x: fullBadge.centerX + 10, y: fullBadge.centerY + 10)
+            )
+        )
+        expectFalse(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: fullBadge,
+                isAdjustingSelection: true,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: true,
+                pointerLocation: (x: fullBadge.centerX, y: fullBadge.centerY)
+            )
+        )
+        expectTrue(
+            ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                placement: bottomLeftBadge,
+                isAdjustingSelection: false,
+                isEditingAnnotation: false,
+                hasActiveAnnotationTool: false,
+                isOCRPresented: true,
+                pointerLocation: nil
+            )
+        )
 
         let outsideSelection = ScreenshotRect(x: 400, y: 200, width: 400, height: 300)
         let toolbarBelowRect = ScreenshotRect(x: 230, y: 98, width: 740, height: 92)

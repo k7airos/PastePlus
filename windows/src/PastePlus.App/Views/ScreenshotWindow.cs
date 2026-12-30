@@ -362,6 +362,11 @@ internal sealed partial class ScreenshotWindow
                 _hoverResizeEdges = 0;
                 UpdateHandleHoverVisuals();
             }
+            if (_lastOverlayPointer is not null)
+            {
+                _lastOverlayPointer = null;
+                UpdateSizeLabelVisibility();
+            }
             _overlay.SetCursor(InputSystemCursorShape.Arrow);
             if (_imageMode || _closing || _locked || _start is not null || _picking) return;
             ClearHover();
@@ -373,6 +378,7 @@ internal sealed partial class ScreenshotWindow
         });
         _overlay.PointerCaptureLost += (_, _) =>
         {
+            _lastOverlayPointer = null;
             SetToolbarDimmed(false);
             if (_hoverResizeEdges != 0)
             {
@@ -380,7 +386,11 @@ internal sealed partial class ScreenshotWindow
                 UpdateHandleHoverVisuals();
             }
             _overlay.SetCursor(InputSystemCursorShape.Arrow);
-            if (_start is null && _strokeStart is null && _moving is null && _resizingAnnotation is null && _resizeEdges == 0 && _selectionMoveStart is null && !_erasingVector) return;
+            if (_start is null && _strokeStart is null && _moving is null && _resizingAnnotation is null && _resizeEdges == 0 && _selectionMoveStart is null && !_erasingVector)
+            {
+                UpdateSizeLabelVisibility();
+                return;
+            }
             _resizingAnnotation = null;
             _resizingAnnotationEdges = 0;
             _resizeAnnotationPreview = null;
@@ -395,6 +405,7 @@ internal sealed partial class ScreenshotWindow
             _moving = null;
             _movePreview = null;
             _erasingVector = false;
+            UpdateSizeLabelVisibility();
             _erasedIds.Clear();
             Redraw();
         };
@@ -623,6 +634,7 @@ internal sealed partial class ScreenshotWindow
             _annotationPrefsDirty = true;
             _annotationPrefsDebouncer.Restart();
         }
+        UpdateSizeLabelVisibility();
         _overlay.Focus(FocusState.Programmatic);
     }
 
@@ -632,6 +644,7 @@ internal sealed partial class ScreenshotWindow
         _loupe.Visibility = Visibility.Collapsed;
         RefreshToolButtons();
         ShowSelection();
+        UpdateSizeLabelVisibility();
     }
 
     /// <summary>框选后保持选区；只有明确切回选区工具才重新框选。</summary>
@@ -723,6 +736,7 @@ internal sealed partial class ScreenshotWindow
                     _erasedIds.Clear();
                     _eraserLastPoint = local;
                     SweepVectorEraser(local, local);
+                    UpdateSizeLabelVisibility();
                     _overlay.CapturePointer(args.Pointer);
                     Redraw();
                     return;
@@ -731,6 +745,7 @@ internal sealed partial class ScreenshotWindow
                 _penPoints.Clear(); _penPoints.Add(local);
                 _penLayer = null;
                 _draft = NewAnnotation(local, local);
+                UpdateSizeLabelVisibility();
                 _overlay.CapturePointer(args.Pointer);
                 Redraw();
                 return;
@@ -774,6 +789,7 @@ internal sealed partial class ScreenshotWindow
                 }
                 _moving = hit;
                 _moveStart = local;
+                UpdateSizeLabelVisibility();
                 Redraw();
                 _overlay.CapturePointer(args.Pointer);
                 return;
@@ -789,6 +805,7 @@ internal sealed partial class ScreenshotWindow
                 _draft = NewAnnotation(local, local);
                 Redraw();
             }
+            UpdateSizeLabelVisibility();
             _overlay.CapturePointer(args.Pointer);
             return;
         }
@@ -826,8 +843,9 @@ internal sealed partial class ScreenshotWindow
     {
         if (_saving || _awaitingWindowCapture || _modalDialogOpen) return;
         var point = args.GetCurrentPoint(_overlay).Position;
+        _lastOverlayPointer = point;
         if (_ocrActive || _ocrRecognizing) { UpdateOverlayCursor(point); return; }
-        if (_picking) { PreviewColor(point); UpdateOverlayCursor(point); return; }
+        if (_picking) { PreviewColor(point); UpdateOverlayCursor(point); UpdateSizeLabelVisibility(); return; }
         if (_selectionMoveStart is { } moveStart)
         {
             _region = _selectionMoveOrigin.Moved((point.X - moveStart.X) * Scale, (point.Y - moveStart.Y) * Scale, _frame.Width, _frame.Height);
@@ -946,6 +964,7 @@ internal sealed partial class ScreenshotWindow
                     screenHeight);
                 UpdateHandleHoverVisuals();
             }
+            UpdateSizeLabelVisibility();
             UpdateOverlayCursor(point);
         }
         else
@@ -965,6 +984,7 @@ internal sealed partial class ScreenshotWindow
     {
         if (_saving || _awaitingWindowCapture || _modalDialogOpen || _ocrActive || _ocrRecognizing) return;
         var pointerPos = args.GetCurrentPoint(_overlay).Position;
+        _lastOverlayPointer = pointerPos;
         if (_selectionMoveStart is not null)
         {
             _selectionMoveStart = null;
@@ -1913,6 +1933,7 @@ internal sealed partial class ScreenshotWindow
 
     private void SetToolbarDimmed(bool active)
     {
+        UpdateSizeLabelVisibility();
         var dimmed = active && !_imageMode && _region.IsValid && CaptureToolbarPlacement.ShouldDimDuringInteraction(
             _toolbarBounds,
             new CaptureToolbarRect(_region.X / Scale, _region.Y / Scale, _region.Width / Scale, _region.Height / Scale),
@@ -2581,6 +2602,7 @@ internal sealed partial class ScreenshotWindow
         if (framing) _region = default;
         if (restore is not null) { BuildScene(); PlaceToolbar(); }
         if (restore is not null || framing) ShowSelection();
+        UpdateSizeLabelVisibility();
         Redraw();
     }
 

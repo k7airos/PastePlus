@@ -54,6 +54,9 @@ internal sealed partial class ScreenshotWindow
     private (int Width, int Height, int Level, int Count, CaptureSnapTargetKind Kind, bool Hint) _sizeTextKey = (-1, -1, -1, -1, default, false);
     private Rect _sizeLabelAnchor;
     private double _sizeLabelPadding;
+    private CaptureSizeBadgeResult? _sizeLabelPlacement;
+    private bool _sizeLabelHidden;
+    private Point? _lastOverlayPointer;
     private double _mosaicBlock = 12;
 
     private CursorGrid BuildToolbar()
@@ -191,6 +194,11 @@ internal sealed partial class ScreenshotWindow
                 {
                     _hoverResizeEdges = 0;
                     UpdateHandleHoverVisuals();
+                }
+                if (_lastOverlayPointer is not null)
+                {
+                    _lastOverlayPointer = null;
+                    UpdateSizeLabelVisibility();
                 }
             };
             toolbar.PointerPressed += (_, args) =>
@@ -728,6 +736,7 @@ internal sealed partial class ScreenshotWindow
         _picking = !_picking;
         if (!_picking) { _loupe.Visibility = Visibility.Collapsed; ShowSelection(); }
         RefreshToolButtons();
+        UpdateSizeLabelVisibility();
     }
 
     private string PickerTooltip(bool active)
@@ -811,11 +820,13 @@ internal sealed partial class ScreenshotWindow
         }
         _sizeText = _chrome.Text("", 11, _chrome.LabelColor);
         _sizeText.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        _sizeText.IsHitTestVisible = false;
         _sizeLabel = new Border
         {
             Padding = new Thickness(8, 3, 8, 3), CornerRadius = new CornerRadius(10),
             Background = Palette.Brush(Palette.Alpha(_chrome.PanelFill, 0.92)), Child = _sizeText, IsHitTestVisible = false,
             Visibility = Visibility.Collapsed,
+            OpacityTransition = _animationsEnabled ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) } : null,
         };
         // 尺寸标签量好大小后只需要重新摆位，不必整套重算遮罩。
         _sizeLabel.SizeChanged += (_, _) => PlaceSizeLabel();
@@ -968,7 +979,7 @@ internal sealed partial class ScreenshotWindow
 
         var labelVisibility = visible && !_ocrActive ? Visibility.Visible : Visibility.Collapsed;
         if (_sizeLabel.Visibility != labelVisibility) _sizeLabel.Visibility = labelVisibility;
-        if (visible)
+        if (labelVisibility == Visibility.Visible)
         {
             var hint = !_locked && _scrollHintVisible && _hoverHierarchy.Count > 0 && _hoverHierarchy.Current is not null;
             var key = (_region.Width, _region.Height,
@@ -984,6 +995,11 @@ internal sealed partial class ScreenshotWindow
             _sizeLabelAnchor = content;
             _sizeLabelPadding = padding;
             PlaceSizeLabel();
+        }
+        else
+        {
+            _sizeLabelPlacement = null;
+            UpdateSizeLabelVisibility();
         }
     }
 
@@ -1017,13 +1033,18 @@ internal sealed partial class ScreenshotWindow
 
     private void PlaceSizeLabel()
     {
-        if (_sizeLabel is null || _sizeLabel.Visibility != Visibility.Visible) return;
+        if (_sizeLabel is null || _sizeLabel.Visibility != Visibility.Visible)
+        {
+            _sizeLabelPlacement = null;
+            UpdateSizeLabelVisibility();
+            return;
+        }
         var content = _sizeLabelAnchor;
         var badgeW = _sizeLabel.ActualWidth > 0 ? _sizeLabel.ActualWidth : 84;
         var badgeH = _sizeLabel.ActualHeight > 0 ? _sizeLabel.ActualHeight : 22;
         var canvasW = _overlay.ActualWidth > 0 ? _overlay.ActualWidth : _frame.Width / Scale;
         var canvasH = _overlay.ActualHeight > 0 ? _overlay.ActualHeight : _frame.Height / Scale;
-        var (cx, cy) = CaptureToolbarPlacement.SizeBadgeCenter(
+        var placement = CaptureToolbarPlacement.ResolveSizeBadge(
             content.Left,
             content.Top,
             content.Right,
@@ -1034,7 +1055,44 @@ internal sealed partial class ScreenshotWindow
             _locked && !_imageMode ? _toolbarBounds : null,
             canvasW,
             canvasH);
-        Canvas.SetLeft(_sizeLabel, cx - badgeW / 2);
-        Canvas.SetTop(_sizeLabel, cy - badgeH / 2);
+        _sizeLabelPlacement = placement;
+        Canvas.SetLeft(_sizeLabel, placement.CenterX - badgeW / 2);
+        Canvas.SetTop(_sizeLabel, placement.CenterY - badgeH / 2);
+        UpdateSizeLabelVisibility();
+    }
+
+    private void UpdateSizeLabelVisibility()
+    {
+        if (_sizeLabel is null) return;
+        var hidden = false;
+        if (_sizeLabel.Visibility != Visibility.Visible)
+        {
+            hidden = true;
+        }
+        else if (_sizeLabelPlacement is { } placement)
+        {
+            var isAdjustingSelection = !_locked || _resizeEdges != 0 || _selectionMoveStart is not null;
+            var isEditingAnnotation = _strokeStart is not null
+                || _erasingVector
+                || _moving is not null
+                || _resizingAnnotation is not null
+                || _text.Visibility == Visibility.Visible;
+            var hasActiveAnnotationTool = _locked && _tool != CaptureTool.Select;
+            var pointerLocation = _locked && _lastOverlayPointer is { } pt
+                ? (pt.X, pt.Y)
+                : ((double X, double Y)?)null;
+            hidden = CaptureToolbarPlacement.ShouldHideSizeBadge(
+                placement,
+                isAdjustingSelection,
+                isEditingAnnotation,
+                hasActiveAnnotationTool,
+                isPickingColor: _picking,
+                isOcrActive: _ocrActive,
+                pointerLocation: pointerLocation);
+        }
+        if (_sizeLabelHidden == hidden) return;
+        _sizeLabelHidden = hidden;
+        _sizeLabel.Opacity = hidden ? 0 : 1;
+        _sizeLabel.IsHitTestVisible = false;
     }
 }

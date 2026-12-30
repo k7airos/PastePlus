@@ -678,7 +678,7 @@ internal sealed partial class ScreenshotWindow
         var height = _ocrWorkingBadge.ActualHeight > 0 ? _ocrWorkingBadge.ActualHeight : 38;
         var obstacles = new List<CaptureToolbarRect>(2);
         if (_toolbarBounds is { } tb) obstacles.Add(tb);
-        if (_sizeLabel is { Visibility: Visibility.Visible, ActualWidth: > 0 } sl)
+        if (_sizeLabel is { Visibility: Visibility.Visible, ActualWidth: > 0 } sl && !_sizeLabelHidden)
             obstacles.Add(new CaptureToolbarRect(Canvas.GetLeft(sl), Canvas.GetTop(sl), sl.ActualWidth, sl.ActualHeight));
 
         var selection = new CaptureToolbarRect(_region.X / Scale, _region.Y / Scale, _region.Width / Scale, _region.Height / Scale);

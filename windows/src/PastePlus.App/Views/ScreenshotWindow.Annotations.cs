@@ -32,6 +32,7 @@ internal sealed partial class ScreenshotWindow
         _text.Text = annotation?.Text ?? "";
         _text.Visibility = Visibility.Visible;
         UpdateTextLayout();
+        UpdateSizeLabelVisibility();
         Redraw();
         _text.Focus(FocusState.Programmatic);
         _text.Select(_text.Text.Length, 0);
@@ -100,6 +101,7 @@ internal sealed partial class ScreenshotWindow
         _selectedId = annotation.Id;
         _text.Text = "";
         ShowSelection();
+        UpdateSizeLabelVisibility();
         Redraw();
         return true;
     }
@@ -110,6 +112,7 @@ internal sealed partial class ScreenshotWindow
         _text.Visibility = Visibility.Collapsed;
         if (_textPrefix is not null) _textPrefix.Visibility = Visibility.Collapsed;
         _text.Text = "";
+        UpdateSizeLabelVisibility();
         Redraw();
         if (focus) _overlay.Focus(FocusState.Programmatic);
     }

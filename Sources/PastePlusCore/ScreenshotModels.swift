@@ -1948,6 +1948,50 @@ public struct ScreenshotToolbarPlacement: Sendable {
     public static let screenMargin: Double = 12
     public static let selectionGap: Double = 10
     public static let bottomEdgeSafeMargin: Double = 26
+    public static let sizeBadgeScreenMargin: Double = 8
+    public static let sizeBadgeSelectionGap: Double = 5
+    public static let sizeBadgeToolbarPadding: Double = 4
+    public static let sizeBadgeInsideInset: Double = 10
+    public static let sizeBadgePointerProximityMargin: Double = 24
+
+    public enum SizeBadgeDock: Equatable, Sendable {
+        case above
+        case below
+        case left
+        case right
+        case insideTopLeft
+        case insideTopRight
+        case insideBottomLeft
+        case insideBottomRight
+
+        public var isInsideSelection: Bool {
+            switch self {
+            case .above, .below, .left, .right: false
+            case .insideTopLeft, .insideTopRight, .insideBottomLeft, .insideBottomRight: true
+            }
+        }
+    }
+
+    public struct SizeBadgeResult: Equatable, Sendable {
+        public let centerX: Double
+        public let centerY: Double
+        public let dock: SizeBadgeDock
+        public let frame: ScreenshotRect
+
+        public var isInsideSelection: Bool { dock.isInsideSelection }
+
+        public init(
+            centerX: Double,
+            centerY: Double,
+            dock: SizeBadgeDock,
+            frame: ScreenshotRect
+        ) {
+            self.centerX = centerX
+            self.centerY = centerY
+            self.dock = dock
+            self.frame = frame
+        }
+    }
 
     public struct Result: Equatable, Sendable {
         public let centerX: Double
@@ -2097,55 +2141,284 @@ public struct ScreenshotToolbarPlacement: Sendable {
         return Result(centerX: clamped.x, centerY: clamped.y, dock: .insideBottom, frame: frame)
     }
 
+    /// 尺寸提示胶囊智能定位（画布局部坐标，左上角原点）：
+    /// 优先尝试选区外侧可用空位（上方居中/左右 → 下方居中/左右 → 左右两侧靠顶/居中/靠底 → 工具栏旁贴边位），
+    /// 严格满足在画布安全边距内且不与选区、工具栏相交；仅当四周外侧都无容身空间时才作为最后兜底退入选区内部角落。
+    public static func resolveSizeBadge(
+        selection: ScreenshotRect,
+        previewPadding: Double,
+        topInset: Double? = nil,
+        bottomInset: Double? = nil,
+        horizontalInset: Double? = nil,
+        badgeWidth: Double,
+        badgeHeight: Double,
+        toolbarFrame: ScreenshotRect?,
+        canvasWidth: Double,
+        canvasHeight: Double
+    ) -> SizeBadgeResult {
+        let sel = selection.standardized
+        let w = max(1, badgeWidth)
+        let h = max(1, badgeHeight)
+        let margin = sizeBadgeScreenMargin
+        let gap = sizeBadgeSelectionGap
+        let minCenterX = margin + w / 2
+        let maxCenterX = max(minCenterX, canvasWidth - margin - w / 2)
+        let minCenterY = margin + h / 2
+        let maxCenterY = max(minCenterY, canvasHeight - margin - h / 2)
+
+        func clamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double {
+            min(max(value, lower), upper)
+        }
+
+        func badgeRect(_ cx: Double, _ cy: Double) -> ScreenshotRect {
+            ScreenshotRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+        }
+
+        func fitsInCanvas(_ cx: Double, _ cy: Double) -> Bool {
+            let eps = 0.001
+            return cx - w / 2 >= margin - eps
+                && cx + w / 2 <= canvasWidth - margin + eps
+                && cy - h / 2 >= margin - eps
+                && cy + h / 2 <= canvasHeight - margin + eps
+        }
+
+        func clearsToolbar(_ cx: Double, _ cy: Double, pad: Double) -> Bool {
+            guard let toolbarFrame, toolbarFrame.width > 0, toolbarFrame.height > 0 else {
+                return true
+            }
+            let inflated = ScreenshotRect(
+                x: cx - w / 2 - pad,
+                y: cy - h / 2 - pad,
+                width: w + pad * 2,
+                height: h + pad * 2
+            )
+            return inflated.intersection(with: toolbarFrame.standardized) == nil
+        }
+
+        func clearsSelection(_ cx: Double, _ cy: Double) -> Bool {
+            badgeRect(cx, cy).intersection(with: sel) == nil
+        }
+
+        func tryOutside(
+            outerLeft: Double,
+            outerTop: Double,
+            outerRight: Double,
+            outerBottom: Double,
+            toolbarPad: Double
+        ) -> SizeBadgeResult? {
+            let centeredX = clamp(sel.midX, minCenterX, maxCenterX)
+            let spanLeftX = max(sel.minX + w / 2, minCenterX)
+            let spanRightX = min(sel.maxX - w / 2, maxCenterX)
+            let spanLeftFits = spanLeftX + w / 2 <= sel.maxX + 0.001
+            let spanRightFits = spanRightX - w / 2 >= sel.minX - 0.001
+
+            let aboveY = outerTop - gap - h / 2
+            let belowY = outerBottom + gap + h / 2
+            let leftX = outerLeft - gap - w / 2
+            let rightX = outerRight + gap + w / 2
+            let sideTopY = clamp(sel.minY + h / 2, minCenterY, maxCenterY)
+            let sideMidY = clamp(sel.midY, minCenterY, maxCenterY)
+            let sideBottomY = clamp(sel.maxY - h / 2, minCenterY, maxCenterY)
+
+            var candidates: [(Double, Double, SizeBadgeDock)] = []
+            candidates.reserveCapacity(16)
+
+            // 1. 选区上方（居中 → 贴左 → 贴右）
+            candidates.append((centeredX, aboveY, .above))
+            if spanLeftFits { candidates.append((spanLeftX, aboveY, .above)) }
+            if spanRightFits { candidates.append((spanRightX, aboveY, .above)) }
+
+            // 2. 选区下方（居中 → 贴左 → 贴右）
+            candidates.append((centeredX, belowY, .below))
+            if spanLeftFits { candidates.append((spanLeftX, belowY, .below)) }
+            if spanRightFits { candidates.append((spanRightX, belowY, .below)) }
+
+            // 3. 选区左右两侧（靠顶 → 居中 → 靠底）
+            candidates.append((leftX, sideTopY, .left))
+            candidates.append((rightX, sideTopY, .right))
+            candidates.append((leftX, sideMidY, .left))
+            candidates.append((rightX, sideMidY, .right))
+            candidates.append((leftX, sideBottomY, .left))
+            candidates.append((rightX, sideBottomY, .right))
+
+            // 4. 宽选区贴近屏幕左右边时，尝试选区上方/下方紧邻工具栏两侧且仍锚定在选区边缘的位置
+            if let toolbar = toolbarFrame?.standardized, toolbar.width > 0, toolbar.height > 0 {
+                let tbOffset = toolbarPad + 2
+                let tbLeftX = toolbar.minX - tbOffset - w / 2
+                let tbRightX = toolbar.maxX + tbOffset + w / 2
+                let leftAnchored = tbLeftX + w / 2 >= sel.minX - 0.001
+                let rightAnchored = tbRightX - w / 2 <= sel.maxX + 0.001
+                if leftAnchored { candidates.append((tbLeftX, aboveY, .above)) }
+                if rightAnchored { candidates.append((tbRightX, aboveY, .above)) }
+                if leftAnchored { candidates.append((tbLeftX, belowY, .below)) }
+                if rightAnchored { candidates.append((tbRightX, belowY, .below)) }
+            }
+
+            for (cx, cy, dock) in candidates {
+                if fitsInCanvas(cx, cy) && clearsSelection(cx, cy) && clearsToolbar(cx, cy, pad: toolbarPad) {
+                    return SizeBadgeResult(centerX: cx, centerY: cy, dock: dock, frame: badgeRect(cx, cy))
+                }
+            }
+            return nil
+        }
+
+        let resolvedTopInset = max(0, topInset ?? previewPadding)
+        let resolvedBottomInset = max(0, bottomInset ?? previewPadding)
+        let resolvedHorizontalInset = max(0, horizontalInset ?? previewPadding)
+        let outerLeft = sel.minX - resolvedHorizontalInset
+        let outerTop = sel.minY - resolvedTopInset
+        let outerRight = sel.maxX + resolvedHorizontalInset
+        let outerBottom = sel.maxY + resolvedBottomInset
+        let hasOuterExpansion = resolvedTopInset > 0.001
+            || resolvedBottomInset > 0.001
+            || resolvedHorizontalInset > 0.001
+
+        // 优先保证与工具栏留出 4pt 呼吸间距；若无可用位，再放宽为 0pt 严格不重叠（仍在外侧）。
+        for toolbarPad in [sizeBadgeToolbarPadding, 0.0] {
+            if let placed = tryOutside(
+                outerLeft: outerLeft,
+                outerTop: outerTop,
+                outerRight: outerRight,
+                outerBottom: outerBottom,
+                toolbarPad: toolbarPad
+            ) {
+                return placed
+            }
+            if hasOuterExpansion,
+               let placed = tryOutside(
+                   outerLeft: sel.minX,
+                   outerTop: sel.minY,
+                   outerRight: sel.maxX,
+                   outerBottom: sel.maxY,
+                   toolbarPad: toolbarPad
+               ) {
+                return placed
+            }
+        }
+
+        // 5. 最后兜底：四周外侧均无容身空间（如接近全屏选区），退入选区内部角落。
+        let insideLeftX = clamp(sel.minX + sizeBadgeInsideInset + w / 2, minCenterX, maxCenterX)
+        let insideRightX = clamp(sel.maxX - sizeBadgeInsideInset - w / 2, minCenterX, maxCenterX)
+        let insideTopY = clamp(sel.minY + sizeBadgeInsideInset + h / 2, minCenterY, maxCenterY)
+        let insideBottomY = clamp(sel.maxY - sizeBadgeInsideInset - h / 2, minCenterY, maxCenterY)
+
+        let insideCandidates: [(Double, Double, SizeBadgeDock)] = [
+            (insideLeftX, insideTopY, .insideTopLeft),
+            (insideRightX, insideTopY, .insideTopRight),
+            (insideLeftX, insideBottomY, .insideBottomLeft),
+            (insideRightX, insideBottomY, .insideBottomRight),
+        ]
+
+        for toolbarPad in [sizeBadgeToolbarPadding, 0.0] {
+            for (cx, cy, dock) in insideCandidates {
+                if clearsToolbar(cx, cy, pad: toolbarPad) {
+                    return SizeBadgeResult(centerX: cx, centerY: cy, dock: dock, frame: badgeRect(cx, cy))
+                }
+            }
+        }
+
+        return SizeBadgeResult(
+            centerX: insideLeftX,
+            centerY: insideTopY,
+            dock: .insideTopLeft,
+            frame: badgeRect(insideLeftX, insideTopY)
+        )
+    }
+
     public static func sizeBadgeCenter(
         selection: ScreenshotRect,
         previewPadding: Double,
         topInset: Double? = nil,
+        bottomInset: Double? = nil,
+        horizontalInset: Double? = nil,
         badgeWidth: Double,
         badgeHeight: Double,
         toolbarFrame: ScreenshotRect?,
         canvasWidth: Double,
         canvasHeight: Double
     ) -> (x: Double, y: Double) {
-        let sel = selection.standardized
-        let minCenterX = badgeWidth / 2 + 8
-        let maxCenterX = max(minCenterX, canvasWidth - badgeWidth / 2 - 8)
-        let minCenterY = badgeHeight / 2 + 8
-        let maxCenterY = max(minCenterY, canvasHeight - badgeHeight / 2 - 8)
+        let resolved = resolveSizeBadge(
+            selection: selection,
+            previewPadding: previewPadding,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            horizontalInset: horizontalInset,
+            badgeWidth: badgeWidth,
+            badgeHeight: badgeHeight,
+            toolbarFrame: toolbarFrame,
+            canvasWidth: canvasWidth,
+            canvasHeight: canvasHeight
+        )
+        return (resolved.centerX, resolved.centerY)
+    }
 
-        let defaultX = min(max(sel.midX, minCenterX), maxCenterX)
-        let defaultY = max(14, sel.minY - (topInset ?? previewPadding) - 16)
+    public static func isPointNearSizeBadge(
+        x: Double,
+        y: Double,
+        badgeFrame: ScreenshotRect,
+        margin: Double = sizeBadgePointerProximityMargin
+    ) -> Bool {
+        let rect = badgeFrame.standardized
+        guard rect.width > 0, rect.height > 0 else { return false }
+        let pad = max(0, margin)
+        return x >= rect.minX - pad
+            && x <= rect.maxX + pad
+            && y >= rect.minY - pad
+            && y <= rect.maxY + pad
+    }
 
-        guard let toolbarFrame else {
-            return (defaultX, defaultY)
+    /// 尺寸提示胶囊的隐藏/淡出判定（与 Windows `CaptureToolbarPlacement.ShouldHideSizeBadge` 对齐）：
+    /// - OCR 模式隐藏；
+    /// - 框选、移动或拖拽调整选区尺寸时始终清晰可见；
+    /// - 正在绘制/擦除/移动/缩放标注或输入文字时自动淡出；
+    /// - 被迫落在选区内部时，激活标注工具或取色时自动淡出；
+    /// - 指针靠近胶囊附近时自动淡出避让。
+    public static func shouldHideSizeBadge(
+        placement: SizeBadgeResult,
+        isAdjustingSelection: Bool,
+        isEditingAnnotation: Bool,
+        hasActiveAnnotationTool: Bool,
+        isPickingColor: Bool = false,
+        isOCRPresented: Bool = false,
+        isPointerNearBadge: Bool = false
+    ) -> Bool {
+        if isOCRPresented {
+            return true
         }
-
-        func inflated(_ cx: Double, _ cy: Double) -> ScreenshotRect {
-            let pad = 4.0
-            return ScreenshotRect(
-                x: cx - badgeWidth / 2 - pad,
-                y: cy - badgeHeight / 2 - pad,
-                width: badgeWidth + pad * 2,
-                height: badgeHeight + pad * 2
-            )
+        if isAdjustingSelection {
+            return false
         }
-
-        if inflated(defaultX, defaultY).intersection(with: toolbarFrame) == nil {
-            return (defaultX, defaultY)
+        if isEditingAnnotation {
+            return true
         }
-
-        let insideY = min(max(sel.minY + 10 + badgeHeight / 2, minCenterY), maxCenterY)
-        let insideLeftX = min(max(sel.minX + 10 + badgeWidth / 2, minCenterX), maxCenterX)
-        if inflated(insideLeftX, insideY).intersection(with: toolbarFrame) == nil {
-            return (insideLeftX, insideY)
+        if placement.isInsideSelection && (hasActiveAnnotationTool || isPickingColor) {
+            return true
         }
+        return isPointerNearBadge
+    }
 
-        let insideRightX = min(max(sel.maxX - 10 - badgeWidth / 2, minCenterX), maxCenterX)
-        if inflated(insideRightX, insideY).intersection(with: toolbarFrame) == nil {
-            return (insideRightX, insideY)
-        }
-
-        return (insideLeftX, insideY)
+    public static func shouldHideSizeBadge(
+        placement: SizeBadgeResult,
+        isAdjustingSelection: Bool,
+        isEditingAnnotation: Bool,
+        hasActiveAnnotationTool: Bool,
+        isPickingColor: Bool = false,
+        isOCRPresented: Bool = false,
+        pointerLocation: (x: Double, y: Double)?,
+        proximityMargin: Double = sizeBadgePointerProximityMargin
+    ) -> Bool {
+        let pointerNear = pointerLocation.map {
+            isPointNearSizeBadge(x: $0.x, y: $0.y, badgeFrame: placement.frame, margin: proximityMargin)
+        } ?? false
+        return shouldHideSizeBadge(
+            placement: placement,
+            isAdjustingSelection: isAdjustingSelection,
+            isEditingAnnotation: isEditingAnnotation,
+            hasActiveAnnotationTool: hasActiveAnnotationTool,
+            isPickingColor: isPickingColor,
+            isOCRPresented: isOCRPresented,
+            isPointerNearBadge: pointerNear
+        )
     }
 
     public static func shouldDimDuringInteraction(
