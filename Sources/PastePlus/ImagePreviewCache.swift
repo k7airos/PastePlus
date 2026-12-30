@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import PastePlusCore
 
 /// Shared downsampling cache for menu/history/collage previews.
 enum ImagePreviewCache {
@@ -105,20 +106,11 @@ enum ImagePreviewCache {
     }
 
     /// Uncached, eagerly decoded thumbnail for one-shot background rendering.
+    /// 走 `PagedBitmap`（vImage + 独立页内存），绕开 CoreGraphics `ripc` 全局图像缓存并在清理时立刻归还物理页。
     static func transientPreview(at path: String, maxPixelSize: Int) -> NSImage? {
         let limit = max(32, maxPixelSize)
-        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-              let cgImage = CGImageSourceCreateThumbnailAtIndex(
-                source,
-                0,
-                [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceShouldCache: false,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceThumbnailMaxPixelSize: limit
-                ] as CFDictionary
-              ) else {
+        guard let bitmap = PagedBitmap.decode(at: path, maxPixelSize: limit),
+              let cgImage = bitmap.makeCGImage() else {
             return nil
         }
         return NSImage(
@@ -128,7 +120,10 @@ enum ImagePreviewCache {
     }
 
     static func pixelSize(at path: String) -> (width: Int, height: Int)? {
-        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+        guard let source = CGImageSourceCreateWithURL(
+            URL(fileURLWithPath: path) as CFURL,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
                 as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,

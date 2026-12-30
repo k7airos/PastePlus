@@ -20,7 +20,7 @@ for object in "$task_objects_dir"/*.o; do
     case "$object" in */main.o) continue ;; esac
     task_objects+=("$object")
 done
-for module in PastePlusCore PastePlusSync PastePlusAgentWire; do task_objects+=("$task_bin/$module.o"); done
+for module in PastePlusScrollingCapture PastePlusCore PastePlusSync PastePlusAgentWire; do task_objects+=("$task_bin/$module.o"); done
 cp -R "$task_bin/PastePlus_PastePlus.bundle" "$task_dir/"
 swiftc -swift-version 6 -parse-as-library -D PASTEPLUS_DEBUG_TOOLS -target "$(uname -m)-apple-macosx14.0" \
     -I "$task_bin" -I "$task_objects_dir" -F "$task_bin" Scripts/check-record-preview.swift "${task_objects[@]}" \

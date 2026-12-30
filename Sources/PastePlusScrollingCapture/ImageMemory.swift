@@ -22,11 +22,28 @@ public final class PagedBytes: @unchecked Sendable {
         fill(UnsafeMutableRawBufferPointer(start: address, count: count))
     }
 
+    /// 分配一整块零初始化页内存，供底层像素解码直接写入。
+    public init(zeroedCount count: Int) {
+        precondition(count > 0)
+        guard let address = mmap(nil, count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0),
+              address != MAP_FAILED else {
+            fatalError("Out of memory allocating \(count) bytes")
+        }
+        self.count = count
+        self.address = address
+    }
+
     deinit { munmap(address, count) }
 
     public func withUnsafeBytes<Result>(_ body: (UnsafeRawBufferPointer) throws -> Result) rethrows -> Result {
         try withExtendedLifetime(self) {
             try body(UnsafeRawBufferPointer(start: address, count: count))
+        }
+    }
+
+    public func withUnsafeMutableBytes<Result>(_ body: (UnsafeMutableRawBufferPointer) throws -> Result) rethrows -> Result {
+        try withExtendedLifetime(self) {
+            try body(UnsafeMutableRawBufferPointer(start: address, count: count))
         }
     }
 

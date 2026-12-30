@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import IOSurface
 import PastePlusAgentWire
 import PastePlusCore
 import SQLite3
@@ -103,6 +104,7 @@ struct PastePlusCoreBehaviorTests {
         run("recordPreviewKeys") { recordPreviewKeys() }
         run("recordPreviewImageSizes") { recordPreviewImageSizes() }
         run("recordPreviewText") { recordPreviewText() }
+        try run("pagedBitmapDecodingOrientationAndRelease") { try pagedBitmapDecodingOrientationAndRelease() }
         try run("urlTextIsClassifiedAsLink") { try urlTextIsClassifiedAsLink() }
         try run("plainTextIsClassifiedAsText") { try plainTextIsClassifiedAsText() }
         try run("filePathsAreStoredAsFileRecords") { try filePathsAreStoredAsFileRecords() }
@@ -7548,6 +7550,155 @@ struct PastePlusCoreBehaviorTests {
             expectTrue(pixels == nil, "layout \(info): the copy still holds the source")
             expectTrue(copy != nil)
         }
+    }
+
+    private static func pagedBitmapDecodingOrientationAndRelease() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pasteplus-paged-bitmap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func makeQuadrantImage(width: Int, height: Int, colorSpace: CGColorSpace) -> CGImage {
+            let ctx = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            let halfW = width / 2, halfH = height / 2
+            // CGContext 原点在左下角：下方两块是 Blue/Yellow，上方两块是 Red/Green。
+            ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.94, 0.08, 0.08, 1])!)
+            ctx.fill(CGRect(x: 0, y: halfH, width: halfW, height: halfH))
+            ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.08, 0.90, 0.08, 1])!)
+            ctx.fill(CGRect(x: halfW, y: halfH, width: halfW, height: halfH))
+            ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.08, 0.08, 0.94, 1])!)
+            ctx.fill(CGRect(x: 0, y: 0, width: halfW, height: halfH))
+            ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.94, 0.90, 0.08, 1])!)
+            ctx.fill(CGRect(x: halfW, y: 0, width: halfW, height: halfH))
+            return ctx.makeImage()!
+        }
+
+        func bgraPixel(of bitmap: PagedBitmap, x: Int, y: Int) -> [UInt8] {
+            bitmap.bytes.withUnsafeBytes { raw in
+                let offset = y * bitmap.bytesPerRow + x * 4
+                return [raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]]
+            }
+        }
+
+        func referenceBGRA(of image: CGImage, x: Int, y: Int) -> [UInt8] {
+            var pixel: [UInt8] = [0, 0, 0, 0]
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+            let ctx = CGContext(
+                data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                space: srgb, bitmapInfo: PagedBitmap.bitmapInfo.rawValue
+            )!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            let ptr = ctx.data!.assumingMemoryBound(to: UInt8.self)
+            let offset = (y * image.width + x) * 4
+            pixel = [ptr[offset], ptr[offset + 1], ptr[offset + 2], ptr[offset + 3]]
+            return pixel
+        }
+
+        // 1. 校验 EXIF 1..8 所有方向的像素布局与尺寸都与 ImageIO 参考实现逐象限一致。
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        let baseImage = makeQuadrantImage(width: 80, height: 40, colorSpace: srgb)
+        for orientation in 1...8 {
+            let url = dir.appendingPathComponent("orient-\(orientation).tiff")
+            let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.tiff.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(dest, baseImage, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            expectTrue(CGImageDestinationFinalize(dest), "write orient \(orientation)")
+
+            let expectedWidth = orientation >= 5 ? 40 : 80
+            let expectedHeight = orientation >= 5 ? 80 : 40
+            let headerSize = PagedBitmap.pixelSize(at: url.path)
+            expectTrue(headerSize?.width == expectedWidth && headerSize?.height == expectedHeight, "header size orient \(orientation)")
+
+            let decoded = PagedBitmap.decode(at: url.path, maxPixelSize: 200)!
+            expectEqual(decoded.width, expectedWidth, "decoded width orient \(orientation)")
+            expectEqual(decoded.height, expectedHeight, "decoded height orient \(orientation)")
+
+            let refSource = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)!
+            let refImage = CGImageSourceCreateThumbnailAtIndex(refSource, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 200
+            ] as CFDictionary)!
+            expectEqual(decoded.width, refImage.width, "ref width orient \(orientation)")
+            expectEqual(decoded.height, refImage.height, "ref height orient \(orientation)")
+
+            for (qx, qy) in [(expectedWidth / 4, expectedHeight / 4), (expectedWidth * 3 / 4, expectedHeight / 4),
+                             (expectedWidth / 4, expectedHeight * 3 / 4), (expectedWidth * 3 / 4, expectedHeight * 3 / 4)] {
+                let got = bgraPixel(of: decoded, x: qx, y: qy)
+                let want = referenceBGRA(of: refImage, x: qx, y: qy)
+                for channel in 0..<4 {
+                    expectTrue(abs(Int(got[channel]) - Int(want[channel])) <= 2, "orient \(orientation) (\(qx),\(qy)) ch \(channel): got \(got) want \(want)")
+                }
+            }
+        }
+
+        // 2. 校验等比缩小与不放大原图。
+        let normalPath = dir.appendingPathComponent("orient-1.tiff").path
+        let shrunk = PagedBitmap.decode(at: normalPath, maxPixelSize: 40)!
+        expectEqual(shrunk.width, 40)
+        expectEqual(shrunk.height, 20)
+        let unscaled = PagedBitmap.decode(at: normalPath, maxPixelSize: 500)!
+        expectEqual(unscaled.width, 80)
+        expectEqual(unscaled.height, 40)
+
+        // 3. 校验透明 PNG 的预乘 Alpha 与 Display P3 广色域保留。
+        let alphaURL = dir.appendingPathComponent("alpha.png")
+        let alphaCtx = CGContext(
+            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32 * 4,
+            space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        alphaCtx.clear(CGRect(x: 0, y: 0, width: 32, height: 32))
+        alphaCtx.setFillColor(CGColor(colorSpace: srgb, components: [0.1, 0.4, 0.9, 1])!)
+        alphaCtx.fill(CGRect(x: 16, y: 0, width: 16, height: 16))
+        let alphaDest = CGImageDestinationCreateWithURL(alphaURL as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(alphaDest, alphaCtx.makeImage()!, nil)
+        expectTrue(CGImageDestinationFinalize(alphaDest))
+        let alphaBitmap = PagedBitmap.decode(at: alphaURL.path, maxPixelSize: 64)!
+        expectEqual(alphaBitmap.colorSpaceName, CGColorSpace.sRGB)
+        expectEqual(bgraPixel(of: alphaBitmap, x: 4, y: 4)[3], 0, "transparent top-left stays alpha 0")
+        expectEqual(bgraPixel(of: alphaBitmap, x: 24, y: 24)[3], 255, "opaque bottom-right stays alpha 255")
+
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let p3URL = dir.appendingPathComponent("wide-p3.png")
+        let p3Dest = CGImageDestinationCreateWithURL(p3URL as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(p3Dest, makeQuadrantImage(width: 32, height: 32, colorSpace: p3), nil)
+        expectTrue(CGImageDestinationFinalize(p3Dest))
+        let p3Bitmap = PagedBitmap.decode(at: p3URL.path, maxPixelSize: 64)!
+        expectEqual(p3Bitmap.colorSpaceName, CGColorSpace.displayP3)
+
+        // 4. 校验 IOSurface 裁剪拷贝的像素内容与色彩空间。
+        let cropRect = CGRect(x: 10, y: 6, width: 25, height: 19)
+        let surface = unscaled.makeIOSurface(crop: cropRect)!
+        expectEqual(IOSurfaceGetWidth(surface), 25)
+        expectEqual(IOSurfaceGetHeight(surface), 19)
+        let surfaceSpace = IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) as? String
+        expectEqual(surfaceSpace, CGColorSpace.sRGB as String)
+        IOSurfaceLock(surface, .readOnly, nil)
+        let basePtr = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
+        let surfaceStride = IOSurfaceGetBytesPerRow(surface)
+        for sample in [(0, 0), (24, 0), (0, 18), (24, 18), (12, 9)] {
+            let off = sample.1 * surfaceStride + sample.0 * 4
+            let got = [basePtr[off], basePtr[off + 1], basePtr[off + 2], basePtr[off + 3]]
+            let want = bgraPixel(of: unscaled, x: 10 + sample.0, y: 6 + sample.1)
+            expectEqual(got, want, "IOSurface crop pixel \(sample)")
+        }
+        IOSurfaceUnlock(surface, .readOnly, nil)
+
+        // 5. 校验 PagedBitmap 与其 makeCGImage() 释放后，底层 PagedBytes 页内存立刻归还。
+        weak var weakBytes: PagedBytes?
+        var cgRef: CGImage?
+        autoreleasepool {
+            let bitmap = PagedBitmap.decode(at: normalPath, maxPixelSize: 80)!
+            weakBytes = bitmap.bytes
+            cgRef = bitmap.makeCGImage()
+        }
+        expectTrue(cgRef != nil)
+        expectTrue(weakBytes != nil, "CGImage retains PagedBytes while alive")
+        autoreleasepool {
+            cgRef = nil
+        }
+        expectTrue(weakBytes == nil, "PagedBytes releases immediately once CGImage drops")
     }
 
     /// 图片自己的字节，去掉行尾补齐。

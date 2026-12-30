@@ -14,7 +14,7 @@ struct RecordPreviewTextHost: NSViewRepresentable {
 
     func updateNSView(_: RecordPreviewTextView, context: Context) {}
 
-    static func dismantleNSView(_ view: RecordPreviewTextView, coordinator: ()) { view.release() }
+    static func dismantleNSView(_ view: RecordPreviewTextView, coordinator: ()) { view.releaseContent() }
 }
 
 /// 长文预览。用新版文字排版，只排看得见的部分，几百万字也不会先卡一下。
@@ -53,8 +53,11 @@ final class RecordPreviewTextView: NSScrollView, RecordPreviewSurface, NSTextVie
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
 
-    func release() {
+    func releaseContent() {
+        textView.delegate = nil
+        textView.textLayoutManager?.delegate = nil
         textView.textStorage?.setAttributedString(NSAttributedString())
+        documentView = nil
     }
 
     override func reflectScrolledClipView(_ clip: NSClipView) {
@@ -88,6 +91,7 @@ final class RecordPreviewTextView: NSScrollView, RecordPreviewSurface, NSTextVie
         // 这么长一定超出屏幕，不用真的排一遍。
         guard body.text.length <= 6000 else { return (maxWidth, maxHeight) }
         let view = RecordPreviewTextView(content: body)
+        defer { view.releaseContent() }
         view.frame = NSRect(x: 0, y: 0, width: maxWidth, height: maxHeight)
         view.layoutSubtreeIfNeeded()
         guard let manager = view.textView.textLayoutManager else { return (maxWidth, maxHeight) }

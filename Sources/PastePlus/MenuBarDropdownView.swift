@@ -36,6 +36,7 @@ struct MenuBarDropdownView: View {
     @StateObject private var folderGrid: FolderGridState
     /// 新建 / 编辑收藏夹的表单，打开期间按键交给表单。
     @State private var folderEditor: FolderEditorDraft?
+    @State private var isContentSuspended = false
     @State private var idleReclaimTask: Task<Void, Never>?
     @FocusState private var focusedField: Field?
 
@@ -144,8 +145,13 @@ struct MenuBarDropdownView: View {
                 pinControlsBar
             }
             Divider().overlay(PanelDesign.hairline)
-            tabContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if isPanelVisible || !isContentSuspended {
+                tabContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .overlay {
             if deleteConfirmation != nil {
@@ -235,10 +241,11 @@ struct MenuBarDropdownView: View {
         }
         .onAppear(perform: configureFolderGrid)
         .onChange(of: isPanelVisible) {
-            // 面板收起时网格气泡跟着关掉；隐藏超过 2 秒后释放离屏分页与缩略图缓存。
+            // 面板收起时网格气泡跟着关掉；隐藏超过 2 秒后卸载离屏列表子树并释放分页与缩略图缓存。
             if isPanelVisible {
                 idleReclaimTask?.cancel()
                 idleReclaimTask = nil
+                isContentSuspended = false
             } else {
                 session.isDragging = false
                 dragState.reset()
@@ -247,6 +254,7 @@ struct MenuBarDropdownView: View {
                 idleReclaimTask = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, !isPanelVisible else { return }
+                    isContentSuspended = true
                     pages.removeAll(keepingCapacity: false)
                     appState.requestIdleMemoryReclaim()
                 }
@@ -258,6 +266,9 @@ struct MenuBarDropdownView: View {
         }
         .onReceive(session.$openRequest) { request in
             guard let request else { return }
+            idleReclaimTask?.cancel()
+            idleReclaimTask = nil
+            isContentSuspended = false
             cancelDeleteConfirmation()
             folderEditor = nil
             folderGrid.close()
