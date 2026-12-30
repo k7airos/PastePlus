@@ -81,6 +81,66 @@ public struct DeviceBarLayout: Equatable, Sendable {
     }
 }
 
+/// 用键盘发送：打开设备栏、挑一台、发出去。
+public enum DeviceBarKeys {
+    public enum Action: Equatable, Sendable {
+        case previous, next
+        /// 发给亮着的那台。
+        case send
+        /// 直接发给第几台，从 0 数起。
+        case sendTo(Int)
+        case close
+        /// 打开设备栏的那个键还没松开，或者又按了一次。
+        case ignore
+        /// 不归设备栏管：收起它，按键照常交给面板。
+        case leave
+    }
+
+    /// 主键盘上 1 到 9 的键码。
+    private static let numberRow: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+
+    /// 是不是打开设备栏的键。
+    /// - Parameter takesPlainUp: 卡片横着排的面板里，上键正好指向设备栏；竖着排的列表要用它选上一条，只认 ⌘↑。
+    public static func opens(keyCode: UInt16, modifiers: RecordPreviewKeys.Modifiers, takesPlainUp: Bool) -> Bool {
+        keyCode == 126 && (modifiers == .command || takesPlainUp && modifiers.isEmpty)
+    }
+
+    /// 设备栏开着时，一个键做什么。
+    /// - Parameter characters: 这个键打出来的字，小键盘的数字按它认。
+    public static func action(keyCode: UInt16, modifiers: RecordPreviewKeys.Modifiers, characters: String?, count: Int) -> Action {
+        if keyCode == 126, modifiers.isEmpty || modifiers == .command { return .ignore }
+        guard modifiers.isEmpty else { return .leave }
+        switch keyCode {
+        case 123: return .previous
+        case 124: return .next
+        case 36, 76: return .send
+        case 125, 53: return .close
+        default:
+            // 主键盘的数字按位置认：法语键盘上不按 ⇧ 打出来的是符号。
+            guard let number = numberRow.firstIndex(of: keyCode).map({ $0 + 1 }) ?? characters.flatMap({ Int($0) }),
+                  number >= 1, number <= count else { return .leave }
+            return .sendTo(number - 1)
+        }
+    }
+
+    /// 打开时亮哪一台：上次发过的那台，它收不到就换第一台能收的。
+    public static func initial(ready: [Bool], last: Int?) -> Int? {
+        if let last, ready.indices.contains(last), ready[last] { return last }
+        return ready.firstIndex(of: true)
+    }
+
+    /// 往旁边走一台，跳过收不到的。到头了就停住。
+    public static func step(from index: Int?, by offset: Int, ready: [Bool]) -> Int? {
+        guard let index else { return ready.firstIndex(of: true) }
+        var next = index + offset
+        while ready.indices.contains(next) {
+            if ready[next] { return next }
+            next += offset
+        }
+        return index
+    }
+}
+
 /// 发送以后，设备栏还要停留多久。
 public enum DeviceBarTiming {
     /// 这么久还没送到，就先把工具栏还给用户，进度转到原来的卡片上。

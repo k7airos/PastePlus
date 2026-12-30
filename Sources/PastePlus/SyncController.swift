@@ -280,6 +280,7 @@ final class SyncController: ObservableObject {
     #if PASTEPLUS_DEBUG_TOOLS
     /// 自动测试时没有人动键盘鼠标，由测试脚本说明人在做什么。
     var debugPresence: SyncPresence?
+    private var debugHoldsDeliveries = false
     #endif
 
     /// - Parameter payload: 记进历史的样子。
@@ -421,6 +422,9 @@ final class SyncController: ObservableObject {
         let records = records.stableSorted { $0.createdAt < $1.createdAt }
         let delivery = OutgoingDelivery(records, to: device)
         OutgoingDeliveries.shared.add(delivery)
+        #if PASTEPLUS_DEBUG_TOOLS
+        if debugHoldsDeliveries { return delivery }
+        #endif
         Task {
             for record in records {
                 // 图片要先读进内存，一次只准备几份。
@@ -623,6 +627,15 @@ final class SyncController: ObservableObject {
     #if PASTEPLUS_DEBUG_TOOLS
     /// 隔离运行时找不到附近的电脑，放一台假的进来看样子。
     func debugNearby(_ devices: [SyncNearbyDevice]) { nearby = devices }
+
+    /// 检查界面时放几台假设备进来，发送不经过引擎，进度由检查脚本给。
+    func debugDevices(_ devices: [SyncDeviceStatus]) {
+        debugHoldsDeliveries = true
+        var status = status
+        (status.isRunning, status.devices) = (true, devices)
+        self.status = status
+        SyncDeviceDirectory.shared.update(status)
+    }
     #endif
 
     func createSpace() {

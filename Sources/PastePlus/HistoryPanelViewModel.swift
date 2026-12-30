@@ -130,7 +130,10 @@ final class HistoryPanelViewModel: ObservableObject {
         }
         if supportsPreview {
             // 选中项、列表、搜索词变了以后预览跟着换。没打开时只是一次布尔判断。
-            previewObservation = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.syncPreview() }
+            previewObservation = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+                self?.syncPreview()
+                self?.syncDeviceBar()
+            }
         }
         folderGrid.onPaste = { [weak self] folderID, record, stripFormatting in
             self?.activate(.member(groupID: folderID, record: record), stripFormatting: stripFormatting)
@@ -850,6 +853,7 @@ final class HistoryPanelViewModel: ObservableObject {
         // Layer 0: 输入法组词期间，Esc、Tab、方向键和回车均先交给输入法处理候选词。
         guard !PanelEventRouting.hasMarkedText(in: event.window) else { return false }
         if let handled = handleDeleteConfirmationKey(event) { return handled }
+        if handleDeviceBarKey(event) { return true }
         if appState.settings.favoriteHotKey.matches(event),
            !event.isEditingText || isSearchFocused {
             if !event.isARepeat, let selectedRecord {

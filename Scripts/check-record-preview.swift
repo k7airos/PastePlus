@@ -4,6 +4,7 @@ import AppKit
 import ObjectiveC
 @testable import PastePlus
 import PastePlusCore
+@testable import PastePlusSync
 import SwiftUI
 
 @MainActor private var failures = 0
@@ -199,12 +200,33 @@ private final class Session {
 
     /// 直接交给面板的按键入口，不经过系统键盘。
     @discardableResult
-    func key(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], _ characters: String = "") -> Bool {
+    func key(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], _ characters: String = "", isRepeat: Bool = false) -> Bool {
         let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+            windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code
         )!
         return descendants(KeyboardHandlingView.KeyMonitorView.self, of: window.contentView!).first?.onKeyDown?(event) ?? false
+    }
+
+    /// 面板的上半截和盖在上面的设备栏，合成一张。
+    func captureDevices(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["PREVIEW_SHOTS"], let bar = DeviceBar.shared.debugPanel else { return }
+        typealias Create = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "CGWindowListCreateImage") else { return }
+        let create = unsafeBitCast(symbol, to: Create.self)
+        let area = bar.frame.insetBy(dx: -40, dy: -14), scale = 2.0
+        let context = CGContext(
+            data: nil, width: Int(area.width * scale), height: Int(area.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.scaleBy(x: scale, y: scale)
+        context.setFillColor(CGColor(gray: 0.55, alpha: 1))
+        context.fill(CGRect(origin: .zero, size: area.size))
+        for window in [window, bar] where window.isVisible {
+            guard let image = create(.null, CGWindowListOption.optionIncludingWindow.rawValue, UInt32(window.windowNumber), CGWindowImageOption.boundsIgnoreFraming.rawValue)?.takeRetainedValue() else { continue }
+            context.draw(image, in: window.frame.offsetBy(dx: -area.minX, dy: -area.minY))
+        }
+        try? NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
     }
 
     func capture(_ name: String) {
@@ -300,6 +322,7 @@ enum RecordPreviewCheck {
         }
         if part == nil || part == "folder" { await checkFolderGrid(session, state) }
         if part == nil || part == "themes" { await checkThemes(session, state, [("photo", photo), ("small", small), ("markdown", note), ("short", short)]) }
+        if part == nil || part == "devices" { await checkDevices(session, state) }
         if part == nil || part == "memory" { await checkMemory(session) }
     }
 
@@ -595,6 +618,157 @@ enum RecordPreviewCheck {
                     session.capture("theme-\(theme)-\(style)-\(name)")
                 }
                 session.preview.close()
+            }
+        }
+        state.updateSettings { $0.themeStyle = .standard }
+    }
+
+    // MARK: 设备栏
+
+    /// 假设备，发送停在界面这一层，不会真的发出去。
+    private static func device(_ index: Int, _ name: String, _ platform: SyncPlatform, isReady: Bool = true) -> SyncDeviceStatus {
+        SyncDeviceStatus(id: "check-\(index)", name: name, color: index, platform: platform, connection: isReady ? .lan : .offline, direct: isReady ? .ready : .unknown)
+    }
+
+    private static func report(_ fraction: Double, _ phase: SyncDeliveryStatus.Phase = .running) {
+        for delivery in OutgoingDeliveries.shared.byRecord.values {
+            for token in delivery.unfinishedTokens {
+                var status = SyncDeliveryStatus(id: token, deviceID: delivery.deviceID)
+                (status.total, status.completed, status.phase) = (100, Int64(fraction * 100), phase)
+                OutgoingDeliveries.shared.handle(status)
+            }
+        }
+    }
+
+    fileprivate static func checkDevices(_ session: Session, _ state: AppState) async {
+        let bar = DeviceBar.shared
+        let all = [device(1, "MacBook Air", .mac), device(2, "书房的台式机", .windows), device(3, "Mac mini", .mac, isReady: false)]
+        var isChoosing: Bool { bar.debugState.contains("choosing=true") }
+        func lit(_ index: Int) -> Bool { bar.debugState.contains("hovered=check-\(index) ") }
+        func sent() -> [String] { Set(OutgoingDeliveries.shared.byRecord.values.filter { !$0.phase.isFinished }.map(\.deviceID)).sorted() }
+        let only = ProcessInfo.processInfo.environment["PREVIEW_STYLE"]
+        for style in [HistoryPanelStyle.cards, .clothesline, .cursor] where only == nil || only == "\(style)" {
+            print("devices \(style)")
+            let up: NSEvent.ModifierFlags = style == .cursor ? .command : []
+            let next: UInt16 = style == .cursor ? 125 : 124
+            SyncController.shared.debugDevices([])
+            UserDefaults.standard.removeObject(forKey: "deviceBarLastDevice")
+            await session.show(style, .bottom)
+            // 收藏夹排在最前面，它不能发送，先走到记录上。
+            for _ in 0..<2 { session.key(next); await wait(0.1) }
+            session.key(126, up)
+            check(!isChoosing, "without devices the key keeps its old job")
+            SyncController.shared.debugDevices(all)
+            for _ in 0..<2 { session.key(next); await wait(0.1) }
+            session.key(126, up, isRepeat: true)
+            check(!isChoosing, "a held key does not open it")
+            session.key(next)
+            await wait(0.2)
+            if style == .cursor {
+                session.key(126)
+                check(!isChoosing, "plain up still selects the row above")
+                await wait(0.2)
+            }
+            check(session.key(126, up) && isChoosing && lit(1), "opens on the first device: \(bar.debugState)")
+            session.key(126, up, isRepeat: true)
+            check(isChoosing, "holding the key keeps it open")
+            await wait(0.5)
+            session.key(124)
+            check(lit(2), "right moves on")
+            session.key(124)
+            check(lit(2), "an offline device is skipped")
+            session.key(20, [], "3")
+            check(isChoosing && bar.debugState.contains("refused=check-3") && sent().isEmpty, "its number is refused")
+            session.key(53)
+            check(!isChoosing && session.isPanelVisible, "Esc only closes the device bar")
+            await wait(0.4)
+            session.key(126, .command)
+            check(isChoosing, "command-up opens it everywhere")
+            check(!session.key(0, [], "a") && !isChoosing, "typing closes it and goes on to the search box")
+            await wait(0.4)
+            session.key(126, up)
+            session.key(124)
+            await wait(0.4)
+            check(session.key(36) && sent() == ["check-2"] && session.pasted.isEmpty, "return sends and does not paste: \(sent())")
+            await wait(0.7)
+            report(0.4)
+            await wait(0.3)
+            report(1, .delivered)
+            await wait(0.4)
+            check(bar.debugState.contains("result=delivered"), "delivered")
+            await wait(1.8)
+            check(session.isPanelVisible && bar.debugPanel?.isVisible == false, "the toolbar comes back, the panel stays")
+            session.key(126, up)
+            check(lit(2), "remembers the last device")
+            session.key(18, [], "1")
+            check(sent() == ["check-1"], "a number sends right away")
+            report(1, .delivered)
+            await wait(2)
+
+            // 刚好没有一台能收：不亮，上线以后自己亮起来。
+            SyncController.shared.debugDevices([device(1, "MacBook Air", .mac, isReady: false)])
+            session.key(126, up)
+            check(isChoosing && bar.debugState.contains("hovered=-"), "nothing lights up when nobody can receive")
+            session.key(36)
+            check(isChoosing && sent().isEmpty, "return does not send")
+            SyncController.shared.debugDevices([device(1, "MacBook Air", .mac)])
+            await wait(0.1)
+            check(lit(1), "a device that comes online lights up")
+            if let window = bar.debugPanel, let point = bar.debugPoint(0) {
+                await wait(0.4)
+                let location = window.convertPoint(fromScreen: point)
+                let click = NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )!
+                window.contentView?.hitTest(location)?.mouseDown(with: click)
+                check(sent() == ["check-1"], "a click sends too")
+                report(1, .delivered)
+                await wait(2)
+            }
+            session.key(126, up)
+            check(isChoosing, "opens again")
+            session.panel.hide(animated: false)
+            session.dropdown.hide(animated: false)
+            await wait(0.4)
+            check(!isChoosing && bar.debugPanel?.isVisible == false, "hiding the panel closes it")
+        }
+        for style in [HistoryPanelStyle.cards, .clothesline, .cursor] where only == nil || only == "\(style)" {
+            await captureDeviceThemes(session, state, style, all)
+        }
+        SyncController.shared.debugDevices([])
+    }
+
+    /// 每个主题一组：挑设备、发送中、送到、没送到。
+    private static func captureDeviceThemes(_ session: Session, _ state: AppState, _ style: HistoryPanelStyle, _ all: [SyncDeviceStatus]) async {
+        guard ProcessInfo.processInfo.environment["PREVIEW_SHOTS"] != nil else { return }
+        let up: NSEvent.ModifierFlags = style == .cursor ? .command : []
+        for theme in ThemeStyle.allCases {
+            state.updateSettings { $0.themeStyle = theme }
+            for devices in style == .cursor ? [all, Array(all.prefix(2))] : [all] {
+                SyncController.shared.debugDevices(devices)
+                await session.show(style, .bottom)
+                let name = "devices-\(theme)-\(style)\(devices.count)"
+                for _ in 0..<2 { session.key(style == .cursor ? 125 : 124); await wait(0.1) }
+                session.key(126, up)
+                await wait(0.6)
+                session.captureDevices(name + "-1choose")
+                session.key(18, [], "1")
+                await wait(0.8)
+                report(0.4)
+                await wait(0.4)
+                session.captureDevices(name + "-2sending")
+                report(1, .delivered)
+                await wait(0.5)
+                session.captureDevices(name + "-3delivered")
+                await wait(1.6)
+                session.key(126, up)
+                await wait(0.3)
+                session.key(18, [], "1")
+                await wait(0.5)
+                report(0.4, .failed(.closed))
+                await wait(0.5)
+                session.captureDevices(name + "-4failed")
             }
         }
         state.updateSettings { $0.themeStyle = .standard }
