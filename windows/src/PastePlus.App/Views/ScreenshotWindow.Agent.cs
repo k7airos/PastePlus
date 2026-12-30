@@ -1194,7 +1194,7 @@ internal sealed partial class ScreenshotWindow
         if (_agentBadge is not { ActualWidth: > 0 } badge) return;
         var obstacles = new List<CaptureToolbarRect>(2);
         if (_toolbarBounds is { } toolbar) obstacles.Add(toolbar);
-        if (_sizeLabel is { Visibility: Visibility.Visible, ActualWidth: > 0 }) obstacles.Add(new(Canvas.GetLeft(_sizeLabel), Canvas.GetTop(_sizeLabel), _sizeLabel.ActualWidth, _sizeLabel.ActualHeight));
+        if (_sizeLabel is { Visibility: Visibility.Visible, ActualWidth: > 0 } && !_sizeLabelHidden) obstacles.Add(new(Canvas.GetLeft(_sizeLabel), Canvas.GetTop(_sizeLabel), _sizeLabel.ActualWidth, _sizeLabel.ActualHeight));
         var frame = CaptureAgentPlacement.WorkingBadge(AgentSelectionRect, 0, badge.ActualWidth, badge.ActualHeight, obstacles, _overlay.ActualWidth, _overlay.ActualHeight);
         Canvas.SetLeft(badge, frame.Left);
         Canvas.SetTop(badge, frame.Top);

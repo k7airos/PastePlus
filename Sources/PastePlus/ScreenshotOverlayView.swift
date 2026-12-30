@@ -377,11 +377,17 @@ private struct ScreenshotSelectionChromeView: View {
     @ObservedObject var interactionState: ScreenshotAnnotationInteractionState
     let isLongImageSession: Bool
     let isEditingPin: Bool
+    let isEditingText: Bool
+    let isPickingColor: Bool
+    let isOCRPresented: Bool
+    let reportsSizeBadgeFrame: Bool
     let origin: CGPoint
     let screenHeight: Double
     let canvas: CGSize
     let style: ScreenshotStyle
     let toolbarFrame: CGRect?
+    let onSizeBadgeLocalFrameChanged: (CGRect) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measuredSizeBadgeSize = CGSize(width: 84, height: 22)
 
     private var activeSelection: ScreenshotRect? {
@@ -516,7 +522,7 @@ private struct ScreenshotSelectionChromeView: View {
                     }
                 }
 
-                let badgeCenter = ScreenshotToolbarPlacement.sizeBadgeCenter(
+                let badgePlacement = ScreenshotToolbarPlacement.resolveSizeBadge(
                     selection: ScreenshotRect(
                         x: Double(local.minX),
                         y: Double(local.minY),
@@ -525,6 +531,8 @@ private struct ScreenshotSelectionChromeView: View {
                     ),
                     previewPadding: Double(padY),
                     topInset: layout.topExtensionFromContent,
+                    bottomInset: Double(padY),
+                    horizontalInset: Double(padX),
                     badgeWidth: Double(measuredSizeBadgeSize.width),
                     badgeHeight: Double(measuredSizeBadgeSize.height),
                     toolbarFrame: toolbarFrame.map {
@@ -537,6 +545,15 @@ private struct ScreenshotSelectionChromeView: View {
                     },
                     canvasWidth: Double(canvas.width),
                     canvasHeight: Double(canvas.height)
+                )
+                let hideSizeBadge = ScreenshotToolbarPlacement.shouldHideSizeBadge(
+                    placement: badgePlacement,
+                    isAdjustingSelection: phase == .selecting || interactionState.isAdjustingSelection,
+                    isEditingAnnotation: interactionState.isEditingAnnotation || isEditingText,
+                    hasActiveAnnotationTool: phase == .annotating,
+                    isPickingColor: isPickingColor,
+                    isOCRPresented: isOCRPresented,
+                    isPointerNearBadge: interactionState.isPointerNearSizeBadge
                 )
 
                 let cropSizeText = "\(Int(rect.width.rounded())) × \(Int(rect.height.rounded()))"
@@ -569,17 +586,23 @@ private struct ScreenshotSelectionChromeView: View {
                             corner: 5
                         )
                     )
-                    .onGeometryChange(for: CGSize.self) { geometry in
-                        geometry.size
-                    } action: { newSize in
-                        if abs(measuredSizeBadgeSize.width - newSize.width) > 0.5 ||
-                            abs(measuredSizeBadgeSize.height - newSize.height) > 0.5 {
-                            measuredSizeBadgeSize = newSize
+                    .allowsHitTesting(false)
+                    .opacity(hideSizeBadge ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hideSizeBadge)
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                        geometry.frame(in: .named("screenshotOverlay"))
+                    } action: { frame in
+                        if abs(measuredSizeBadgeSize.width - frame.size.width) > 0.5 ||
+                            abs(measuredSizeBadgeSize.height - frame.size.height) > 0.5 {
+                            measuredSizeBadgeSize = frame.size
+                        }
+                        if reportsSizeBadgeFrame {
+                            onSizeBadgeLocalFrameChanged(frame)
                         }
                     }
                     .position(
-                        x: badgeCenter.x,
-                        y: badgeCenter.y
+                        x: badgePlacement.centerX,
+                        y: badgePlacement.centerY
                     )
             }
             .frame(width: canvas.width, height: canvas.height)
@@ -2018,6 +2041,10 @@ struct ScreenshotOverlayView: View {
                     interactionState: controller.annotationInteractionState,
                     isLongImageSession: controller.isLongImageSession,
                     isEditingPin: controller.isEditingPin,
+                    isEditingText: controller.textDraft != nil,
+                    isPickingColor: controller.isPickingColor,
+                    isOCRPresented: controller.isOCRPresented,
+                    reportsSizeBadgeFrame: controller.phase == .annotating && controller.shouldRenderToolbar(on: displayID),
                     origin: origin,
                     screenHeight: screenHeight,
                     canvas: geo.size,
@@ -2028,6 +2055,13 @@ struct ScreenshotOverlayView: View {
                             y: layout.placement.frame.y,
                             width: layout.placement.frame.width,
                             height: layout.placement.frame.height
+                        )
+                    },
+                    onSizeBadgeLocalFrameChanged: { badgeLocal in
+                        controller.sizeBadgeScreenFrame = appKitScreenRect(
+                            fromOverlayLocal: badgeLocal,
+                            origin: origin,
+                            screenHeight: screenHeight
                         )
                     }
                 )

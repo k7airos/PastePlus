@@ -218,6 +218,9 @@ final class ScreenshotAnnotationInteractionState: ObservableObject {
     @Published var hoverTarget: ScreenshotCaptureController.HoverTarget = .none
     @Published var draftAnnotation: ScreenshotAnnotation?
     @Published var isToolbarDimmedForInteraction = false
+    @Published var isAdjustingSelection = false
+    @Published var isEditingAnnotation = false
+    @Published var isPointerNearSizeBadge = false
 }
 
 /// Isolated eyedropper state so 60–120 Hz loupe updates only re-render the color-pick HUD.
@@ -302,6 +305,7 @@ final class ScreenshotCaptureController: ObservableObject {
     var agentQuickBubbleFrame: CGRect = .zero
     var agentDockFrame: CGRect = .zero
     var agentWorkingBadgeFrame: CGRect = .zero
+    var sizeBadgeScreenFrame: CGRect = .zero
     @Published var toolbarManualCenter: CGPoint?
     private(set) var isDraggingToolbar = false
     @Published var annotationTool: ScreenshotAnnotationKind = .rectangle
@@ -835,6 +839,27 @@ final class ScreenshotCaptureController: ObservableObject {
             if isDragging != active {
                 isDragging = active
             }
+            let adjustingSelection: Bool
+            let editingAnnotation: Bool
+            switch dragSession {
+            case .selectingRegion, .movingSelection, .resizingSelection:
+                adjustingSelection = true
+                editingAnnotation = false
+            case .drawingAnnotation, .drawingPen, .drawingHighlighterFreehand,
+                 .placingStepStamp, .erasingVector, .drawingRestoreMask,
+                 .movingAnnotation, .resizingAnnotation:
+                adjustingSelection = false
+                editingAnnotation = true
+            case nil:
+                adjustingSelection = false
+                editingAnnotation = false
+            }
+            if annotationInteractionState.isAdjustingSelection != adjustingSelection {
+                annotationInteractionState.isAdjustingSelection = adjustingSelection
+            }
+            if annotationInteractionState.isEditingAnnotation != editingAnnotation {
+                annotationInteractionState.isEditingAnnotation = editingAnnotation
+            }
         }
     }
     private var localKeyMonitor: Any?
@@ -1160,6 +1185,8 @@ final class ScreenshotCaptureController: ObservableObject {
             hoverTarget = .none
         }
         annotationInteractionState.isToolbarDimmedForInteraction = false
+        annotationInteractionState.isPointerNearSizeBadge = false
+        sizeBadgeScreenFrame = .zero
         toolbarManualCenter = nil
         agentDockManualOrigin = nil
         isDraggingToolbar = false
@@ -1998,6 +2025,8 @@ final class ScreenshotCaptureController: ObservableObject {
         hoverTarget = .none
         isDraggingMove = false
         annotationInteractionState.isToolbarDimmedForInteraction = false
+        annotationInteractionState.isPointerNearSizeBadge = false
+        sizeBadgeScreenFrame = .zero
         toolbarManualCenter = nil
         agentDockManualOrigin = nil
         isDraggingToolbar = false
@@ -3571,6 +3600,7 @@ final class ScreenshotCaptureController: ObservableObject {
         if isPickingColor {
             pickPointerLocation = location
             updatePickedPreview(at: location)
+            updateSizeBadgePointerProximity(at: location)
             applyCursor(for: .none, dragging: false)
             return
         }
@@ -3579,12 +3609,14 @@ final class ScreenshotCaptureController: ObservableObject {
             if hoverTarget != .none {
                 hoverTarget = .none
             }
+            updateSizeBadgePointerProximity(at: nil)
             setCursor(.arrow)
             return
         }
 
         switch phase {
         case .selecting:
+            updateSizeBadgePointerProximity(at: nil)
             guard dragSession == nil else { return }
             pointerMovementGeneration += 1
             if hoverTarget != .none {
@@ -3605,10 +3637,12 @@ final class ScreenshotCaptureController: ObservableObject {
 
         case .annotating:
             if isDraggingToolbar {
+                updateSizeBadgePointerProximity(at: nil)
                 setCursor(.closedHand)
                 return
             }
             guard dragSession == nil else { return }
+            updateSizeBadgePointerProximity(at: location)
             // Keep system pointer over toolbar chrome; grip handle shows openHand.
             if isPointerOverAnnotationChrome(x: x, y: y) {
                 if hoverTarget != .none {
@@ -4161,6 +4195,8 @@ final class ScreenshotCaptureController: ObservableObject {
         if session != nil {
             persistActiveRegionState()
         }
+
+        updateSizeBadgePointerProximity(at: location)
 
         if isPointerOverAnnotationChrome(x: x, y: y) {
             if hoverTarget != .none {
@@ -5327,6 +5363,8 @@ final class ScreenshotCaptureController: ObservableObject {
         hoverTarget = .none
         isDraggingMove = false
         annotationInteractionState.isToolbarDimmedForInteraction = false
+        annotationInteractionState.isPointerNearSizeBadge = false
+        sizeBadgeScreenFrame = .zero
         toolbarManualCenter = nil
         agentDockManualOrigin = nil
         isDraggingToolbar = false
@@ -6535,6 +6573,8 @@ final class ScreenshotCaptureController: ObservableObject {
             hoverTarget = .none
         }
         annotationInteractionState.isToolbarDimmedForInteraction = false
+        annotationInteractionState.isPointerNearSizeBadge = false
+        sizeBadgeScreenFrame = .zero
         isDraggingMove = false
         dragSession = nil
         isPickingColor = false
@@ -6890,6 +6930,8 @@ final class ScreenshotCaptureController: ObservableObject {
         hoverTarget = .none
         isDraggingMove = false
         annotationInteractionState.isToolbarDimmedForInteraction = false
+        annotationInteractionState.isPointerNearSizeBadge = false
+        sizeBadgeScreenFrame = .zero
         toolbarManualCenter = nil
         agentDockManualOrigin = nil
         isDraggingToolbar = false
@@ -6967,6 +7009,31 @@ final class ScreenshotCaptureController: ObservableObject {
             return true
         }
         return false
+    }
+
+    private func updateSizeBadgePointerProximity(at location: NSPoint?) {
+        let near: Bool
+        if phase == .annotating,
+           let location,
+           sizeBadgeScreenFrame.width > 0,
+           sizeBadgeScreenFrame.height > 0 {
+            let badgeRect = ScreenshotRect(
+                x: Double(sizeBadgeScreenFrame.minX),
+                y: Double(sizeBadgeScreenFrame.minY),
+                width: Double(sizeBadgeScreenFrame.width),
+                height: Double(sizeBadgeScreenFrame.height)
+            )
+            near = ScreenshotToolbarPlacement.isPointNearSizeBadge(
+                x: Double(location.x),
+                y: Double(location.y),
+                badgeFrame: badgeRect
+            )
+        } else {
+            near = false
+        }
+        if annotationInteractionState.isPointerNearSizeBadge != near {
+            annotationInteractionState.isPointerNearSizeBadge = near
+        }
     }
 
     private func updateToolbarDimmingForActiveDrag(active: Bool) {
@@ -8929,6 +8996,7 @@ final class ScreenshotCaptureController: ObservableObject {
         agentQuickBubbleFrame = .zero
         agentDockFrame = .zero
         agentWorkingBadgeFrame = .zero
+        sizeBadgeScreenFrame = .zero
         toolbarManualCenter = nil
         agentDockManualOrigin = nil
         isDraggingToolbar = false
@@ -8963,6 +9031,8 @@ final class ScreenshotCaptureController: ObservableObject {
             hoverTarget = .none
         }
         annotationInteractionState.isToolbarDimmedForInteraction = false
+        annotationInteractionState.isPointerNearSizeBadge = false
+        sizeBadgeScreenFrame = .zero
         isDraggingMove = false
         annotations = []
         undoStack = []

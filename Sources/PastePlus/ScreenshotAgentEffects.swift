@@ -435,8 +435,8 @@ struct ScreenshotAgentWorkingBadgeView: View {
                 )
             )
         }
-        // 避开居中显示的尺寸胶囊（约 96×22pt）。
-        let approxSizeBadgeCenter = ScreenshotToolbarPlacement.sizeBadgeCenter(
+        // 避开外侧可见的尺寸胶囊（约 96×22pt）；若尺寸胶囊被迫落入选区内部并在标注态隐藏，则不再占位。
+        let approxSizeBadge = ScreenshotToolbarPlacement.resolveSizeBadge(
             selection: ScreenshotRect(
                 x: Double(selectionLocalRect.minX),
                 y: Double(selectionLocalRect.minY),
@@ -450,14 +450,16 @@ struct ScreenshotAgentWorkingBadgeView: View {
             canvasWidth: Double(canvasSize.width),
             canvasHeight: Double(canvasSize.height)
         )
-        obstacles.append(
-            ScreenshotRect(
-                x: approxSizeBadgeCenter.x - 52,
-                y: approxSizeBadgeCenter.y - 13,
-                width: 104,
-                height: 26
+        if !approxSizeBadge.isInsideSelection {
+            obstacles.append(
+                ScreenshotRect(
+                    x: approxSizeBadge.centerX - 52,
+                    y: approxSizeBadge.centerY - 13,
+                    width: 104,
+                    height: 26
+                )
             )
-        )
+        }
 
         let placed = ScreenshotAgentWorkingBadgePlacement.resolve(
             selection: ScreenshotRect(
