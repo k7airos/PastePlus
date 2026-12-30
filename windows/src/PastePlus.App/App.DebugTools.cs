@@ -24,6 +24,8 @@ public sealed partial class App
     internal SettingsService DebugSettingsService => _settings;
     internal HistoryService DebugHistory => _history;
     internal HistoryStore DebugStore => _store;
+    internal SyncController DebugSync => _sync;
+    internal RecordPreviewController DebugPreview => _recordPreview;
     internal int DebugPinCount => _pinBoard?.OpenPins.Count ?? 0;
 
     internal bool DebugIsRealCaptureSessionActive =>
@@ -102,6 +104,10 @@ public sealed partial class App
         if (_deviceBar?.DebugWindow is { } deviceBarWindow)
         {
             list.Add(new("deviceBar", deviceBarWindow, deviceBarWindow.AppWindow.IsVisible));
+        }
+        if (_recordPreview?.DebugWindow is { } previewWindow)
+        {
+            list.Add(new("recordPreview", previewWindow, previewWindow.AppWindow.IsVisible));
         }
         if (_pinBoard is not null)
         {

@@ -33,6 +33,7 @@ public sealed partial class HistoryWindow
         }
         else Grid.SetRowSpan(element, 3);
         _root.Children.Add(element);
+        SyncPreview();
         UpdateHitRegion();
     }
 

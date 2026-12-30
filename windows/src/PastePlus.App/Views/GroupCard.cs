@@ -179,7 +179,8 @@ internal sealed class GroupCard : IPanelCard
                 if (path is not null && File.Exists(path))
                 {
                     var bitmap = ImageRendering.FromFile(path, (int)Math.Ceiling(80 * _scale));
-                    child = new Image { Source = bitmap, Stretch = Stretch.UniformToFill };
+                    // 裁剪图不参与命中测试，避免与外层卡片点击冲突（对应 macOS 1d41b57）。
+                    child = new Image { Source = bitmap, Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
                 }
                 else
                 {

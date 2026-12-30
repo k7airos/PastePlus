@@ -148,7 +148,8 @@ public sealed partial class HistoryWindow : Window
         Func<Task>? pasteNextFromQueue = null,
         Func<bool>? hasActivePasteQueue = null,
         SyncController? sync = null,
-        DeviceBar? deviceBar = null)
+        DeviceBar? deviceBar = null,
+        RecordPreviewController? preview = null)
     {
         _history = history;
         _settings = settings;
@@ -165,6 +166,8 @@ public sealed partial class HistoryWindow : Window
         _hasActivePasteQueue = hasActivePasteQueue;
         _sync = sync;
         _deviceBar = deviceBar;
+        _preview = preview;
+        _preview?.Attach(this, RecordPreviewPlace.Panel);
         _drag = new RecordDrag(history, deviceBar, this);
         Style = style;
         _clothesline = style == HistoryPanelStyle.Clothesline;
@@ -293,6 +296,7 @@ public sealed partial class HistoryWindow : Window
         _trackingTarget = false;
         StopNonActivatingInput();
         _foreground.Changed -= _foregroundChanged;
+        _preview?.OnHostWillHide(RecordPreviewPlace.Panel);
         ResetDragState();
         _slide.Dispose();
         _folderGrid?.Destroy();
@@ -347,6 +351,8 @@ public sealed partial class HistoryWindow : Window
     private void OnDeactivated()
     {
         if (_nonActivating || _folderGrid?.IsOpen == true || _groupEditor is not null || _deleteDialog is not null || _toolbarMenuOpen || _contextMenuOpen || _savingAs) return;
+        var (cx, cy) = WindowHelper.CursorPosition();
+        if (_preview?.ContainsScreenPoint(cx, cy, RecordPreviewPlace.Panel) == true) return;
         if (_clothesline)
         {
             // 用户点穿面板进了下层应用：它就是之后的粘贴目标。焦点切换完成后再读前台窗口。
@@ -514,6 +520,7 @@ public sealed partial class HistoryWindow : Window
     private void ActivateForInput(bool focusSearch = false, bool selectAllSearch = false)
     {
         if (_destroying || !AppWindow.IsVisible) return;
+        _deviceBar?.CloseIfChoosing(this);
         var wasNonActivating = _nonActivating;
         StopNonActivatingInput();
         if (wasNonActivating)
@@ -524,6 +531,7 @@ public sealed partial class HistoryWindow : Window
         }
         if (focusSearch)
         {
+            _isBrowsingResults = false;
             ExpandToolbar();
             _search.Focus(FocusState.Keyboard);
             if (selectAllSearch) _search.SelectAll();
@@ -534,6 +542,7 @@ public sealed partial class HistoryWindow : Window
     {
         var settings = _settings.Current;
         var folderOpen = _folderGridHwnd != 0;
+        var choosingDevice = _deviceBar?.IsChoosing(this) == true;
         return PanelKeyPolicy.ClassifyNonActivatingKey(
             keyCode,
             modifiers,
@@ -546,7 +555,13 @@ public sealed partial class HistoryWindow : Window
             hasSearchText: _hasSearchText,
             supportsSpaceShortcut: !folderOpen,
             supportsTodoShortcut: !folderOpen,
-            supportsDeleteShortcut: !folderOpen);
+            supportsDeleteShortcut: !folderOpen,
+            isPreviewOpen: _isPreviewOpen && !folderOpen,
+            hasPreviewSelection: _hasPreviewSelection && !folderOpen,
+            supportsPreviewToggle: !folderOpen && _preview is not null,
+            isDeviceBarChoosing: choosingDevice,
+            deviceBarNumberedCount: choosingDevice ? (_deviceBar?.NumberedCount ?? 0) : 0,
+            supportsDeviceBarShortcut: !folderOpen && _deviceBar?.IsAvailable == true);
     }
 
     private bool IsPointInsidePanelOrPopup(int x, int y)
@@ -554,6 +569,8 @@ public sealed partial class HistoryWindow : Window
         if (ContainsPoint(WindowHelper.WindowBounds(_hwnd), x, y)) return true;
         var folderHwnd = _folderGridHwnd;
         if (folderHwnd != 0 && ContainsPoint(WindowHelper.WindowBounds(folderHwnd), x, y)) return true;
+        if (_preview?.ContainsScreenPoint(x, y, RecordPreviewPlace.Panel) == true) return true;
+        if (_deviceBar?.Contains(x, y) == true) return true;
         return false;
     }
 
@@ -746,6 +763,7 @@ public sealed partial class HistoryWindow : Window
         _scroller.ChangeView(0, null, null, disableAnimation: true);
 
         FileThumbnails.Clear();
+        _preview?.ReleaseWindow();
         ClearPanelBackdrop(_palette, clearStoreCache: true);
         ReclaimClotheslineHardwareCache();
         MemoryTrim.Schedule();
@@ -759,6 +777,8 @@ public sealed partial class HistoryWindow : Window
         _pendingReload = false;
         _pendingKeepSelection = false;
         _pendingPreserveScroll = false;
+        _preview?.OnHostWillHide(RecordPreviewPlace.Panel);
+        RefreshPreviewFlags();
         _deviceBar?.HostDidHide(this);
         ResetDragState();
         EndIntro();
@@ -792,6 +812,8 @@ public sealed partial class HistoryWindow : Window
         _pendingReload = false;
         _pendingKeepSelection = false;
         _pendingPreserveScroll = false;
+        _preview?.OnHostWillHide(RecordPreviewPlace.Panel);
+        RefreshPreviewFlags();
         _deviceBar?.HostDidHide(this);
         ResetDragState();
         EndIntro();
@@ -1164,6 +1186,7 @@ public sealed partial class HistoryWindow : Window
         _search.TextChanged += (_, _) =>
         {
             _hasSearchText = _search.Text.Length > 0;
+            _isBrowsingResults = false;
             if (!_suppressSearchChanged) _searchDelay.Restart();
         };
 
@@ -1831,6 +1854,7 @@ public sealed partial class HistoryWindow : Window
             if (card is not null && _slotCache.Remove(record.Id, out var oldSlot)) oldSlot.Dispose();
             card = new HistoryCard(record, _history.ImageFilePath(record), now, _palette, _sync, hanging: _clothesline, scale: _scale);
             var created = card;
+            card.PreviewRequested = () => TogglePreview(created);
             card.Element.Tapped += (_, e) =>
             {
                 e.Handled = true;
@@ -1942,6 +1966,7 @@ public sealed partial class HistoryWindow : Window
         {
             var todo = tc.Todo;
             menu.Items.Add(MenuItem(L("粘贴", "Paste"), Icons.Paste, () => ActivateTodoAsync(todo)));
+            menu.Items.Add(MenuItem(L("预览", "Preview"), Icons.Eye, () => OpenPreview(tc)));
             menu.Items.Add(MenuItem(
                 todo.Completed ? L("标记为未完成", "Mark as Incomplete") : L("标记为完成", "Mark as Completed"),
                 Icons.Check,
@@ -1959,6 +1984,7 @@ public sealed partial class HistoryWindow : Window
         else if (card is QrCard qc)
         {
             menu.Items.Add(MenuItem(L("复制二维码图片", "Copy QR Code Image"), Icons.Copy, () => CopyQrAsync(qc)));
+            menu.Items.Add(MenuItem(L("预览", "Preview"), Icons.Eye, () => OpenPreview(qc)));
             menu.Items.Add(MenuItem(L("在二维码面板中查看", "Open in QR Panel"), Icons.Grid, () =>
             {
                 Hide();
@@ -2024,6 +2050,7 @@ public sealed partial class HistoryWindow : Window
         List<MenuFlyoutItemBase> items =
         [
             MenuItem(L("粘贴", "Paste"), Icons.Paste, () => PasteSelectedAsync()),
+            MenuItem(L("预览", "Preview"), Icons.Eye, () => OpenPreview(card)),
         ];
         if (transforms.Contains(ClipboardTextTransformKind.StripFormatting))
         {
@@ -2155,6 +2182,8 @@ public sealed partial class HistoryWindow : Window
         if (index < 0)
         {
             RefreshToolbarState();
+            SyncPreview();
+            SyncDeviceBar();
             return;
         }
         SetCardSelected(_selected, true);
@@ -2164,6 +2193,8 @@ public sealed partial class HistoryWindow : Window
             element.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = animate, HorizontalAlignmentRatio = 0.5 });
         }
         RefreshToolbarState();
+        SyncPreview();
+        SyncDeviceBar();
     }
 
     private void SetCardSelected(int index, bool selected)
@@ -2221,18 +2252,24 @@ public sealed partial class HistoryWindow : Window
         var alt = IsDown(VirtualKey.Menu);
         var win = IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows);
         var modifiers = (ctrl ? HotKey.ModControl : 0) | (alt ? HotKey.ModAlt : 0) | (shift ? HotKey.ModShift : 0) | (win ? HotKey.ModWin : 0);
-        var typing = modifiers == 0 && _search.FocusState != FocusState.Unfocused;
-        if (await HandlePanelKeyAsync(e.Key, ctrl, shift, alt, win, typing, noSelectionInSearch))
+        var searchFocused = _search.FocusState != FocusState.Unfocused;
+        var isEditingText = focused is TextBox;
+        var typing = modifiers == 0 && searchFocused;
+        if (await HandlePanelKeyAsync(e.Key, ctrl, shift, alt, win, typing, noSelectionInSearch, isEditingText, searchFocused, isRepeat: e.KeyStatus.WasKeyDown))
         {
             e.Handled = true;
         }
     }
 
-    private async Task<bool> HandlePanelKeyAsync(VirtualKey key, bool ctrl, bool shift, bool alt, bool win, bool typing, bool noSelectionInSearch)
+    private async Task<bool> HandlePanelKeyAsync(
+        VirtualKey key, bool ctrl, bool shift, bool alt, bool win, bool typing, bool noSelectionInSearch,
+        bool isEditingText = false, bool isSearchFocused = false, bool isRepeat = false)
     {
-        // 面板内快捷键按设置里的组合键（mac pin / copy / favorite）；单独的按键在搜索框里打字时不触发。
         var code = (uint)key;
         var modifiers = (ctrl ? HotKey.ModControl : 0) | (alt ? HotKey.ModAlt : 0) | (shift ? HotKey.ModShift : 0) | (win ? HotKey.ModWin : 0);
+        if (HandleDeviceBarKey(key, modifiers, isRepeat, isEditingOtherText: isEditingText && !isSearchFocused)) return true;
+        if (HandlePreviewKey(key, modifiers, isRepeat, isEditingText, isSearchFocused)) return true;
+        // 面板内快捷键按设置里的组合键（mac pin / copy / favorite）；单独的按键在搜索框里打字时不触发。
         var settings = _settings.Current;
         if (!typing && settings.FavoriteHotKey.Matches(code, modifiers)) { await ToggleSelectedFavoriteAsync(); return true; }
         if (!typing && settings.PinHotKey.Matches(code, modifiers)) { PinSelected(); return true; }
@@ -2240,9 +2277,11 @@ public sealed partial class HistoryWindow : Window
         switch (key)
         {
             case VirtualKey.Right or VirtualKey.Down:
+                _isBrowsingResults = true;
                 Select(_selected + 1);
                 return true;
             case VirtualKey.Left or VirtualKey.Up:
+                _isBrowsingResults = true;
                 Select(_selected - 1);
                 return true;
             case VirtualKey.Enter:
@@ -2252,19 +2291,6 @@ public sealed partial class HistoryWindow : Window
                 else if (SelectedItem is QrCard qc) await CopyQrAsync(qc);
                 else await PasteSelectedAsync(stripFormatting: shift);
                 return true;
-            case VirtualKey.Space when !typing:
-                if (_isMultiSelecting && SelectedItem is HistoryCard hc)
-                {
-                    ToggleChecked(hc.Record);
-                    SyncMultiSelectUI();
-                    return true;
-                }
-                if (SelectedItem is GroupCard)
-                {
-                    ToggleSelectedFolder();
-                    return true;
-                }
-                return false;
             case VirtualKey.Escape:
                 if (IsDragging || DragStarter.TakesEscape) return false;
                 if (_folderGrid?.IsOpen == true) _folderGrid.ClosePopup();

@@ -110,6 +110,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private SyncController _sync = null!;
     private SyncHudWindow? _syncHud;
     private DeviceBar _deviceBar = null!;
+    private RecordPreviewController _recordPreview = null!;
     private readonly PasteQueueState _pasteQueue = new();
     private int _activeRecordingCount;
     private MultiMonitorCaptureSession? _captureSession;
@@ -233,6 +234,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus", visible: _settings.Current.ShowTrayIcon));
         _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open, path => FileExplorer.Reveal(path)));
         _collectionExport = new CollectionExportService(_history, _settings, _notifier, _dispatcher);
+        _recordPreview = Track(new RecordPreviewController(_history.CopyTextAsync, path => _sync.ReceivedFiles.Contains(path)));
 
         CreateHistoryWindow();
 
@@ -284,7 +286,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             _collectionExport,
             _clipboard,
             _sync,
-            _deviceBar);
+            _deviceBar,
+            _recordPreview);
         _pinBoard.StateChanged += (_, _) => _trayWindow.RefreshPinControls();
         _trayWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _trayWindow.SettingsRequested += (_, _) => OpenSettings();
@@ -377,7 +380,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             PasteNextFromQueueAsync,
             () => _pasteQueue.IsActive,
             _sync,
-            _deviceBar);
+            _deviceBar,
+            _recordPreview);
         _historyWindow.TabChanged += (_, tab) => OnHistoryTabChanged(tab);
         _historyWindow.UtilitiesRequested += (_, qr) => OpenUtilities(qr);
         _historyWindow.Notice += (_, message) => _notifier.Show("PastePlus", message);
@@ -837,6 +841,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _collageWindow?.ApplyTheme(palette);
         _pinBoard.ApplyTheme(palette);
         _utilitiesWindow?.ApplyTheme(palette);
+        _recordPreview?.ApplyTheme(palette);
     }
 
     private void ApplyLanguage()
@@ -1707,6 +1712,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _collageWindow?.Close();
         _historyWindow.Destroy();
         _trayWindow.Destroy();
+        _recordPreview.Dispose();
         _deviceBar.Dispose();
         _syncHud?.Close();
         _installTimer?.Stop();

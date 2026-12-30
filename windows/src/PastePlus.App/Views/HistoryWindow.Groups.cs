@@ -73,6 +73,7 @@ public sealed partial class HistoryWindow
             {
                 _folderGridHwnd = open && _folderGrid is not null ? _folderGrid.Hwnd : 0;
                 UpdateOpenFolderCardIndicator();
+                SyncPreview();
             },
             ActivatedForInteraction = () =>
             {
@@ -228,6 +229,7 @@ public sealed partial class HistoryWindow
             Grid.SetRowSpan(element, 3);
         }
         _root.Children.Add(element);
+        SyncPreview();
         UpdateHitRegion();
     }
 

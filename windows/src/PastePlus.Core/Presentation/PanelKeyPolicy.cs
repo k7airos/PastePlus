@@ -52,9 +52,13 @@ public static class PanelKeyPolicy
     public const int ImeProcessKey = 229;
 
     private const int Backspace = 0x08, Tab = 0x09, Enter = 0x0D, Escape = 0x1B, Space = 0x20;
+    private const int PageUp = 0x21, PageDown = 0x22;
     private const int Left = 0x25, Up = 0x26, Right = 0x27, Down = 0x28, Delete = 0x2E;
-    private const int KeyF = 0x46, KeyG = 0x47, KeyN = 0x4E;
-    private const int Number1 = 0x31, Number7 = 0x37;
+    private const int Number0 = 0x30, Number1 = 0x31, Number7 = 0x37, Number9 = 0x39;
+    private const int KeyC = 0x43, KeyF = 0x46, KeyG = 0x47, KeyN = 0x4E, KeyY = 0x59;
+    private const int Numpad0 = 0x60, Numpad1 = 0x61, Numpad9 = 0x69;
+    private const int NumpadAdd = 0x6B, NumpadSubtract = 0x6D;
+    private const int OemPlus = 0xBB, OemMinus = 0xBD;
     private const int F6 = 0x75;
 
     public static PanelKeyRoute Route(int virtualKey, PanelFocusArea focus, bool composing, bool control = false, bool alt = false)
@@ -104,7 +108,13 @@ public static class PanelKeyPolicy
         bool hasSearchText = false,
         bool supportsSpaceShortcut = false,
         bool supportsTodoShortcut = false,
-        bool supportsDeleteShortcut = false)
+        bool supportsDeleteShortcut = false,
+        bool isPreviewOpen = false,
+        bool hasPreviewSelection = false,
+        bool supportsPreviewToggle = false,
+        bool isDeviceBarChoosing = false,
+        int deviceBarNumberedCount = 0,
+        bool supportsDeviceBarShortcut = false)
     {
         // 绝不拦截修饰键本身、带 Win 键的系统组合键，或呼出/切换面板的全局热键。
         if (IsModifierKey(keyCode) || (modifiers & HotKey.ModWin) != 0)
@@ -120,6 +130,42 @@ public static class PanelKeyPolicy
         var alt = (modifiers & HotKey.ModAlt) != 0;
         var shift = (modifiers & HotKey.ModShift) != 0;
         var plain = modifiers == 0;
+
+        // 设备栏正用键盘选设备时，其专属键（方向、回车、Esc、1..N）全部在面板内处理不抢焦点。
+        if (isDeviceBarChoosing)
+        {
+            var deviceAction = DeviceBarKeys.Action(keyCode, modifiers, deviceBarNumberedCount);
+            if (deviceAction.Kind != DeviceBarKeyActionKind.Leave)
+            {
+                return NonActivatingKeyDecision.HandleInPanel;
+            }
+        }
+
+        // Ctrl+↑ 随时可在有同步设备时呼出设备栏（不抢焦点）。
+        if (supportsDeviceBarShortcut && keyCode == Up && ctrl && !alt && !shift)
+        {
+            return NonActivatingKeyDecision.HandleInPanel;
+        }
+
+        // 预览快捷键：Ctrl+Y 切换预览；预览打开时缩放、翻页、Alt+方向键与选区复制都在面板内处理。
+        if (supportsPreviewToggle && keyCode == KeyY && ctrl && !alt && !shift)
+        {
+            return NonActivatingKeyDecision.HandleInPanel;
+        }
+        if (isPreviewOpen)
+        {
+            if (keyCode is PageUp or PageDown && plain) return NonActivatingKeyDecision.HandleInPanel;
+            if (keyCode is Up or Down && alt && !ctrl && !shift) return NonActivatingKeyDecision.HandleInPanel;
+            if (ctrl && !alt && ((keyCode == OemPlus && (!shift || shift))
+                || (keyCode is NumpadAdd or OemMinus or NumpadSubtract or Number0 or Numpad0 && !shift)))
+            {
+                return NonActivatingKeyDecision.HandleInPanel;
+            }
+            if (hasPreviewSelection && keyCode == KeyC && ctrl && !alt && !shift)
+            {
+                return NonActivatingKeyDecision.HandleInPanel;
+            }
+        }
 
         // 面板内可配置快捷键（收藏、贴图、复制）：带修饰键或在非打字态下可直接不抢焦点触发。
         var allowPanelHotKey = modifiers != 0 || !autoActivateOnTyping;

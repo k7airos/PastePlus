@@ -105,6 +105,7 @@ internal sealed partial class TrayWindow
         _lifted = button;
         if (button is not null) Fade(button, 0.35);
         _drag.Activate(isFromPopup);
+        _preview?.SetYielding(true, RecordPreviewPlace.Dropdown);
         return true;
     }
 
@@ -133,6 +134,7 @@ internal sealed partial class TrayWindow
     {
         if (_lifted is { } button) Fade(button, 1);
         _lifted = null;
+        _preview?.SetYielding(false, RecordPreviewPlace.Dropdown);
         _folderGrid?.ResetDragVisuals();
     }
 

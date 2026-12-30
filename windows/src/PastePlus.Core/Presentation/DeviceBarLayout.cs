@@ -1,3 +1,5 @@
+using PastePlus.Core.Settings;
+
 namespace PastePlus.Core.Presentation;
 
 public enum DeviceBarStyle
@@ -117,6 +119,96 @@ public static class DeviceBarRing
             for (; turns > 0; turns--) (x, y) = (side - y, x);
             return (x, y);
         }
+    }
+}
+
+/// <summary>用键盘发送：打开设备栏、挑一台、发出去（对应 mac 的 DeviceBarKeys）。</summary>
+public enum DeviceBarKeyActionKind
+{
+    Previous,
+    Next,
+    /// <summary>发给亮着的那台。</summary>
+    Send,
+    /// <summary>直接发给第几台，从 0 数起。</summary>
+    SendTo,
+    Close,
+    /// <summary>打开设备栏的那个键还没松开，或者又按了一次。</summary>
+    Ignore,
+    /// <summary>不归设备栏管：收起它，按键照常交给面板。</summary>
+    Leave,
+}
+
+public readonly record struct DeviceBarKeyAction(DeviceBarKeyActionKind Kind, int Index = -1)
+{
+    public static DeviceBarKeyAction Previous => new(DeviceBarKeyActionKind.Previous);
+    public static DeviceBarKeyAction Next => new(DeviceBarKeyActionKind.Next);
+    public static DeviceBarKeyAction Send => new(DeviceBarKeyActionKind.Send);
+    public static DeviceBarKeyAction SendTo(int index) => new(DeviceBarKeyActionKind.SendTo, index);
+    public static DeviceBarKeyAction Close => new(DeviceBarKeyActionKind.Close);
+    public static DeviceBarKeyAction Ignore => new(DeviceBarKeyActionKind.Ignore);
+    public static DeviceBarKeyAction Leave => new(DeviceBarKeyActionKind.Leave);
+}
+
+public static class DeviceBarKeys
+{
+    public const uint VkReturn = 0x0D;
+    public const uint VkEscape = 0x1B;
+    public const uint VkLeft = 0x25;
+    public const uint VkUp = 0x26;
+    public const uint VkRight = 0x27;
+    public const uint VkDown = 0x28;
+    public const uint VkNumber1 = 0x31;
+    public const uint VkNumber9 = 0x39;
+    public const uint VkNumpad1 = 0x61;
+    public const uint VkNumpad9 = 0x69;
+
+    /// <summary>
+    /// 是不是打开设备栏的键（Windows 用 Ctrl+↑ 对应 mac 的 ⌘↑）。
+    /// <paramref name="takesPlainUp"/> 为 true 时（卡片横排面板），单独的 ↑ 也打开设备栏；
+    /// 竖排列表要用 ↑ 选上一条，只认 Ctrl+↑。
+    /// </summary>
+    public static bool Opens(uint keyCode, uint modifiers, bool takesPlainUp) =>
+        keyCode == VkUp && (modifiers == HotKey.ModControl || (takesPlainUp && modifiers == 0));
+
+    /// <summary>设备栏开着时，一个键做什么。</summary>
+    public static DeviceBarKeyAction Action(uint keyCode, uint modifiers, int count)
+    {
+        if (keyCode == VkUp && (modifiers == 0 || modifiers == HotKey.ModControl)) return DeviceBarKeyAction.Ignore;
+        if (modifiers != 0) return DeviceBarKeyAction.Leave;
+        return keyCode switch
+        {
+            VkLeft => DeviceBarKeyAction.Previous,
+            VkRight => DeviceBarKeyAction.Next,
+            VkReturn => DeviceBarKeyAction.Send,
+            VkDown or VkEscape => DeviceBarKeyAction.Close,
+            >= VkNumber1 and <= VkNumber9 when (int)(keyCode - VkNumber1) + 1 <= count => DeviceBarKeyAction.SendTo((int)(keyCode - VkNumber1)),
+            >= VkNumpad1 and <= VkNumpad9 when (int)(keyCode - VkNumpad1) + 1 <= count => DeviceBarKeyAction.SendTo((int)(keyCode - VkNumpad1)),
+            _ => DeviceBarKeyAction.Leave,
+        };
+    }
+
+    /// <summary>打开时亮哪一台：上次发过的那台，它收不到就换第一台能收的。</summary>
+    public static int? Initial(IReadOnlyList<bool> ready, int? last)
+    {
+        if (last is { } idx && idx >= 0 && idx < ready.Count && ready[idx]) return idx;
+        for (var i = 0; i < ready.Count; i++)
+        {
+            if (ready[i]) return i;
+        }
+        return null;
+    }
+
+    /// <summary>往旁边走一台，跳过收不到的。到头了就停住。</summary>
+    public static int? Step(int? from, int offset, IReadOnlyList<bool> ready)
+    {
+        if (from is not { } index) return Initial(ready, null);
+        var next = index + offset;
+        while (next >= 0 && next < ready.Count)
+        {
+            if (ready[next]) return next;
+            next += offset;
+        }
+        return index;
     }
 }
 

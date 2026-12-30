@@ -57,10 +57,13 @@ internal sealed class HistoryCard : IPanelCard
     private FileRecordSummary? _fileSummary;
     private readonly Border _stripeHost;
     private readonly Border _checkHost;
+    private readonly TextBlock _sizeLabel;
+    private readonly SurfaceButton _previewButton;
     private int[] _groupColors = [];
     private bool? _checked;
     private bool _selected;
     private bool _hover;
+    private bool _previewEnabled;
 
     /// <param name="scale">面板所在屏幕的缩放比例，图片按卡片实际像素解码。</param>
     public HistoryCard(ClipboardRecord record, string? imagePath, DateTimeOffset now, Palette palette, SyncController? sync, bool hanging = false, double scale = 1)
@@ -85,7 +88,9 @@ internal sealed class HistoryCard : IPanelCard
         var preview = Preview(record, imagePath);
         preview.Margin = new Thickness(0, 6, 0, 8);
         _source = new SourceBadge(record.Source, sync, muted, FontWeights.Medium);
-        var footer = Footer(record, muted);
+        var (footer, sizeLabel, previewButton) = Footer(record, muted);
+        _sizeLabel = sizeLabel;
+        _previewButton = previewButton;
         Grid.SetRow(preview, 1);
         Grid.SetRow(footer, 2);
         content.Children.Add(header);
@@ -128,14 +133,24 @@ internal sealed class HistoryCard : IPanelCard
             ? RecordLabels.KindTitle(record)
             : (record.Preview.Length > 120 ? record.Preview[..120] : record.Preview);
         AutomationProperties.SetName(Element, previewName);
-        if (!hanging)
-        {
-            Element.PointerEntered += (_, _) => { _hover = true; Paint(); };
-            Element.PointerExited += (_, _) => { _hover = false; Paint(); };
-        }
+        Element.PointerEntered += (_, _) => { _hover = true; UpdatePreviewButton(); if (!_hanging) Paint(); };
+        Element.PointerExited += (_, _) => { _hover = false; UpdatePreviewButton(); if (!_hanging) Paint(); };
         Paint();
         RefreshOutgoing();
     }
+
+    /// <summary>点击右下角小眼睛按钮打开/关闭预览。</summary>
+    public Action? PreviewRequested
+    {
+        get => _previewRequested;
+        set
+        {
+            _previewRequested = value;
+            _previewEnabled = value is not null;
+            UpdatePreviewButton();
+        }
+    }
+    private Action? _previewRequested;
 
     public Guid Id => Record.Id;
 
@@ -200,7 +215,15 @@ internal sealed class HistoryCard : IPanelCard
             _checkHost.Child = null;
             _checkHost.Visibility = Visibility.Collapsed;
         }
+        UpdatePreviewButton();
         Paint();
+    }
+
+    private void UpdatePreviewButton()
+    {
+        var showEye = _hover && _previewEnabled && _checked is null;
+        _previewButton.Visibility = showEye ? Visibility.Visible : Visibility.Collapsed;
+        _sizeLabel.Visibility = showEye ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>卡片底色，晾衣架的阴影底板用同一个颜色。</summary>
@@ -437,16 +460,31 @@ internal sealed class HistoryCard : IPanelCard
         MaxLines = maxLines,
     };
 
-    private Grid Footer(ClipboardRecord record, Color muted)
+    private (Grid Footer, TextBlock SizeLabel, SurfaceButton PreviewButton) Footer(ClipboardRecord record, Color muted)
     {
-        var footer = new Grid { ColumnSpacing = 6 };
+        var footer = new Grid { ColumnSpacing = 6, MinHeight = 16 };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var size = Label(RecordLabels.Size(record), 10, muted, FontWeights.Medium);
-        Grid.SetColumn(size, 1);
+        size.VerticalAlignment = VerticalAlignment.Center;
+        var eye = ToolbarGhostIconButton(
+            _palette,
+            Icons.Eye,
+            L("预览（空格）", "Preview (Space)"),
+            () => _previewRequested?.Invoke(),
+            size: 24,
+            iconSize: 12);
+        eye.Margin = new Thickness(0, -4, -4, -4);
+        eye.Visibility = Visibility.Collapsed;
+        // 阻止点击小眼睛顺带触发卡片拖拽或双击。
+        eye.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) => e.Handled = true), handledEventsToo: false);
+        eye.DoubleTapped += (_, e) => e.Handled = true;
+
+        var rightHost = new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { size, eye } };
+        Grid.SetColumn(rightHost, 1);
         footer.Children.Add(_source.Element);
-        footer.Children.Add(size);
-        return footer;
+        footer.Children.Add(rightHost);
+        return (footer, size, eye);
     }
 
     internal static Border BuildFormattingBadge(ClipboardTextFormattingInfo formatting, string title, Palette palette)
