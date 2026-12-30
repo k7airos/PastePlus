@@ -7,23 +7,40 @@ import UniformTypeIdentifiers
 /// 跨设备同步的检查。只跑这一组：`swift run PastePlusCoreBehaviorTests --sync`。
 enum SyncBehaviorTests {
     static func runAll() async throws {
-        try SyncVectors.load().check()
-        try handshakeRejectsStrangersAndTampering()
-        try envelopeRejectsTamperingAndOversizedContent()
-        try blobChunksAreBoundToTheirPlace()
-        try imageFingerprintSurvivesReencoding()
-        filesFingerprintIgnoresLocation()
-        symbolicLinksCannotEscape()
-        inboundFilterAcceptsOnlyNearbyNetworks()
-        relayPolicyFollowsTheRules()
-        relayPolicyRecognizesRewrittenContent()
-        relayPolicyRemembersAcrossRestarts()
-        fetchingAdaptsToTheLine()
-        unfinishedContentIsKept()
-        deviceRecordMergeAndColorsFollowRules()
-        try SyncPropertyTests.runAll()
-        await relayPolicyNeverLoops()
-        try await SyncEngineTests.runAll()
+        let showTimings = CommandLine.arguments.contains("--timings")
+        let timer = TestTimer()
+        let start = ContinuousClock.now
+        func step(_ name: String, _ body: () throws -> Void) rethrows {
+            let t0 = ContinuousClock.now
+            try body()
+            timer.record(name, duration: t0.duration(to: .now))
+        }
+        func stepAsync(_ name: String, _ body: () async throws -> Void) async rethrows {
+            let t0 = ContinuousClock.now
+            try await body()
+            timer.record(name, duration: t0.duration(to: .now))
+        }
+        try step("SyncVectors.check") { try SyncVectors.load().check() }
+        try step("handshakeRejectsStrangersAndTampering") { try handshakeRejectsStrangersAndTampering() }
+        try step("envelopeRejectsTamperingAndOversizedContent") { try envelopeRejectsTamperingAndOversizedContent() }
+        try step("blobChunksAreBoundToTheirPlace") { try blobChunksAreBoundToTheirPlace() }
+        try step("imageFingerprintSurvivesReencoding") { try imageFingerprintSurvivesReencoding() }
+        step("filesFingerprintIgnoresLocation") { filesFingerprintIgnoresLocation() }
+        step("symbolicLinksCannotEscape") { symbolicLinksCannotEscape() }
+        step("inboundFilterAcceptsOnlyNearbyNetworks") { inboundFilterAcceptsOnlyNearbyNetworks() }
+        step("relayPolicyFollowsTheRules") { relayPolicyFollowsTheRules() }
+        step("relayPolicyRecognizesRewrittenContent") { relayPolicyRecognizesRewrittenContent() }
+        step("relayPolicyRemembersAcrossRestarts") { relayPolicyRemembersAcrossRestarts() }
+        step("fetchingAdaptsToTheLine") { fetchingAdaptsToTheLine() }
+        step("unfinishedContentIsKept") { unfinishedContentIsKept() }
+        step("deviceRecordMergeAndColorsFollowRules") { deviceRecordMergeAndColorsFollowRules() }
+        // SyncPropertyTests（内部已并发）与 relayPolicyNeverLoops 先跑完，再让 SyncEngineTests（51 组实时网络回环）在无 CPU 抢占环境下稳定执行。
+        try step("SyncPropertyTests.runAll") { try SyncPropertyTests.runAll() }
+        await stepAsync("relayPolicyNeverLoops") { await relayPolicyNeverLoops() }
+        try await stepAsync("SyncEngineTests.runAll") { try await SyncEngineTests.runAll() }
+        if showTimings {
+            timer.printSummary(label: "SyncBehaviorTests", totalDuration: start.duration(to: .now), verbose: true)
+        }
         print("Sync checks passed")
     }
 

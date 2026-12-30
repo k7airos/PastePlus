@@ -37,11 +37,34 @@ enum SyncPropertyTests {
 
     // MARK: - 1. 恢复码 / 信封 / 分块 / 握手 对抗测试
 
+    private static func runParallelSeeds(_ seeds: [UInt64], _ body: @Sendable (Int, UInt64) throws -> Void) throws {
+        if seeds.count <= 1 {
+            for (idx, seed) in seeds.enumerated() { try body(idx, seed) }
+            return
+        }
+        nonisolated(unsafe) let errors = UnsafeMutablePointer<Error?>.allocate(capacity: seeds.count)
+        errors.initialize(repeating: nil, count: seeds.count)
+        defer {
+            errors.deinitialize(count: seeds.count)
+            errors.deallocate()
+        }
+        DispatchQueue.concurrentPerform(iterations: seeds.count) { idx in
+            do {
+                try body(idx, seeds[idx])
+            } catch {
+                errors[idx] = error
+            }
+        }
+        for idx in 0..<seeds.count {
+            if let error = errors[idx] { throw error }
+        }
+    }
+
     private static func runCryptoAdversarialSuite(singleSeed: UInt64?, trials: Int) throws {
         let seeds: [UInt64] = singleSeed.map { [$0] } ?? (0..<trials).map { 0x51C0_1001 &+ UInt64($0) }
         let keyForCrypto = SyncSpaceKey(seed: Data(repeating: 0x3C, count: 19))!
 
-        for (idx, seed) in seeds.enumerated() {
+        try runParallelSeeds(seeds) { idx, seed in
             var rng = PBTSplitMix64(seed: seed)
 
             // SyncSpaceKey：随机 19B 种子往返、常见抄写混淆容错、单字符篡改必失败
@@ -170,7 +193,7 @@ enum SyncPropertyTests {
     private static func runFileNamesAndSymlinksSuite(singleSeed: UInt64?, trials: Int) {
         let seeds: [UInt64] = singleSeed.map { [$0] } ?? (0..<trials).map { 0x51C0_2001 &+ UInt64($0) }
 
-        for seed in seeds {
+        try? runParallelSeeds(seeds) { _, seed in
             var rng = PBTSplitMix64(seed: seed)
 
             for platform in [SyncPlatform.mac, SyncPlatform.windows] {
@@ -256,7 +279,7 @@ enum SyncPropertyTests {
 
     private static func runReceiverResumableSuite(singleSeed: UInt64?, trials: Int) throws {
         let seeds: [UInt64] = singleSeed.map { [$0] } ?? (0..<trials).map { 0x51C0_3001 &+ UInt64($0) }
-        for seed in seeds {
+        try runParallelSeeds(seeds) { _, seed in
             var rng = PBTSplitMix64(seed: seed)
             try runReceiverResumableTrial(seed: seed, rng: &rng)
         }

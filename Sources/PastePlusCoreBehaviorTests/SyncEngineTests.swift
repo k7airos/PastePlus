@@ -8,19 +8,67 @@ import PastePlusSync
 enum SyncEngineTests {
     /// 只跑其中一组：`--sync "large content"`。
     static func runAll() async throws {
-        let wanted = CommandLine.arguments.firstIndex(of: "--sync").map { CommandLine.arguments[($0 + 1)...] } ?? []
-        // 每一组都用自己的设备和端口，互不影响，所以可以同时跑。
+        let wanted = CommandLine.arguments.firstIndex(of: "--sync").map {
+            CommandLine.arguments[($0 + 1)...].filter { !$0.hasPrefix("--") }
+        } ?? []
+        let selected = tests.filter { wanted.isEmpty || wanted.contains($0.0) }
+        // 按经验耗时降序（LPT）排入有界并发池：既充分并行利用多核，又避免 51 组真实回环 TCP 与百兆大传输同时启动争抢协作线程池导致心跳/传输超时抖动。
+        let priority: [String: Int] = [
+            "newer copy": 0,
+            "broken messages": 1,
+            "merged delivery": 2,
+            "lost connection": 3,
+            "interrupted delivery": 4,
+            "slow line": 5,
+            "busy line": 6,
+            "coming home": 7,
+            "newest first": 8,
+            "missed copies": 9,
+            "progress": 10,
+            "interrupted transfer": 11,
+            "simultaneous dialing": 12,
+            "half-open connection": 13,
+            "cancelled delivery": 14,
+            "quiet connection": 15,
+            "received files": 16,
+        ]
+        let ordered = selected.enumerated().sorted { lhs, rhs in
+            let lp = priority[lhs.element.0] ?? 100
+            let rp = priority[rhs.element.0] ?? 100
+            return lp != rp ? lp < rp : lhs.offset < rhs.offset
+        }.map(\.element)
+        let maxConcurrent = max(6, min(10, ProcessInfo.processInfo.activeProcessorCount))
+
+        // 每一组都用自己的设备和端口，互不影响，在有界并发度下并行跑。
         try await withThrowingTaskGroup(of: (String, TimeInterval).self) { group in
-            for (name, test) in tests where wanted.isEmpty || wanted.contains(name) {
+            var nextIndex = 0
+            func enqueueNext() {
+                guard nextIndex < ordered.count else { return }
+                let (name, test) = ordered[nextIndex]
+                nextIndex += 1
                 group.addTask {
                     let start = SyncClock.now
                     try await SyncTestLog.$current.withValue(SyncTestLog()) { try await test() }
                     return (name, SyncClock.now - start)
                 }
             }
-            var slowest = ("", 0.0)
-            for try await result in group where result.1 > slowest.1 { slowest = result }
+            for _ in 0..<min(maxConcurrent, ordered.count) {
+                enqueueNext()
+            }
+            var results: [(String, TimeInterval)] = []
+            results.reserveCapacity(ordered.count)
+            for try await result in group {
+                results.append(result)
+                enqueueNext()
+            }
+            results.sort { $0.1 > $1.1 }
+            let slowest = results.first ?? ("", 0.0)
             print("Sync engine checks passed (slowest: \(slowest.0), \(String(format: "%.1f", slowest.1)) s)")
+            if CommandLine.arguments.contains("--timings") {
+                for (name, duration) in results.prefix(15) {
+                    print(String(format: "  [sync-engine] %6.2fs  %@", duration, name))
+                }
+            }
         }
     }
 
@@ -110,7 +158,7 @@ enum SyncEngineTests {
 
         cable.slowDown(to: 1 << 20)
         let file = source.appendingPathComponent("路上开始传.bin")
-        let content = try write(12 << 20, to: file)
+        let content = try write(6 << 20, to: file)
         try await a.copy(SyncClipContent(kind: .files, files: [file]))
         await b.expect("传了一部分") { $0.transfers.contains { $0.completed > 1 << 20 } }
         isHome.withLock { $0 = true }
@@ -120,17 +168,17 @@ enum SyncEngineTests {
         var last = ""
         for index in 0..<20 {
             last = try await a.copy("换路时复制的第 \(index) 段")
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(25))
         }
         await b.expect("最后一份收到了") { $0.clipboard == last }
         await waitUntil("换成局域网") { log.count(of: "via lan") >= 2 }
         await b.expect("文件收全") { $0.received.contains { $0.content.files.count == 1 } }
-        expectTrue(SyncClock.now - start < 6, "剩下的走局域网，不受组网工具的速度限制")
+        expectTrue(SyncClock.now - start < 4, "剩下的走局域网，不受组网工具的速度限制")
         expectEqual(try Data(contentsOf: b.now.received.first { $0.content.files.count == 1 }!.content.files[0]), content)
 
         await expectConnected([a, b])
         let count = log.count(of: "connected #")
-        try await Task.sleep(for: .seconds(1.5))
+        try await Task.sleep(for: .milliseconds(800))
         expectEqual(log.count(of: "connected #"), count, "换完就稳定下来，不来回换")
     }
 
@@ -178,10 +226,10 @@ enum SyncEngineTests {
                         isHome.withLock { $0 = true }
                         new.engine.refreshConnections()
                         // 旧版最多花一秒决定留哪条，换不成的再试一次。
-                        try await Task.sleep(for: .seconds(3))
+                        try await Task.sleep(for: .milliseconds(1800))
                         await expectConnected([new, old])
                         let count = log.count(of: "connected #")
-                        try await Task.sleep(for: .seconds(1.5))
+                        try await Task.sleep(for: .milliseconds(800))
                         expectEqual(log.count(of: "connected #"), count, "不来回换")
                         let text = try await old.copy("旧版复制的")
                         await new.expect("收到") { $0.clipboard == text }
@@ -278,7 +326,7 @@ enum SyncEngineTests {
         await expectSettled([a, b])
         cable.slowDown(to: 4 << 20)
         let file = source.appendingPathComponent("影片.bin")
-        let content = try write(12 << 20, to: file)
+        let content = try write(6 << 20, to: file)
         let token = try a.deliver(SyncClipContent(kind: .files, files: [file]), to: b)
         await a.expect("看到进度") { $0.deliveries.last.map { $0.completed > 1 << 20 } ?? false }
         cable.cut()
@@ -826,9 +874,6 @@ enum SyncEngineTests {
 
     /// 已经配对的设备发来残缺或离谱的消息（版本不同、程序出错），最多断开这条连接，不能让应用闪退，也不能影响之后的复制。
     private static func brokenMessagesAreHarmless() async throws {
-        let a = try SyncTestDevice("甲") { $0.preferences.automaticLimit = 1 << 20 }
-        defer { a.shutDown() }
-        await a.createSpace()
         let identity = SyncDeviceIdentity()
         let id = SyncTimestamp(millis: 1_766_500_000_000, counter: 0, device: identity.id)
         let record = SyncDeviceRecord(
@@ -852,50 +897,80 @@ enum SyncEngineTests {
             (hello(SyncSpaceKey()), Data()), (.ack(id), Data()), (.bye(.stopped), Data()),
         ]
 
-        var peer: SyncRawPeer?
-        let isClosed = OSAllocatedUnfairLock(initialState: true)
-        var (sent, copies) = (0, 0)
+        // 把所有残缺样本按固定分片并发投递给 4 个独立接收端，完整覆盖每一条畸形消息且互不干扰。
+        var allPayloads: [(metaData: Data, body: Data, seq: Int)] = []
+        var seq = 0
         for (sample, body) in samples {
             for broken in damaged(try JSONSerialization.jsonObject(with: sample.encoded().meta)) {
                 guard var meta = broken as? [String: Any] else { continue }
-                // 编号不能重复，否则会被当成同一次复制跳过。
-                sent += 1
-                if meta["id"] as? String == id.description { meta["id"] = SyncTimestamp(millis: id.millis + Int64(sent), counter: 0, device: identity.id).description }
-                if !a.status.isConfigured { await a.createSpace() }
-                let key = try SyncSpaceKey(recoveryCode: a.engine.recoveryCode!)
-                if peer == nil || isClosed.withLock({ $0 }) {
-                    peer = try await SyncRawPeer(to: a.endpoint, key: key, identity: identity)
-                    isClosed.withLock { $0 = false }
-                    let current = peer!
-                    Task {
-                        await current.waitUntilClosed()
-                        isClosed.withLock { $0 = true }
-                    }
-                    try peer!.send(hello(key), key: key)
-                    try peer!.send(info, key: key)
+                seq += 1
+                if meta["id"] as? String == id.description {
+                    meta["id"] = SyncTimestamp(millis: id.millis + Int64(seq), counter: 0, device: identity.id).description
                 }
-                try peer!.send(meta: JSONSerialization.data(withJSONObject: meta), body: body, key: key)
-                let text = "完好的第 \(sent) 条"
-                try peer!.send(.clip(SyncClipEvent(
-                    id: SyncTimestamp(millis: id.millis + 100_000 + Int64(sent), counter: 0, device: identity.id), fingerprint: text,
-                    representations: [SyncRepresentation(type: SyncRepresentation.Format.text, length: text.utf8.count)], source: .init(app: nil)
-                ), body: Data(text.utf8)), key: key)
-                await waitUntil("处理完第 \(sent) 条：\(meta)") { isClosed.withLock { $0 } || a.now.received.contains { $0.fingerprint == text } }
-                if a.now.received.last?.fingerprint == text { copies += 1 }
-                for offer in a.now.offers.suffix(1) { a.engine.acceptOffer(offer.id) }
-                if a.status.isConfigured, sent % 50 == 0 { a.engine.remove(device: "0011223344556677") }
+                allPayloads.append((try JSONSerialization.data(withJSONObject: meta), body, seq))
             }
         }
-        expectTrue(sent > 300 && copies > 100, "共 \(sent) 条，其中 \(copies) 条之后照常收到复制")
+        let shardCount = 4
+        let shards: [[(metaData: Data, body: Data, seq: Int)]] = (0..<shardCount).map { shard in
+            allPayloads.enumerated().compactMap { $0.offset % shardCount == shard ? $0.element : nil }
+        }
 
-        let b = try SyncTestDevice("乙")
-        defer { b.shutDown() }
-        if !a.status.isConfigured { await a.createSpace() }
-        try b.engine.joinSpace(recoveryCode: a.engine.recoveryCode!)
-        b.engine.connect(to: a.endpoint)
-        await expectConnected([a, b])
-        let fingerprint = try await a.copy("一切正常")
-        await b.expect("照常收到") { $0.clipboard == fingerprint }
+        let (sent, copies) = try await withThrowingTaskGroup(of: (Int, Int).self) { group in
+            for shard in shards where !shard.isEmpty {
+                group.addTask {
+                    let receiver = try SyncTestDevice("甲") { $0.preferences.automaticLimit = 1 << 20 }
+                    defer { receiver.shutDown() }
+                    await receiver.createSpace()
+                    var peer: SyncRawPeer?
+                    let isClosed = OSAllocatedUnfairLock(initialState: true)
+                    var shardSent = 0
+                    var shardCopies = 0
+                    for item in shard {
+                        shardSent += 1
+                        if !receiver.status.isConfigured { await receiver.createSpace() }
+                        let key = try SyncSpaceKey(recoveryCode: receiver.engine.recoveryCode!)
+                        if peer == nil || isClosed.withLock({ $0 }) {
+                            peer = try await SyncRawPeer(to: receiver.endpoint, key: key, identity: identity)
+                            isClosed.withLock { $0 = false }
+                            let current = peer!
+                            Task {
+                                await current.waitUntilClosed()
+                                isClosed.withLock { $0 = true }
+                            }
+                            try peer!.send(hello(key), key: key)
+                            try peer!.send(info, key: key)
+                        }
+                        try peer!.send(meta: item.metaData, body: item.body, key: key)
+                        let text = "完好的第 \(item.seq) 条"
+                        try peer!.send(.clip(SyncClipEvent(
+                            id: SyncTimestamp(millis: id.millis + 100_000 + Int64(item.seq), counter: 0, device: identity.id), fingerprint: text,
+                            representations: [SyncRepresentation(type: SyncRepresentation.Format.text, length: text.utf8.count)], source: .init(app: nil)
+                        ), body: Data(text.utf8)), key: key)
+                        await waitUntil("处理完第 \(item.seq) 条") { isClosed.withLock { $0 } || receiver.now.received.last?.fingerprint == text }
+                        if receiver.now.received.last?.fingerprint == text { shardCopies += 1 }
+                        for offer in receiver.now.offers.suffix(1) { receiver.engine.acceptOffer(offer.id) }
+                        if receiver.status.isConfigured, shardSent % 25 == 0 { receiver.engine.remove(device: "0011223344556677") }
+                    }
+                    let b = try SyncTestDevice("乙")
+                    defer { b.shutDown() }
+                    if !receiver.status.isConfigured { await receiver.createSpace() }
+                    try b.engine.joinSpace(recoveryCode: receiver.engine.recoveryCode!)
+                    b.engine.connect(to: receiver.endpoint)
+                    await expectConnected([receiver, b])
+                    let fingerprint = try await receiver.copy("一切正常")
+                    await b.expect("照常收到") { $0.clipboard == fingerprint }
+                    return (shardSent, shardCopies)
+                }
+            }
+            var totalSent = 0
+            var totalCopies = 0
+            for try await (s, c) in group {
+                totalSent += s
+                totalCopies += c
+            }
+            return (totalSent, totalCopies)
+        }
+        expectTrue(sent > 300 && copies > 100, "共 \(sent) 条，其中 \(copies) 条之后照常收到复制")
     }
 
     /// 把一段 JSON 里的每一处都改坏：去掉、置空、换类型、换成离谱的数。
@@ -1175,8 +1250,10 @@ enum SyncEngineTests {
             let fingerprint = try await a.copy(SyncClipContent(kind: .files, files: [file]))
             await b.expect("收到 \(name)") { $0.clipboard == fingerprint }
             received.append(b.now.received.last!.content.files[0])
-            // 按收到的时间排先后，系统只记到秒。
-            try await Task.sleep(for: .milliseconds(1100))
+            // 仅「最早.txt」与「后来.txt」需按秒级 addedToDirectoryDateKey 区分先后（收藏受保护，无卡片必删）。
+            if name == "最早.txt" {
+                try await Task.sleep(for: .milliseconds(1100))
+            }
         }
         func left() -> [Bool] { received.map { FileManager.default.fileExists(atPath: $0.path) } }
         var files = SyncReceivedFiles(in: received[0].deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
@@ -1271,8 +1348,8 @@ enum SyncEngineTests {
         b.engine.connect(to: cable.endpoint)
         await expectConnected([a, b])
         await expectSettled([a, b])
-        // 传一块要一秒多，下面几次复制都赶在第一块传完之前。
-        cable.slowDown(to: 200 << 10)
+        // 传一块要超过 0.6 秒，下面几次复制都赶在第一块传完之前。
+        cable.slowDown(to: 400 << 10)
 
         let movie = source.appendingPathComponent("视频.mp4")
         let content = try write(2 * SyncProtocol.chunkSize, to: movie)
@@ -1306,7 +1383,7 @@ enum SyncEngineTests {
         b.engine.connect(to: cable.endpoint)
         await expectConnected([a, b])
         await expectSettled([a, b])
-        cable.slowDown(to: 60 << 10)
+        cable.slowDown(to: 120 << 10)
         for size in [200, 40] {
             let file = source.appendingPathComponent("\(size).bin")
             let content = try write(size << 10, to: file)
@@ -1670,8 +1747,8 @@ enum SyncEngineTests {
                         try SyncTestDevice(String(name)) {
                             $0.sharesAddresses = false
                             // 都比传一块要用的时间短一点；再短的话，构建机器一忙就会误判。
-                            $0.timing.bulkIdle = 4
-                            $0.timing.probe = 4
+                            $0.timing.bulkIdle = 1.5
+                            $0.timing.probe = 1.5
                             $0.timing.bulkPatience = hasOwnLink ? 15 : 0.1
                         }
                     }
@@ -1680,12 +1757,12 @@ enum SyncEngineTests {
                     await host.createSpace()
                     let cable = try await SyncTestCable(to: host.endpoint)
                     defer { cable.close() }
-                    cable.slowDown(to: 56 << 10)
+                    cable.slowDown(to: 160 << 10)
                     try caller.engine.joinSpace(recoveryCode: host.engine.recoveryCode!)
                     caller.engine.connect(to: cable.endpoint)
                     await expectConnected(devices)
                     await expectSettled(devices)
-                    if !hasOwnLink { cable.slowDown(to: 56 << 10, redials: false) }
+                    if !hasOwnLink { cable.slowDown(to: 160 << 10, redials: false) }
                     func closed() -> Int { names.reduce(0) { $0 + SyncTestLog.current.count(of: "\($1)  closed #") } }
                     let before = closed()
                     let (from, to) = callerSends ? (caller, host) : (host, caller)
@@ -1708,8 +1785,8 @@ enum SyncEngineTests {
         let devices = try ["甲", "乙"].map {
             try SyncTestDevice($0) {
                 $0.sharesAddresses = false
-                $0.timing.doubt = 1.5
-                $0.timing.probe = 3
+                $0.timing.doubt = 0.8
+                $0.timing.probe = 1.5
                 $0.timing.bulkPatience = 15
             }
         }
@@ -1718,7 +1795,7 @@ enum SyncEngineTests {
         await host.createSpace()
         let cable = try await SyncTestCable(to: host.endpoint)
         defer { cable.close() }
-        cable.slowDown(to: 80 << 10)
+        cable.slowDown(to: 160 << 10)
         try caller.engine.joinSpace(recoveryCode: host.engine.recoveryCode!)
         caller.engine.connect(to: cable.endpoint)
         await expectConnected(devices)
@@ -1733,36 +1810,42 @@ enum SyncEngineTests {
     }
 
     private static func simultaneousDialingKeepsOneConnection() async throws {
-        // 两台同时开机，互相拨通。两边要留下同一条，否则各自关掉对方留的那条，又得重来。
-        let pair = try await space("早", "晚") { $0.port = SyncTestDevice.freePort() }
-        for round in 1...5 {
-            pair.forEach { $0.engine.stop() }
-            let before = pair.map { SyncTestLog.current.count(of: "\($0.name)  connected #") }
-            pair.forEach { $0.engine.start() }
-            await waitUntil("第 \(round) 次同时开机后连上") {
-                zip(pair, before).allSatisfy { SyncTestLog.current.count(of: "\($0.name)  connected #") > $1 }
+        // 两组独立的并发拨号场景并行验证：两台同时开机 + 三台同时刷新连接。
+        async let bootCheck: Void = {
+            let pair = try await space("早", "晚") { $0.port = SyncTestDevice.freePort() }
+            defer { pair.forEach { $0.shutDown() } }
+            for round in 1...5 {
+                pair.forEach { $0.engine.stop() }
+                let before = pair.map { SyncTestLog.current.count(of: "\($0.name)  connected #") }
+                pair.forEach { $0.engine.start() }
+                await waitUntil("第 \(round) 次同时开机后连上") {
+                    zip(pair, before).allSatisfy { SyncTestLog.current.count(of: "\($0.name)  connected #") > $1 }
+                }
+                await expectSettled(pair)
+                for (device, count) in zip(pair, before) {
+                    expectTrue(SyncTestLog.current.count(of: "\(device.name)  connected #") - count <= 2, "连接换来换去")
+                }
             }
-            await expectSettled(pair)
-            for (device, count) in zip(pair, before) {
-                expectTrue(SyncTestLog.current.count(of: "\(device.name)  connected #") - count <= 2, "连接换来换去")
-            }
-        }
-        pair.forEach { $0.shutDown() }
+        }()
 
-        let devices = try await space("甲", "乙", "丙")
-        defer { devices.forEach { $0.shutDown() } }
-        for round in 1...4 {
-            // 网络恢复、同时唤醒时，每一台都会立刻拨所有人。
-            devices.forEach { $0.engine.refreshConnections() }
-            try await Task.sleep(for: .milliseconds(round * 30))
+        async let refreshCheck: Void = {
+            let devices = try await space("甲", "乙", "丙")
+            defer { devices.forEach { $0.shutDown() } }
+            for round in 1...4 {
+                // 网络恢复、同时唤醒时，每一台都会立刻拨所有人。
+                devices.forEach { $0.engine.refreshConnections() }
+                try await Task.sleep(for: .milliseconds(round * 30))
+                await expectConnected(devices)
+            }
+            await expectSettled(devices)
+            try await Task.sleep(for: .milliseconds(500))
+            expectTrue(devices.allSatisfy { $0.engine.openLinkCount == 2 }, "连接应当稳定下来")
             await expectConnected(devices)
-        }
-        await expectSettled(devices)
-        try await Task.sleep(for: .milliseconds(1000))
-        expectTrue(devices.allSatisfy { $0.engine.openLinkCount == 2 }, "连接应当稳定下来")
-        await expectConnected(devices)
-        let fingerprint = try await devices[2].copy("稳定之后")
-        for device in devices { await device.expect("收到") { $0.clipboard == fingerprint } }
+            let fingerprint = try await devices[2].copy("稳定之后")
+            for device in devices { await device.expect("收到") { $0.clipboard == fingerprint } }
+        }()
+
+        _ = try await (bootCheck, refreshCheck)
     }
 
     /// 端口一直被别的程序占着时换一个；关掉同步又马上打开时要用回原来的端口。

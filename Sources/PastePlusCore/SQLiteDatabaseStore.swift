@@ -1033,7 +1033,12 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
             try execute("DELETE FROM todos")
             try execute("DELETE FROM qr_codes")
             try execute("DELETE FROM settings")
-            for persistent in sourceDatabase.records { try insertPersistentRecord(persistent) }
+            for persistent in sourceDatabase.records {
+                guard ClipboardKind(rawValue: persistent.kindRawValue) != nil else {
+                    throw SQLiteDatabaseError.migrationVerificationFailed(L("记录 \(persistent.id) 的类型无效", "Invalid kind for record \(persistent.id)"))
+                }
+            }
+            try insertPersistentRecordsBatch(sourceDatabase.records)
             for todo in sourceDatabase.todos { try insertPersistentTodo(todo) }
             for qr in sourceDatabase.qrCodes { try insertPersistentQRCode(qr) }
             try execute(
@@ -1775,6 +1780,10 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         return normalizeSearch(base)
     }
 
+    private static let upsertRecordSQL =
+        "INSERT INTO clipboard_records(\(recordColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        + "ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,preview=excluded.preview,text=excluded.text,url_string=excluded.url_string,image_path=excluded.image_path,source_name=excluded.source_name,source_bundle=excluded.source_bundle,content_hash=excluded.content_hash,created_at=excluded.created_at,last_used_at=excluded.last_used_at,text_bytes=excluded.text_bytes,image_bytes=excluded.image_bytes,search_text=excluded.search_text,favorited_at=excluded.favorited_at,ocr_text=excluded.ocr_text,ocr_indexed_at=excluded.ocr_indexed_at,has_rich_text=excluded.has_rich_text,source_device_id=excluded.source_device_id,source_device_name=excluded.source_device_name"
+
     private func insertOrReplaceRecord(_ record: ClipboardRecord) throws {
         var storedRecord = record
         if let path = record.imagePath {
@@ -1784,10 +1793,42 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         let imageBytes = storedRecord.imagePath.flatMap { fileSize(path: $0, under: imageDirectory) } ?? 0
         let computedSearchText = searchText(for: storedRecord)
         try execute(
-            "INSERT INTO clipboard_records(\(Self.recordColumns)) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-                + "ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,preview=excluded.preview,text=excluded.text,url_string=excluded.url_string,image_path=excluded.image_path,source_name=excluded.source_name,source_bundle=excluded.source_bundle,content_hash=excluded.content_hash,created_at=excluded.created_at,last_used_at=excluded.last_used_at,text_bytes=excluded.text_bytes,image_bytes=excluded.image_bytes,search_text=excluded.search_text,favorited_at=excluded.favorited_at,ocr_text=excluded.ocr_text,ocr_indexed_at=excluded.ocr_indexed_at,has_rich_text=excluded.has_rich_text,source_device_id=excluded.source_device_id,source_device_name=excluded.source_device_name",
+            Self.upsertRecordSQL,
             bindings: recordBindings(storedRecord, textBytes: textBytes, imageBytes: imageBytes, searchText: computedSearchText)
         )
+    }
+
+    private func insertPersistentRecordsBatch(_ records: [PersistentClipboardRecord]) throws {
+        guard !records.isEmpty else { return }
+        try requireOpen()
+        guard let db = database else { return }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, Self.upsertRecordSQL, -1, &statement, nil) == SQLITE_OK else {
+            throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(statement) }
+        for persistent in records {
+            var storedRecord = persistent.domainRecord
+            if let path = storedRecord.imagePath {
+                storedRecord.imagePath = normalizeStoredPath(path, under: imageDirectory)
+            }
+            let textBytes = Int64(storedRecord.text?.utf8.count ?? 0)
+            let imageBytes = storedRecord.imagePath.flatMap { fileSize(path: $0, under: imageDirectory) } ?? 0
+            let computedSearchText = searchText(for: storedRecord)
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+            try Self.bindRaw(
+                db,
+                bindings: recordBindings(storedRecord, textBytes: textBytes, imageBytes: imageBytes, searchText: computedSearchText),
+                to: statement
+            )
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { break }
+                if step == SQLITE_ROW { continue }
+                throw SQLiteDatabaseError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+            }
+        }
     }
 
     private func validateIncomingRecord(
@@ -1824,13 +1865,6 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         guard width.int64Value * height.int64Value <= limits.maximumImagePixels else {
             throw SQLiteDatabaseError.recordRejected(L("图片超过像素预算", "Image exceeds pixel budget"))
         }
-    }
-
-    private func insertPersistentRecord(_ record: PersistentClipboardRecord) throws {
-        guard ClipboardKind(rawValue: record.kindRawValue) != nil else {
-            throw SQLiteDatabaseError.migrationVerificationFailed(L("记录 \(record.id) 的类型无效", "Invalid kind for record \(record.id)"))
-        }
-        try insertOrReplaceRecord(record.domainRecord)
     }
 
     private func insertTodo(_ todo: TodoItem) throws {
@@ -1897,6 +1931,27 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         let settings: PersistentSettings
     }
 
+    private static func uuidPrecedes(_ lhs: UUID, _ rhs: UUID) -> Bool {
+        let a = lhs.uuid
+        let b = rhs.uuid
+        if a.0 != b.0 { return a.0 < b.0 }
+        if a.1 != b.1 { return a.1 < b.1 }
+        if a.2 != b.2 { return a.2 < b.2 }
+        if a.3 != b.3 { return a.3 < b.3 }
+        if a.4 != b.4 { return a.4 < b.4 }
+        if a.5 != b.5 { return a.5 < b.5 }
+        if a.6 != b.6 { return a.6 < b.6 }
+        if a.7 != b.7 { return a.7 < b.7 }
+        if a.8 != b.8 { return a.8 < b.8 }
+        if a.9 != b.9 { return a.9 < b.9 }
+        if a.10 != b.10 { return a.10 < b.10 }
+        if a.11 != b.11 { return a.11 < b.11 }
+        if a.12 != b.12 { return a.12 < b.12 }
+        if a.13 != b.13 { return a.13 < b.13 }
+        if a.14 != b.14 { return a.14 < b.14 }
+        return a.15 < b.15
+    }
+
     private func migrationDigest(
         records: [PersistentClipboardRecord],
         todos: [PersistentTodoItem],
@@ -1904,9 +1959,9 @@ public final class SQLiteDatabaseStore: @unchecked Sendable {
         settings: PersistentSettings
     ) throws -> String {
         let canonical = MigrationCanonical(
-            records: records.stableSorted { $0.id.uuidString < $1.id.uuidString },
-            todos: todos.stableSorted { $0.id.uuidString < $1.id.uuidString },
-            qrCodes: qrCodes.stableSorted { $0.id.uuidString < $1.id.uuidString },
+            records: records.stableSorted { Self.uuidPrecedes($0.id, $1.id) },
+            todos: todos.stableSorted { Self.uuidPrecedes($0.id, $1.id) },
+            qrCodes: qrCodes.stableSorted { Self.uuidPrecedes($0.id, $1.id) },
             // Legacy JSON may carry stale compatibility fields while representing the same
             // domain settings. Canonicalize them before comparing source and SQLite payloads.
             settings: PersistentSettings(settings: settings.domainSettings)

@@ -10,40 +10,55 @@ enum ScrollingCaptureScenarioTests {
     private static let defaultWidth = 160
     private static let defaultViewHeight = 240
 
-    static func runAll() {
-        var failures: [String] = []
-        let scenarios: [(String, () -> String?)] = [
-            ("PlainArticleLight_SteadySlow", plainArticleLightSteadySlow),
-            ("PlainArticleDark_SteadySlow", plainArticleDarkSteadySlow),
-            ("PlainArticleLight_FastSlowAlternating", plainArticleLightFastSlowAlternating),
-            ("PlainArticleLight_JumpOverViewportThenRewind", plainArticleLightJumpOverViewportThenRewind),
-            ("PlainArticleLight_MidScrollRewindUpThenDown", plainArticleLightMidScrollRewindUpThenDown),
-            ("PlainArticleLight_PauseSeveralFrames", plainArticleLightPauseSeveralFrames),
-            ("PlainArticleDark_BottomRepeatedFrames", plainArticleDarkBottomRepeatedFrames),
-            ("PlainArticleLight_ReachHeightLimit", plainArticleLightReachHeightLimit),
-            ("PlainArticleLight_TrackpadMicroScroll", plainArticleLightTrackpadMicroScroll),
-            ("FixedDarkHeader_FastSlowAlternating", fixedDarkHeaderFastSlowAlternating),
-            ("FixedDarkHeader_JumpOverViewportThenRewind", fixedDarkHeaderJumpOverViewportThenRewind),
-            ("DelayedStickyNav_SteadyModerate", delayedStickyNavSteadyModerate),
-            ("ShrinkingStickyHeader_SteadyModerate", shrinkingStickyHeaderSteadyModerate),
-            ("FixedBottomInputBar_MidScrollRewindUpThenDown", fixedBottomInputBarMidScrollRewindUpThenDown),
-            ("FixedBottomInputBarDark_BottomRepeatedFrames", fixedBottomInputBarDarkBottomRepeatedFrames),
-            ("FixedHeaderAndFooter_FastSlowAlternating", fixedHeaderAndFooterFastSlowAlternating),
-            ("FixedNarrowSidebar_SteadyModerate", fixedNarrowSidebarSteadyModerate),
-            ("FixedHalfWidthSidebar_FastSlowAlternating", fixedHalfWidthSidebarFastSlowAlternating),
-            ("UniformSimilarTable_SteadySlow", uniformSimilarTableSteadySlow),
-            ("IdenticalRepeatingRows_AmbiguousMustReportGap", identicalRepeatingRowsAmbiguousMustReportGap),
-            ("SparseChatBubbles_FastSlowAlternating", sparseChatBubblesFastSlowAlternating),
-            ("LargeBlankWithinViewport_SteadyModerate", largeBlankWithinViewportSteadyModerate),
-            ("FullViewportBlankGap_AmbiguousMustReportGap", fullViewportBlankGapAmbiguousMustReportGap),
-            ("CodeViewDark_SteadySlow", codeViewDarkSteadySlow),
-            ("AnimatedRegion_PauseAndScroll", animatedRegionPauseAndScroll)
-        ]
+    /// 全部 25 个互相独立的场景测试条目，按耗时降序（LPT）排列以便并发调度消除长尾。
+    static let scenarioTasks: [(name: String, run: @Sendable () -> String?)] = [
+        ("PlainArticleLight_ReachHeightLimit", plainArticleLightReachHeightLimit),
+        ("PlainArticleLight_TrackpadMicroScroll", plainArticleLightTrackpadMicroScroll),
+        ("PlainArticleLight_SteadySlow", plainArticleLightSteadySlow),
+        ("PlainArticleDark_SteadySlow", plainArticleDarkSteadySlow),
+        ("CodeViewDark_SteadySlow", codeViewDarkSteadySlow),
+        ("UniformSimilarTable_SteadySlow", uniformSimilarTableSteadySlow),
+        ("PlainArticleLight_MidScrollRewindUpThenDown", plainArticleLightMidScrollRewindUpThenDown),
+        ("PlainArticleLight_FastSlowAlternating", plainArticleLightFastSlowAlternating),
+        ("LargeBlankWithinViewport_SteadyModerate", largeBlankWithinViewportSteadyModerate),
+        ("PlainArticleLight_JumpOverViewportThenRewind", plainArticleLightJumpOverViewportThenRewind),
+        ("FullViewportBlankGap_AmbiguousMustReportGap", fullViewportBlankGapAmbiguousMustReportGap),
+        ("DelayedStickyNav_SteadyModerate", delayedStickyNavSteadyModerate),
+        ("FixedHalfWidthSidebar_FastSlowAlternating", fixedHalfWidthSidebarFastSlowAlternating),
+        ("FixedBottomInputBar_MidScrollRewindUpThenDown", fixedBottomInputBarMidScrollRewindUpThenDown),
+        ("SparseChatBubbles_FastSlowAlternating", sparseChatBubblesFastSlowAlternating),
+        ("ShrinkingStickyHeader_SteadyModerate", shrinkingStickyHeaderSteadyModerate),
+        ("PlainArticleLight_PauseSeveralFrames", plainArticleLightPauseSeveralFrames),
+        ("AnimatedRegion_PauseAndScroll", animatedRegionPauseAndScroll),
+        ("FixedDarkHeader_FastSlowAlternating", fixedDarkHeaderFastSlowAlternating),
+        ("FixedNarrowSidebar_SteadyModerate", fixedNarrowSidebarSteadyModerate),
+        ("PlainArticleDark_BottomRepeatedFrames", plainArticleDarkBottomRepeatedFrames),
+        ("FixedHeaderAndFooter_FastSlowAlternating", fixedHeaderAndFooterFastSlowAlternating),
+        ("FixedDarkHeader_JumpOverViewportThenRewind", fixedDarkHeaderJumpOverViewportThenRewind),
+        ("IdenticalRepeatingRows_AmbiguousMustReportGap", identicalRepeatingRowsAmbiguousMustReportGap),
+        ("FixedBottomInputBarDark_BottomRepeatedFrames", fixedBottomInputBarDarkBottomRepeatedFrames)
+    ]
 
-        for (_, run) in scenarios {
-            if let error = run() {
-                failures.append(error)
-            }
+    static func runAll() {
+        let scenarios = scenarioTasks
+        let showTimings = CommandLine.arguments.contains("--timings")
+        let timer = TestTimer()
+        let suiteStart = ContinuousClock.now
+        nonisolated(unsafe) let errors = UnsafeMutablePointer<String?>.allocate(capacity: scenarios.count)
+        errors.initialize(repeating: nil, count: scenarios.count)
+        defer {
+            errors.deinitialize(count: scenarios.count)
+            errors.deallocate()
+        }
+        DispatchQueue.concurrentPerform(iterations: scenarios.count) { index in
+            let (name, run) = scenarios[index]
+            let t0 = ContinuousClock.now
+            errors[index] = run()
+            timer.record(name, duration: t0.duration(to: .now))
+        }
+        let failures = (0..<scenarios.count).compactMap { errors[$0] }
+        if showTimings {
+            timer.printSummary(label: "ScrollingCaptureScenarioTests", totalDuration: suiteStart.duration(to: .now), verbose: true)
         }
 
         expectTrue(
@@ -86,6 +101,11 @@ enum ScrollingCaptureScenarioTests {
         let r: UInt8
         let g: UInt8
         let b: UInt8
+
+        @inline(__always)
+        var packedRGBA: UInt32 {
+            UInt32(r) | (UInt32(g) << 8) | (UInt32(b) << 16) | 0xFF00_0000
+        }
     }
 
     private struct PixelRect {
@@ -104,11 +124,21 @@ enum ScrollingCaptureScenarioTests {
         let height: Int
         var rgba: [UInt8]
 
+        init(width: Int, height: Int, rgba: [UInt8]) {
+            self.width = width
+            self.height = height
+            self.rgba = rgba
+        }
+
         init(width: Int, height: Int, background: Rgb) {
             self.width = width
             self.height = height
-            self.rgba = [UInt8](repeating: 0, count: width * height * 4)
-            fillRect(x: 0, y: 0, w: width, h: height, color: background)
+            self.rgba = [UInt8](unsafeUninitializedCapacity: width * height * 4) { buffer, initializedCount in
+                let pixel = background.packedRGBA
+                let words = UnsafeMutableRawBufferPointer(buffer).bindMemory(to: UInt32.self)
+                words.initialize(repeating: pixel)
+                initializedCount = width * height * 4
+            }
         }
 
         func setPixel(x: Int, y: Int, color: Rgb) {
@@ -126,14 +156,19 @@ enum ScrollingCaptureScenarioTests {
             let x1 = min(width, x + w)
             let y1 = min(height, y + h)
             guard x0 < x1, y0 < y1 else { return }
-            for py in y0..<y1 {
-                let rowBase = py * width * 4
-                for px in x0..<x1 {
-                    let i = rowBase + px * 4
-                    rgba[i] = color.r
-                    rgba[i + 1] = color.g
-                    rgba[i + 2] = color.b
-                    rgba[i + 3] = 255
+            let spanPixels = x1 - x0
+            let spanBytes = spanPixels * 4
+            let pixel = color.packedRGBA
+            let strideBytes = width * 4
+            rgba.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                let firstRowPtr = base.advanced(by: y0 * strideBytes + x0 * 4)
+                let firstWords = firstRowPtr.assumingMemoryBound(to: UInt32.self)
+                for i in 0..<spanPixels { firstWords[i] = pixel }
+                if y0 + 1 < y1 {
+                    for py in (y0 + 1)..<y1 {
+                        memcpy(base.advanced(by: py * strideBytes + x0 * 4), firstRowPtr, spanBytes)
+                    }
                 }
             }
         }
@@ -144,14 +179,19 @@ enum ScrollingCaptureScenarioTests {
             let x1 = min(self.width, x + w)
             let y1 = min(self.height, y + h)
             guard x0 < x1, y0 < y1 else { return }
-            for py in y0..<y1 {
-                let localY = py - y
-                for px in x0..<x1 {
-                    let localX = px - x
-                    let inWordGap = ((localX + seedPhase) % 19) >= 16
-                    let stroke = ((localX * 5 + localY * 3 + seedPhase) % 7) != 0
-                    if !inWordGap && stroke {
-                        setPixel(x: px, y: py, color: ink)
+            let pixel = ink.packedRGBA
+            let stridePixels = self.width
+            rgba.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt32.self) else { return }
+                for py in y0..<y1 {
+                    let localY = py - y
+                    let rowPtr = base.advanced(by: py * stridePixels)
+                    let yTerm = localY * 3 + seedPhase
+                    for px in x0..<x1 {
+                        let localX = px - x
+                        if ((localX + seedPhase) % 19) < 16 && ((localX * 5 + yTerm) % 7) != 0 {
+                            rowPtr[px] = pixel
+                        }
                     }
                 }
             }
@@ -172,32 +212,47 @@ enum ScrollingCaptureScenarioTests {
             let byteCount = count * width * 4
             let srcStart = srcY * source.width * 4
             let dstStart = dstY * width * 4
-            rgba.replaceSubrange(dstStart..<(dstStart + byteCount), with: source.rgba[srcStart..<(srcStart + byteCount)])
+            source.rgba.withUnsafeBytes { srcRaw in
+                rgba.withUnsafeMutableBytes { dstRaw in
+                    guard let s = srcRaw.baseAddress, let d = dstRaw.baseAddress else { return }
+                    memcpy(d.advanced(by: dstStart), s.advanced(by: srcStart), byteCount)
+                }
+            }
         }
 
         func blitRect(from source: PixelCanvas, srcX: Int, srcY: Int, dstX: Int, dstY: Int, w: Int, h: Int) {
-            for dy in 0..<h {
-                let sy = srcY + dy
-                let ty = dstY + dy
-                guard sy >= 0, sy < source.height, ty >= 0, ty < height else { continue }
-                for dx in 0..<w {
-                    let sx = srcX + dx
-                    let tx = dstX + dx
-                    guard sx >= 0, sx < source.width, tx >= 0, tx < width else { continue }
-                    let si = (sy * source.width + sx) * 4
-                    let ti = (ty * width + tx) * 4
-                    rgba[ti] = source.rgba[si]
-                    rgba[ti + 1] = source.rgba[si + 1]
-                    rgba[ti + 2] = source.rgba[si + 2]
-                    rgba[ti + 3] = 255
+            let dxStart = max(0, max(-srcX, -dstX))
+            let dxEnd = min(w, min(source.width - srcX, width - dstX))
+            let dyStart = max(0, max(-srcY, -dstY))
+            let dyEnd = min(h, min(source.height - srcY, height - dstY))
+            guard dxStart < dxEnd, dyStart < dyEnd else { return }
+            let copyBytes = (dxEnd - dxStart) * 4
+            let srcStride = source.width * 4
+            let dstStride = width * 4
+            source.rgba.withUnsafeBytes { srcRaw in
+                rgba.withUnsafeMutableBytes { dstRaw in
+                    guard let s = srcRaw.baseAddress, let d = dstRaw.baseAddress else { return }
+                    for dy in dyStart..<dyEnd {
+                        let sOff = (srcY + dy) * srcStride + (srcX + dxStart) * 4
+                        let dOff = (dstY + dy) * dstStride + (dstX + dxStart) * 4
+                        memcpy(d.advanced(by: dOff), s.advanced(by: sOff), copyBytes)
+                    }
                 }
             }
         }
 
         func sliceRows(startY: Int, rowCount: Int) -> PixelCanvas {
-            let out = PixelCanvas(width: width, height: rowCount, background: Rgb(r: 0, g: 0, b: 0))
-            out.blitRows(from: self, srcY: startY, dstY: 0, rowCount: rowCount)
-            return out
+            let byteCount = rowCount * width * 4
+            let startByte = startY * width * 4
+            let sliced = [UInt8](unsafeUninitializedCapacity: byteCount) { dst, initializedCount in
+                rgba.withUnsafeBytes { src in
+                    if let s = src.baseAddress, let d = dst.baseAddress {
+                        memcpy(d, s.advanced(by: startByte), byteCount)
+                    }
+                }
+                initializedCount = byteCount
+            }
+            return PixelCanvas(width: width, height: rowCount, rgba: sliced)
         }
 
         func toPixelBuffer() -> ScrollingCapturePixelBuffer {
@@ -227,15 +282,21 @@ enum ScrollingCaptureScenarioTests {
                 let baseR = darkTheme ? rng.nextRange(40, 130) : rng.nextRange(70, 190)
                 let baseG = darkTheme ? rng.nextRange(50, 150) : rng.nextRange(80, 200)
                 let baseB = darkTheme ? rng.nextRange(70, 180) : rng.nextRange(90, 215)
-                var py = 0
-                while py < h && y + py < height {
-                    for px in 0..<cardW {
-                        let r = UInt8((baseR + px * 3 + py * 2 + phase) % 256)
-                        let g = UInt8((baseG + py * 5 + (px ^ py) + phase) % 256)
-                        let b = UInt8((baseB + px * 2 + py * 4 + phase) % 256)
-                        canvas.setPixel(x: cardX + px, y: y + py, color: Rgb(r: r, g: g, b: b))
+                let maxPy = min(h, height - y)
+                let maxPx = min(cardW, width - cardX)
+                if maxPy > 0, maxPx > 0 {
+                    canvas.rgba.withUnsafeMutableBytes { raw in
+                        guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt32.self) else { return }
+                        for py in 0..<maxPy {
+                            let rowPtr = base.advanced(by: (y + py) * width + cardX)
+                            for px in 0..<maxPx {
+                                let r = UInt32((baseR + px * 3 + py * 2 + phase) & 0xFF)
+                                let g = UInt32((baseG + py * 5 + (px ^ py) + phase) & 0xFF)
+                                let b = UInt32((baseB + px * 2 + py * 4 + phase) & 0xFF)
+                                rowPtr[px] = r | (g << 8) | (b << 16) | 0xFF00_0000
+                            }
+                        }
                     }
-                    py += 1
                 }
                 y += h + rng.nextRange(8, 14)
             } else if kind == 1 && y + 26 < height {
@@ -576,6 +637,19 @@ enum ScrollingCaptureScenarioTests {
     ) -> Bool {
         let aBase = actualY * width * 4
         let eBase = expectedY * width * 4
+        if ignoredMask == nil {
+            let startOff = compareStartX * 4
+            let byteCount = (compareEndX - compareStartX) * 4
+            if byteCount > 0 {
+                let identical = actual.withUnsafeBytes { aRaw in
+                    expected.withUnsafeBytes { eRaw in
+                        guard let aPtr = aRaw.baseAddress, let ePtr = eRaw.baseAddress else { return false }
+                        return memcmp(aPtr.advanced(by: aBase + startOff), ePtr.advanced(by: eBase + startOff), byteCount) == 0
+                    }
+                }
+                if identical { return true }
+            }
+        }
         for x in compareStartX..<compareEndX {
             if let mask = ignoredMask, mask.contains(x: x, y: actualY) { continue }
             let ai = aBase + x * 4
@@ -632,11 +706,23 @@ enum ScrollingCaptureScenarioTests {
         let endX = compareEndX ?? width
         let heightDelta = actual.height - expected.height
         let commonHeight = min(actual.height, expected.height)
+        let actualRGBA = actual.rgba
+
+        if heightDelta == 0 && !accumulator.hasCoverageGap && ignoredMask == nil && compareStartX == 0 && endX == width {
+            let totalBytes = commonHeight * width * 4
+            let identical = actualRGBA.withUnsafeBytes { aRaw in
+                expected.rgba.withUnsafeBytes { eRaw in
+                    guard let aPtr = aRaw.baseAddress, let ePtr = eRaw.baseAddress else { return false }
+                    return memcmp(aPtr, ePtr, totalBytes) == 0
+                }
+            }
+            if identical { return nil }
+        }
 
         var firstMismatch: Int?
         for y in 0..<commonHeight {
             if !rowsMatch(
-                actual: actual.rgba,
+                actual: actualRGBA,
                 actualY: y,
                 expected: expected.rgba,
                 expectedY: y,

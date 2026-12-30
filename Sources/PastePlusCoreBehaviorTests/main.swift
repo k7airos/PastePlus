@@ -57,274 +57,351 @@ struct PastePlusCoreBehaviorTests {
             return
         }
         if CommandLine.arguments.contains("--sync-discovery") { return try await SyncEngineTests.devicesFindEachOtherOnTheLocalNetwork() }
-        try await SyncBehaviorTests.runAll()
-        if CommandLine.arguments.contains("--sync") { return }
-        captureInteractionPolicies()
-        recordPreviewPlacement()
-        recordPreviewKeys()
-        recordPreviewImageSizes()
-        recordPreviewText()
-        try urlTextIsClassifiedAsLink()
-        try plainTextIsClassifiedAsText()
-        try filePathsAreStoredAsFileRecords()
-        try sqliteFileRecordsRoundTripAndFilterByKind()
-        try duplicateClipboardContentIsIgnored()
-        try clipboardHistoryBudgetUpsertsAndBounds()
-        try emptyClipboardPayloadsAreRejected()
-        try oversizedClipboardTextIsRejected()
-        try invalidClipboardImageIsRejected()
-        try clipboardSourceDataRoundTripsWithoutFlattening()
-        try clipboardSourceDataCountsTowardBudgetsAndCleanup()
-        try clipboardSourceDataReferencesPreviewAndIgnoresCommodityFormats()
-        try clipboardLegacyAdobeFormatsRoundTripForSmallArtwork()
-        try clipboardEphemeralAndPromiseTypesAreExcludedFromSnapshots()
-        try clipboardPDFArtworkPreviewAndDetection()
-        try clipboardFirstNonEmptyDataReadsOnceWithoutForceUnwrap()
-        clotheslineDropQuartzYConversion()
-        try persistenceStoreRecoversFromBackup()
-        try sqliteStoreMigratesAndPagesWithoutDataLoss()
-        try sqliteSearchKeepsSubsequenceSemanticsAndRejectsStaleCleanup()
-        try historySearchRanksMatchesBeforeRecencyAndPages()
-        try historySearchAppendsSourceApplicationMatchesAfterContent()
-        try historyLimitsValidateAndExposeRisk()
-        try historyBudgetInputValidationIsStrict()
-        try sqliteIncrementalCRUDAndMigrationRollback()
-        try sqliteUpdateLastUsedPromotesRecordToFront()
-        try sqliteUpdateLastUsedPreservesOrderWhenRequested()
-        try menuBarIconSettingDefaultsAndPersists()
-        try historyPanelItemsMergeGroupsIntoTimeline()
-        try historyPanelItemsListTodosQRCodesAndExpandedMembers()
-        historyPanelItemsHoldPlacesForUnfinishedContent()
-        try sqliteDuplicatesKeepKnownSourceAndLatestTime()
-        try clipboardGroupPaletteRotatesAndNamesGroups()
-        try sqliteGroupsStoreMembersAndCascade()
-        try sqliteGroupedRecordsAreProtectedFromCleanup()
-        try sqliteCollectingUpsertAddsToGroupAndKeepsDuplicates()
-        try themeSurfaceSolidityIsPerThemeAndPersists()
-        try twoLayerThemeStyleAndPalettePersistenceAndMigration()
-        try nativeLiquidGlassPreferencePersistsAndFollowsOpacityPolicy()
-        try clotheslineRailSoftnessDefaultsAndPersistence()
-        try panelBackdropSettingsDefaultAndPersistenceRoundTrip()
-        panelBackdropCropRectAndScrimCalculations()
-        try sqliteLargeHistoryOpensWithBoundedPage()
-        try sqliteImageBudgetDeletesCommittedOrphanImmediately()
-        try favoritesMigratePersistAndKeepStablePaging()
-        try favoritesSurviveCleanupAndProtectSharedImages()
-        try clearHistoryKeepsFavoritesAndTheirImages()
-        try favoriteHotKeysDefaultPersistAndResolveConflicts()
-        try quickActionsMigrateAndPersist()
-        try quickActionsQueryCompleteHistoryBySource()
-        try quickActionDownloadsPreserveContentAndAvoidOverwrites()
-        try exportDirectoryPathRoundTripAndLegacyDecode()
-        try exportDirectoryResolutionAndFallback()
-        try directSaveDirectoryResolutionRequiresConfiguredWritablePath()
-        try markdownExportDirectoryPathRoundTripAndLegacyDecode()
-        try sqliteFetchAllGroupMembersReturnsMoreThan200InPanelOrder()
-        try collectionMarkdownExportProducesFolderWithOrderAndImages()
-        try sqliteUpsertCanonicalIDOnDedupAndFetchById()
-        boundedWorkGateNeverExceedsCapacity()
-        try retentionCleanupDeletesExpiredRecordsAndImageFiles()
-        try todoConversionPreservesMetadata()
-        try todoConversionUsesEditedTitle()
-        todoTitleRenameTrimsInputAndRejectsEmptyTitle()
-        standaloneTodoDefaultsAreNormalized()
-        todoFiltersAndSortsByCompletionAndDueDate()
-        todoDueStateDistinguishesOverdueAndToday()
-        try qrCodeDefaultContentUsesTextAndLinksOnly()
-        try qrCodeFileStoreWritesPNGAndMetadata()
-        try persistentDatabaseDefaultsMissingQRCodes()
-        try persistentClipboardRecordDefaultsMissingSourceApplication()
-        supportPathMigrationRewritesLegacyAbsoluteImagePaths()
-        screenRecordSettingsClampAndDecodeDefaults()
-        screenRecordAutoZoomSettingsDecodeDefaults()
-        screenRecordAutoZoomSensitivityChangesShotSplitting()
-        screenRecordAutoZoomSkipsSmallSelectionsAndEmptyTelemetry()
-        screenRecordAutoZoomClustersClicksByTimeAndSpace()
-        screenRecordAutoZoomHandlesDragTypingAndScroll()
-        screenRecordAutoZoomCameraTrackStaysInBoundsWithoutOvershoot()
-        screenRecordTelemetryRetimesToFirstVideoFrame()
-        screenRecordAutoZoomCameraEasesAndLandsOnTime()
-        screenCaptureGeometryMapsSelectionLocalAndSourceRect()
-        screenRecordClickPulseAndKeyHUDLogic()
-        menuBarPresentationUsesVisibleIcon()
-        menuBarDropdownTabsMatchUnifiedHistoryTabs()
-        menuBarDropdownAnchorCentersBelowStatusItem()
-        menuBarDropdownAnchorClampsToScreenEdges()
-        cursorPanelAnchorFlipsToFitAroundPointer()
-        historyDeleteConfirmationDefaultsToCurrentTab()
-        historyDeleteConfirmationScopesFavoritesAndAll()
-        agentCallerApprovalDefaultsAreFailSafe()
-        menuBarDropdownTabsCycleWithTab()
-        panelPresentationUsesDrawersAndAutoHide()
-        settingsChangePolicyReportsOnlyAffectedCapabilities()
-        themeSettingDefaultsAndMigratesLegacyAppearance()
-        launchAtLoginStatusProvidesSwitchSemantics()
-        pinnedPanelDisablesAutoHide()
-        childInteractionsSuspendAutoHide()
-        resignKeyInsidePanelDoesNotAutoHide()
-        fuzzySearchMatchesSubsequence()
-        panelPresentationIsCompact()
-        clotheslinePresentationFitsHangingCards()
-        try historyPanelStyleDefaultsToCardsAndSurvivesLegacyPayload()
-        try panelPlacementDefaultsAndSurvivesLegacyPayload()
-        panelPresentationFramesFollowConfiguredEdge()
-        historyFilterMapsToQueryRules()
-        clotheslineDropPolicyDecidesOutcome()
-        deviceBarFitsItsPanel()
-        deviceBarFindsTheDeviceUnderThePointer()
-        deviceBarKeys()
-        clotheslineDragSessionTrackerValidatesActiveSession()
-        clotheslineDoubleClickIgnoresMissingClickCount()
-        clotheslineRodAnchorsAlignWithCells()
-        historyPanelBodyHeightStaysWithinDrawer()
-        historyEmptyCardFitsWithinRailWithBorderClearance()
-        clotheslineEmptyCardFitsWithinRailAtMaxSoftness()
-        historyQRCodeComposerIsSingleLineAndPreviewless()
-        qrCodeGridUsesCompactScannableCards()
-        drawerScreenSelectionPrefersWorkingWindowScreen()
-        drawerScreenSelectionUsesLargestWindowIntersection()
-        windowFollowsMouseScreen()
-        drawerScreenSelectionFallsBackToMouseScreen()
-        drawerSlideFallsBackToFadeWhenHiddenFrameCrossesAnotherScreen()
-        drawerSlideFallsBackToFadeForAdjacentScreens()
-        drawerSlideSupportsClearEdgesInEveryDirection()
-        defaultHotKeysPreserveExistingModifierEncoding()
-        historyItemHotKeysDefaultAndPersist()
-        hotKeyComparisonUsesNormalizedModifiers()
-        functionKeysWorkWithoutModifiers()
-        allConfiguredHotKeysRejectEveryPairwiseConflict()
-        historyItemHotKeysYieldToScreenshotOnLoadCollision()
-        hotKeyAssignmentKeepsCurrentAndClearsConflict()
-        hotKeyAssignmentRejectsStealingScreenshot()
-        unsetHotKeysAreDistinctAndDoNotMatch()
-        collageHotKeyDefaultsAndDecodesWhenMissing()
-        screenshotHotKeyAndStyleDefaultsAndDecodesWhenMissing()
-        screenshotPanelActionHotKeysDefaultsMigrationAndPolicies()
-        try screenshotDirectModeAndTranslateHotKeysDefaultsPersistenceAndConflicts()
-        screenshotRegionMemoryAndPickedColorFormatting()
-        pickedColorSamplingConvertsToSRGBAndIgnoresDimOverlay()
-        screenshotSelectionAndSnapPolicies()
-        screenshotUIElementPolicyPicksControlsNotText()
-        screenshotUIElementDescentStaysInsideBudgets()
-        screenshotUIElementDescentEmitsPostOrderAndDescendsRowsAndCells()
-        screenshotAXWakePolicyLeavesExistingAssistiveStateAlone()
-        screenshotAXHostProcessResolvesElectronHelperBundles()
-        screenshotAXHostProcessScopesWakeToLazyWebApps()
-        screenshotSpatialIndexEnforcesZOrderLeafStabilityContainersAndCap()
-        screenshotExportLayoutAddsShadowPadding()
-        screenshotExportPixelLayoutAlignsFractionalPaddingSymmetrically()
-        screenshotShadowFollowsContentPadding()
-        screenshotArrowGeometryProducesHead()
-        screenshotToolSizesAreRememberedPerDisplay()
-        screenshotCurvedArrowBulgesConsistentlyAndHitTestsArc()
-        screenshotRecolorTargetsSelectedThenLatestAnnotation()
-        screenshotAnnotationColorSupportsCustomColorsAndRemembersChoice()
-        screenshotLineStylesPersistAndShiftSnapsToAxis()
-        screenshotRectangleCornerRadiusPersistsAndScales()
-        screenshotPenStrokesPersistMoveAndHitTest()
-        screenshotPenGeometrySmoothsAndWaves()
-        screenshotStrokeWidthIsFixedScreenPoints()
-        screenshotAnnotationMoveAndHitTest()
-        try screenshotElementSnapDelayCodecAndClamp()
-        screenshotHoverPolicyResolveAndCornerRadius()
-        screenshotSnapMorphSpringContinuityAndReduceMotion()
-        screenshotSnapHierarchyBuildDedupAndStep()
-        screenshotSnapScrollAccumulatorDetentsAndTrackpad()
-        scrollingCaptureAlignmentMatchesSharedVectors()
-        scrollingCaptureStitchesEachPageTypeExactly()
-        scrollingCaptureNeverSkipsContentSilently()
-        scrollingCaptureKeepsAnchorLimitAndRewindRules()
-        largeImagesReleaseMemoryWithTheirLastOwner()
-        ScrollingCaptureScenarioTests.runAll()
-        ScrollingCapturePropertyTests.runFastProperties()
+        let totalStart = ContinuousClock.now
+        let timer = TestTimer()
+        let verboseTimings = CommandLine.arguments.contains("--timings")
+        @MainActor
+        func run(_ name: String, _ body: @MainActor () throws -> Void) rethrows {
+            let start = ContinuousClock.now
+            try body()
+            timer.record(name, duration: start.duration(to: .now))
+        }
+        @MainActor
+        func runAsync(_ name: String, _ body: @MainActor () async throws -> Void) async rethrows {
+            let start = ContinuousClock.now
+            try await body()
+            timer.record(name, duration: start.duration(to: .now))
+        }
+
+        if CommandLine.arguments.contains("--sync") {
+            try await runAsync("SyncBehaviorTests.runAll") { try await SyncBehaviorTests.runAll() }
+            timer.printSummary(label: "PastePlusCoreBehaviorTests (--sync) passed", totalDuration: totalStart.duration(to: .now), verbose: verboseTimings)
+            return
+        }
+
+        // 10 万条 SQLite 迁移测试使用独立临时目录、纯单线程且不依赖全局状态；
+        // 在主线程执行轻量单测与纯内存长截图套件期间于独立 P 核队列提前跑完，
+        // 既避免与后续 90 库并发 PBT 争抢磁盘 I/O，也保证 SyncBehaviorTests 在零争用环境下运行。
+        let largeSQLiteTask = Task<Void, Error> {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInteractive).async {
+                    let t0 = ContinuousClock.now
+                    do {
+                        try sqliteLargeHistoryOpensWithBoundedPage()
+                        timer.record("sqliteLargeHistoryOpensWithBoundedPage", duration: t0.duration(to: .now))
+                        continuation.resume()
+                    } catch {
+                        timer.record("sqliteLargeHistoryOpensWithBoundedPage", duration: t0.duration(to: .now))
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        }
+
+        run("captureInteractionPolicies") { captureInteractionPolicies() }
+        run("recordPreviewPlacement") { recordPreviewPlacement() }
+        run("recordPreviewKeys") { recordPreviewKeys() }
+        run("recordPreviewImageSizes") { recordPreviewImageSizes() }
+        run("recordPreviewText") { recordPreviewText() }
+        try run("urlTextIsClassifiedAsLink") { try urlTextIsClassifiedAsLink() }
+        try run("plainTextIsClassifiedAsText") { try plainTextIsClassifiedAsText() }
+        try run("filePathsAreStoredAsFileRecords") { try filePathsAreStoredAsFileRecords() }
+        try run("sqliteFileRecordsRoundTripAndFilterByKind") { try sqliteFileRecordsRoundTripAndFilterByKind() }
+        try run("duplicateClipboardContentIsIgnored") { try duplicateClipboardContentIsIgnored() }
+        try run("clipboardHistoryBudgetUpsertsAndBounds") { try clipboardHistoryBudgetUpsertsAndBounds() }
+        try run("emptyClipboardPayloadsAreRejected") { try emptyClipboardPayloadsAreRejected() }
+        try run("oversizedClipboardTextIsRejected") { try oversizedClipboardTextIsRejected() }
+        try run("invalidClipboardImageIsRejected") { try invalidClipboardImageIsRejected() }
+        try run("clipboardSourceDataRoundTripsWithoutFlattening") { try clipboardSourceDataRoundTripsWithoutFlattening() }
+        try run("clipboardSourceDataCountsTowardBudgetsAndCleanup") { try clipboardSourceDataCountsTowardBudgetsAndCleanup() }
+        try run("clipboardSourceDataReferencesPreviewAndIgnoresCommodityFormats") { try clipboardSourceDataReferencesPreviewAndIgnoresCommodityFormats() }
+        try run("clipboardLegacyAdobeFormatsRoundTripForSmallArtwork") { try clipboardLegacyAdobeFormatsRoundTripForSmallArtwork() }
+        try run("clipboardEphemeralAndPromiseTypesAreExcludedFromSnapshots") { try clipboardEphemeralAndPromiseTypesAreExcludedFromSnapshots() }
+        try run("clipboardPDFArtworkPreviewAndDetection") { try clipboardPDFArtworkPreviewAndDetection() }
+        try run("clipboardFirstNonEmptyDataReadsOnceWithoutForceUnwrap") { try clipboardFirstNonEmptyDataReadsOnceWithoutForceUnwrap() }
+        run("clotheslineDropQuartzYConversion") { clotheslineDropQuartzYConversion() }
+        try run("persistenceStoreRecoversFromBackup") { try persistenceStoreRecoversFromBackup() }
+        try run("sqliteStoreMigratesAndPagesWithoutDataLoss") { try sqliteStoreMigratesAndPagesWithoutDataLoss() }
+        try run("sqliteSearchKeepsSubsequenceSemanticsAndRejectsStaleCleanup") { try sqliteSearchKeepsSubsequenceSemanticsAndRejectsStaleCleanup() }
+        try run("historySearchRanksMatchesBeforeRecencyAndPages") { try historySearchRanksMatchesBeforeRecencyAndPages() }
+        try run("historySearchAppendsSourceApplicationMatchesAfterContent") { try historySearchAppendsSourceApplicationMatchesAfterContent() }
+        try run("historyLimitsValidateAndExposeRisk") { try historyLimitsValidateAndExposeRisk() }
+        try run("historyBudgetInputValidationIsStrict") { try historyBudgetInputValidationIsStrict() }
+        try run("sqliteIncrementalCRUDAndMigrationRollback") { try sqliteIncrementalCRUDAndMigrationRollback() }
+        try run("sqliteUpdateLastUsedPromotesRecordToFront") { try sqliteUpdateLastUsedPromotesRecordToFront() }
+        try run("sqliteUpdateLastUsedPreservesOrderWhenRequested") { try sqliteUpdateLastUsedPreservesOrderWhenRequested() }
+        try run("menuBarIconSettingDefaultsAndPersists") { try menuBarIconSettingDefaultsAndPersists() }
+        try run("historyPanelItemsMergeGroupsIntoTimeline") { try historyPanelItemsMergeGroupsIntoTimeline() }
+        try run("historyPanelItemsListTodosQRCodesAndExpandedMembers") { try historyPanelItemsListTodosQRCodesAndExpandedMembers() }
+        run("historyPanelItemsHoldPlacesForUnfinishedContent") { historyPanelItemsHoldPlacesForUnfinishedContent() }
+        try run("sqliteDuplicatesKeepKnownSourceAndLatestTime") { try sqliteDuplicatesKeepKnownSourceAndLatestTime() }
+        try run("clipboardGroupPaletteRotatesAndNamesGroups") { try clipboardGroupPaletteRotatesAndNamesGroups() }
+        try run("sqliteGroupsStoreMembersAndCascade") { try sqliteGroupsStoreMembersAndCascade() }
+        try run("sqliteGroupedRecordsAreProtectedFromCleanup") { try sqliteGroupedRecordsAreProtectedFromCleanup() }
+        try run("sqliteCollectingUpsertAddsToGroupAndKeepsDuplicates") { try sqliteCollectingUpsertAddsToGroupAndKeepsDuplicates() }
+        try run("themeSurfaceSolidityIsPerThemeAndPersists") { try themeSurfaceSolidityIsPerThemeAndPersists() }
+        try run("twoLayerThemeStyleAndPalettePersistenceAndMigration") { try twoLayerThemeStyleAndPalettePersistenceAndMigration() }
+        try run("nativeLiquidGlassPreferencePersistsAndFollowsOpacityPolicy") { try nativeLiquidGlassPreferencePersistsAndFollowsOpacityPolicy() }
+        try run("clotheslineRailSoftnessDefaultsAndPersistence") { try clotheslineRailSoftnessDefaultsAndPersistence() }
+        try run("panelBackdropSettingsDefaultAndPersistenceRoundTrip") { try panelBackdropSettingsDefaultAndPersistenceRoundTrip() }
+        run("panelBackdropCropRectAndScrimCalculations") { panelBackdropCropRectAndScrimCalculations() }
+        try run("sqliteImageBudgetDeletesCommittedOrphanImmediately") { try sqliteImageBudgetDeletesCommittedOrphanImmediately() }
+        try run("favoritesMigratePersistAndKeepStablePaging") { try favoritesMigratePersistAndKeepStablePaging() }
+        try run("favoritesSurviveCleanupAndProtectSharedImages") { try favoritesSurviveCleanupAndProtectSharedImages() }
+        try run("clearHistoryKeepsFavoritesAndTheirImages") { try clearHistoryKeepsFavoritesAndTheirImages() }
+        try run("favoriteHotKeysDefaultPersistAndResolveConflicts") { try favoriteHotKeysDefaultPersistAndResolveConflicts() }
+        try run("quickActionsMigrateAndPersist") { try quickActionsMigrateAndPersist() }
+        try run("quickActionsQueryCompleteHistoryBySource") { try quickActionsQueryCompleteHistoryBySource() }
+        try run("quickActionDownloadsPreserveContentAndAvoidOverwrites") { try quickActionDownloadsPreserveContentAndAvoidOverwrites() }
+        try run("exportDirectoryPathRoundTripAndLegacyDecode") { try exportDirectoryPathRoundTripAndLegacyDecode() }
+        try run("exportDirectoryResolutionAndFallback") { try exportDirectoryResolutionAndFallback() }
+        try run("directSaveDirectoryResolutionRequiresConfiguredWritablePath") { try directSaveDirectoryResolutionRequiresConfiguredWritablePath() }
+        try run("markdownExportDirectoryPathRoundTripAndLegacyDecode") { try markdownExportDirectoryPathRoundTripAndLegacyDecode() }
+        try run("sqliteFetchAllGroupMembersReturnsMoreThan200InPanelOrder") { try sqliteFetchAllGroupMembersReturnsMoreThan200InPanelOrder() }
+        try run("collectionMarkdownExportProducesFolderWithOrderAndImages") { try collectionMarkdownExportProducesFolderWithOrderAndImages() }
+        try run("sqliteUpsertCanonicalIDOnDedupAndFetchById") { try sqliteUpsertCanonicalIDOnDedupAndFetchById() }
+        run("boundedWorkGateNeverExceedsCapacity") { boundedWorkGateNeverExceedsCapacity() }
+        try run("retentionCleanupDeletesExpiredRecordsAndImageFiles") { try retentionCleanupDeletesExpiredRecordsAndImageFiles() }
+        try run("todoConversionPreservesMetadata") { try todoConversionPreservesMetadata() }
+        try run("todoConversionUsesEditedTitle") { try todoConversionUsesEditedTitle() }
+        run("todoTitleRenameTrimsInputAndRejectsEmptyTitle") { todoTitleRenameTrimsInputAndRejectsEmptyTitle() }
+        run("standaloneTodoDefaultsAreNormalized") { standaloneTodoDefaultsAreNormalized() }
+        run("todoFiltersAndSortsByCompletionAndDueDate") { todoFiltersAndSortsByCompletionAndDueDate() }
+        run("todoDueStateDistinguishesOverdueAndToday") { todoDueStateDistinguishesOverdueAndToday() }
+        try run("qrCodeDefaultContentUsesTextAndLinksOnly") { try qrCodeDefaultContentUsesTextAndLinksOnly() }
+        try run("qrCodeFileStoreWritesPNGAndMetadata") { try qrCodeFileStoreWritesPNGAndMetadata() }
+        try run("persistentDatabaseDefaultsMissingQRCodes") { try persistentDatabaseDefaultsMissingQRCodes() }
+        try run("persistentClipboardRecordDefaultsMissingSourceApplication") { try persistentClipboardRecordDefaultsMissingSourceApplication() }
+        run("supportPathMigrationRewritesLegacyAbsoluteImagePaths") { supportPathMigrationRewritesLegacyAbsoluteImagePaths() }
+        run("screenRecordSettingsClampAndDecodeDefaults") { screenRecordSettingsClampAndDecodeDefaults() }
+        run("screenRecordAutoZoomSettingsDecodeDefaults") { screenRecordAutoZoomSettingsDecodeDefaults() }
+        run("screenRecordAutoZoomSensitivityChangesShotSplitting") { screenRecordAutoZoomSensitivityChangesShotSplitting() }
+        run("screenRecordAutoZoomSkipsSmallSelectionsAndEmptyTelemetry") { screenRecordAutoZoomSkipsSmallSelectionsAndEmptyTelemetry() }
+        run("screenRecordAutoZoomClustersClicksByTimeAndSpace") { screenRecordAutoZoomClustersClicksByTimeAndSpace() }
+        run("screenRecordAutoZoomHandlesDragTypingAndScroll") { screenRecordAutoZoomHandlesDragTypingAndScroll() }
+        run("screenRecordAutoZoomCameraTrackStaysInBoundsWithoutOvershoot") { screenRecordAutoZoomCameraTrackStaysInBoundsWithoutOvershoot() }
+        run("screenRecordTelemetryRetimesToFirstVideoFrame") { screenRecordTelemetryRetimesToFirstVideoFrame() }
+        run("screenRecordAutoZoomCameraEasesAndLandsOnTime") { screenRecordAutoZoomCameraEasesAndLandsOnTime() }
+        run("screenCaptureGeometryMapsSelectionLocalAndSourceRect") { screenCaptureGeometryMapsSelectionLocalAndSourceRect() }
+        run("screenRecordClickPulseAndKeyHUDLogic") { screenRecordClickPulseAndKeyHUDLogic() }
+        run("menuBarPresentationUsesVisibleIcon") { menuBarPresentationUsesVisibleIcon() }
+        run("menuBarDropdownTabsMatchUnifiedHistoryTabs") { menuBarDropdownTabsMatchUnifiedHistoryTabs() }
+        run("menuBarDropdownAnchorCentersBelowStatusItem") { menuBarDropdownAnchorCentersBelowStatusItem() }
+        run("menuBarDropdownAnchorClampsToScreenEdges") { menuBarDropdownAnchorClampsToScreenEdges() }
+        run("cursorPanelAnchorFlipsToFitAroundPointer") { cursorPanelAnchorFlipsToFitAroundPointer() }
+        run("historyDeleteConfirmationDefaultsToCurrentTab") { historyDeleteConfirmationDefaultsToCurrentTab() }
+        run("historyDeleteConfirmationScopesFavoritesAndAll") { historyDeleteConfirmationScopesFavoritesAndAll() }
+        run("agentCallerApprovalDefaultsAreFailSafe") { agentCallerApprovalDefaultsAreFailSafe() }
+        run("menuBarDropdownTabsCycleWithTab") { menuBarDropdownTabsCycleWithTab() }
+        run("panelPresentationUsesDrawersAndAutoHide") { panelPresentationUsesDrawersAndAutoHide() }
+        run("settingsChangePolicyReportsOnlyAffectedCapabilities") { settingsChangePolicyReportsOnlyAffectedCapabilities() }
+        run("themeSettingDefaultsAndMigratesLegacyAppearance") { themeSettingDefaultsAndMigratesLegacyAppearance() }
+        run("launchAtLoginStatusProvidesSwitchSemantics") { launchAtLoginStatusProvidesSwitchSemantics() }
+        run("pinnedPanelDisablesAutoHide") { pinnedPanelDisablesAutoHide() }
+        run("childInteractionsSuspendAutoHide") { childInteractionsSuspendAutoHide() }
+        run("resignKeyInsidePanelDoesNotAutoHide") { resignKeyInsidePanelDoesNotAutoHide() }
+        run("fuzzySearchMatchesSubsequence") { fuzzySearchMatchesSubsequence() }
+        run("panelPresentationIsCompact") { panelPresentationIsCompact() }
+        run("clotheslinePresentationFitsHangingCards") { clotheslinePresentationFitsHangingCards() }
+        try run("historyPanelStyleDefaultsToCardsAndSurvivesLegacyPayload") { try historyPanelStyleDefaultsToCardsAndSurvivesLegacyPayload() }
+        try run("panelPlacementDefaultsAndSurvivesLegacyPayload") { try panelPlacementDefaultsAndSurvivesLegacyPayload() }
+        run("panelPresentationFramesFollowConfiguredEdge") { panelPresentationFramesFollowConfiguredEdge() }
+        run("historyFilterMapsToQueryRules") { historyFilterMapsToQueryRules() }
+        run("clotheslineDropPolicyDecidesOutcome") { clotheslineDropPolicyDecidesOutcome() }
+        run("deviceBarFitsItsPanel") { deviceBarFitsItsPanel() }
+        run("deviceBarFindsTheDeviceUnderThePointer") { deviceBarFindsTheDeviceUnderThePointer() }
+        run("deviceBarKeys") { deviceBarKeys() }
+        run("clotheslineDragSessionTrackerValidatesActiveSession") { clotheslineDragSessionTrackerValidatesActiveSession() }
+        run("clotheslineDoubleClickIgnoresMissingClickCount") { clotheslineDoubleClickIgnoresMissingClickCount() }
+        run("clotheslineRodAnchorsAlignWithCells") { clotheslineRodAnchorsAlignWithCells() }
+        run("historyPanelBodyHeightStaysWithinDrawer") { historyPanelBodyHeightStaysWithinDrawer() }
+        run("historyEmptyCardFitsWithinRailWithBorderClearance") { historyEmptyCardFitsWithinRailWithBorderClearance() }
+        run("clotheslineEmptyCardFitsWithinRailAtMaxSoftness") { clotheslineEmptyCardFitsWithinRailAtMaxSoftness() }
+        run("historyQRCodeComposerIsSingleLineAndPreviewless") { historyQRCodeComposerIsSingleLineAndPreviewless() }
+        run("qrCodeGridUsesCompactScannableCards") { qrCodeGridUsesCompactScannableCards() }
+        run("drawerScreenSelectionPrefersWorkingWindowScreen") { drawerScreenSelectionPrefersWorkingWindowScreen() }
+        run("drawerScreenSelectionUsesLargestWindowIntersection") { drawerScreenSelectionUsesLargestWindowIntersection() }
+        run("windowFollowsMouseScreen") { windowFollowsMouseScreen() }
+        run("drawerScreenSelectionFallsBackToMouseScreen") { drawerScreenSelectionFallsBackToMouseScreen() }
+        run("drawerSlideFallsBackToFadeWhenHiddenFrameCrossesAnotherScreen") { drawerSlideFallsBackToFadeWhenHiddenFrameCrossesAnotherScreen() }
+        run("drawerSlideFallsBackToFadeForAdjacentScreens") { drawerSlideFallsBackToFadeForAdjacentScreens() }
+        run("drawerSlideSupportsClearEdgesInEveryDirection") { drawerSlideSupportsClearEdgesInEveryDirection() }
+        run("defaultHotKeysPreserveExistingModifierEncoding") { defaultHotKeysPreserveExistingModifierEncoding() }
+        run("historyItemHotKeysDefaultAndPersist") { historyItemHotKeysDefaultAndPersist() }
+        run("hotKeyComparisonUsesNormalizedModifiers") { hotKeyComparisonUsesNormalizedModifiers() }
+        run("functionKeysWorkWithoutModifiers") { functionKeysWorkWithoutModifiers() }
+        run("allConfiguredHotKeysRejectEveryPairwiseConflict") { allConfiguredHotKeysRejectEveryPairwiseConflict() }
+        run("historyItemHotKeysYieldToScreenshotOnLoadCollision") { historyItemHotKeysYieldToScreenshotOnLoadCollision() }
+        run("hotKeyAssignmentKeepsCurrentAndClearsConflict") { hotKeyAssignmentKeepsCurrentAndClearsConflict() }
+        run("hotKeyAssignmentRejectsStealingScreenshot") { hotKeyAssignmentRejectsStealingScreenshot() }
+        run("unsetHotKeysAreDistinctAndDoNotMatch") { unsetHotKeysAreDistinctAndDoNotMatch() }
+        run("collageHotKeyDefaultsAndDecodesWhenMissing") { collageHotKeyDefaultsAndDecodesWhenMissing() }
+        run("screenshotHotKeyAndStyleDefaultsAndDecodesWhenMissing") { screenshotHotKeyAndStyleDefaultsAndDecodesWhenMissing() }
+        run("screenshotPanelActionHotKeysDefaultsMigrationAndPolicies") { screenshotPanelActionHotKeysDefaultsMigrationAndPolicies() }
+        try run("screenshotDirectModeAndTranslateHotKeysDefaultsPersistenceAndConflicts") { try screenshotDirectModeAndTranslateHotKeysDefaultsPersistenceAndConflicts() }
+        run("screenshotRegionMemoryAndPickedColorFormatting") { screenshotRegionMemoryAndPickedColorFormatting() }
+        run("pickedColorSamplingConvertsToSRGBAndIgnoresDimOverlay") { pickedColorSamplingConvertsToSRGBAndIgnoresDimOverlay() }
+        run("screenshotSelectionAndSnapPolicies") { screenshotSelectionAndSnapPolicies() }
+        run("screenshotUIElementPolicyPicksControlsNotText") { screenshotUIElementPolicyPicksControlsNotText() }
+        run("screenshotUIElementDescentStaysInsideBudgets") { screenshotUIElementDescentStaysInsideBudgets() }
+        run("screenshotUIElementDescentEmitsPostOrderAndDescendsRowsAndCells") { screenshotUIElementDescentEmitsPostOrderAndDescendsRowsAndCells() }
+        run("screenshotAXWakePolicyLeavesExistingAssistiveStateAlone") { screenshotAXWakePolicyLeavesExistingAssistiveStateAlone() }
+        run("screenshotAXHostProcessResolvesElectronHelperBundles") { screenshotAXHostProcessResolvesElectronHelperBundles() }
+        run("screenshotAXHostProcessScopesWakeToLazyWebApps") { screenshotAXHostProcessScopesWakeToLazyWebApps() }
+        run("screenshotSpatialIndexEnforcesZOrderLeafStabilityContainersAndCap") { screenshotSpatialIndexEnforcesZOrderLeafStabilityContainersAndCap() }
+        run("screenshotExportLayoutAddsShadowPadding") { screenshotExportLayoutAddsShadowPadding() }
+        run("screenshotExportPixelLayoutAlignsFractionalPaddingSymmetrically") { screenshotExportPixelLayoutAlignsFractionalPaddingSymmetrically() }
+        run("screenshotShadowFollowsContentPadding") { screenshotShadowFollowsContentPadding() }
+        run("screenshotArrowGeometryProducesHead") { screenshotArrowGeometryProducesHead() }
+        run("screenshotToolSizesAreRememberedPerDisplay") { screenshotToolSizesAreRememberedPerDisplay() }
+        run("screenshotCurvedArrowBulgesConsistentlyAndHitTestsArc") { screenshotCurvedArrowBulgesConsistentlyAndHitTestsArc() }
+        run("screenshotRecolorTargetsSelectedThenLatestAnnotation") { screenshotRecolorTargetsSelectedThenLatestAnnotation() }
+        run("screenshotAnnotationColorSupportsCustomColorsAndRemembersChoice") { screenshotAnnotationColorSupportsCustomColorsAndRemembersChoice() }
+        run("screenshotLineStylesPersistAndShiftSnapsToAxis") { screenshotLineStylesPersistAndShiftSnapsToAxis() }
+        run("screenshotRectangleCornerRadiusPersistsAndScales") { screenshotRectangleCornerRadiusPersistsAndScales() }
+        run("screenshotPenStrokesPersistMoveAndHitTest") { screenshotPenStrokesPersistMoveAndHitTest() }
+        run("screenshotPenGeometrySmoothsAndWaves") { screenshotPenGeometrySmoothsAndWaves() }
+        run("screenshotStrokeWidthIsFixedScreenPoints") { screenshotStrokeWidthIsFixedScreenPoints() }
+        run("screenshotAnnotationMoveAndHitTest") { screenshotAnnotationMoveAndHitTest() }
+        try run("screenshotElementSnapDelayCodecAndClamp") { try screenshotElementSnapDelayCodecAndClamp() }
+        run("screenshotHoverPolicyResolveAndCornerRadius") { screenshotHoverPolicyResolveAndCornerRadius() }
+        run("screenshotSnapMorphSpringContinuityAndReduceMotion") { screenshotSnapMorphSpringContinuityAndReduceMotion() }
+        run("screenshotSnapHierarchyBuildDedupAndStep") { screenshotSnapHierarchyBuildDedupAndStep() }
+        run("screenshotSnapScrollAccumulatorDetentsAndTrackpad") { screenshotSnapScrollAccumulatorDetentsAndTrackpad() }
+        run("ScrollingCapturePropertyTests.runFastProperties") { ScrollingCapturePropertyTests.runFastProperties() }
         #if !DEBUG
-        ScrollingCapturePropertyTests.runFixedRegressions()
+        run("ScrollingCapturePropertyTests.runFixedRegressions") { ScrollingCapturePropertyTests.runFixedRegressions() }
         #endif
-        collageTemplateCatalogCoversCommonLayouts()
-        collageCatalogKeepsLayoutAcrossAspectRatios()
-        collageAutoFillSwapAndFitZoom()
-        collageStylePresetsKeepBackgroundImage()
-        collageExportSizeUses1080HeightBase()
-        collageFillPolicyFillsEmptyThenReplaces()
-        collageTemplateChangeKeepsPrefixAssignments()
-        collagePlacementMathCoversAndPans()
-        collageTemplateOrderingPinsFavoritesFirst()
-        collageFavoriteToggleInsertsAtFront()
-        collageStyleLayoutAppliesPaddingAndSpacing()
-        collageStylePreferencesDecodeWhenMissing()
-        duplicatePanelShowIsSuppressed()
-        shortcutToggleHidesVisiblePanelAndShowsHiddenPanel()
-        clipboardCardsUseUniformMetrics()
-        accessibilityPromptIsOnlyShownOnce()
-        diagnosticLogFormatsOneLineWithLevelAndCategory()
-        diagnosticLogRotatesOnlyWhenCurrentFileWouldExceedLimit()
-        diagnosticExportDocumentJoinsHeaderThenOlderThenCurrentLogs()
-        diagnosticSessionMarkerReportsOnlyPreviousUncleanExit()
-        crashReportScanMatchesOwnReportsSinceWatermark()
-        crashReportSummaryKeepsExceptionStackAndImages()
-        jetsamSummaryReportsOnlyKilledOwnProcess()
-        diagnosticExportAppendsCrashReportsSection()
-        feedbackMailTemplateRoundTripsThroughMailto()
-        persistenceLoadStateDiagnosticUsesCaseNamesOnly()
-        try appLanguageResolutionAndPersistence()
-        localizedCoreStringsFollowResolvedLanguage()
-        try soundFeedbackSettingsDefaultsCodableAndPersistence()
-        soundFeedbackFallbackResolutionCooldownAndChangeDetection()
-        try syncSettingsPersistence()
-        try historyTabSettingsNormalizeReorderAndNavigate()
-        try historyTabSettingsPersistenceAndTodoShortcutRouting()
-        try combinedSoundFeedbackAndHistoryTabsPersistence()
-        try imageExportFormatDecodingAndPersistence()
-        try nativeImageExportEncoderAndRecordExport()
-        try settingsGuidanceReconciliationAutoDismissAndPersistence()
-        try screenshotM1LegacyCompatibilityAndQuickPresets()
-        try screenshotM2StepStampEllipseHighlighterAndEraser()
-        hdrToneMapperPreservesSdrBandCompressesHighlightsAndHandlesEdgeCases()
-        hdrToneMapperOptimizedPathsMatchReferenceBitExact()
-        hdrHighlightGateKeepsSdrFramesAwayFromToneMapping()
-        screenshotCaptureFlightStateCoalescesInFlightAndSupportsCancel()
-        multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins()
-        try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning()
-        try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
-        try pinDoubleClickActionPersistenceMenuAndDispatch()
-        testUpdateChannelPolicy()
-        pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe()
-        try occludedWindowSettingAndSpatialIndexZOrderOcclusion()
-        screenRecordConcurrencyAllowsScreenshotAndExcludesRecordChrome()
-        try wave1SqliteOcrIndexAndSettingsRoundTrip()
-        wave1TextTransformsAndPasteQueue()
-        try ocrColumnsKeepSchemaVersionReadableByOlderBuilds()
-        try plainTextPasteAndStripFormatting()
-        try openSettingsShortcutDefaultsPersistsAndResolvesConflicts()
-        try await wave2AgentEcosystemAndWireProtocol()
-        try wave3BackdropPrivacyStructuredOcrAndTranslation()
-        wave4LongImagePagePlanner()
-        try wave2To4AuditRegressions()
-        localAgentProtocolAndParsers()
-        try screenshotFramingModelsLayoutAndPlacement()
-        try clipboardImageFilePolicyAndSqliteImageFilter()
-        modelEndpointPresetsAndParameterCompatibility()
-        localAgentTimingFormattingAndStreamPhase()
-        ocrTextBoxHelperWireAndDispatch()
-        liveTextLinesKeepVisualRowsAndPositions()
-        liveTextLinesRejectIncompleteLayout()
-        liveTextLinesFollowSystemTranscript()
-        liveTextTilesCoverOversizedImages()
-        localAgentTimingRecognitionPhase()
-        stableSortedMatchesStandardSort()
-        try designTokensAndContrastContractsPass()
-        ScrollingCaptureAutoScrollTests.runAll()
-        try BlurSpotlightTests.runAll()
-        try ClipboardBackupTests.runAll()
-        try ClipboardStorePropertyTests.runAll()
+        run("collageTemplateCatalogCoversCommonLayouts") { collageTemplateCatalogCoversCommonLayouts() }
+        run("collageCatalogKeepsLayoutAcrossAspectRatios") { collageCatalogKeepsLayoutAcrossAspectRatios() }
+        run("collageAutoFillSwapAndFitZoom") { collageAutoFillSwapAndFitZoom() }
+        run("collageStylePresetsKeepBackgroundImage") { collageStylePresetsKeepBackgroundImage() }
+        run("collageExportSizeUses1080HeightBase") { collageExportSizeUses1080HeightBase() }
+        run("collageFillPolicyFillsEmptyThenReplaces") { collageFillPolicyFillsEmptyThenReplaces() }
+        run("collageTemplateChangeKeepsPrefixAssignments") { collageTemplateChangeKeepsPrefixAssignments() }
+        run("collagePlacementMathCoversAndPans") { collagePlacementMathCoversAndPans() }
+        run("collageTemplateOrderingPinsFavoritesFirst") { collageTemplateOrderingPinsFavoritesFirst() }
+        run("collageFavoriteToggleInsertsAtFront") { collageFavoriteToggleInsertsAtFront() }
+        run("collageStyleLayoutAppliesPaddingAndSpacing") { collageStyleLayoutAppliesPaddingAndSpacing() }
+        run("collageStylePreferencesDecodeWhenMissing") { collageStylePreferencesDecodeWhenMissing() }
+        run("duplicatePanelShowIsSuppressed") { duplicatePanelShowIsSuppressed() }
+        run("shortcutToggleHidesVisiblePanelAndShowsHiddenPanel") { shortcutToggleHidesVisiblePanelAndShowsHiddenPanel() }
+        run("clipboardCardsUseUniformMetrics") { clipboardCardsUseUniformMetrics() }
+        run("accessibilityPromptIsOnlyShownOnce") { accessibilityPromptIsOnlyShownOnce() }
+        run("diagnosticLogFormatsOneLineWithLevelAndCategory") { diagnosticLogFormatsOneLineWithLevelAndCategory() }
+        run("diagnosticLogRotatesOnlyWhenCurrentFileWouldExceedLimit") { diagnosticLogRotatesOnlyWhenCurrentFileWouldExceedLimit() }
+        run("diagnosticExportDocumentJoinsHeaderThenOlderThenCurrentLogs") { diagnosticExportDocumentJoinsHeaderThenOlderThenCurrentLogs() }
+        run("diagnosticSessionMarkerReportsOnlyPreviousUncleanExit") { diagnosticSessionMarkerReportsOnlyPreviousUncleanExit() }
+        run("crashReportScanMatchesOwnReportsSinceWatermark") { crashReportScanMatchesOwnReportsSinceWatermark() }
+        run("crashReportSummaryKeepsExceptionStackAndImages") { crashReportSummaryKeepsExceptionStackAndImages() }
+        run("jetsamSummaryReportsOnlyKilledOwnProcess") { jetsamSummaryReportsOnlyKilledOwnProcess() }
+        run("diagnosticExportAppendsCrashReportsSection") { diagnosticExportAppendsCrashReportsSection() }
+        run("feedbackMailTemplateRoundTripsThroughMailto") { feedbackMailTemplateRoundTripsThroughMailto() }
+        run("persistenceLoadStateDiagnosticUsesCaseNamesOnly") { persistenceLoadStateDiagnosticUsesCaseNamesOnly() }
+        try run("appLanguageResolutionAndPersistence") { try appLanguageResolutionAndPersistence() }
+        run("localizedCoreStringsFollowResolvedLanguage") { localizedCoreStringsFollowResolvedLanguage() }
+        try run("soundFeedbackSettingsDefaultsCodableAndPersistence") { try soundFeedbackSettingsDefaultsCodableAndPersistence() }
+        run("soundFeedbackFallbackResolutionCooldownAndChangeDetection") { soundFeedbackFallbackResolutionCooldownAndChangeDetection() }
+        try run("syncSettingsPersistence") { try syncSettingsPersistence() }
+        try run("historyTabSettingsNormalizeReorderAndNavigate") { try historyTabSettingsNormalizeReorderAndNavigate() }
+        try run("historyTabSettingsPersistenceAndTodoShortcutRouting") { try historyTabSettingsPersistenceAndTodoShortcutRouting() }
+        try run("combinedSoundFeedbackAndHistoryTabsPersistence") { try combinedSoundFeedbackAndHistoryTabsPersistence() }
+        try run("imageExportFormatDecodingAndPersistence") { try imageExportFormatDecodingAndPersistence() }
+        try run("nativeImageExportEncoderAndRecordExport") { try nativeImageExportEncoderAndRecordExport() }
+        try run("settingsGuidanceReconciliationAutoDismissAndPersistence") { try settingsGuidanceReconciliationAutoDismissAndPersistence() }
+        try run("screenshotM1LegacyCompatibilityAndQuickPresets") { try screenshotM1LegacyCompatibilityAndQuickPresets() }
+        try run("screenshotM2StepStampEllipseHighlighterAndEraser") { try screenshotM2StepStampEllipseHighlighterAndEraser() }
+        run("hdrToneMapperPreservesSdrBandCompressesHighlightsAndHandlesEdgeCases") { hdrToneMapperPreservesSdrBandCompressesHighlightsAndHandlesEdgeCases() }
+        run("hdrToneMapperOptimizedPathsMatchReferenceBitExact") { hdrToneMapperOptimizedPathsMatchReferenceBitExact() }
+        run("hdrHighlightGateKeepsSdrFramesAwayFromToneMapping") { hdrHighlightGateKeepsSdrFramesAwayFromToneMapping() }
+        run("screenshotCaptureFlightStateCoalescesInFlightAndSupportsCancel") { screenshotCaptureFlightStateCoalescesInFlightAndSupportsCancel() }
+        run("multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins") { multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins() }
+        try run("pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning") { try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning() }
+        try run("m3m4ConfigCompatibilityAndUnboundClickThroughHotKey") { try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey() }
+        try run("pinDoubleClickActionPersistenceMenuAndDispatch") { try pinDoubleClickActionPersistenceMenuAndDispatch() }
+        run("testUpdateChannelPolicy") { testUpdateChannelPolicy() }
+        run("pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe") { pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe() }
+        try run("occludedWindowSettingAndSpatialIndexZOrderOcclusion") { try occludedWindowSettingAndSpatialIndexZOrderOcclusion() }
+        run("screenRecordConcurrencyAllowsScreenshotAndExcludesRecordChrome") { screenRecordConcurrencyAllowsScreenshotAndExcludesRecordChrome() }
+        try run("wave1SqliteOcrIndexAndSettingsRoundTrip") { try wave1SqliteOcrIndexAndSettingsRoundTrip() }
+        run("wave1TextTransformsAndPasteQueue") { wave1TextTransformsAndPasteQueue() }
+        try run("ocrColumnsKeepSchemaVersionReadableByOlderBuilds") { try ocrColumnsKeepSchemaVersionReadableByOlderBuilds() }
+        try run("plainTextPasteAndStripFormatting") { try plainTextPasteAndStripFormatting() }
+        try run("openSettingsShortcutDefaultsPersistsAndResolvesConflicts") { try openSettingsShortcutDefaultsPersistsAndResolvesConflicts() }
+        try await runAsync("wave2AgentEcosystemAndWireProtocol") { try await wave2AgentEcosystemAndWireProtocol() }
+        try run("wave3BackdropPrivacyStructuredOcrAndTranslation") { try wave3BackdropPrivacyStructuredOcrAndTranslation() }
+        run("wave4LongImagePagePlanner") { wave4LongImagePagePlanner() }
+        try run("wave2To4AuditRegressions") { try wave2To4AuditRegressions() }
+        run("localAgentProtocolAndParsers") { localAgentProtocolAndParsers() }
+        try run("screenshotFramingModelsLayoutAndPlacement") { try screenshotFramingModelsLayoutAndPlacement() }
+        try run("clipboardImageFilePolicyAndSqliteImageFilter") { try clipboardImageFilePolicyAndSqliteImageFilter() }
+        run("modelEndpointPresetsAndParameterCompatibility") { modelEndpointPresetsAndParameterCompatibility() }
+        run("localAgentTimingFormattingAndStreamPhase") { localAgentTimingFormattingAndStreamPhase() }
+        run("ocrTextBoxHelperWireAndDispatch") { ocrTextBoxHelperWireAndDispatch() }
+        run("liveTextLinesKeepVisualRowsAndPositions") { liveTextLinesKeepVisualRowsAndPositions() }
+        run("liveTextLinesRejectIncompleteLayout") { liveTextLinesRejectIncompleteLayout() }
+        run("liveTextLinesFollowSystemTranscript") { liveTextLinesFollowSystemTranscript() }
+        run("liveTextTilesCoverOversizedImages") { liveTextTilesCoverOversizedImages() }
+        run("localAgentTimingRecognitionPhase") { localAgentTimingRecognitionPhase() }
+        run("stableSortedMatchesStandardSort") { stableSortedMatchesStandardSort() }
+        try run("designTokensAndContrastContractsPass") { try designTokensAndContrastContractsPass() }
+        run("ScrollingCaptureAutoScrollTests.runAll") { ScrollingCaptureAutoScrollTests.runAll() }
+        try run("BlurSpotlightTests.runAll") { try BlurSpotlightTests.runAll() }
+        try run("ClipboardBackupTests.runAll") { try ClipboardBackupTests.runAll() }
         #if PASTEPLUS_DEBUG_TOOLS
-        launchOptionsParsingAndSafetyGuards()
-        debugDataDirectoryPolicyProtectsProductionData()
-        try controlPlaneProtocolRoundTrips()
-        secretRedactorMasksSensitiveTokensOnly()
-        secretRedactorSearchPreviewDoesNotLeakSecrets()
+        run("launchOptionsParsingAndSafetyGuards") { launchOptionsParsingAndSafetyGuards() }
+        run("debugDataDirectoryPolicyProtectsProductionData") { debugDataDirectoryPolicyProtectsProductionData() }
+        try run("controlPlaneProtocolRoundTrips") { try controlPlaneProtocolRoundTrips() }
+        run("secretRedactorMasksSensitiveTokensOnly") { secretRedactorMasksSensitiveTokensOnly() }
+        run("secretRedactorSearchPreviewDoesNotLeakSecrets") { secretRedactorSearchPreviewDoesNotLeakSecrets() }
         #endif
-        print("PastePlusCoreBehaviorTests passed")
+
+        // 以上 @MainActor / 共享语言与剪贴板状态的快速单测已全部结束。
+        // 先跑纯内存长截图套件（不碰 SQLite / 磁盘），与后台 10 万条 SQLite 迁移充分重叠，
+        // 然后收口 SQLite 迁移再进入 SyncBehaviorTests，确保实时回环网络测试无额外 CPU/I/O 争用。
+        runPureMemoryScrollingCaptureSuites(timer: timer)
+        try await largeSQLiteTask.value
+        try await runHeavyIndependentSuites(timer: timer)
+        timer.printSummary(label: "PastePlusCoreBehaviorTests passed", totalDuration: totalStart.duration(to: .now), verbose: verboseTimings)
+    }
+
+    private static func runPureMemoryScrollingCaptureSuites(timer: TestTimer) {
+        func runTimed(_ name: String, _ body: () -> Void) {
+            let t0 = ContinuousClock.now
+            body()
+            timer.record(name, duration: t0.duration(to: .now))
+        }
+
+        runTimed("scrollingCaptureAlignmentMatchesSharedVectors") {
+            scrollingCaptureAlignmentMatchesSharedVectors()
+        }
+        runTimed("scrollingCaptureStitchesEachPageTypeExactly") {
+            scrollingCaptureStitchesEachPageTypeExactly()
+        }
+        runTimed("scrollingCaptureNeverSkipsContentSilently") {
+            scrollingCaptureNeverSkipsContentSilently()
+        }
+        runTimed("scrollingCaptureKeepsAnchorLimitAndRewindRules") {
+            scrollingCaptureKeepsAnchorLimitAndRewindRules()
+        }
+        runTimed("largeImagesReleaseMemoryWithTheirLastOwner") {
+            largeImagesReleaseMemoryWithTheirLastOwner()
+        }
+        runTimed("ScrollingCaptureScenarioTests.runAll") {
+            ScrollingCaptureScenarioTests.runAll()
+        }
+    }
+
+    private static func runHeavyIndependentSuites(timer: TestTimer) async throws {
+        // 1. 在零额外 CPU/I/O 争用环境下运行 SyncBehaviorTests（含 51 组实时网络回环与超时断言）。
+        let syncStart = ContinuousClock.now
+        try await SyncBehaviorTests.runAll()
+        timer.record("SyncBehaviorTests.runAll", duration: syncStart.duration(to: .now))
+
+        // 2. 磁盘密集的并发存储 PBT（90 独立 SQLite 库）单独收尾，避免与大迁移或网络测试互相拖慢。
+        let pbtStart = ContinuousClock.now
+        try ClipboardStorePropertyTests.runAll()
+        timer.record("ClipboardStorePropertyTests.runAll", duration: pbtStart.duration(to: .now))
     }
 
     /// 多项目、多格式和延迟提供的 Illustrator 数据逐字节保留，位图仅作预览。
@@ -7134,7 +7211,8 @@ struct PastePlusCoreBehaviorTests {
                 if y % 28 == 27 { return (214, 214, 220) }
                 if ink(x - 124, y % 28 - 8, line: 900, count: 6) || ink(x - 290, y % 28 - 8, line: 901, count: 5) { return gray(true) }
                 guard kind == .table, x >= 200, x < 224 else { return gray(false) }
-                let digit = [line / 100, line / 10 % 10, line % 10][(x - 200) / 8]
+                let digitIndex = (x - 200) / 8
+                let digit = digitIndex == 0 ? (line / 100) : (digitIndex == 1 ? (line / 10 % 10) : (line % 10))
                 let glyphX = (x - 200) % 8, glyphY = y % 28 - 8
                 return gray(glyphX < 6 && glyphY >= 0 && glyphY < 12 && mix(1_000 + digit, glyphX / 2, glyphY / 2) % 2 == 0)
             case .chat:
@@ -7242,11 +7320,18 @@ struct PastePlusCoreBehaviorTests {
 
     /// 隔 7 个像素取一个的 32 位 FNV-1a，只看颜色。证明两端比对的是同一组画面。
     private static func longPageHash(_ rgba: [UInt8]) -> String {
-        var hash: UInt32 = 2_166_136_261
-        for pixel in stride(from: 0, to: rgba.count, by: 28) {
-            for channel in 0..<3 { hash = (hash ^ UInt32(rgba[pixel + channel])) &* 16_777_619 }
+        rgba.withUnsafeBufferPointer { buf in
+            var hash: UInt32 = 2_166_136_261
+            var pixel = 0
+            let count = buf.count
+            while pixel < count {
+                hash = (hash ^ UInt32(buf[pixel])) &* 16_777_619
+                hash = (hash ^ UInt32(buf[pixel + 1])) &* 16_777_619
+                hash = (hash ^ UInt32(buf[pixel + 2])) &* 16_777_619
+                pixel += 28
+            }
+            return String(hash, radix: 16)
         }
-        return String(hash, radix: 16)
     }
 
     /// 每行：页面、附加元素、起点、位移 | 结果位移（gap 表示对不上）、底部没动的行数、顶栏、底栏、后一帧的校验值。
@@ -7475,35 +7560,43 @@ struct PastePlusCoreBehaviorTests {
 
     private static func scrollingCaptureKeepsAnchorLimitAndRewindRules() {
         let page = longPages[.article]!
-        // 向上回滚：不动已拼内容，翻回去多远都不误报；回到原处以后接着拼。
-        let rewind = stitch(page, .header, [900, 960, 800, 600, 400, 200, 400, 600, 800, 960, 1_000])
-        expectEqual(rewind.steps, [.kept, .kept] + Array(repeating: .waiting, count: 8) + [.kept])
-        expectEqual(rewind.accumulator.compose()!.image.rgba, page.ideal(900, 1_000, .header))
+        let subcases: [@Sendable () -> Void] = [
+            {
+                // 向上回滚：不动已拼内容，翻回去多远都不误报；回到原处以后接着拼。
+                let rewind = stitch(page, .header, [900, 960, 800, 600, 400, 200, 400, 600, 800, 960, 1_000])
+                expectEqual(rewind.steps, [.kept, .kept] + Array(repeating: .waiting, count: 8) + [.kept])
+                expectEqual(rewind.accumulator.compose()!.image.rgba, page.ideal(900, 1_000, .header))
+            },
+            {
+                // 小于 1%（400 行里是 4 行）的移动先攒着，不会每帧丢几行。
+                let creep = stitch(page, [], Array(100...112))
+                expectEqual(creep.steps.filter { $0 == .kept }.count, 4)
+                expectEqual(creep.accumulator.compose()!.image.rgba, page.ideal(100, 112, []))
+            },
+            {
+                // 页面停着、视频在放：不算滚动，也不算缺口。
+                let paused = stitch(page, .video, [100, 100, 100, 130, 130, 130])
+                expectFalse(paused.steps.contains(.coverageGap), "\(paused.steps)")
+                expectEqual(paused.accumulator.estimatedHeight, LongPage.view + 30)
+            },
+            {
+                // 高度上限：取新内容最上面的几行，保持连续；之后的画面不再改变结果，也不报缺口。
+                let limited = stitch(page, .footer, [0, 100, 200, 300, 1_500], maxOutputHeight: LongPage.view + 150)
+                expectEqual(limited.steps, [.kept, .kept, .limit, .waiting, .waiting])
+                expectTrue(limited.accumulator.truncated)
+                expectFalse(limited.accumulator.hasCoverageGap)
+                // 拼完条带就释放了，先取预览。
+                let preview = limited.accumulator.preview()!
+                let image = limited.accumulator.compose()!.image
+                expectEqual(image.height, LongPage.view + 150)
+                let contentBytes = (LongPage.view + 150 - LongPage.footerRows) * LongPage.width * 4
+                expectEqual(Array(image.rgba[0..<contentBytes]), Array(page.rgba[0..<contentBytes]))
 
-        // 小于 1%（400 行里是 4 行）的移动先攒着，不会每帧丢几行。
-        let creep = stitch(page, [], Array(100...112))
-        expectEqual(creep.steps.filter { $0 == .kept }.count, 4)
-        expectEqual(creep.accumulator.compose()!.image.rgba, page.ideal(100, 112, []))
-
-        // 页面停着、视频在放：不算滚动，也不算缺口。
-        let paused = stitch(page, .video, [100, 100, 100, 130, 130, 130])
-        expectFalse(paused.steps.contains(.coverageGap), "\(paused.steps)")
-        expectEqual(paused.accumulator.estimatedHeight, LongPage.view + 30)
-
-        // 高度上限：取新内容最上面的几行，保持连续；之后的画面不再改变结果，也不报缺口。
-        let limited = stitch(page, .footer, [0, 100, 200, 300, 1_500], maxOutputHeight: LongPage.view + 150)
-        expectEqual(limited.steps, [.kept, .kept, .limit, .waiting, .waiting])
-        expectTrue(limited.accumulator.truncated)
-        expectFalse(limited.accumulator.hasCoverageGap)
-        // 拼完条带就释放了，先取预览。
-        let preview = limited.accumulator.preview()!
-        let image = limited.accumulator.compose()!.image
-        expectEqual(image.height, LongPage.view + 150)
-        let contentBytes = (LongPage.view + 150 - LongPage.footerRows) * LongPage.width * 4
-        expectEqual(Array(image.rgba[0..<contentBytes]), Array(page.rgba[0..<contentBytes]))
-
-        expectEqual(preview.width, ScrollingCapturePolicy.previewWidth)
-        expectEqual(preview.height, (LongPage.view + 150) * preview.width / LongPage.width)
+                expectEqual(preview.width, ScrollingCapturePolicy.previewWidth)
+                expectEqual(preview.height, (LongPage.view + 150) * preview.width / LongPage.width)
+            }
+        ]
+        _ = longPagesInParallel(subcases.count) { subcases[$0]() }
     }
 
     private static func collageCatalogKeepsLayoutAcrossAspectRatios() {
