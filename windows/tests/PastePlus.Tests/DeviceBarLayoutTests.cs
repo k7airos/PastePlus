@@ -1,4 +1,5 @@
 using PastePlus.Core.Presentation;
+using PastePlus.Core.Settings;
 
 namespace PastePlus.Tests;
 
@@ -50,5 +51,46 @@ public sealed class DeviceBarLayoutTests
         Assert.Equal(1, layout.ChipAt(200, 57));
         Assert.Equal(-1, layout.ChipAt(200, 60));
         Assert.Equal(-1, layout.ChipAt(-5, 30));
+    }
+
+    [Fact]
+    public void KeyboardSendKeysMatchMacRules()
+    {
+        // 横排面板认 ↑ 和 Ctrl+↑，竖排列表只认 Ctrl+↑；Alt+↑ 留给滚动预览。
+        Assert.True(DeviceBarKeys.Opens(DeviceBarKeys.VkUp, 0, takesPlainUp: true));
+        Assert.False(DeviceBarKeys.Opens(DeviceBarKeys.VkUp, 0, takesPlainUp: false));
+        foreach (var plain in new[] { true, false })
+        {
+            Assert.True(DeviceBarKeys.Opens(DeviceBarKeys.VkUp, HotKey.ModControl, takesPlainUp: plain));
+            Assert.False(DeviceBarKeys.Opens(DeviceBarKeys.VkUp, HotKey.ModAlt, takesPlainUp: plain));
+            Assert.False(DeviceBarKeys.Opens(DeviceBarKeys.VkDown, HotKey.ModControl, takesPlainUp: plain));
+        }
+
+        DeviceBarKeyAction Act(uint key, uint mod = 0) => DeviceBarKeys.Action(key, mod, count: 3);
+        Assert.Equal(DeviceBarKeyAction.Previous, Act(DeviceBarKeys.VkLeft));
+        Assert.Equal(DeviceBarKeyAction.Next, Act(DeviceBarKeys.VkRight));
+        Assert.Equal(DeviceBarKeyAction.Send, Act(DeviceBarKeys.VkReturn));
+        Assert.Equal(DeviceBarKeyAction.Close, Act(DeviceBarKeys.VkDown));
+        Assert.Equal(DeviceBarKeyAction.Close, Act(DeviceBarKeys.VkEscape));
+        Assert.Equal(DeviceBarKeyAction.Ignore, Act(DeviceBarKeys.VkUp));
+        Assert.Equal(DeviceBarKeyAction.Ignore, Act(DeviceBarKeys.VkUp, HotKey.ModControl));
+        Assert.Equal(DeviceBarKeyAction.SendTo(0), Act(DeviceBarKeys.VkNumber1));
+        Assert.Equal(DeviceBarKeyAction.SendTo(2), Act(DeviceBarKeys.VkNumpad1 + 2));
+
+        // 超出设备台数、字母、带修饰键都收起设备栏并放行给面板。
+        Assert.Equal(DeviceBarKeyAction.Leave, Act(DeviceBarKeys.VkNumber1 + 3));
+        Assert.Equal(DeviceBarKeyAction.Leave, Act(0x30)); // '0'
+        Assert.Equal(DeviceBarKeyAction.Leave, Act(0x41)); // 'A'
+        Assert.Equal(DeviceBarKeyAction.Leave, Act(DeviceBarKeys.VkNumber1, HotKey.ModControl));
+        Assert.Equal(DeviceBarKeyAction.Leave, Act(DeviceBarKeys.VkReturn, HotKey.ModShift));
+
+        Assert.Equal(1, DeviceBarKeys.Initial([true, true, false], last: 1));
+        Assert.Equal(1, DeviceBarKeys.Initial([false, true, true], last: 0));
+        Assert.Null(DeviceBarKeys.Initial([false, false], last: 0));
+
+        Assert.Equal(2, DeviceBarKeys.Step(0, 1, [true, false, true]));
+        Assert.Equal(2, DeviceBarKeys.Step(2, 1, [true, false, true]));
+        Assert.Equal(0, DeviceBarKeys.Step(0, 1, [true, false]));
+        Assert.Equal(1, DeviceBarKeys.Step(null, 1, [false, true]));
     }
 }

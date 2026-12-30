@@ -616,6 +616,10 @@ internal static class PanelControls
         public const string Market = "\uE719";      // mac storefront（集市）
         public const string Clock = "\uE823";       // mac hourglass（等流量恢复）
         public const string Wifi = "\uE701";        // mac wifi（局域网）
+        public const string Eye = "\uE890";         // mac eye（预览）
+        public const string Plus = "\uE710";        // mac plus（放大）
+        public const string Minus = "\uE738";       // mac minus（缩小）
+        public const string FitScreen = "\uE740";   // mac arrow.up.left.and.arrow.down.right（完整显示）
     }
 
     /// <summary>清空 WinUI Button 控件模板内置的灰底闪烁与默认边框画刷。</summary>

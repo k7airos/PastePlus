@@ -312,7 +312,8 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 | 没传完的卡片 `IncomingCard` | 176×176，底色和描边同未选中的记录卡片；头部 12 SemiBold **`TextSecondary`**「正在接收 / 等待继续」+ 时间（`TextMuted`）+ 10 号锁（`TextSecondary`）；中间 40 圆环，下面 12 号 `TextPrimary` 名称、10 号 `TextMuted` 已传的量和剩余时间；底部电脑图标 + 来源（`TextMuted`）；**不使用 `TextDim` 承载可读文字**，仅左侧装饰竖条用 `TextDim`。不能选中、粘贴、拖走，点一下出提示条，右键只有「取消接收」 | `IncomingCardContent` |
 | 没传完的托盘条目 `IncomingTrayItem` | 列表里一行：类型图标、13 号名称 + 10 号来源（都用 `TextMuted`）、右侧 10 号「正在接收 42%」+ 锁，底边 2 像素进度；图片分类里一格：中间 44 圆环，右上角锁。完整信息在提示文字里 | `IncomingHistoryRow` / `IncomingHistoryTile` |
 | 进度圆环 `TransferRing` | 线粗 3，底圈 `TextMuted@0.2`，已传部分 `Accent`、圆头，等待对方上线时降到 0.4 不透明度；中间是百分比，字号为边长的 0.26 | `IncomingProgressRing` |
-| 设备栏 `DeviceBarWindow` | 拎起卡片时盖住工具栏的透明小窗，四周留 14 给放大和发光。宽面板一行，每台宽 112–216、间距 8，图标在左；托盘面板平分宽度，三台以上图标在上、文字在下。名称 12 SemiBold（三台以上 11），说明 10 号；停在上面时描边 1.5、底色和文字换成设备颜色并放大；不能发送的用 `BgHover@0.6` 底、`TextMuted` 字。依次出现，每台晚 0.05 秒 | `DeviceBarView` |
+| 设备栏 `DeviceBarWindow` | 拖起卡片或按 `↑` / `Ctrl+↑` 时盖住工具栏的透明小窗，四周留 14。整排共用一块底（外扩 4），设备自身无框无阴影；宽面板一行（112–216、间距 8），托盘面板平分宽度（三台以上图标在上、文字在下）。图标为设备色 `@0.18` 浅底无灯；悬停与键盘选中共用同一块滑动高亮（`Accent@0.14` + `SelectionBorderWidth` `Accent`）；发出后描边收掉仅留 `0.10` 淡底、其余降到 `0.35`；结果态收掉进度圈只留实底对勾或叹号；键盘打开且两台以上时标等宽数字 `1`–`9` | `DeviceBarView` |
+| 记录预览窗 `RecordPreviewWindow` | 全应用复用一枚无标题栏不抢焦点的悬浮窗，三种历史形态与托盘下拉共用。贴边面板放在让出的一侧居中，小面板放在左右较宽的一侧顶边对齐；图片铺满整窗并随缩放贴合边界，文本与 Markdown 沿用面板主题表面并按字数收缩（最宽 728）；元信息、缩放/`看原文` 与关闭收进鼠标移动时浮现的小浮条（1.6s 自动收起，按键缩放亮 1.2s） | `RecordPreviewView` / `RecordPreviewController` |
 | 发送进度 `OutgoingBadge` | 高 22 的胶囊，圆环 11 + 「正在发送 42%」；送到换成 ✓，没送到换成 ⚠。卡片上压在右下角，托盘的行里只写百分比。没有阴影 | `OutgoingBadge` |
 | 角落卡片 `SyncHudWindow` | 宽 348，屏幕右上角，不抢焦点；进度卡片的标题是「正在接收 · 设备名」，对方不在线时换成谁不在线，右侧「取消」按钮 + 收起 ×，底部 4 高进度条；最多同时三张，再多写成一行「另外还有 N 份在接收」 | `SyncHUDController` |
 | 系统控件配色 `ApplySystemControlTheme` & `ApplyFocusVisual` | 每个窗口根元素调用一次：统一挂载双层键盘焦点环（`FocusVisualMargin = -3`，`2px Accent@1.0` 主外环 + `1px BgBase` 隔离缝）；勾选框勾与开关 ON 滑块（`ToggleSwitchKnobFillOn*`）强制绑定 `AccentForeground`；滑块（`SliderThumbBackground` / `SliderTrackValueFill` 用 `Accent`，`SliderTrackFill` 用 `Border`）；实底强调按钮走 `Palette.SolidButtonFill`；普通按钮同中性 `SurfaceButton` 配方；输入框聚焦描边 `Accent@0.60` | — |
@@ -357,7 +358,9 @@ Windows 版写界面时照这份文档做：间距、排版、字号、圆角、
 | 删除选中记录 | Shift+Delete / Ctrl+Backspace（单独的 Delete 留给搜索框编辑） |
 | 收藏（0.2.0） | Ctrl+D |
 | 新建收藏夹 | Ctrl+G |
-| Esc | 分层退出：有搜索词先清空，再按关闭面板 |
+| 预览选中记录 | Space（未打搜索词或已用方向键挑卡时）/ Ctrl+Y；图片 `Ctrl++` / `Ctrl+-` / `Ctrl+0`；长文 `PageUp` / `PageDown` / `Alt+↑` / `Alt+↓` |
+| 键盘发送到设备 | `↑`（横排面板）/ `Ctrl+↑`（全形态）打开设备栏，`←`/`→` 选设备、`Enter` 或数字键 `1`–`9` 发送、`↓`/`Esc` 关闭 |
+| Esc | 分层退出：依次关闭设备栏 → 关闭记录预览 → 关闭收藏夹网格 / 退出多选 → 清空搜索词 → 关闭面板 |
 
 - 面板呼出后键盘立即可用（搜索框或卡片拿到焦点），不需要先点一下。
 - **设置窗口与工具窗口里 Tab 能到的控件必须有看得见的双层焦点外环**（`FocusVisualMargin = -3`，`2px Accent@1.0` 外环 + `1px BgBase` 隔离缝，经 `ApplyFocusVisual` / `ApplySystemControlTheme` 统一挂载）。不要关掉焦点框。

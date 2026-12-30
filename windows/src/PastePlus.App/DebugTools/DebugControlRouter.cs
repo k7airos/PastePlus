@@ -13,6 +13,7 @@ using PastePlus.Core.Storage;
 using PastePlus.Native.Capture;
 using PastePlus.Native.Clipboard;
 using PastePlus.Native.Windowing;
+using PastePlus.Sync;
 
 namespace PastePlus.App.DebugTools;
 
@@ -117,6 +118,12 @@ internal sealed class DebugControlRouter
 
             case "seed.reset":
                 return await OnUiThreadAsync(() => _app.DebugResetSeed(request.Id, p), cancel).ConfigureAwait(false);
+
+            case "debug.syncDevices":
+                return await OnUiThreadAsync(() => HandleDebugSyncDevices(request.Id, p), cancel).ConfigureAwait(false);
+
+            case "debug.previewControls":
+                return await OnUiThreadAsync(() => HandleDebugPreviewControls(request.Id, p), cancel).ConfigureAwait(false);
 
             case "diag.tail":
                 return HandleDiagTail(request.Id, p);
@@ -521,6 +528,46 @@ internal sealed class DebugControlRouter
             ["title"] = todo.Title,
             ["category"] = todo.Category,
         });
+    }
+
+    private ControlRpcResponse HandleDebugSyncDevices(JsonNode? id, JsonObject parameters)
+    {
+        var devices = new List<SyncDeviceStatus>();
+        if (parameters["devices"] is JsonArray arr)
+        {
+            foreach (var item in arr)
+            {
+                if (item is not JsonObject obj) continue;
+                var devId = UiTreeOptions.ReadString(obj, "id") ?? Guid.NewGuid().ToString("N");
+                var name = UiTreeOptions.ReadString(obj, "name") ?? "Device";
+                var platform = (UiTreeOptions.ReadString(obj, "platform") ?? "mac").Equals("windows", StringComparison.OrdinalIgnoreCase)
+                    ? SyncPlatform.Windows : SyncPlatform.Mac;
+                var color = UiTreeOptions.ReadInt(obj, "color") ?? 0;
+                var connected = UiTreeOptions.ReadBool(obj, "connected") ?? true;
+                var receives = UiTreeOptions.ReadBool(obj, "receives") ?? true;
+                devices.Add(new SyncDeviceStatus(
+                    Id: devId,
+                    Name: name,
+                    Color: color,
+                    Platform: platform,
+                    Connection: connected ? SyncConnection.Lan : SyncConnection.Offline,
+                    LastSeen: DateTimeOffset.UtcNow,
+                    Direct: connected ? (receives ? SyncDirectSupport.Ready : SyncDirectSupport.Off) : SyncDirectSupport.Unknown));
+            }
+        }
+        _app.DebugSync.DebugSetDevices(devices);
+        return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["count"] = devices.Count });
+    }
+
+    private ControlRpcResponse HandleDebugPreviewControls(JsonNode? id, JsonObject parameters)
+    {
+        var show = UiTreeOptions.ReadBool(parameters, "show") ?? true;
+        if (_app.DebugPreview.DebugWindow is { } win && win.IsPresented)
+        {
+            if (show) win.ShowControls(autoHideAfter: null);
+            return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["open"] = true });
+        }
+        return ControlRpcResponse.Success(id, new JsonObject { ["ok"] = true, ["open"] = false });
     }
 
     private static ControlRpcResponse HandleDiagTail(JsonNode? id, JsonObject parameters)

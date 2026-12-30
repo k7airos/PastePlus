@@ -58,7 +58,7 @@ internal static class DeviceMenu
             menu.ShowAt(button);
         }, enabled: isEnabled);
         ToolTipService.SetToolTip(button, targets.Any(target => target.TakesDeliveries)
-            ? L("也可以直接把勾选的卡片拖到设备上", "You can also drag the selected cards onto a device")
+            ? L("也可以按 ↑，或者把勾选的卡片拖到设备上", "You can also press ↑, or drag the selected cards onto a device")
             : OutgoingDeliveries.Obstacle(targets[0]));
         return button;
     }

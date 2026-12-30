@@ -136,6 +136,7 @@ public sealed partial class HistoryWindow : IDeviceBarHost
             TransparentWindow.SetMouseTransparent(Hwnd, true);
         }
         _drag.Activate(isFromPopup);
+        _preview?.SetYielding(true, RecordPreviewPlace.Panel);
         return true;
     }
 
@@ -186,6 +187,7 @@ public sealed partial class HistoryWindow : IDeviceBarHost
         foreach (var card in _liftedCards) SetLifted(card, false);
         _liftedCards.Clear();
         _isAnyCardLifted = false;
+        _preview?.SetYielding(false, RecordPreviewPlace.Panel);
         if (!_clothesline) return;
         _root.Opacity = 1;
         TransparentWindow.SetMouseTransparent(Hwnd, false);

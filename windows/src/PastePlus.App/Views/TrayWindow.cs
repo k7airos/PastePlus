@@ -133,7 +133,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private readonly EventHandler _incomingProgressed;
     private readonly EventHandler _devicesChanged;
 
-    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null, Func<bool>? hasRecentlyClosedPin = null, Func<Task>? reopenClosedPin = null, CollectionExportService? collectionExport = null, WindowsClipboard? clipboard = null, SyncController? sync = null, DeviceBar? deviceBar = null)
+    public TrayWindow(HistoryService history, SettingsService settings, IPasteTarget pasteTarget, HistoryStore store, Func<byte[], Task> copyImage, Func<HistoryTab?>? lastHistoryTab = null, Func<bool>? hasClickThroughPins = null, Action? disableAllClickThrough = null, Func<bool>? hasRecentlyClosedPin = null, Func<Task>? reopenClosedPin = null, CollectionExportService? collectionExport = null, WindowsClipboard? clipboard = null, SyncController? sync = null, DeviceBar? deviceBar = null, RecordPreviewController? preview = null)
     {
         _history = history;
         _settings = settings;
@@ -148,6 +148,8 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _clipboard = clipboard;
         _sync = sync;
         _deviceBar = deviceBar;
+        _preview = preview;
+        _preview?.Attach(this, RecordPreviewPlace.Dropdown);
         _drag = new RecordDrag(history, deviceBar, this);
         _tab = _settings.Current.HistoryTabs.ResolveTab(_lastHistoryTab?.Invoke());
         Content = _root;
@@ -166,7 +168,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             if (args.WindowActivationState == WindowActivationState.Deactivated
                 && !_destroying && !_nonActivating && !_acting && !_menuOpen && !_drag.IsActive
                 && _folderGrid?.IsOpen != true && _groupEditor is null && _deleteDialog is null
-                && DateTimeOffset.UtcNow - _openedAt > TimeSpan.FromMilliseconds(250)) Hide();
+                && DateTimeOffset.UtcNow - _openedAt > TimeSpan.FromMilliseconds(250))
+            {
+                var (cx, cy) = WindowHelper.CursorPosition();
+                if (_preview?.ContainsScreenPoint(cx, cy, RecordPreviewPlace.Dropdown) == true) return;
+                if (_deviceBar?.Contains(cx, cy) == true) return;
+                Hide();
+            }
         };
         Activated += _activated;
         _closing = (_, args) =>
@@ -219,6 +227,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         }
         AppWindow.Closing -= _closing;
         Activated -= _activated;
+        _preview?.OnHostWillHide(RecordPreviewPlace.Dropdown);
         _deviceBar?.HostDidHide(this);
         _drag.Reset();
         CloseActiveMenu();
@@ -441,6 +450,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         }
         if (focusBox is not null)
         {
+            if (ReferenceEquals(focusBox, _search)) _isBrowsingResults = false;
             focusBox.Focus(FocusState.Keyboard);
             if (selectAll) focusBox.SelectAll();
         }
@@ -450,6 +460,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     {
         var settings = _settings.Current;
         var folderOpen = _folderGridHwnd != 0;
+        var choosingDevice = _deviceBar?.IsChoosing(this) == true;
         return PanelKeyPolicy.ClassifyNonActivatingKey(
             keyCode,
             modifiers,
@@ -457,7 +468,14 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             historyHotKey: settings.HistoryHotKey,
             todoHotKey: settings.TodoHotKey,
             favoriteHotKey: settings.FavoriteHotKey,
-            hasSearchText: _hasSearchText);
+            hasSearchText: _hasSearchText,
+            supportsSpaceShortcut: !folderOpen,
+            isPreviewOpen: _isPreviewOpen && !folderOpen,
+            hasPreviewSelection: _hasPreviewSelection && !folderOpen,
+            supportsPreviewToggle: !folderOpen && _preview is not null,
+            isDeviceBarChoosing: choosingDevice,
+            deviceBarNumberedCount: choosingDevice ? (_deviceBar?.NumberedCount ?? 0) : 0,
+            supportsDeviceBarShortcut: !folderOpen && _deviceBar?.IsAvailable == true);
     }
 
     private bool IsPointInsidePanelOrPopup(int x, int y)
@@ -465,6 +483,8 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         if (ContainsPoint(WindowHelper.WindowBounds(_hwnd), x, y)) return true;
         var folderHwnd = _folderGridHwnd;
         if (folderHwnd != 0 && ContainsPoint(WindowHelper.WindowBounds(folderHwnd), x, y)) return true;
+        if (_preview?.ContainsScreenPoint(x, y, RecordPreviewPlace.Dropdown) == true) return true;
+        if (_deviceBar?.Contains(x, y) == true) return true;
         return false;
     }
 
@@ -543,6 +563,8 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         StopNonActivatingInput();
         _revision++;
         _searchDelay.Stop();
+        _preview?.OnHostWillHide(RecordPreviewPlace.Dropdown);
+        RefreshPreviewFlags();
         _deviceBar?.HostDidHide(this);
         ResetDragState();
         CloseActiveMenu();
@@ -578,6 +600,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _renderedCollectingGroupId = null;
 
         FileThumbnails.Clear();
+        _preview?.ReleaseWindow();
         MemoryTrim.Schedule();
     }
 
@@ -714,6 +737,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _search.TextChanged += (_, _) =>
         {
             _hasSearchText = _search.Text.Length > 0;
+            _isBrowsingResults = false;
             if (_suppressSearchChanged) return;
             if (_search.Text.Length > 0) _showSelection = true;
             _searchDelay.Restart();
@@ -948,6 +972,8 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _items.Clear();
         _activations.Clear();
         _itemRecords.Clear();
+        _itemPreviews.Clear();
+        _folderToggles.Clear();
         _loadedIds.Clear();
         _timeLabels.Clear();
         _imageCards.Clear();
@@ -1066,6 +1092,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                     {
                         Source = ImageRendering.FromFile(imagePath, (int)Math.Ceiling(36 * scale)),
                         Stretch = Stretch.UniformToFill,
+                        IsHitTestVisible = false,
                     }
                     : Glyph(Icons.Image, 14, _palette.TextDim);
                 var thumb = new Border
@@ -1199,10 +1226,14 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             return Task.CompletedTask;
         }
         var button = ItemButton(content, padding: 10);
+        var idx = _items.Count;
+        var previewItem = RecordPreviewItem.FromTodo(todo, DateTimeOffset.Now);
+        if (_preview is not null) button.BodyHost.Children[0] = WithCompactPreviewEye(button, content, () => idx, bottomRight: false);
         AutomationProperties.SetName(button, todo.Title);
         button.Click += async (_, _) => await Toggle();
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items =>
         {
+            items.Add(MenuItem(L("预览", "Preview"), Icons.Eye, () => { OpenPreviewAt(idx); return Task.CompletedTask; }));
             items.Add(MenuItem(todo.Completed ? L("标记为未完成", "Mark as Incomplete") : L("标记为完成", "Mark as Completed"), Icons.Check, Toggle));
             items.Add(new MenuFlyoutSeparator());
             items.Add(DangerItem(() =>
@@ -1212,7 +1243,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 return Task.CompletedTask;
             }));
         });
-        Register(button, Toggle);
+        Register(button, Toggle, preview: previewItem);
         return button;
     }
 
@@ -1265,12 +1296,16 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             catch (Exception error) { Log.Error("托盘复制二维码失败", error); Notice?.Invoke(this, L("无法读取二维码图片", "Unable to read QR code image")); }
         }
         var button = ItemButton(content, padding: 0, fullSelectionBorder: true);
+        var idx = _items.Count;
+        var previewItem = RecordPreviewItem.FromQr(qr, path, DateTimeOffset.Now);
+        if (_preview is not null) button.BodyHost.Children[0] = WithCompactPreviewEye(button, content, () => idx, bottomRight: true);
         button.Height = TrayPanelLayout.TileSide;
         button.SetTooltip(qr.Content.Length > 200 ? qr.Content[..200] : qr.Content, syncAutomationName: false);
         AutomationProperties.SetName(button, L("复制二维码，", "Copy QR code, ") + qr.Content);
         button.Click += async (_, _) => await Copy();
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items =>
         {
+            items.Add(MenuItem(L("预览", "Preview"), Icons.Eye, () => { OpenPreviewAt(idx); return Task.CompletedTask; }));
             items.Add(MenuItem(L("复制二维码图片", "Copy QR Code Image"), Icons.Copy, Copy));
             items.Add(new MenuFlyoutSeparator());
             items.Add(DangerItem(() =>
@@ -1285,19 +1320,22 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 return Task.CompletedTask;
             }));
         });
-        Register(button, Copy);
+        Register(button, Copy, preview: previewItem);
         return button;
     }
 
     private SurfaceButton RecordButton(ClipboardRecord record, UIElement content, double padding = 10, Action<Palette, bool, bool, bool>? stateHook = null, bool fullSelectionBorder = false)
     {
         if (_sync is not null) content = WithOutgoingBadge(record.Id, content);
+        var idx = _items.Count;
         var button = ItemButton(content, padding, stateHook, fullSelectionBorder);
+        var bottomRight = _tab is HistoryTab.Image or HistoryTab.Favorites;
+        if (_preview is not null) button.BodyHost.Children[0] = WithCompactPreviewEye(button, content, () => idx, bottomRight);
         AutomationProperties.SetName(button, record.Preview.Length > 120 ? record.Preview[..120] : record.Preview);
         button.Click += async (_, _) => await PasteAsync(record, stripFormatting: IsDown(VirtualKey.Shift));
-        button.ContextRequested += (_, args) => ShowContextMenu(button, args, items => PopulateRecordMenuItems(items, record, button));
+        button.ContextRequested += (_, args) => ShowContextMenu(button, args, items => PopulateRecordMenuItems(items, record, button, idx));
         AttachDrag(button, record);
-        Register(button, () => PasteAsync(record, stripFormatting: IsDown(VirtualKey.Shift)), record);
+        Register(button, () => PasteAsync(record, stripFormatting: IsDown(VirtualKey.Shift)), record, RecordPreviewItem.FromRecord(record, _history.ImageFilePath(record), DateTimeOffset.Now));
         return button;
     }
 
@@ -1345,7 +1383,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             picture = new Border
             {
                 CornerRadius = new CornerRadius(_palette.TileCorner),
-                Child = new Image { Source = ImageRendering.FromFile(path, decode), Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+                Child = new Image { Source = ImageRendering.FromFile(path, decode), Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false },
             };
         }
         else
@@ -1463,6 +1501,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             {
                 Source = ImageRendering.FromFile(path, (int)Math.Ceiling(TrayPanelLayout.FavoriteThumbnailSide * 1.5 * Math.Max(0.5, WindowHelper.ScaleFor(Hwnd)))),
                 Stretch = Stretch.UniformToFill,
+                IsHitTestVisible = false,
             }
             : Glyph(Icons.Image, 14, _palette.TextDim);
         return thumbnail;
@@ -1518,12 +1557,16 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     }
 
     /// <summary>剪贴板记录的右键菜单，与完整历史面板保持同一组常用操作（mac 0.18.12）。</summary>
-    private void PopulateRecordMenuItems(IList<MenuFlyoutItemBase> items, ClipboardRecord record, FrameworkElement anchor)
+    private void PopulateRecordMenuItems(IList<MenuFlyoutItemBase> items, ClipboardRecord record, FrameworkElement anchor, int index)
     {
         var transforms = record.Kind is ClipboardKind.Text or ClipboardKind.Link
             ? ClipboardTextTransforms.AvailableTransforms(record)
             : [];
         items.Add(MenuItem(L("粘贴", "Paste"), Icons.Paste, () => PasteAsync(record)));
+        if (_preview is not null)
+        {
+            items.Add(MenuItem(L("预览", "Preview"), Icons.Eye, () => { OpenPreviewAt(index); return Task.CompletedTask; }));
+        }
         if (transforms.Contains(ClipboardTextTransformKind.StripFormatting))
         {
             items.Add(MenuItem(L("去除格式并粘贴（Shift+Enter）", "Strip Formatting & Paste (Shift+Enter)"), Icons.Edit, () => ApplyTextTransformAsync(record, ClipboardTextTransformKind.StripFormatting, pasteAfter: true)));
@@ -1765,11 +1808,13 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     // ───────────── 键盘选择 ─────────────
 
-    private void Register(SurfaceButton item, Func<Task> activate, ClipboardRecord? record = null)
+    private void Register(SurfaceButton item, Func<Task> activate, ClipboardRecord? record = null, RecordPreviewItem? preview = null, Action? folderToggle = null)
     {
         _items.Add(item);
         _activations.Add(activate);
         _itemRecords.Add(record);
+        _itemPreviews.Add(preview);
+        _folderToggles.Add(folderToggle);
     }
 
     private bool IsGridTab => _tab is HistoryTab.Image or HistoryTab.QrCodes;
@@ -1780,6 +1825,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private void MoveSelection(int delta)
     {
         if (_items.Count == 0) return;
+        _isBrowsingResults = true;
         if (!_showSelection) _showSelection = true;
         else _selected += delta;
         UpdateSelection();
@@ -1787,13 +1833,20 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
 
     private void UpdateSelection(bool scroll = true)
     {
-        if (_items.Count == 0) return;
+        if (_items.Count == 0)
+        {
+            SyncPreview();
+            SyncDeviceBar();
+            return;
+        }
         _selected = Math.Clamp(_selected, 0, _items.Count - 1);
         for (var index = 0; index < _items.Count; index++)
         {
             _items[index].SetSelected(_showSelection && index == _selected);
         }
         if (scroll && _showSelection) _items[_selected].StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        SyncPreview();
+        SyncDeviceBar();
     }
 
     /// <summary>回车：剪贴板记录直接粘贴，待办切换完成状态，二维码复制图片。</summary>
@@ -1852,17 +1905,20 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             IsDown(VirtualKey.Shift),
             IsDown(VirtualKey.Menu),
             IsDown(VirtualKey.LeftWindows) || IsDown(VirtualKey.RightWindows),
-            editing))
+            editing,
+            isRepeat: args.KeyStatus.WasKeyDown))
         {
             args.Handled = true;
         }
     }
 
-    private async Task<bool> HandleTrayKeyAsync(VirtualKey key, bool ctrl, bool shift, bool alt, bool win, TextBox? editing)
+    private async Task<bool> HandleTrayKeyAsync(VirtualKey key, bool ctrl, bool shift, bool alt, bool win, TextBox? editing, bool isRepeat = false)
     {
         var modifiers = (ctrl ? HotKey.ModControl : 0) | (alt ? HotKey.ModAlt : 0)
             | (shift ? HotKey.ModShift : 0)
             | (win ? HotKey.ModWin : 0);
+        if (HandleDeviceBarKey(key, modifiers, isRepeat, editing)) return true;
+        if (HandlePreviewKey(key, modifiers, isRepeat, editing)) return true;
         if (_settings.Current.FavoriteHotKey.Matches((uint)key, modifiers) && SelectedRecord is { } favRecord)
         {
             await ToggleFavoriteAsync(favRecord);
@@ -1960,6 +2016,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         _deleteDialog = new DeleteConfirmationView(_palette, state, _history.CountRecords, DeleteConfirmed, () => CloseDeleteConfirmation(), withScrim: true);
         Grid.SetRowSpan(_deleteDialog.Element, 3);
         _root.Children.Add(_deleteDialog.Element);
+        SyncPreview();
     }
 
     // ───────────── 收藏夹 ─────────────
@@ -2182,7 +2239,11 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 items.Add(item);
             }
         });
-        Register(button, () => { OpenFolder(summary, button); return Task.CompletedTask; });
+        Register(button, () => { OpenFolder(summary, button); return Task.CompletedTask; }, preview: new RecordPreviewItem.Group(summary), folderToggle: () =>
+        {
+            if (_folderGrid?.OpenFolderId == summary.Id && _folderGrid.IsOpen) _folderGrid.ClosePopup();
+            else OpenFolder(summary, button);
+        });
         return button;
     }
 
@@ -2223,7 +2284,11 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
                 else Notice?.Invoke(this, msg);
             },
             NoticeRequested = msg => Notice?.Invoke(this, msg),
-            OpenChanged = open => _folderGridHwnd = open && _folderGrid is not null ? _folderGrid.Hwnd : 0,
+            OpenChanged = open =>
+            {
+                _folderGridHwnd = open && _folderGrid is not null ? _folderGrid.Hwnd : 0;
+                SyncPreview();
+            },
             ActivatedForInteraction = () =>
             {
                 StopNonActivatingInput();
@@ -2381,6 +2446,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
             cardWidth: 312);
         Grid.SetRowSpan(_groupEditor.Element, 3);
         _root.Children.Add(_groupEditor.Element);
+        SyncPreview();
     }
 
     private async Task SaveGroupEditorAsync(string submittedName, int submittedColor, bool submittedCollects)

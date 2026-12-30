@@ -33,9 +33,6 @@ internal interface IDeviceBarHost
 }
 
 /// <summary>正被拎着的内容。</summary>
-/// <param name="Card">拎起来的样子，没画出来时为 null。</param>
-/// <param name="Held">停在设备上时的小图。</param>
-/// <param name="Source">同一张小图，松手后由设备栏接着显示。</param>
 internal sealed record RecordLift(IReadOnlyList<ClipboardRecord> Records, LiftedCard? Card = null, SoftwareBitmap? Held = null, ImageSource? Source = null);
 
 /// <summary>松手以后的归宿。</summary>
@@ -49,11 +46,13 @@ internal enum DeviceBarDrop
 }
 
 /// <summary>
-/// 「设备栏」：拎起卡片时盖在历史面板工具栏上的一排设备，松手就发到那一台。三种历史面板共用。
+/// 「设备栏」：拖起卡片或按 ↑ / Ctrl+↑ 时盖在历史面板工具栏上的一排设备。三种历史面板共用。
 /// 对应 mac 的 DeviceBar，只在界面线程上使用。
 /// </summary>
 internal sealed class DeviceBar : IDisposable
 {
+    private sealed record Choice(IReadOnlyList<ClipboardRecord> Records, Action? OnSent);
+
     private readonly SyncController _sync;
     private readonly EventHandler _devicesChanged;
     private DeviceBarWindow? _window;
@@ -63,8 +62,10 @@ internal sealed class DeviceBar : IDisposable
     private IDeviceBarHost? _host;
     private IDeviceBarHost? _covered;
     private RecordLift? _lift;
+    private Choice? _choice;
     private DeviceBarDrop _drop;
     private int _hovered = -1;
+    private string? _lastDeviceId;
     /// <summary>设备栏上正在显示进度的那次发送。</summary>
     private OutgoingDelivery? _current;
     private double _releasedAt;
@@ -76,6 +77,7 @@ internal sealed class DeviceBar : IDisposable
     public DeviceBar(SyncController sync)
     {
         _sync = sync;
+        _lastDeviceId = LoadLastDeviceId();
         _devicesChanged = (_, _) => RefreshDevices();
         _sync.DevicesChanged += _devicesChanged;
         _sync.Outgoing.Changed += DidProgress;
@@ -87,6 +89,7 @@ internal sealed class DeviceBar : IDisposable
         if (_isDisposed) return;
         _isDisposed = true;
         _generation++;
+        _choice = null;
         _sync.DevicesChanged -= _devicesChanged;
         _sync.Outgoing.Changed -= DidProgress;
         _sync.Outgoing.Finished -= DidFinish;
@@ -96,10 +99,16 @@ internal sealed class DeviceBar : IDisposable
 
     public SyncController Sync => _sync;
 
-    /// <summary>有没有可以拖过去的设备。</summary>
+    /// <summary>有没有可以发送的同步设备。</summary>
     public bool IsAvailable => _sync.DeliveryTargets.Count > 0;
 
-    /// <summary>面板打开后先把窗口准备好，拎起第一张卡片时设备就能马上出现。</summary>
+    /// <summary>当前面板是否正在用键盘选设备。</summary>
+    public bool IsChoosing(IDeviceBarHost host) => _choice is not null && ReferenceEquals(_host, host);
+
+    /// <summary>当前设备栏可用数字键直选的台数（最多 9）。</summary>
+    public int NumberedCount => _window is { IsShown: true } w ? Math.Min(w.Chips.Count, 9) : 0;
+
+    /// <summary>面板打开后先把窗口准备好，拎起第一张卡片或按上键时设备就能马上出现。</summary>
     public void Prepare()
     {
         try
@@ -112,12 +121,16 @@ internal sealed class DeviceBar : IDisposable
         }
     }
 
-    private DeviceBarWindow EnsureWindow() => _window ??= new DeviceBarWindow { Hover = Hover, Drop = Release };
+    private DeviceBarWindow EnsureWindow() => _window ??= new DeviceBarWindow
+    {
+        Hover = Hover,
+        Drop = Release,
+        Clicked = OnChipClicked,
+    };
 
     // ───────────── 拖拽 ─────────────
 
     /// <summary>卡片刚被拎起来：工具栏让开，设备一个接一个出现。</summary>
-    /// <param name="isFromPopup">从收藏夹弹窗里拖出来的，弹窗可能正好挡在工具栏前面。</param>
     public void BeginDrag(RecordLift lift, IDeviceBarHost host, bool isFromPopup)
     {
         HandOver();
@@ -128,11 +141,11 @@ internal sealed class DeviceBar : IDisposable
             Close();
             return;
         }
-        Present(targets, host, lift.Records.Count, acceptsDrops: true, host.IsTransparent || isFromPopup, flight: null);
+        Present(targets, host, lift.Records.Count, acceptsDrops: true, host.IsTransparent || isFromPopup, flight: null, isKeyboard: false);
         _window!.HeldPicture = lift.Held;
     }
 
-    /// <summary>屏幕上的这一点在设备栏里，但不在设备上：在这里松手等于放弃。</summary>
+    /// <summary>屏幕上的这一点在设备栏里。</summary>
     public bool Contains(int x, int y) => _window?.Contains(x, y) == true;
 
     /// <summary>拖拽结束。没有发出去的话，工具栏在这里回来。</summary>
@@ -147,7 +160,6 @@ internal sealed class DeviceBar : IDisposable
             Close();
             return DeviceBarDrop.Elsewhere;
         }
-        // 收不到的设备摇一摇，原因就写在它上面。
         var chip = _window.Chips[index];
         _window.StopReceiving();
         chip.Refuse();
@@ -156,8 +168,6 @@ internal sealed class DeviceBar : IDisposable
         return DeviceBarDrop.Refused;
     }
 
-    /// <summary>拎着卡片在设备栏上移动。</summary>
-    /// <returns>松手能不能发。</returns>
     private bool Hover(int index)
     {
         if (_lift is null || _drop == DeviceBarDrop.Sent) index = -1;
@@ -167,17 +177,18 @@ internal sealed class DeviceBar : IDisposable
 
     private void SetHovered(int index)
     {
-        if (_hovered == index || _window is not { } window) return;
+        if (_window is not { } window) return;
+        if (index < 0 || index >= window.Chips.Count || window.Chips[index].Obstacle is not null) index = -1;
+        if (_hovered == index) return;
         _hovered = index;
-        for (var i = 0; i < window.Chips.Count; i++) window.Chips[i].SetHovered(i == index);
+        window.SetLit(index);
     }
 
-    /// <summary>在设备上松手。</summary>
     private bool Release(int index)
     {
         if (_lift is not { } lift || _window is not { } window || index < 0 || window.Chips[index] is not { Obstacle: null } chip) return false;
         _drop = DeviceBarDrop.Sent;
-        SetHovered(-1);
+        Remember(chip.DeviceId);
         Follow(_sync.Send(lift.Records, chip.DeviceId));
         if (lift is { Source: { } picture, Held: { } held })
         {
@@ -185,6 +196,135 @@ internal sealed class DeviceBar : IDisposable
             window.Fly(picture, new RectInt32(x, y, held.PixelWidth, held.PixelHeight), chip);
         }
         return true;
+    }
+
+    // ───────────── 键盘 ─────────────
+
+    /// <summary>
+    /// 面板先把按键交过来：
+    /// - 还没打开时：按 ↑（横排面板）或 Ctrl+↑ 打开设备栏；
+    /// - 已经打开时：←/→ 换设备，Enter 发送，1..N 直接发给对应设备，↓/Esc 关闭，其他键收起并放行给面板。
+    /// </summary>
+    public bool HandleKey(
+        uint keyCode,
+        uint modifiers,
+        bool isRepeat,
+        IDeviceBarHost host,
+        bool takesPlainUp,
+        Func<IReadOnlyList<ClipboardRecord>> records,
+        Action? onSent = null)
+    {
+        if (!IsChoosing(host))
+        {
+            if (isRepeat || !IsAvailable || !host.IsPanelShown || !DeviceBarKeys.Opens(keyCode, modifiers, takesPlainUp))
+                return false;
+            var toSend = records();
+            if (toSend.Count == 0) return false;
+            Choose(toSend, host, onSent);
+            return true;
+        }
+
+        var action = DeviceBarKeys.Action(keyCode, modifiers, NumberedCount);
+        switch (action.Kind)
+        {
+            case DeviceBarKeyActionKind.Previous:
+                StepChoice(-1);
+                return true;
+            case DeviceBarKeyActionKind.Next:
+                StepChoice(1);
+                return true;
+            case DeviceBarKeyActionKind.Send:
+                if (!isRepeat) _ = SendChoiceAsync(_hovered >= 0 ? _hovered : 0);
+                return true;
+            case DeviceBarKeyActionKind.SendTo:
+                if (!isRepeat) _ = SendChoiceAsync(action.Index);
+                return true;
+            case DeviceBarKeyActionKind.Close:
+                Close();
+                return true;
+            case DeviceBarKeyActionKind.Ignore:
+                return true;
+            default:
+                Close();
+                return false;
+        }
+    }
+
+    /// <summary>选中的内容变了，再发就不是刚才那条了，收起键盘设备栏。</summary>
+    public void SelectionChanged(IDeviceBarHost host, Func<IReadOnlyList<ClipboardRecord>> records)
+    {
+        if (!IsChoosing(host) || _choice is not { } choice) return;
+        var current = records();
+        if (current.Count == choice.Records.Count && current.Select(r => r.Id).SequenceEqual(choice.Records.Select(r => r.Id))) return;
+        Close();
+    }
+
+    private void Choose(IReadOnlyList<ClipboardRecord> records, IDeviceBarHost host, Action? onSent)
+    {
+        HandOver();
+        (_lift, _drop, _hovered) = (null, DeviceBarDrop.Elsewhere, -1);
+        Present(_sync.DeliveryTargets, host, records.Count, acceptsDrops: true, hasBackdrop: host.IsTransparent, flight: null, isKeyboard: true);
+        _choice = new Choice(records, onSent);
+        FocusInitial();
+    }
+
+    private void FocusInitial()
+    {
+        if (_window is not { Chips.Count: > 0 } window) return;
+        var ready = window.Chips.Select(c => c.Obstacle is null).ToArray();
+        int? lastIndex = _lastDeviceId is null ? null : window.Chips.ToList().FindIndex(c => c.DeviceId == _lastDeviceId);
+        if (lastIndex < 0) lastIndex = null;
+        FocusChoice(DeviceBarKeys.Initial(ready, lastIndex));
+    }
+
+    private void StepChoice(int offset)
+    {
+        if (_window is not { Chips.Count: > 0 } window) return;
+        var ready = window.Chips.Select(c => c.Obstacle is null).ToArray();
+        int? current = _hovered >= 0 ? _hovered : null;
+        FocusChoice(DeviceBarKeys.Step(current, offset, ready));
+    }
+
+    private void FocusChoice(int? index)
+    {
+        if (_window is not { } window) return;
+        if (index is not { } idx || idx < 0 || idx >= window.Chips.Count)
+        {
+            SetHovered(-1);
+            return;
+        }
+        if (_hovered == idx) return;
+        _hovered = idx;
+        window.SetLit(idx);
+        var chip = window.Chips[idx];
+        window.Announce(L($"发送到{chip.Name}，按回车发送", $"Send to {chip.Name}. Press Enter to send"));
+    }
+
+    private void OnChipClicked(int index)
+    {
+        if (_choice is null || _window is not { } window || index < 0 || index >= window.Chips.Count) return;
+        if (window.Chips[index].Obstacle is null) FocusChoice(index);
+        _ = SendChoiceAsync(index);
+    }
+
+    private async Task SendChoiceAsync(int index)
+    {
+        if (_choice is not { } choice || _host is not { } host || _window is not { } window || index < 0 || index >= window.Chips.Count) return;
+        var chip = window.Chips[index];
+        if (chip.Obstacle is { } obstacle)
+        {
+            chip.Refuse();
+            window.Announce($"{chip.Name}{L("，", ", ")}{obstacle}");
+            return;
+        }
+        _choice = null;
+        window.StopReceiving();
+        Remember(chip.DeviceId);
+        var card = host.IsPanelShown ? await SnapshotAsync(choice.Records, host) : null;
+        if (_isDisposed || !ReferenceEquals(_window, window)) return;
+        Follow(_sync.Send(choice.Records, chip.DeviceId));
+        if (card is { } found) window.Fly(found.Source, found.Frame, chip);
+        choice.OnSent?.Invoke();
     }
 
     // ───────────── 右键、按钮和快捷键 ─────────────
@@ -200,16 +340,16 @@ internal sealed class DeviceBar : IDisposable
                 _sync.Hud.Show(L($"「{target.Name}」现在收不到", $"“{target.Name}” can't receive right now"), reason, SyncHudIcon.Warning);
                 return;
             }
-            // 先记下卡片的样子和位置，工具栏让开时列表可能会动。
             var card = host is { IsPanelShown: true } ? await SnapshotAsync(records, host) : null;
             HandOver();
+            Remember(deviceId);
             var delivery = _sync.Send(records, deviceId);
             if (host is not { IsPanelShown: true })
             {
                 _sync.Hud.Follow(delivery);
                 return;
             }
-            Present([target], host, records.Count, acceptsDrops: false, host.IsTransparent, card?.Frame);
+            Present([target], host, records.Count, acceptsDrops: false, host.IsTransparent, card?.Frame, isKeyboard: false);
             Follow(delivery);
             if (card is { } found) _window!.Fly(found.Source, found.Frame, _window.Chips[0]);
         }
@@ -237,6 +377,36 @@ internal sealed class DeviceBar : IDisposable
         }
     }
 
+    private void Remember(string deviceId)
+    {
+        _lastDeviceId = deviceId;
+        try
+        {
+            var dir = AppPaths.Default?.Sync;
+            if (string.IsNullOrEmpty(dir)) return;
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "last-device.id"), deviceId);
+        }
+        catch { }
+    }
+
+    private static string? LoadLastDeviceId()
+    {
+        try
+        {
+            var dir = AppPaths.Default?.Sync;
+            if (string.IsNullOrEmpty(dir)) return null;
+            var path = Path.Combine(dir, "last-device.id");
+            if (!File.Exists(path)) return null;
+            var text = File.ReadAllText(path).Trim();
+            return text.Length > 0 ? text : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static async Task<(ImageSource Source, RectInt32 Frame)?> SnapshotAsync(IReadOnlyList<ClipboardRecord> records, IDeviceBarHost host)
     {
         if (!Motion.IsEnabled || records.Select(record => host.CardOf(record.Id)).FirstOrDefault(element => element is not null) is not { } element) return null;
@@ -244,7 +414,6 @@ internal sealed class DeviceBar : IDisposable
         {
             var (card, panel) = (host.ScreenRectFor(element), host.PanelFrame);
             var (centerX, centerY) = (card.X + card.Width / 2, card.Y + card.Height / 2);
-            // 滚到外面去的卡片不演示。
             if (centerX < panel.X || centerX > panel.X + panel.Width || centerY < panel.Y || centerY > panel.Y + panel.Height) return null;
             if (await RecordDrag.LiftAsync(element, records.Count, host.Palette) is not { } lifted) return null;
             var (width, height) = (lifted.Picture.Width, lifted.Picture.Height);
@@ -263,9 +432,9 @@ internal sealed class DeviceBar : IDisposable
     private void Follow(OutgoingDelivery delivery)
     {
         (_current, _releasedAt) = (delivery, SyncClock.Now);
+        _hovered = -1;
         _window!.Follow(delivery);
         var mine = ++_generation;
-        // 卡片飞进图标要一点时间，到了再荡开一圈、开始走进度。
         SyncHud.RunLater(DeviceBarTiming.Flight, () =>
         {
             if (ReferenceEquals(_current, delivery)) Land(delivery);
@@ -276,7 +445,6 @@ internal sealed class DeviceBar : IDisposable
             HandOver();
             Close();
         });
-        // 刚交出去就失败了，例如同步正好关掉。
         if (delivery.Phase.IsFinished()) DidFinish(delivery);
     }
 
@@ -294,7 +462,6 @@ internal sealed class DeviceBar : IDisposable
         window.Animate();
     }
 
-    /// <summary>一次发送有了结果。</summary>
     private void DidFinish(OutgoingDelivery delivery)
     {
         if (!ReferenceEquals(delivery, _current))
@@ -302,16 +469,15 @@ internal sealed class DeviceBar : IDisposable
             _sync.Hud.DidFinish(delivery, IsAnyPanelShown?.Invoke() == true);
             return;
         }
-        // 好几条里有没送到的，设备上写不下原因。
         if (delivery is { Phase: OutgoingPhase.Failed, Count: > 1 }) _sync.Hud.DidFinish(delivery, isPanelVisible: true);
         var mine = ++_generation;
-        // 再快也让人看清：卡片进去、进度走满，然后才打勾。
         var wait = Math.Max(0, DeviceBarTiming.Flight.TotalSeconds + 0.32 - (SyncClock.Now - _releasedAt));
         SyncHud.RunLater(TimeSpan.FromSeconds(wait), () =>
         {
             if (_generation != mine || _window?.Chips.FirstOrDefault(chip => chip.DeviceId == delivery.DeviceId) is not { } chip) return;
             Land(delivery);
             chip.Finish(delivery.Phase);
+            _window.ShowResultHighlight(delivery.Phase);
             if (delivery.Phase == OutgoingPhase.Delivered) _window.Announce(L($"已送到{chip.Name}", $"Delivered to {chip.Name}"));
             else if (delivery.Phase == OutgoingPhase.Failed) _window.Announce(L($"没有送到{chip.Name}，{delivery.Failure}", $"Not delivered to {chip.Name}. {delivery.Failure}"));
             CloseLater(delivery.Phase switch
@@ -323,12 +489,11 @@ internal sealed class DeviceBar : IDisposable
         });
     }
 
-    /// <summary>有没有历史面板开着。开着时，送到了由卡片上的勾来说。</summary>
     public Func<bool>? IsAnyPanelShown { get; set; }
 
-    /// <summary>还没送完就要把工具栏还回去：进度转到原来的卡片上。</summary>
     private void HandOver()
     {
+        _choice = null;
         if (_current is not { } delivery) return;
         _current = null;
         _sync.Outgoing.ShowOnCards(delivery);
@@ -336,12 +501,12 @@ internal sealed class DeviceBar : IDisposable
 
     // ───────────── 出现和收起 ─────────────
 
-    private void Present(IReadOnlyList<SyncDeviceStatus> devices, IDeviceBarHost host, int count, bool acceptsDrops, bool hasBackdrop, RectInt32? flight)
+    private void Present(IReadOnlyList<SyncDeviceStatus> devices, IDeviceBarHost host, int count, bool acceptsDrops, bool hasBackdrop, RectInt32? flight, bool isKeyboard)
     {
         _generation++;
         _isLeaving = false;
         _host = host;
-        EnsureWindow().Present(host.Palette, devices, count, host.ToolbarFrame, host.IsCompact, acceptsDrops, hasBackdrop, flight);
+        EnsureWindow().Present(host.Palette, devices, count, host.ToolbarFrame, host.IsCompact, acceptsDrops, hasBackdrop, flight, isKeyboard);
         Cover(host);
     }
 
@@ -357,6 +522,8 @@ internal sealed class DeviceBar : IDisposable
     {
         if (_window is not { IsShown: true } window || _isLeaving) return;
         foreach (var device in _sync.Status.Devices) window.Chips.FirstOrDefault(chip => chip.DeviceId == device.Id)?.Refresh(device);
+        // 打开时一台都收不到，后来有了就亮起它。已经选好的不替人换。
+        if (_choice is not null && _hovered < 0) FocusInitial();
     }
 
     private void CloseLater(TimeSpan delay)
@@ -373,6 +540,7 @@ internal sealed class DeviceBar : IDisposable
     private void Close()
     {
         var mine = ++_generation;
+        _choice = null;
         Cover(null);
         if (_window is not { IsShown: true } window || _isLeaving) return;
         _isLeaving = true;
@@ -391,7 +559,6 @@ internal sealed class DeviceBar : IDisposable
         _window?.HideNow();
     }
 
-    /// <summary>面板收起来了，设备栏跟着走。发送继续，结果改由屏幕角落的提示来说。</summary>
     public void HostDidHide(IDeviceBarHost host)
     {
         if (!ReferenceEquals(_host, host)) return;

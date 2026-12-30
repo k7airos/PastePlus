@@ -705,7 +705,8 @@ internal sealed class FolderGridWindow : Window
                 if (path is not null && File.Exists(path))
                 {
                     var bitmap = ImageRendering.FromFile(path, (int)Math.Ceiling(M.TileWidth * _scale));
-                    return new Image { Source = bitmap, Stretch = Stretch.UniformToFill };
+                    // 裁剪图不参与命中测试，避免拦截相邻瓷砖点击（对应 macOS 1d41b57）。
+                    return new Image { Source = bitmap, Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
                 }
                 return new Border { Background = Palette.Brush(_palette.BgHighlight), Child = Glyph(Icons.Image, 16, _palette.TextDim) };
             case ClipboardKind.Link:

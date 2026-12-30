@@ -76,6 +76,76 @@ public static class ImageCodec
         return await EncodeImageAsync(bytes, format).ConfigureAwait(false);
     }
 
+    /// <summary>只读图片头拿到显示像素尺寸（已经算上 EXIF 旋转方向），不整张解码。</summary>
+    public static async Task<(int Width, int Height)?> TryReadPixelSizeAsync(string path, CancellationToken cancel = default)
+    {
+        try
+        {
+            await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 16384, FileOptions.Asynchronous);
+            cancel.ThrowIfCancellationRequested();
+            using var stream = file.AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var w = (int)decoder.OrientedPixelWidth;
+            var h = (int)decoder.OrientedPixelHeight;
+            return w > 0 && h > 0 ? (w, h) : null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>按指定目标像素尺寸解码成预乘 BGRA8（已应用 EXIF 方向），用于预览窗按需清晰度解码。</summary>
+    public static async Task<(byte[] Pixels, int Width, int Height)?> DecodeScaledBgraAsync(
+        string path,
+        int targetWidth,
+        int targetHeight,
+        CancellationToken cancel = default)
+    {
+        try
+        {
+            await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.Asynchronous);
+            cancel.ThrowIfCancellationRequested();
+            using var stream = file.AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var orientedW = (int)decoder.OrientedPixelWidth;
+            var orientedH = (int)decoder.OrientedPixelHeight;
+            if (orientedW <= 0 || orientedH <= 0) return null;
+
+            var dstW = Math.Clamp(targetWidth, 1, orientedW);
+            var dstH = Math.Clamp(targetHeight, 1, orientedH);
+            // BitmapTransform 的 ScaledWidth/Height 是旋转前尺寸，若方向旋转 90/270 度（OrientedPixelWidth != PixelWidth）则交换。
+            var rotated = decoder.OrientedPixelWidth != decoder.PixelWidth;
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = (uint)(rotated ? dstH : dstW),
+                ScaledHeight = (uint)(rotated ? dstW : dstH),
+                InterpolationMode = BitmapInterpolationMode.Fant,
+            };
+            cancel.ThrowIfCancellationRequested();
+            var data = await decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                transform,
+                ExifOrientationMode.RespectExifOrientation,
+                ColorManagementMode.ColorManageToSRgb);
+            cancel.ThrowIfCancellationRequested();
+            return (data.DetachPixelData(), dstW, dstH);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// 位图头里的宽高可能远大于实际数据（例如 RLE 压缩），解码会按头里的尺寸分配内存；
     /// 先按像素上限检查头部尺寸，超限时不解码。

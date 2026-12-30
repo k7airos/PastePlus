@@ -54,6 +54,9 @@ public sealed class SyncController
     private readonly List<IncomingTransfer> _incoming = [];
     private readonly Dictionary<string, double> _lastPulses = [];
     private bool _isWatched;
+#if PASTEPLUS_DEBUG_TOOLS
+    private bool _debugHoldsDeliveries;
+#endif
 
     /// <param name="directory">状态文件和收到的文件放在这里。</param>
     /// <param name="configure">给出设备名、密钥保存处等系统相关的配置，在后台线程上调用。</param>
@@ -490,6 +493,9 @@ public sealed class SyncController
         ClipboardRecord[] ordered = [.. records.OrderBy(record => record.CreatedAt)];
         var delivery = new OutgoingDelivery(ordered, device, Devices.NameOf(device) ?? "");
         Outgoing.Add(delivery);
+#if PASTEPLUS_DEBUG_TOOLS
+        if (_debugHoldsDeliveries) return delivery;
+#endif
         SendAsync(delivery, ordered);
         return delivery;
     }
@@ -842,4 +848,15 @@ public sealed class SyncController
         TurnOn();
         WithEngine(engine => engine.PairAt(endpoint));
     }
+
+#if PASTEPLUS_DEBUG_TOOLS
+    /// <summary>调试与截图用：放几台假设备进来，发送不经过同步引擎。</summary>
+    public void DebugSetDevices(IReadOnlyList<SyncDeviceStatus> devices)
+    {
+        _debugHoldsDeliveries = devices.Count > 0;
+        Status = Status with { IsRunning = devices.Count > 0, Devices = devices };
+        UpdateDevices();
+        NotifyChanged();
+    }
+#endif
 }
