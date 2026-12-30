@@ -393,6 +393,8 @@ private struct GroupMosaicTile: View {
         PanelDesign.bgHighlight
             .overlay { content }
             .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
+            // 裁掉的部分仍占点击范围，会挡住旁边的卡片。
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder

@@ -775,6 +775,7 @@ struct MenuBarDropdownView: View {
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: 32, height: 32)
                                 .clipped()
+                                .allowsHitTesting(false)
                         } else if didLoadPreview {
                             Image(appSymbol: "photo", pointSize: 13)
                                 .foregroundStyle(PanelDesign.textDim)
@@ -2160,6 +2161,8 @@ private struct FavoriteHistoryCard: View {
             }
             .frame(width: side, height: side)
             .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
+            // 裁掉的部分仍占点击范围，会挡住上下两行。
+            .allowsHitTesting(false)
     }
 }
 
