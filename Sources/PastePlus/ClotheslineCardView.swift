@@ -1128,6 +1128,7 @@ struct ClotheslineSlotActions {
     var select: (HistoryPanelItem, NSEvent.ModifierFlags) -> Void
     /// 双击：粘贴（按住 ⇧ 时去格式粘贴），或打开收藏夹网格。
     var activate: (HistoryPanelItem, NSEvent.ModifierFlags) -> Void
+    var preview: (HistoryPanelItem) -> Void
     /// 打开的收藏夹网格气泡的内容和关闭。
     var folderPopover: () -> AnyView
     var closeFolder: () -> Void
@@ -1254,6 +1255,7 @@ struct ClotheslineSlotView: View, Equatable {
             ) {
                 HistoryItemCardContent(item: item, colorInfo: info)
                     .environment(\.historyGroupExpanded, isFolderOpen)
+                    .environment(\.showsHistoryPreviewButton, isHovering && checkState == nil)
                     .overlay(alignment: .bottomTrailing) {
                         if let record = item.record { OutgoingBadge(recordID: record.id).padding(6) }
                     }
@@ -1279,7 +1281,8 @@ struct ClotheslineSlotView: View, Equatable {
                 onDragFailed: { actions.drag.failed() },
                 viewportSag: viewportSag,
                 viewportWidth: viewportWidth,
-                hangDropOffset: hangDrop
+                hangDropOffset: hangDrop,
+                onPreview: item.record == nil || checkState != nil ? nil : { actions.preview(item) }
             )
             .frame(width: ClotheslineLayout.cardWidth, height: CGFloat(ClotheslineLayout.cardHeight) + maxDrop)
             // 气泡只挂在需要弹出的那张卡片上：每张卡片都挂 popover 会给每一格多建一套展示宿主。
@@ -1303,6 +1306,7 @@ struct ClotheslineSlotView: View, Equatable {
         .accessibilityLabel(item.accessibilityLabel)
         .accessibilityHint(item.accessibilityHint)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction(named: L("预览", "Preview")) { actions.preview(item) }
     }
 
     private var folderPresented: Binding<Bool> {

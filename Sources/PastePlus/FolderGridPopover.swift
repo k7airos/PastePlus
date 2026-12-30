@@ -173,6 +173,9 @@ struct FolderGridPopover: View {
         let item = HistoryPanelItem.member(groupID: group.id, record: record)
         return FolderTile(record: record, isSelected: grid.selectedRecordID == record.id)
             .frame(width: Self.tileWidth, height: Self.tileHeight)
+            // 图片按填满显示，超出格子的部分虽然被裁掉、看不见，却仍然占着点击范围：
+            // 横图会挡住左边那格，长截图会挡住上面好几格。点击全部由上面的拖拽源接，画面本身不参与。
+            .allowsHitTesting(false)
             .overlay(alignment: .bottomTrailing) { OutgoingBadge(recordID: record.id, isCompact: true).padding(5) }
             .overlay {
                 ClotheslineDragSourceView(

@@ -59,6 +59,8 @@ struct ClotheslineDragSourceView: NSViewRepresentable {
     var viewportSag: CGFloat = 0
     var viewportWidth: CGFloat = 0
     var hangDropOffset: CGFloat = 0
+    /// 点右下角的预览按钮。拖拽源盖在卡片上面，按钮自己收不到点击，由这里代收。没有按钮时为空。
+    var onPreview: (() -> Void)?
 
     func makeNSView(context: Context) -> DragSourceNSView {
         let view = DragSourceNSView()
@@ -95,6 +97,7 @@ struct ClotheslineDragSourceView: NSViewRepresentable {
         view.viewportSag = viewportSag
         view.viewportWidth = viewportWidth
         view.hangDropOffset = hangDropOffset
+        view.onPreview = onPreview
     }
 }
 
@@ -126,6 +129,9 @@ final class DragSourceNSView: NSView {
     var viewportSag: CGFloat = 0
     var viewportWidth: CGFloat = 0
     var hangDropOffset: CGFloat = 0
+    var onPreview: (() -> Void)?
+    /// 按下的是预览按钮，直到松开都不当作点卡片。
+    private var isPressingPreview = false
     /// 悬停追踪区域。
     private var trackingArea: NSTrackingArea?
     /// 最近一次上报的悬停状态，用于去重与滚动后校正。
@@ -159,7 +165,8 @@ final class DragSourceNSView: NSView {
     /// 上一次单击的按下。所有卡片共用：卡片视图在两次点击之间可能被重建。
     private static var lastPress: ClotheslineClickPolicy.Press?
 
-    private func currentVisualCardRect() -> NSRect {
+    /// 卡片现在画在哪里。晾衣架的卡片会随横杆下垂。
+    func currentVisualCardRect() -> NSRect {
         guard !isLeftClickOnly else { return bounds }
         let cardHeight = CGFloat(ClotheslineLayout.cardHeight)
         guard viewportSag > 0.05, let window else {
@@ -184,6 +191,15 @@ final class DragSourceNSView: NSView {
             width: bounds.width,
             height: cardHeight
         )
+    }
+
+    /// 预览按钮占的地方：卡片右下角。
+    private func isOnPreviewButton(_ event: NSEvent) -> Bool {
+        guard onPreview != nil, event.modifierFlags.intersection([.command, .shift]).isEmpty else { return false }
+        let card = currentVisualCardRect()
+        let side = HistoryCardPreviewButton.hitSide
+        let button = NSRect(x: card.maxX - side, y: isFlipped ? card.maxY - side : card.minY, width: side, height: side)
+        return button.contains(convert(event.locationInWindow, from: nil))
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -308,6 +324,11 @@ final class DragSourceNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        isPressingPreview = isOnPreviewButton(event)
+        guard !isPressingPreview else {
+            Self.lastPress = nil
+            return
+        }
         updateDoubleClickState(for: event)
         dragOrigin = convert(event.locationInWindow, from: nil)
         hasExceededThreshold = false
@@ -324,6 +345,7 @@ final class DragSourceNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard !isPressingPreview else { return }
         if !hasExceededThreshold {
             let current = convert(event.locationInWindow, from: nil)
             let distance = hypot(current.x - dragOrigin.x, current.y - dragOrigin.y)
@@ -341,6 +363,11 @@ final class DragSourceNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isPressingPreview {
+            isPressingPreview = false
+            if isOnPreviewButton(event) { onPreview?() }
+            return
+        }
         onPressChange(false)
         if hasExceededThreshold {
             // 拖拽已经发起，结束由 NSDraggingSession 回调处理。

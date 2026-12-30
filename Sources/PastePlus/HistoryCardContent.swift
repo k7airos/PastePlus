@@ -42,6 +42,7 @@ struct HistoryCardContent: View {
     /// 切换主题后不会重画，要等悬停之类的内部状态变化才更新。
     @ObservedObject private var themeController = PanelThemeController.shared
     @Environment(\.isHistoryMultiSelecting) private var isMultiSelecting
+    @Environment(\.showsHistoryPreviewButton) private var showsPreviewButton
     private var themeRevision: UInt { themeController.revision }
     @State private var fileSummary: FileRecordSummary?
     @State private var fileCheck = 0
@@ -226,8 +227,44 @@ struct HistoryCardContent: View {
             Spacer(minLength: 4)
             Text(record.panelCharacterCountText)
                 .lineLimit(1)
+                .opacity(showsPreviewButton ? 0 : 1)
+                .overlay(alignment: .trailing) {
+                    if showsPreviewButton { HistoryCardPreviewButton(ink: primaryInk) }
+                }
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(mutedInk)
+    }
+}
+
+/// 卡片右下角的预览按钮。只负责样子，点击由盖在卡片上的拖拽源代收。
+struct HistoryCardPreviewButton: View {
+    /// 能点的范围，从卡片右下角算起。比看到的大一圈。
+    static let hitSide: CGFloat = 40
+
+    var ink: Color
+
+    var body: some View {
+        Image(appSymbol: "eye", pointSize: 13)
+            .foregroundStyle(ink)
+            .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+            .background(ink.opacity(0.12), in: PanelChromeShape(role: .card, corner: min(PanelDesign.hitTargetMicro / 2, PanelTheme.current.recipe.metrics.cardCorner)))
+            .fixedSize()
+            // 往上收一点，不压住晾衣架卡片底边的收藏夹色带。
+            .offset(y: -4)
+            .frame(width: 0, height: 0, alignment: .trailing)
+            .help(L("预览（空格）", "Preview (Space)"))
+    }
+}
+
+/// 小面板里的眼睛。压在文字或图片上面，所以带实色底。
+struct CompactPreviewButton: View {
+    var body: some View {
+        Image(appSymbol: "eye", pointSize: 13)
+            .foregroundStyle(PanelDesign.textPrimary)
+            .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+            .background(ViewportBackdropColor.solid(PanelDesign.bgElevated), in: PanelChromeShape(role: .control, corner: PanelDesign.tileCorner))
+            .overlay(PanelChromeBorder(role: .control, color: PanelDesign.borderSubtle, calibrationColor: PanelDesign.accent, corner: PanelDesign.tileCorner))
+            .help(L("预览（空格）", "Preview (Space)"))
     }
 }

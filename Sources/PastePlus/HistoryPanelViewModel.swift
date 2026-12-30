@@ -22,7 +22,11 @@ final class HistoryPanelViewModel: ObservableObject {
     @Published var selectedItemID: HistoryPanelItemID?
     @Published var selectedFilter: HistoryFilter = .all
     /// Live field text (updates every keystroke).
-    @Published var searchText = ""
+    @Published var searchText = "" {
+        didSet { if searchText != oldValue { isBrowsingResults = false } }
+    }
+    /// 打完搜索词以后已经用方向键挑卡片了。光标还在搜索框里，但空格该归卡片；再改搜索词或按 ⌘F 就回到打字。
+    private(set) var isBrowsingResults = false
     /// Applied to filtering after debounce — avoids FuzzySearch on 1000+ rows per key.
     @Published var debouncedSearchText = ""
     /// Cached list for UI + keyboard nav. Never recompute on mere selection changes.
@@ -31,7 +35,9 @@ final class HistoryPanelViewModel: ObservableObject {
     private(set) var displayedFilter: HistoryFilter = .all
     /// 结果集换代序号：搜索词或筛选变化后换出一批新结果时递增，列表据此回到起点。
     @Published private(set) var resultsRevision = 0
-    @Published var searchFocusRequestID = 0
+    @Published var searchFocusRequestID = 0 {
+        didSet { isBrowsingResults = false }
+    }
     @Published var isSearchFocused = false
     @Published var inspectorMode: HistoryInspectorMode?
     @Published var categoryPath = TodoFactory.displayCategoryPath(TodoFactory.defaultCategoryPath)
@@ -49,6 +55,7 @@ final class HistoryPanelViewModel: ObservableObject {
     /// 收藏夹网格气泡的状态，三种历史形态共用同一套实现。
     let folderGrid: FolderGridState
     private var folderGridObservation: AnyCancellable?
+    private var previewObservation: AnyCancellable?
     /// 不在卡片流里的选中项（收藏夹网格里的记录）。
     var detachedSelection: HistoryPanelItem?
     /// 当前列表里每条记录的收藏夹颜色，成员卡片的色带用。
@@ -120,6 +127,10 @@ final class HistoryPanelViewModel: ObservableObject {
         // 网格状态变化时面板也要重绘（卡片上的「已打开」、气泡挂在哪张卡片上）。
         folderGridObservation = folderGrid.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        if supportsPreview {
+            // 选中项、列表、搜索词变了以后预览跟着换。没打开时只是一次布尔判断。
+            previewObservation = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.syncPreview() }
         }
         folderGrid.onPaste = { [weak self] folderID, record, stripFormatting in
             self?.activate(.member(groupID: folderID, record: record), stripFormatting: stripFormatting)
@@ -319,6 +330,7 @@ final class HistoryPanelViewModel: ObservableObject {
     }
 
     func moveSelection(by offset: Int) {
+        isBrowsingResults = true
         let items = displayedItems.filter { !$0.isLocked }
         guard !items.isEmpty else { return }
         let currentIndex = selectedItemID.flatMap { id in
@@ -850,6 +862,8 @@ final class HistoryPanelViewModel: ObservableObject {
             return true
         }
 
+        if handlePreviewKey(event, isEscapeBlocked: isEscapeBlocked) { return true }
+
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers.contains(.command) {
             switch event.keyCode {
@@ -931,15 +945,6 @@ final class HistoryPanelViewModel: ObservableObject {
             guard modifiers.intersection([.command, .option, .control]).isEmpty else { return false }
             pasteSelectedRecord(stripFormatting: modifiers.contains(.shift))
             return selectedItem != nil
-        case 49:
-            guard let item = selectedItem else { return false }
-            if isMultiSelecting, let record = item.record {
-                toggleChecked(record, itemID: item.id)
-                return true
-            }
-            guard let summary = item.groupSummary else { return false }
-            toggleFolder(summary.id)
-            return true
         default:
             return false
         }

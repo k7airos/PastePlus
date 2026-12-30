@@ -33,5 +33,5 @@ PastePlus incorporates or links against the following third-party open-source li
 
 ## Platform Fonts & Icons
 
-- **macOS:** Uses a vendored subset of 84 Lucide vector PDF icons sourced from `lucide-icons-swift` `1.48.0` (ISC, see `Resources/Lucide-LICENSE`, https://github.com/JakubMazur/lucide-icons-swift) and Apple system SF Symbols / fonts.
+- **macOS:** Uses a vendored subset of 82 Lucide vector PDF icons sourced from `lucide-icons-swift` `1.48.0` (ISC, see `Resources/Lucide-LICENSE`, https://github.com/JakubMazur/lucide-icons-swift) and Apple system SF Symbols / fonts.
 - **Windows:** Uses Windows system `Segoe Fluent Icons` glyphs, plus a small subset of Lucide `1.48.0` icon paths embedded in `windows/src/PastePlus.App/Views/LineIcon.cs` (ISC, see `Resources/Lucide-LICENSE`). No third-party icon fonts are bundled.

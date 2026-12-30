@@ -27,6 +27,8 @@ struct MenuBarDropdownView: View {
     @State private var selectedIndex = 0
     /// 键盘操作或快捷键打开时才高亮选中项，纯鼠标使用保持原样。
     @State private var showsKeyboardSelection = false
+    /// 打完搜索词以后用方向键挑过，空格就归选中的那条，不再输入。
+    @State private var isBrowsingResults = false
     /// 右上角删除按钮的二次确认；打开期间按键交给确认框。
     @State private var deleteConfirmation: HistoryDeleteConfirmation?
     /// 收藏夹网格：和另外两种形态同一个气泡，从面板右侧弹出。
@@ -210,7 +212,9 @@ struct MenuBarDropdownView: View {
             guard !Task.isCancelled else { return }
             appliedQuery = searchText
         }
+        .modifier(previewFollower)
         .onChange(of: searchText) { _, text in
+            isBrowsingResults = false
             if !text.isEmpty { showsKeyboardSelection = true }
         }
         .onChange(of: appliedQuery) { selectedIndex = 0 }
@@ -393,6 +397,7 @@ struct MenuBarDropdownView: View {
             folderEditor = nil
             return true
         }
+        if handlePreviewKey(event) { return true }
         let modifiers = event.modifierFlags
             .intersection(.deviceIndependentFlagsMask)
             .intersection([.command, .option, .control, .shift])
@@ -476,6 +481,7 @@ struct MenuBarDropdownView: View {
     }
 
     private func moveSelection(by offset: Int) {
+        isBrowsingResults = true
         let count = currentItemIDs.count
         guard count > 0 else { return }
         guard showsKeyboardSelection else {
@@ -487,6 +493,7 @@ struct MenuBarDropdownView: View {
     }
 
     private func moveFavoriteSelection(_ move: MenuBarDropdownLayout.SelectionMove) {
+        isBrowsingResults = true
         // 第一下只把选中项亮出来。
         guard showsKeyboardSelection else { return moveSelection(by: 0) }
         selectedIndex = MenuBarDropdownLayout.favoritesIndex(
@@ -495,6 +502,92 @@ struct MenuBarDropdownView: View {
             folderCount: visibleFolders.count,
             total: currentItemIDs.count
         )
+    }
+
+    // MARK: - 预览
+
+    /// 选中的那一项。没有高亮时为空。
+    private var selectedItem: HistoryPanelItem? {
+        guard let id = selectedItemID else { return nil }
+        switch selectedTab {
+        case .all: return allRecords.first { $0.id == id }.map(HistoryPanelItem.record)
+        case .text: return textRecords.first { $0.id == id }.map(HistoryPanelItem.record)
+        case .link: return linkRecords.first { $0.id == id }.map(HistoryPanelItem.record)
+        case .image: return imageRecords.first { $0.id == id }.map(HistoryPanelItem.record)
+        case .favorites:
+            return favoriteRecords.first { $0.id == id }.map(HistoryPanelItem.record) ?? visibleFolders.first { $0.id == id }.map(HistoryPanelItem.group)
+        case .todos: return filteredTodos.first { $0.id == id }.map(HistoryPanelItem.todo)
+        case .qrCodes: return filteredQRCodes.first { $0.id == id }.map(HistoryPanelItem.qrCode)
+        }
+    }
+
+    private var isSelectedPageLoaded: Bool {
+        guard let tab = pagedTab(for: selectedTab) else { return true }
+        return pages[tab]?.loadedKey == currentLoadKey
+    }
+
+    private var isPreviewBlocked: Bool { folderGrid.openFolderID != nil || folderEditor != nil || deleteConfirmation != nil }
+
+    private func openPreview(_ id: UUID) {
+        guard !isPreviewBlocked, let index = currentItemIDs.firstIndex(of: id) else { return }
+        showsKeyboardSelection = true
+        isBrowsingResults = true
+        selectedIndex = index
+        openSelectedPreview()
+    }
+
+    private func openSelectedPreview() {
+        guard !isPreviewBlocked, let item = selectedItem else { return }
+        RecordPreviewController.shared.open(.init(item: item, query: appliedQuery), from: .dropdown, closePanel: onClose)
+    }
+
+    /// 点小眼睛：正在看这一条就关掉，否则换过去。
+    private func togglePreview(_ id: UUID) {
+        let preview = RecordPreviewController.shared
+        if preview.isOpen(from: .dropdown), selectedItemID == id { preview.close() } else { openPreview(id) }
+    }
+
+    /// 选中的变了、搜索结果变了，预览跟着换。
+    private var previewFollower: DropdownPreviewFollower {
+        DropdownPreviewFollower(
+            itemID: selectedItemID, query: appliedQuery, isLoaded: isSelectedPageLoaded, isBlocked: isPreviewBlocked, isDragging: dragState.lifted != nil
+        ) {
+            let preview = RecordPreviewController.shared
+            guard preview.isOpen(from: .dropdown), isPanelVisible else { return }
+            if !isPreviewBlocked, let item = selectedItem { return preview.update(.init(item: item, query: appliedQuery), from: .dropdown) }
+            // 换了分类，新的一页还在读：先留着原来的，读好了再换。
+            if !isPreviewBlocked, !isSelectedPageLoaded { return }
+            preview.close()
+        }
+    }
+
+    private func handlePreviewKey(_ event: NSEvent) -> Bool {
+        let modifiers = RecordPreviewKeys.Modifiers(event.modifierFlags)
+        let preview = RecordPreviewController.shared
+        let context = RecordPreviewKeys.Context(
+            isOpen: preview.isOpen(from: .dropdown), isEditingText: event.isEditingText, isSearchFocused: focusedField == .search, hasSelectedText: preview.hasSelectedText
+        )
+        let isToggle: Bool
+        if event.keyCode == 49 {
+            guard RecordPreviewKeys.takesSpace(modifiers: modifiers, context: context, isTypingQuery: !searchText.isEmpty && !isBrowsingResults),
+                  !currentItemIDs.isEmpty else { return false }
+            isToggle = true
+        } else {
+            guard let action = RecordPreviewKeys.action(keyCode: event.keyCode, modifiers: modifiers, context: context),
+                  !(action == .close && dragState.takesEscape) else { return false }
+            isToggle = action == .toggle
+            if !isToggle { preview.perform(action) }
+        }
+        guard isToggle, !event.isARepeat else { return true }
+        // 收藏夹和另外两种面板一样，空格打开网格。
+        if event.keyCode == 49, let folder = selectedItem?.groupSummary {
+            folderGrid.toggle(folder.id, anchor: AnyHashable(folder.id))
+        } else if preview.isOpen(from: .dropdown) {
+            preview.close()
+        } else if let id = selectedItemID ?? currentItemIDs.first {
+            openPreview(id)
+        }
+        return true
     }
 
     private func clampSelection() {
@@ -775,6 +868,7 @@ struct MenuBarDropdownView: View {
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: 32, height: 32)
                                 .clipped()
+                                .allowsHitTesting(false)
                         } else if didLoadPreview {
                             Image(appSymbol: "photo", pointSize: 13)
                                 .foregroundStyle(PanelDesign.textDim)
@@ -939,7 +1033,9 @@ struct MenuBarDropdownView: View {
         return RecordDragSourceModifier(
             item: item, corner: PanelDesign.tileCorner, isLifted: dragState.lifted?.contains(item) == true, selectsOnRelease: true,
             isCompact: true, records: { [record] }, handlers: dragHandlers(closesFolder: false),
-            onClick: { modifiers in pasteRecord(record, stripFormatting: stripsWithShift && modifiers.contains(.shift)) }
+            onClick: { modifiers in pasteRecord(record, stripFormatting: stripsWithShift && modifiers.contains(.shift)) },
+            onPreview: { togglePreview(record.id) },
+            previewAlignment: selectedTab == .image || selectedTab == .favorites ? .bottomTrailing : .trailing
         )
     }
 
@@ -1621,6 +1717,11 @@ struct MenuBarDropdownView: View {
         } label: {
             Label(L("粘贴", "Paste"), appSymbol: "doc.on.clipboard")
         }
+        Button {
+            openPreview(record.id)
+        } label: {
+            Label(L("预览", "Preview"), appSymbol: "eye")
+        }
         if availableTransforms.contains(.stripFormatting) {
             Button {
                 applyTextTransform(.stripFormatting, to: record, pasteAfter: true)
@@ -2160,6 +2261,27 @@ private struct FavoriteHistoryCard: View {
             }
             .frame(width: side, height: side)
             .clipShape(PanelChromeShape(role: .card, corner: PanelDesign.mediaCorner))
+            // 裁掉的部分仍占点击范围，会挡住上下两行。
+            .allowsHitTesting(false)
+    }
+}
+
+/// 预览窗跟着小面板的选中项走，拎着内容往外拖时让开。
+private struct DropdownPreviewFollower: ViewModifier {
+    var itemID: UUID?
+    var query: String
+    var isLoaded: Bool
+    var isBlocked: Bool
+    var isDragging: Bool
+    var sync: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: itemID) { sync() }
+            .onChange(of: query) { sync() }
+            .onChange(of: isLoaded) { sync() }
+            .onChange(of: isBlocked) { sync() }
+            .onChange(of: isDragging) { _, dragging in RecordPreviewController.shared.setYielding(dragging, from: .dropdown) }
     }
 }
 
