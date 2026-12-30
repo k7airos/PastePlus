@@ -247,6 +247,7 @@ enum RecordPreviewCheck {
         let session = Session(state: state)
         let part = ProcessInfo.processInfo.environment["PREVIEW_PART"]
         if part == nil || part == "keys" { try await checkKeys(session) }
+        if part == nil || part == "typing" { await checkSpaceInSearch(session) }
         if part == nil || part == "mouse" {
             await checkEyeButton(session)
             await checkSearch(session, long)
@@ -311,6 +312,52 @@ enum RecordPreviewCheck {
             session.key(36)
             await wait(0.4)
             check(session.pasted.last?.kind == .file && !preview.isOpen && session.previewWindow?.isVisible == false, "Return pastes and closes both")
+        }
+    }
+
+    /// 光标真的在搜索框里时按空格。面板打开时光标默认就在那里。
+    fileprivate static func checkSpaceInSearch(_ session: Session) async {
+        for style in [HistoryPanelStyle.clothesline, .cards] {
+            print("space with the cursor in the search field, \(style)")
+            await session.show(style, .top)
+            let window = session.window
+            print("  cursor on open: \(type(of: window.firstResponder as Any)) \(window.firstResponder is NSTextView)")
+            if !(window.firstResponder is NSTextView) {
+                if let field = descendants(NSTextField.self, of: window.contentView!).first(where: \.isEditable) { window.makeFirstResponder(field) }
+                await wait(0.3)
+            }
+            guard let editor = window.firstResponder as? NSTextView else { return check(false, "the cursor is in the search field") }
+            // 面板没接的按键照常交给输入框，和系统一样。
+            func press(_ code: UInt16, _ text: String) {
+                if !session.key(code, [], text) { editor.insertText(text, replacementRange: editor.selectedRange()) }
+            }
+            press(49, " ")
+            await wait(0.4)
+            check(session.preview.isOpen && editor.string.isEmpty, "empty search: space previews, nothing typed")
+            press(49, " ")
+            check(!session.preview.isOpen && editor.string.isEmpty, "space closes it again")
+            session.key(124)
+            press(49, " ")
+            await wait(0.4)
+            check(session.preview.isOpen && editor.string.isEmpty, "arrow, then space previews")
+            session.key(53)
+
+            press(35, "P")
+            press(0, "a")
+            press(49, " ")
+            check(!session.preview.isOpen && editor.string == "Pa ", "typing a query: space is typed (\"\(editor.string)\")")
+            editor.insertText("Pa", replacementRange: NSRange(location: 0, length: 3))
+            await wait(1)
+            session.key(124)
+            press(49, " ")
+            await wait(0.4)
+            check(session.preview.isOpen && editor.string == "Pa", "query, arrow, then space previews: \(session.preview.debugState.prefix(60))")
+            session.key(53)
+            press(0, "s")
+            press(49, " ")
+            check(!session.preview.isOpen && editor.string == "Pas ", "typing again: space is typed (\"\(editor.string)\")")
+            session.key(53)
+            await wait(0.3)
         }
     }
 

@@ -43,7 +43,7 @@ extension HistoryPanelViewModel {
             isSearchFocused: isSearchFocused, hasSelectedText: preview.hasSelectedText
         )
         if event.keyCode == 49 {
-            guard RecordPreviewKeys.takesSpace(modifiers: modifiers, context: context, isSearchEmpty: searchText.isEmpty),
+            guard RecordPreviewKeys.takesSpace(modifiers: modifiers, context: context, isTypingQuery: !searchText.isEmpty && !isBrowsingResults),
                   let item = selectedItem else { return false }
             return handleSpace(on: item, isRepeat: event.isARepeat)
         }

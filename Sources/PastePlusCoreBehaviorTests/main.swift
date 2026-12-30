@@ -13763,12 +13763,12 @@ extension PastePlusCoreBehaviorTests {
         typealias Keys = RecordPreviewKeys
         let search = Keys.Context(isOpen: false, isEditingText: true, isSearchFocused: true)
         // 空格：搜索框空着时归卡片，有字、在别的输入框里、带修饰键时不抢。
-        expectTrue(Keys.takesSpace(modifiers: [], context: search, isSearchEmpty: true), "space with an empty search")
-        expectTrue(!Keys.takesSpace(modifiers: [], context: search, isSearchEmpty: false), "space while searching")
-        expectTrue(!Keys.takesSpace(modifiers: .shift, context: search, isSearchEmpty: true), "shift space")
+        expectTrue(Keys.takesSpace(modifiers: [], context: search, isTypingQuery: false), "space with an empty search")
+        expectTrue(!Keys.takesSpace(modifiers: [], context: search, isTypingQuery: true), "space while searching")
+        expectTrue(!Keys.takesSpace(modifiers: .shift, context: search, isTypingQuery: false), "shift space")
         let form = Keys.Context(isOpen: true, isEditingText: true)
-        expectTrue(!Keys.takesSpace(modifiers: [], context: form, isSearchEmpty: true), "space in a form")
-        expectTrue(Keys.takesSpace(modifiers: [], context: Keys.Context(isOpen: true), isSearchEmpty: false), "space on a card")
+        expectTrue(!Keys.takesSpace(modifiers: [], context: form, isTypingQuery: false), "space in a form")
+        expectTrue(Keys.takesSpace(modifiers: [], context: Keys.Context(isOpen: true), isTypingQuery: true), "space on a card")
 
         // ⌘Y 随时能用；没打开预览时其他按键都不归它。
         expectEqual(Keys.action(keyCode: 16, modifiers: .command, context: search), .toggle)

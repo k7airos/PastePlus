@@ -22,7 +22,11 @@ final class HistoryPanelViewModel: ObservableObject {
     @Published var selectedItemID: HistoryPanelItemID?
     @Published var selectedFilter: HistoryFilter = .all
     /// Live field text (updates every keystroke).
-    @Published var searchText = ""
+    @Published var searchText = "" {
+        didSet { if searchText != oldValue { isBrowsingResults = false } }
+    }
+    /// 打完搜索词以后已经用方向键挑卡片了。光标还在搜索框里，但空格该归卡片；再改搜索词或按 ⌘F 就回到打字。
+    private(set) var isBrowsingResults = false
     /// Applied to filtering after debounce — avoids FuzzySearch on 1000+ rows per key.
     @Published var debouncedSearchText = ""
     /// Cached list for UI + keyboard nav. Never recompute on mere selection changes.
@@ -31,7 +35,9 @@ final class HistoryPanelViewModel: ObservableObject {
     private(set) var displayedFilter: HistoryFilter = .all
     /// 结果集换代序号：搜索词或筛选变化后换出一批新结果时递增，列表据此回到起点。
     @Published private(set) var resultsRevision = 0
-    @Published var searchFocusRequestID = 0
+    @Published var searchFocusRequestID = 0 {
+        didSet { isBrowsingResults = false }
+    }
     @Published var isSearchFocused = false
     @Published var inspectorMode: HistoryInspectorMode?
     @Published var categoryPath = TodoFactory.displayCategoryPath(TodoFactory.defaultCategoryPath)
@@ -324,6 +330,7 @@ final class HistoryPanelViewModel: ObservableObject {
     }
 
     func moveSelection(by offset: Int) {
+        isBrowsingResults = true
         let items = displayedItems.filter { !$0.isLocked }
         guard !items.isEmpty else { return }
         let currentIndex = selectedItemID.flatMap { id in

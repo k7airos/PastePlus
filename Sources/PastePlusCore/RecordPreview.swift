@@ -95,11 +95,11 @@ public enum RecordPreviewKeys {
         }
     }
 
-    /// 空格是不是交给卡片。搜索框里有字时照常输入空格；
-    /// 搜索框默认就有光标，空着的时候打一个空格没有意义，所以也算。
-    public static func takesSpace(modifiers: Modifiers, context: Context, isSearchEmpty: Bool) -> Bool {
+    /// 空格是不是交给卡片。搜索框默认就有光标，不能只看焦点在不在里面：
+    /// 正在打搜索词时输入空格；还没打字，或者打完字已经用方向键挑卡片了，就归卡片。
+    public static func takesSpace(modifiers: Modifiers, context: Context, isTypingQuery: Bool) -> Bool {
         guard modifiers.isEmpty else { return false }
-        return !context.isEditingText || context.isSearchFocused && isSearchEmpty
+        return !context.isEditingText || context.isSearchFocused && !isTypingQuery
     }
 }
 

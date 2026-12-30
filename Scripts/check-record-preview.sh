@@ -3,7 +3,7 @@ set -euo pipefail
 
 # 用应用里的真实界面检查历史面板的预览窗和收藏夹网格：按键、位置、各种内容、点击范围和内存。
 # 窗口不激活也不显示在桌面上。设 PREVIEW_SHOTS=<目录> 会把各形态和主题的画面存成图片，
-# 设 PREVIEW_PART=keys|mouse|folder|themes|memory 只跑其中一部分。
+# 设 PREVIEW_PART=keys|typing|mouse|folder|themes|memory 只跑其中一部分。
 task_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$task_root"
 swift build --product PastePlus -Xswiftc -DPASTEPLUS_DEBUG_TOOLS
