@@ -4,10 +4,14 @@ on:
   push:
     branches: [main]
     # 推送 windows-vX.Y.Z 标签即发布 Windows 版 GitHub Release；标签推送不受下面的 paths 限制。
+    # 排除纯发版版本号文件与文档，避免发版提交在 push main 时与 windows-v* 标签并发白跑一条完整回归 CI；
+    # 任何真实 windows/ 代码、测试、脚本或工作流改动推到 main 时仍会正常触发全回归。
     tags: ['windows-v*']
     paths:
       - windows/**
       - '!windows/**/*.md'
+      - '!windows/VERSION'
+      - '!windows/BUILD_NUMBER'
       - .github/workflows/windows-x64-package.yml
   workflow_dispatch:
     inputs:
@@ -26,6 +30,8 @@ jobs:
     env:
       # CI 冒烟与回归测试会持续运行超过 30 秒，跳过后台检查以免临时 runner 污染正式更新源统计。
       PASTEPLUS_DISABLE_UPDATES: '1'
+      NUGET_PACKAGES: ${{ runner.temp }}\nuget-packages
+      VPK_VERSION: '1.2.161'
     permissions:
       contents: write # 标签构建在这个任务里创建 GitHub Release
       actions: write # 删除旧产物（见 Prune older artifacts）
@@ -44,6 +50,20 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: nuget-${{ runner.os }}-x64-${{ hashFiles('windows/Directory.Packages.props', 'windows/Directory.Build.props', 'windows/global.json', 'windows/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-x64-
+      - name: Cache vpk global tool
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.dotnet/tools/vpk.exe
+            ~/.dotnet/tools/.store/vpk
+          key: vpk-${{ runner.os }}-${{ env.VPK_VERSION }}
       - name: Test and publish x64 Native AOT
         run: ./scripts/build.ps1 -Arch x64
       - name: Verify native media paths
@@ -56,8 +76,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }} # 下载旧版本完整包，用来生成小包
         run: |
-          dotnet tool install --global vpk --version 1.2.161
-          if ($LASTEXITCODE -ne 0) { throw '安装 vpk 失败' }
+          $vpkVersion = $env:VPK_VERSION
+          $dotnetToolsDir = Join-Path $env:USERPROFILE '.dotnet' 'tools'
+          $vpkExe = Join-Path $dotnetToolsDir 'vpk.exe'
+          $vpkStore = Join-Path $dotnetToolsDir '.store' 'vpk' $vpkVersion
+          if ((Test-Path $vpkExe) -and (Test-Path $vpkStore)) {
+            Write-Host "命中 vpk $vpkVersion 缓存，跳过安装"
+          } else {
+            dotnet tool update --global vpk --version $vpkVersion --allow-downgrade
+            if ($LASTEXITCODE -ne 0) { throw '安装 vpk 失败' }
+          }
+          if (($env:PATH -split ';') -notcontains $dotnetToolsDir) {
+            $env:PATH = "$dotnetToolsDir;$env:PATH"
+          }
           $version = (Get-Content VERSION -Raw).Trim()
           $isBeta = $version -match '-beta([.\-]|$)'
           $channel = if ($isBeta) { 'win-beta' } else { 'win' }
@@ -122,16 +153,48 @@ jobs:
           if (-not (Test-Path (Join-Path $app 'current/PastePlus.exe'))) { throw "没有安装到 $app" }
           $configured = (Get-ItemProperty HKCU:/Software/PastePlus).DataDirectory
           if ($configured -ne $data) { throw "数据位置没有记下：$configured" }
-          Start-Sleep -Seconds 5
-          if (-not (Get-Process PastePlus -ErrorAction SilentlyContinue)) { Start-Process (Join-Path $app 'current/PastePlus.exe') }
-          Start-Sleep -Seconds 20
-          $log = Get-ChildItem (Join-Path $data 'Logs') -Filter 'pasteplus-*.log' -ErrorAction SilentlyContinue | Get-Content -Raw
+          $smokeWatch = [Diagnostics.Stopwatch]::StartNew()
+          $exePath = Join-Path $app 'current/PastePlus.exe'
+          $launchDeadline = [DateTime]::UtcNow.AddSeconds(3)
+          while (-not (Get-Process PastePlus -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $launchDeadline) {
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not (Get-Process PastePlus -ErrorAction SilentlyContinue)) {
+            Start-Process $exePath
+          }
+          $logsDir = Join-Path $data 'Logs'
+          $dbPath = Join-Path $data 'database.sqlite3'
+          $readyDeadline = [DateTime]::UtcNow.AddSeconds(25)
+          $readyAt = $null
+          $sawLog = $false
+          $log = ''
+          while ([DateTime]::UtcNow -lt $readyDeadline) {
+            $logFiles = Get-ChildItem $logsDir -Filter 'pasteplus-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc
+            $log = if ($logFiles) { ($logFiles | Get-Content -Raw -ErrorAction SilentlyContinue) -join "`n" } else { '' }
+            $running = @(Get-Process PastePlus -ErrorAction SilentlyContinue)
+            if ($log -match '\[ERROR\]') { break }
+            if ($log -match '启动，数据位置') { $sawLog = $true }
+            if ($sawLog -and $running.Count -eq 0) { break }
+            if ($sawLog -and $running.Count -gt 0 -and (Test-Path $dbPath)) {
+              if ($null -eq $readyAt) {
+                $readyAt = [DateTime]::UtcNow
+              } elseif (([DateTime]::UtcNow - $readyAt).TotalSeconds -ge 2) {
+                break
+              }
+            } else {
+              $readyAt = $null
+            }
+            Start-Sleep -Milliseconds 250
+          }
+          $logFiles = Get-ChildItem $logsDir -Filter 'pasteplus-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc
+          $log = if ($logFiles) { ($logFiles | Get-Content -Raw -ErrorAction SilentlyContinue) -join "`n" } else { '' }
           $log
-          $running = Get-Process PastePlus -ErrorAction SilentlyContinue
-          $running | Stop-Process -Force
+          $running = @(Get-Process PastePlus -ErrorAction SilentlyContinue)
+          $running | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "冒烟启动校验耗时 $([math]::Round($smokeWatch.Elapsed.TotalSeconds, 1)) 秒"
           if ($log -notmatch '启动，数据位置') { throw '没有找到启动日志' }
           if ($log -match '\[ERROR\]') { throw '启动时出现错误' }
-          if (-not $running) { throw 'PastePlus 启动后退出了' }
+          if ($running.Count -eq 0) { throw 'PastePlus 启动后退出了' }
       # 界面回归不在标签构建里重复跑，免得拖慢发版：推标签前已经在真机上验证过（见 windows/AGENTS.md「验证」）。
       - name: Regression test clothesline Tab switching
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

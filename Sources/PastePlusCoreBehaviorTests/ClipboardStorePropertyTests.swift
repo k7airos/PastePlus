@@ -29,28 +29,43 @@ enum ClipboardStorePropertyTests {
 
         var failures: [String] = []
 
+        let showTimings = CommandLine.arguments.contains("--timings")
+        let timer = TestTimer()
+        let suiteStart = ContinuousClock.now
+
         let budgetTrials = customTrials ?? 200
         log("1/4 BudgetCleanup (\(budgetTrials) trials)...")
+        let t1 = ContinuousClock.now
         if let err = try runBudgetCleanupProperties(seedOverride: customSeed, trials: budgetTrials, auditAll: auditAll) {
             failures.append(err)
         }
+        timer.record("BudgetCleanup(\(budgetTrials))", duration: t1.duration(to: .now))
 
         let storeTrials = customTrials ?? 60
         log("2/4 StoreReferenceModel (\(storeTrials) trials)...")
+        let t2 = ContinuousClock.now
         if let err = try runStoreReferenceModelProperties(seedOverride: customSeed, trials: storeTrials, auditAll: auditAll) {
             failures.append(err)
         }
+        timer.record("StoreReferenceModel(\(storeTrials))", duration: t2.duration(to: .now))
 
         let backupTrials = customTrials ?? 30
         log("3/4 BackupArchiveRoundTrip (\(backupTrials) trials)...")
+        let t3 = ContinuousClock.now
         if let err = try runBackupArchiveRoundTripProperties(seedOverride: customSeed, trials: backupTrials, auditAll: auditAll) {
             failures.append(err)
         }
+        timer.record("BackupArchiveRoundTrip(\(backupTrials))", duration: t3.duration(to: .now))
 
         let advTrials = customTrials ?? 50
         log("4/4 BackupArchiveAdversarial (\(advTrials) trials)...")
+        let t4 = ContinuousClock.now
         if let err = try runBackupArchiveAdversarialProperties(seedOverride: customSeed, trials: advTrials, auditAll: auditAll) {
             failures.append(err)
+        }
+        timer.record("BackupArchiveAdversarial(\(advTrials))", duration: t4.duration(to: .now))
+        if showTimings {
+            timer.printSummary(label: "ClipboardStorePropertyTests", totalDuration: suiteStart.duration(to: .now), verbose: true)
         }
 
         log("done (failures=\(failures.count))")
@@ -1311,25 +1326,37 @@ enum ClipboardStorePropertyTests {
         auditAll: Bool
     ) throws -> String? {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0x5707_0001 + $0) }
-        var auditFailures: [String] = []
+        nonisolated(unsafe) let results = UnsafeMutablePointer<String?>.allocate(capacity: seeds.count)
+        results.initialize(repeating: nil, count: seeds.count)
+        defer {
+            results.deinitialize(count: seeds.count)
+            results.deallocate()
+        }
 
-        for seed in seeds {
+        // 每个种子使用独立临时目录与 SQLite 库，安全并发执行；结果按原始种子顺序收敛以保持确定性。
+        DispatchQueue.concurrentPerform(iterations: seeds.count) { index in
+            let seed = seeds[index]
             var rng = PBTSplitMix64(seed: seed)
             let commands = generateStoreCommands(rng: &rng, count: rng.nextRange(28, 46))
             if let failure = evaluateStoreCommands(seed: seed, commands: commands) {
                 if auditAll {
                     let lines = failure.split(separator: "\n").prefix(2).joined(separator: " | ")
-                    auditFailures.append("seed=\(seed): \(lines)")
-                    continue
+                    results[index] = "seed=\(seed): \(lines)"
+                } else {
+                    let (minimal, reason) = pbtShrink(commands, initialFailure: failure, minLength: 1, maxAttempts: 48) { candidate in
+                        evaluateStoreCommands(seed: seed, commands: candidate)
+                    }
+                    results[index] = "[StoreReferenceModel PBT] seed=\(seed) 失败 (从 \(commands.count) 步缩减到 \(minimal.count) 步):\n\(reason)"
                 }
-                let (minimal, reason) = pbtShrink(commands, initialFailure: failure, minLength: 1, maxAttempts: 48) { candidate in
-                    evaluateStoreCommands(seed: seed, commands: candidate)
-                }
-                return "[StoreReferenceModel PBT] seed=\(seed) 失败 (从 \(commands.count) 步缩减到 \(minimal.count) 步):\n\(reason)"
             }
         }
-        if !auditFailures.isEmpty {
-            return "[StoreReferenceModel PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n")
+
+        let failures = (0..<seeds.count).compactMap { results[$0] }
+        if !failures.isEmpty {
+            if auditAll {
+                return "[StoreReferenceModel PBT AUDIT] \(failures.count)/\(seeds.count) failed:\n" + failures.joined(separator: "\n")
+            }
+            return failures[0]
         }
         return nil
     }
@@ -1559,10 +1586,45 @@ enum ClipboardStorePropertyTests {
         auditAll: Bool
     ) throws -> String? {
         let seeds: [UInt64] = seedOverride.map { [$0] } ?? (0..<trials).map { UInt64(0xBAC0_0001 + $0) }
-        var auditFailures: [String] = []
         let baseNow = floor(Date().timeIntervalSince1970) - 3_600
+        nonisolated(unsafe) let results = UnsafeMutablePointer<Result<String?, Error>?>.allocate(capacity: seeds.count)
+        results.initialize(repeating: nil, count: seeds.count)
+        defer {
+            results.deinitialize(count: seeds.count)
+            results.deallocate()
+        }
 
-        for seed in seeds {
+        // 每个种子独立临时目录与独立 SQLite/ZIP，安全并发执行。
+        DispatchQueue.concurrentPerform(iterations: seeds.count) { index in
+            let seed = seeds[index]
+            do {
+                let err = try runSingleBackupArchiveRoundTripSeed(seed: seed, baseNow: baseNow)
+                results[index] = .success(err)
+            } catch {
+                results[index] = .failure(error)
+            }
+        }
+
+        var auditFailures: [String] = []
+        for index in 0..<seeds.count {
+            guard let outcome = results[index] else { continue }
+            switch outcome {
+            case let .failure(error):
+                throw error
+            case let .success(err):
+                if let err {
+                    if auditAll { auditFailures.append(err) }
+                    else { return err }
+                }
+            }
+        }
+        if !auditFailures.isEmpty {
+            return "[BackupArchive PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n")
+        }
+        return nil
+    }
+
+    private static func runSingleBackupArchiveRoundTripSeed(seed: UInt64, baseNow: Double) throws -> String? {
             var rng = PBTSplitMix64(seed: seed)
             let root = try makeTempDir("backup-\(seed)")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -1670,7 +1732,7 @@ enum ClipboardStorePropertyTests {
                 }
                 guard let safetyPath = repResult.safetyBackupPath, FileManager.default.fileExists(atPath: safetyPath) else {
                     fail("replace 模式未生成安全备份文件")
-                    continue
+                    return err
                 }
                 // 验证安全备份确实包含恢复前的目标库记录
                 let safetyStore = SQLiteDatabaseStore(databaseURL: URL(fileURLWithPath: safetyPath), imageDirectory: dstReplace.images, qrCodeDirectory: dstReplace.qrs)
@@ -1767,15 +1829,7 @@ enum ClipboardStorePropertyTests {
                 }
             }
 
-            if let err {
-                if auditAll { auditFailures.append(err); continue }
-                return err
-            }
-        }
-        if !auditFailures.isEmpty {
-            return "[BackupArchive PBT AUDIT] \(auditFailures.count)/\(seeds.count) failed:\n" + auditFailures.joined(separator: "\n")
-        }
-        return nil
+            return err
     }
 
     // MARK: - 4. Adversarial / Malformed Backup Archive Rejection

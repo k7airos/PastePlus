@@ -369,13 +369,15 @@ final class SyncTestCable: @unchecked Sendable {
             carry(incoming, outgoing, latency, Queued())
             carry(outgoing, incoming, latency, Queued())
         } else {
-            pump(incoming, outgoing)
-            pump(outgoing, incoming)
+            pump(incoming, outgoing, Pacing())
+            pump(outgoing, incoming, Pacing())
         }
     }
 
     /// 还在路上的数据，先来的先到。nil 表示对方不再发了。
     private final class Queued: @unchecked Sendable { var data: [Data?] = [] }
+    /// 按目标速率节流时的下一包发送时刻，避免高频极短定时器在高负载下累计漂移。
+    private final class Pacing: @unchecked Sendable { var nextDeadlineNs: UInt64? }
 
     private func carry(_ from: NWConnection, _ to: NWConnection, _ latency: TimeInterval, _ line: Queued) {
         from.receive(minimumIncompleteLength: 1, maximumLength: 256 << 10) { [weak self] data, _, isComplete, error in
@@ -391,8 +393,10 @@ final class SyncTestCable: @unchecked Sendable {
         }
     }
 
-    private func pump(_ from: NWConnection, _ to: NWConnection) {
-        from.receive(minimumIncompleteLength: 1, maximumLength: bytesPerSecond == nil ? 256 << 10 : 4 << 10) { [weak self] data, _, isComplete, error in
+    private func pump(_ from: NWConnection, _ to: NWConnection, _ pacing: Pacing) {
+        // 限速时每片目标 ~25ms（最小 4 KiB 保持慢线进度细腻，最大 256 KiB），避免 4 MB/s 下 4 KiB 切片触发数千次亚毫秒定时器漂移。
+        let maxLength = bytesPerSecond.map { min(256 << 10, max(4 << 10, $0 / 40)) } ?? (256 << 10)
+        from.receive(minimumIncompleteLength: 1, maximumLength: maxLength) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             // 冻住的连接即使后来恢复，也不会再通。
             if self.isFrozen || self.frozen.contains(where: { $0 === from }) { return }
@@ -407,8 +411,22 @@ final class SyncTestCable: @unchecked Sendable {
                 }
                 to.send(content: data, completion: .contentProcessed { [weak self] error in
                     guard let self, error == nil else { return from.cancel() }
-                    guard let bytesPerSecond = self.bytesPerSecond else { return self.pump(from, to) }
-                    self.queue.asyncAfter(deadline: .now() + Double(data.count) / Double(bytesPerSecond)) { self.pump(from, to) }
+                    guard let bytesPerSecond = self.bytesPerSecond else {
+                        pacing.nextDeadlineNs = nil
+                        return self.pump(from, to, pacing)
+                    }
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    let sliceNs = UInt64(Double(data.count) / Double(bytesPerSecond) * 1_000_000_000)
+                    let floorNs = nowNs > sliceNs ? nowNs - sliceNs : 0
+                    let targetNs = max(pacing.nextDeadlineNs ?? nowNs, floorNs) + sliceNs
+                    pacing.nextDeadlineNs = targetNs
+                    if targetNs <= nowNs {
+                        self.pump(from, to, pacing)
+                    } else {
+                        self.queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: targetNs)) {
+                            self.pump(from, to, pacing)
+                        }
+                    }
                 })
             } else if isComplete || error != nil {
                 from.cancel()

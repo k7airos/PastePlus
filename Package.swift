@@ -30,8 +30,16 @@ let package = Package(
             name: "PastePlusAgentWire"
         ),
         .target(
+            name: "PastePlusScrollingCapture",
+            swiftSettings: [
+                // 长截图像素对齐核心依赖大量 SIMD16 向量运算；Swift -Onone 下会产生未内联泛化派发与全局元数据锁争用（慢 >200 倍）。
+                // 仅对这个无外部依赖的纯计算叶子模块在 debug 构建开启 -O，保持与 release 完全同一条代码路径，不影响其余模块调试体验。
+                .unsafeFlags(["-O"], .when(configuration: .debug))
+            ]
+        ),
+        .target(
             name: "PastePlusCore",
-            dependencies: ["PastePlusAgentWire"],
+            dependencies: ["PastePlusAgentWire", "PastePlusScrollingCapture"],
             swiftSettings: debugToolsSettings
         ),
         .target(

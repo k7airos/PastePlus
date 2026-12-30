@@ -43,19 +43,19 @@ public final class ScrollingCaptureFrameFeatures: @unchecked Sendable {
         self.height = height
         count = min(width, ScrollingCapturePolicy.featureCellCount)
         stride = (count + 15) / 16 * 16
-        let total = stride * height
-        cells = .allocate(capacity: total)
-        low = .allocate(capacity: total)
-        high = .allocate(capacity: total)
-        detail = .allocate(capacity: total)
+        let total = max(16, stride * height)
+        cells = UnsafeMutableRawPointer.allocate(byteCount: total, alignment: 16).assumingMemoryBound(to: UInt8.self)
+        low = UnsafeMutableRawPointer.allocate(byteCount: total, alignment: 16).assumingMemoryBound(to: UInt8.self)
+        high = UnsafeMutableRawPointer.allocate(byteCount: total, alignment: 16).assumingMemoryBound(to: UInt8.self)
+        detail = UnsafeMutableRawPointer.allocate(byteCount: total, alignment: 16).assumingMemoryBound(to: UInt8.self)
         cells.initialize(repeating: 0, count: total)
     }
 
     deinit {
-        cells.deallocate()
-        low.deallocate()
-        high.deallocate()
-        detail.deallocate()
+        UnsafeMutableRawPointer(cells).deallocate()
+        UnsafeMutableRawPointer(low).deallocate()
+        UnsafeMutableRawPointer(high).deallocate()
+        UnsafeMutableRawPointer(detail).deallocate()
     }
 
     @_optimize(speed)
@@ -130,12 +130,12 @@ public final class ScrollingCaptureFrameFeatures: @unchecked Sendable {
 private extension UnsafeMutablePointer where Pointee == UInt8 {
     @inline(__always)
     func vector(_ offset: Int) -> SIMD16<UInt8> {
-        UnsafeRawPointer(self + offset).loadUnaligned(as: SIMD16<UInt8>.self)
+        UnsafeRawPointer(self + offset).assumingMemoryBound(to: SIMD16<UInt8>.self).pointee
     }
 
     @inline(__always)
     func store(_ value: SIMD16<UInt8>, _ offset: Int) {
-        UnsafeMutableRawPointer(self + offset).storeBytes(of: value, as: SIMD16<UInt8>.self)
+        UnsafeMutableRawPointer(self + offset).assumingMemoryBound(to: SIMD16<UInt8>.self).pointee = value
     }
 }
 
@@ -149,7 +149,10 @@ private extension SIMD16 where Scalar == UInt8 {
         let mask = (self .< other).bytes
         return (self & mask) | (other & ~mask)
     }
-    @inline(__always) func distance(_ other: Self) -> Self { larger(other) &- smaller(other) }
+    @inline(__always) func distance(_ other: Self) -> Self {
+        let mask = (self .> other).bytes
+        return ((self &- other) & mask) | ((other &- self) & ~mask)
+    }
     /// Adjacent lanes added together. Splitting into halves instead would go lane by lane.
     @inline(__always) var pairSums: SIMD8<UInt16> {
         let pairs = unsafeBitCast(self, to: SIMD8<UInt16>.self)
@@ -284,15 +287,15 @@ private final class Comparison {
         height = next.height
         stride = next.stride
         let slots = ScrollingCapturePolicy.candidateCount + 1
-        columns = .allocate(capacity: stride)
-        pinned = .allocate(capacity: stride * height)
+        columns = UnsafeMutableRawPointer.allocate(byteCount: max(16, stride), alignment: 16).assumingMemoryBound(to: UInt8.self)
+        pinned = UnsafeMutableRawPointer.allocate(byteCount: max(16, stride * height), alignment: 16).assumingMemoryBound(to: UInt8.self)
         agreements = .allocate(capacity: slots * height)
         disagreements = .allocate(capacity: slots * height)
     }
 
     deinit {
-        columns.deallocate()
-        pinned.deallocate()
+        UnsafeMutableRawPointer(columns).deallocate()
+        UnsafeMutableRawPointer(pinned).deallocate()
         agreements.deallocate()
         disagreements.deallocate()
     }
@@ -645,13 +648,20 @@ private final class Comparison {
             var x = 0
             while x < stride {
                 let mask = columns.vector(x)
-                let p = upper.cells.vector(u &+ x), q = lower.cells.vector(l &+ x)
-                let outsideUpper = (q .> upper.high.vector(u &+ x)).bytes | (q .< upper.low.vector(u &+ x)).bytes
-                let outsideLower = (p .> lower.high.vector(l &+ x)).bytes | (p .< lower.low.vector(l &+ x)).bytes
-                if !(outsideUpper & outsideLower & mask).isZero {
-                    wrong &+= 1
-                } else if !((upper.detail.vector(u &+ x) | lower.detail.vector(l &+ x)) & mask).isZero {
-                    right &+= 1
+                if !mask.isZero {
+                    let q = lower.cells.vector(l &+ x)
+                    let outsideUpper = ((q .> upper.high.vector(u &+ x)).bytes | (q .< upper.low.vector(u &+ x)).bytes) & mask
+                    var mismatch = false
+                    if !outsideUpper.isZero {
+                        let p = upper.cells.vector(u &+ x)
+                        let outsideLower = (p .> lower.high.vector(l &+ x)).bytes | (p .< lower.low.vector(l &+ x)).bytes
+                        mismatch = !(outsideUpper & outsideLower).isZero
+                    }
+                    if mismatch {
+                        wrong &+= 1
+                    } else if !((upper.detail.vector(u &+ x) | lower.detail.vector(l &+ x)) & mask).isZero {
+                        right &+= 1
+                    }
                 }
                 x &+= 16
             }
@@ -724,17 +734,58 @@ private final class Comparison {
             var x = 0
             while x < stride {
                 let mask = columns.vector(x)
-                let p = upperCells.vector(u &+ x), q = lowerCells.vector(l &+ x)
-                // 允许落在上下相邻行之间：有些应用滚动时会停在半个像素上。
-                let outsideUpper = (q .> upperHigh.vector(u &+ x)).bytes | (q .< upperLow.vector(u &+ x)).bytes
-                let outsideLower = (p .> lowerHigh.vector(l &+ x)).bytes | (p .< lowerLow.vector(l &+ x)).bytes
-                let block = x &>> 4
-                let a = pinned.vector(u &+ x), b = pinned.vector(l &+ x)
-                let fixed = (((a | b) & forgiven) .> .zero).bytes
-                if (outsideUpper & outsideLower & mask & ~fixed).isZero {
-                    agreement[block] = (fixed & 1).wrappedSum() > 8 || ((upperDetail.vector(u &+ x) | lowerDetail.vector(l &+ x)) & mask & ~fixed & ~((a & b & inert) .> .zero).bytes).isZero ? 0 : 255
-                } else {
-                    disagreement[block] = 255
+                if !mask.isZero {
+                    let block = x &>> 4
+                    let q = lowerCells.vector(l &+ x)
+                    // 允许落在上下相邻行之间：有些应用滚动时会停在半个像素上。
+                    var outside = ((q .> upperHigh.vector(u &+ x)).bytes | (q .< upperLow.vector(u &+ x)).bytes) & mask
+                    if !outside.isZero {
+                        let p = upperCells.vector(u &+ x)
+                        outside &= (p .> lowerHigh.vector(l &+ x)).bytes | (p .< lowerLow.vector(l &+ x)).bytes
+                    }
+                    var fixed = Blocks.zero
+                    var hasFixed = false
+                    var a = Blocks.zero, b = Blocks.zero
+                    var loadedPinned = false
+                    if ignoringPinned {
+                        a = pinned.vector(u &+ x)
+                        b = pinned.vector(l &+ x)
+                        loadedPinned = true
+                        let abForgiven = (a | b) & forgiven
+                        if !abForgiven.isZero {
+                            fixed = (abForgiven .> .zero).bytes
+                            hasFixed = true
+                            outside &= ~fixed
+                        }
+                    }
+                    if outside.isZero {
+                        var detail = (upperDetail.vector(u &+ x) | lowerDetail.vector(l &+ x)) & mask
+                        if !detail.isZero {
+                            var tooFixed = false
+                            if hasFixed {
+                                let fh = unsafeBitCast(fixed & 1, to: SIMD2<UInt64>.self)
+                                tooFixed = fh[0].nonzeroBitCount + fh[1].nonzeroBitCount > 8
+                                if !tooFixed { detail &= ~fixed }
+                            }
+                            if !tooFixed && !detail.isZero {
+                                if distance != 0 {
+                                    if !loadedPinned {
+                                        a = pinned.vector(u &+ x)
+                                        b = pinned.vector(l &+ x)
+                                    }
+                                    let abInert = a & b & inert
+                                    if !abInert.isZero {
+                                        detail &= ~(abInert .> .zero).bytes
+                                    }
+                                }
+                                if !detail.isZero {
+                                    agreement[block] = 255
+                                }
+                            }
+                        }
+                    } else {
+                        disagreement[block] = 255
+                    }
                 }
                 x &+= 16
             }
@@ -982,8 +1033,10 @@ private final class Comparison {
             let skipped = candidate.map { disagreements[$0.slot * height + y] } ?? .zero
             for x in Swift.stride(from: 0, to: stride, by: 16) where blocks[x / 16] && skipped[x / 16] == 0 {
                 let u = (y + distance) * stride + x, l = y * stride + x
-                let fixed = (((pinned.vector(u) | pinned.vector(l)) & 2) .> .zero).bytes
-                sum = sum &+ (upper.vector(u).distance(lower.vector(l)) & columns.vector(x) & ~fixed).pairSums
+                let pFixed = (pinned.vector(u) | pinned.vector(l)) & 2
+                var diff = upper.vector(u).distance(lower.vector(l)) & columns.vector(x)
+                if !pFixed.isZero { diff &= ~(pFixed .> .zero).bytes }
+                sum = sum &+ diff.pairSums
             }
             total += min(Int(sum.wrappedSum()), ScrollingCapturePolicy.searchRowCap)
         }

@@ -18,28 +18,48 @@ internal static class DeltaCheck
         var full = VelopackAssetFeed.FromJson(File.ReadAllText(Path.Combine(feedDirectory, $"releases.{channel}.json"))).Assets.Single(asset => asset.Type == VelopackAssetType.Full);
         var contents = PackageContents.Digest(Path.Combine(feedDirectory, full.FileName));
         var index = DeltaIndex.Parse(File.ReadAllBytes(Path.Combine(feedDirectory, DeltaIndex.FileName(channel))));
-        foreach (var (version, package) in bases)
+
+        var checks = new List<(int Order, Func<Task<string>> Run)>(bases.Count * 2);
+        for (var i = 0; i < bases.Count; i++)
         {
+            var (version, package) = bases[i];
             var delta = index.From(SemanticVersion.Parse(version)) ?? throw new InvalidDataException($"索引里没有从 {version} 升级的小包");
-            using (var client = new Client(channel, updateExe, installed: version))
+
+            // 每个起点对应两条完全独立的客户端验证路径（独立临时目录、独立 Update.exe 副本与独立签名密钥），安全并发执行。
+            checks.Add((i * 2, async () =>
             {
+                using var client = new Client(channel, updateExe, installed: version);
                 client.AddPackage(package);
                 client.Serve(feedDirectory);
                 await client.Service.CheckAndDownloadAsync();
-                client.Expect(full, contents, delta.Size, $"{version} → {full.Version}");
-            }
+                return client.Expect(full, contents, delta.Size, $"{version} → {full.Version}");
+            }));
 
             // 完整包已下载、还没安装时又出了新版本。
-            using (var client = new Client(channel, updateExe, installed: "0.0.1"))
+            checks.Add((i * 2 + 1, async () =>
             {
+                using var client = new Client(channel, updateExe, installed: "0.0.1");
                 var waiting = Describe(version, package);
                 client.Serve(Path.GetDirectoryName(Path.GetFullPath(package))!, waiting);
                 await client.Service.CheckAndDownloadAsync();
-                client.Expect(waiting, PackageContents.Digest(package), waiting.Size, $"下载 {version}");
+                var downloaded = client.Expect(waiting, PackageContents.Digest(package), waiting.Size, $"下载 {version}");
                 client.Serve(feedDirectory);
                 await client.Service.ReplacePendingAsync();
-                client.Expect(full, contents, delta.Size, $"等待安装的 {version} → {full.Version}");
-            }
+                var replaced = client.Expect(full, contents, delta.Size, $"等待安装的 {version} → {full.Version}");
+                return $"{downloaded}{Environment.NewLine}{replaced}";
+            }));
+        }
+
+        var results = new string[checks.Count];
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(4, Environment.ProcessorCount) };
+        await Parallel.ForEachAsync(checks, options, async (check, _) =>
+        {
+            results[check.Order] = await check.Run();
+        });
+
+        foreach (var line in results)
+        {
+            Console.WriteLine(line);
         }
     }
 
@@ -56,6 +76,22 @@ internal static class DeltaCheck
             SHA256 = Convert.ToHexString(SHA256.HashData(bytes)),
             Size = bytes.LongLength,
         };
+    }
+
+    private static void DeleteDirectoryWithRetry(string path)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException && attempt < 4)
+            {
+                Thread.Sleep(100);
+            }
+        }
     }
 
     private sealed class Client : HttpMessageHandler, IFileDownloader
@@ -88,21 +124,22 @@ internal static class DeltaCheck
         public void Serve(string directory, VelopackAsset? only = null)
         {
             _directory = directory;
-            _served = 0;
+            Interlocked.Exchange(ref _served, 0);
             _feed = only is null ? null : Encoding.UTF8.GetBytes(
                 $$"""{"Assets":[{"PackageId":"PastePlus","Version":"{{only.Version}}","Type":"Full","FileName":"{{only.FileName}}","SHA1":"{{only.SHA1}}","SHA256":"{{only.SHA256}}","Size":{{only.Size}}}]}""");
         }
 
-        public void Expect(VelopackAsset target, string contents, long bytes, string what)
+        public string Expect(VelopackAsset target, string contents, long bytes, string what)
         {
             var state = Service.State;
             if (state.Status != UpdateStatus.ReadyToRestart || state.Version != target.Version.ToString())
                 throw new InvalidDataException($"{what}：状态是 {state.Status} {state.Version} {state.Message}");
             var packages = Directory.GetFiles(Packages, "*.nupkg").Select(Path.GetFileName).ToArray();
             if (packages.Length != 1 || packages[0] != target.FileName) throw new InvalidDataException($"{what}：本机的包是 {string.Join("、", packages)}");
-            if (_served != bytes) throw new InvalidDataException($"{what}：下载了 {_served} 字节，应为 {bytes}");
+            var served = Interlocked.Read(ref _served);
+            if (served != bytes) throw new InvalidDataException($"{what}：下载了 {served} 字节，应为 {bytes}");
             if (PackageContents.Digest(Path.Combine(Packages, target.FileName)) != contents) throw new InvalidDataException($"{what}：内容与完整包不一致");
-            Console.WriteLine($"✓ {what}：下载 {bytes / 1048576d:0.0} MB");
+            return $"✓ {what}：下载 {bytes / 1048576d:0.0} MB";
         }
 
         private byte[] Read(string url)
@@ -125,7 +162,7 @@ internal static class DeltaCheck
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = Read(request.RequestUri!.ToString());
-            _served += body.Length;
+            Interlocked.Add(ref _served, body.Length);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
         }
 
@@ -134,7 +171,7 @@ internal static class DeltaCheck
             if (disposing)
             {
                 Service.Dispose();
-                Directory.Delete(_root, recursive: true);
+                DeleteDirectoryWithRetry(_root);
             }
             base.Dispose(disposing);
         }
