@@ -30,7 +30,6 @@ jobs:
     env:
       # CI 冒烟与回归测试会持续运行超过 30 秒，跳过后台检查以免临时 runner 污染正式更新源统计。
       PASTEPLUS_DISABLE_UPDATES: '1'
-      NUGET_PACKAGES: ${{ runner.temp }}\nuget-packages
       VPK_VERSION: '1.2.161'
     permissions:
       contents: write # 标签构建在这个任务里创建 GitHub Release
@@ -53,7 +52,7 @@ jobs:
       - name: Cache NuGet packages
         uses: actions/cache@v4
         with:
-          path: ${{ env.NUGET_PACKAGES }}
+          path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-x64-${{ hashFiles('windows/Directory.Packages.props', 'windows/Directory.Build.props', 'windows/global.json', 'windows/**/*.csproj') }}
           restore-keys: |
             nuget-${{ runner.os }}-x64-
