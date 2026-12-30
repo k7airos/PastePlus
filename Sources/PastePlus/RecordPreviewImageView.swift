@@ -1,40 +1,79 @@
 import AppKit
-import ImageIO
+import IOSurface
 import PastePlusCore
+import QuartzCore
 import SwiftUI
 
-/// 预览用的图片解码。一次只解一张，结果不进任何缓存，谁要的谁拿着。
+/// 预览用的图片解码。一次只解一张，结果放在独立页内存（`PagedBitmap`）里，不进任何系统图像缓存，谁要的谁拿着。
 actor RecordPreviewDecoder {
     static let shared = RecordPreviewDecoder()
 
-    struct Picture: @unchecked Sendable { let image: CGImage }
-
     /// - Parameter scale: 解到原图的几分之几。
-    func picture(at path: String, width: Int, height: Int, scale: Double) -> Picture? {
+    func picture(at path: String, width: Int, height: Int, scale: Double) -> PagedBitmap? {
         // 排队时可能已经切到别的记录了。
         guard !Task.isCancelled else { return nil }
-        return autoreleasepool {
-            let side = max(32, Int((Double(max(width, height)) * scale).rounded(.up)))
-            guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                      kCGImageSourceCreateThumbnailFromImageAlways: true,
-                      kCGImageSourceCreateThumbnailWithTransform: true,
-                      kCGImageSourceShouldCache: false,
-                      kCGImageSourceShouldCacheImmediately: true,
-                      kCGImageSourceThumbnailMaxPixelSize: side
-                  ] as CFDictionary) else { return nil }
-            return Picture(image: image)
-        }
+        let side = max(32, Int((Double(max(width, height)) * scale).rounded(.up)))
+        return PagedBitmap.decode(at: path, maxPixelSize: side)
     }
 
     /// 图片显示出来的尺寸，已经算上拍照方向。只读文件头。
     nonisolated static func pixelSize(at path: String) -> (width: Int, height: Int)? {
-        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue, width > 0, height > 0 else { return nil }
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        return orientation >= 5 ? (height, width) : (width, height)
+        PagedBitmap.pixelSize(at: path)
+    }
+}
+
+/// 等 WindowServer 完成本帧提交、不再占用旧瓦片的 `IOSurface` 后，再主动清空其物理页，
+/// 避免滚动或切图瞬间出现黑块，同时确保关窗后显存/统一内存立刻回落。
+@MainActor
+enum RecordPreviewSurfaceReclaimer {
+    private static let purgeableVolatile: UInt32 = 1
+    private static let purgeableEmpty: UInt32 = 2
+
+    private struct Entry {
+        let surface: IOSurfaceRef
+        var retries: Int
+    }
+
+    private static var pending: [Entry] = []
+    private static var task: Task<Void, Never>?
+
+    static func reclaim(_ surface: IOSurfaceRef) {
+        pending.append(Entry(surface: surface, retries: 0))
+        schedule()
+    }
+
+    /// 关窗或释放窗口后加速清空已卸载的瓦片表面。
+    static func reclaimSoon() {
+        guard !pending.isEmpty else { return }
+        schedule(delayMs: 120)
+    }
+
+    private static func schedule(delayMs: Int = 140) {
+        guard task == nil else { return }
+        task = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            task = nil
+            drain()
+        }
+    }
+
+    private static func drain() {
+        var remaining: [Entry] = []
+        for var entry in pending {
+            if !IOSurfaceIsInUse(entry.surface) {
+                _ = IOSurfaceSetPurgeable(entry.surface, purgeableEmpty, nil)
+            } else if entry.retries < 4 {
+                _ = IOSurfaceSetPurgeable(entry.surface, purgeableVolatile, nil)
+                entry.retries += 1
+                remaining.append(entry)
+            } else {
+                _ = IOSurfaceSetPurgeable(entry.surface, purgeableVolatile, nil)
+            }
+        }
+        pending = remaining
+        if !pending.isEmpty {
+            schedule(delayMs: 180)
+        }
     }
 }
 
@@ -55,7 +94,7 @@ struct RecordPreviewImageHost: NSViewRepresentable {
 
     func updateNSView(_: RecordPreviewImageView, context: Context) {}
 
-    static func dismantleNSView(_ view: RecordPreviewImageView, coordinator: ()) { view.release() }
+    static func dismantleNSView(_ view: RecordPreviewImageView, coordinator: ()) { view.releaseContent() }
 }
 
 /// 能缩放、平移的大图。先放卡片上现成的缩略图，再换成和窗口一样清楚的，放大时才读更细的。
@@ -80,6 +119,7 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
     private var baseScale = 0.0
     private var decoding: Task<Void, Never>?
     private var requestedScale = 0.0
+    private var isReleased = false
 
     init(image: RecordPreviewImage) {
         self.image = image
@@ -102,19 +142,39 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: clip)
         canvas.onDoubleClick = { [weak self] point in self?.toggleZoom(at: point) }
         if let cached = [320, 220, 160].lazy.compactMap({ ImagePreviewCache.cachedPreview(at: image.path, maxPixelSize: $0) }).first,
-           let picture = cached.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            canvas.showBase(picture)
+           let picture = cached.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let bitmap = PagedBitmap.from(cgImage: picture) {
+            canvas.showBase(bitmap)
         }
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
 
-    /// 切走了：图片和图层马上放掉，不等淡出和系统回收。
-    func release() {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopZoomAnimation()
+        }
+    }
+
+    func releaseDetail() {
         stopZoomAnimation()
         decoding?.cancel()
         decoding = nil
+        canvas.clearDetail()
+    }
+
+    /// 切走了：图片和图层马上放掉，不等淡出和系统回收。
+    func releaseContent() {
+        guard !isReleased else { return }
+        isReleased = true
+        stopZoomAnimation()
+        decoding?.cancel()
+        decoding = nil
+        onZoomChange = { _ in }
+        onResize = { _ in }
+        canvas.onDoubleClick = { _ in }
         NotificationCenter.default.removeObserver(self)
         canvas.showBase(nil)
     }
@@ -253,12 +313,12 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
             try? await Task.sleep(for: .seconds(RecordPreviewImagePolicy.settleDelay))
             guard !Task.isCancelled else { return }
             let picture = await RecordPreviewDecoder.shared.picture(at: image.path, width: image.width, height: image.height, scale: scale)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, !self.isReleased else { return }
             guard let picture else { return }
             decodedScale = scale
-            if isDetail { canvas.showDetail(picture.image) } else {
+            if isDetail { canvas.showDetail(picture) } else {
                 baseScale = scale
-                canvas.showBase(picture.image)
+                canvas.showBase(picture)
             }
             updateCanvas()
             requestDetail()
@@ -312,16 +372,16 @@ private final class RecordPreviewClipView: NSClipView {
 private final class RecordPreviewCanvas: NSView {
     var onDoubleClick: (NSPoint) -> Void = { _ in }
 
-    /// 一张解好的图，按需切成小块。
+    /// 一张解好的页内存位图，按需切成独立 `IOSurface` 小块直接交给图层。
     private struct Sheet {
-        var picture: CGImage
+        var bitmap: PagedBitmap
         var tiles: [(source: CGRect, view: RecordPreviewTile?)] = []
 
-        init(_ picture: CGImage) {
-            self.picture = picture
-            let isWhole = max(picture.width, picture.height) <= RecordPreviewImagePolicy.wholeImageSide
-            let columns = RecordPreviewImagePolicy.tiles(length: picture.width, isWhole: isWhole)
-            for row in RecordPreviewImagePolicy.tiles(length: picture.height, isWhole: isWhole) {
+        init(_ bitmap: PagedBitmap) {
+            self.bitmap = bitmap
+            let isWhole = max(bitmap.width, bitmap.height) <= RecordPreviewImagePolicy.wholeImageSide
+            let columns = RecordPreviewImagePolicy.tiles(length: bitmap.width, isWhole: isWhole)
+            for row in RecordPreviewImagePolicy.tiles(length: bitmap.height, isWhole: isWhole) {
                 for column in columns {
                     tiles.append((CGRect(x: column.lowerBound, y: row.lowerBound, width: column.count, height: row.count), nil))
                 }
@@ -338,19 +398,23 @@ private final class RecordPreviewCanvas: NSView {
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
 
-    func showBase(_ picture: CGImage?) {
+    func showBase(_ bitmap: PagedBitmap?) {
         remove(&base)
         remove(&detail)
-        base = picture.map(Sheet.init)
+        base = bitmap.map(Sheet.init)
     }
 
-    func showDetail(_ picture: CGImage) {
+    func showDetail(_ bitmap: PagedBitmap) {
         remove(&detail)
-        detail = Sheet(picture)
+        detail = Sheet(bitmap)
+    }
+
+    func clearDetail() {
+        remove(&detail)
     }
 
     private func remove(_ sheet: inout Sheet?) {
-        sheet?.tiles.forEach { $0.view?.removeFromSuperview() }
+        sheet?.tiles.forEach { $0.view?.release() }
         sheet = nil
     }
 
@@ -362,19 +426,19 @@ private final class RecordPreviewCanvas: NSView {
     }
 
     private func update(_ sheet: inout Sheet?, area: NSRect?, isBelow: Bool) {
-        guard let picture = sheet?.picture, let count = sheet?.tiles.count, bounds.width > 0 else { return }
-        let (scaleX, scaleY) = (bounds.width / CGFloat(picture.width), bounds.height / CGFloat(picture.height))
+        guard let bitmap = sheet?.bitmap, let count = sheet?.tiles.count, bounds.width > 0 else { return }
+        let (scaleX, scaleY) = (bounds.width / CGFloat(bitmap.width), bounds.height / CGFloat(bitmap.height))
         for index in 0..<count {
             guard let tile = sheet?.tiles[index] else { continue }
             let source = tile.source
             let frame = NSRect(x: source.minX * scaleX, y: source.minY * scaleY, width: source.width * scaleX, height: source.height * scaleY)
             if let area, frame.intersects(area) {
-                guard tile.view == nil, let piece = count == 1 ? picture : picture.cropping(to: source) else { continue }
-                let view = RecordPreviewTile(frame: frame, piece: piece)
+                guard tile.view == nil, let surface = bitmap.makeIOSurface(crop: count == 1 ? nil : source) else { continue }
+                let view = RecordPreviewTile(frame: frame, surface: surface)
                 addSubview(view, positioned: isBelow ? .below : .above, relativeTo: nil)
                 sheet?.tiles[index].view = view
             } else if let view = tile.view {
-                view.removeFromSuperview()
+                view.release()
                 sheet?.tiles[index].view = nil
             }
         }
@@ -410,7 +474,7 @@ private final class RecordPreviewCanvas: NSView {
     }
 
     #if PASTEPLUS_DEBUG_TOOLS
-    var debugSize: String { (detail ?? base).map { "\($0.picture.width)x\($0.picture.height)" } ?? "-" }
+    var debugSize: String { (detail ?? base).map { "\($0.bitmap.width)x\($0.bitmap.height)" } ?? "-" }
     var debugTiles: String {
         let tiles = (base?.tiles ?? []) + (detail?.tiles ?? [])
         return "\(tiles.filter { $0.view != nil }.count)/\(tiles.count)"
@@ -419,14 +483,15 @@ private final class RecordPreviewCanvas: NSView {
 }
 
 private final class RecordPreviewTile: NSView {
-    private let piece: CGImage
+    private var surface: IOSurfaceRef?
 
-    init(frame: NSRect, piece: CGImage) {
-        self.piece = piece
+    init(frame: NSRect, surface: IOSurfaceRef) {
+        self.surface = surface
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        layer?.contents = piece
+        layer?.isOpaque = false
+        layer?.contents = surface
         layer?.contentsGravity = .resize
         layer?.minificationFilter = .trilinear
         layer?.magnificationFilter = .linear
@@ -436,4 +501,13 @@ private final class RecordPreviewTile: NSView {
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
+
+    func release() {
+        layer?.contents = nil
+        removeFromSuperview()
+        if let surface {
+            self.surface = nil
+            RecordPreviewSurfaceReclaimer.reclaim(surface)
+        }
+    }
 }

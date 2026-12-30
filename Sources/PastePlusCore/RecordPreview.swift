@@ -46,12 +46,12 @@ public struct RecordPreviewStage: Equatable, Sendable {
             let x = (screen.x + (screen.width - width) / 2).rounded()
             if edge == .top {
                 side = .below
-                let top = panel.y - Layout.gap
+                let top = (panel.y - Layout.gap).rounded()
                 let height = min(max(Layout.minimumHeight, top - screen.y - Layout.gap), screen.height).rounded(.down)
                 region = PanelScreenFrame(x: x, y: max(screen.y, top - height), width: width, height: height)
             } else {
                 side = .above
-                let bottom = panel.maxY + Layout.gap
+                let bottom = (panel.maxY + Layout.gap).rounded()
                 let height = min(max(Layout.minimumHeight, screen.maxY - Layout.gap - bottom), screen.height).rounded(.down)
                 region = PanelScreenFrame(x: x, y: min(bottom, screen.maxY - height), width: width, height: height)
             }

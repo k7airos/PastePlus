@@ -9,9 +9,17 @@ protocol RecordPreviewSurface: AnyObject {
     func scroll(_ step: RecordPreviewKeys.Scroll)
     func zoom(_ change: RecordPreviewZoomChange)
     func copySelection()
+    /// 切到下一条记录时先放掉全尺寸高清底图，避免淡出过渡期间两张大图同时占内存。
+    func releaseDetail()
+    /// 预览关闭或销毁时立刻卸掉像素缓冲与图层。
+    func releaseContent()
     #if PASTEPLUS_DEBUG_TOOLS
     var debugState: String { get }
     #endif
+}
+
+extension RecordPreviewSurface {
+    func releaseDetail() {}
 }
 
 enum RecordPreviewZoomChange { case larger, smaller, fit }
@@ -46,6 +54,10 @@ enum RecordPreviewContent: Sendable {
 
     var isImage: Bool {
         if case .image = self { true } else { false }
+    }
+
+    var isNone: Bool {
+        if case .none = self { true } else { false }
     }
 
     #if PASTEPLUS_DEBUG_TOOLS
@@ -97,6 +109,7 @@ final class RecordPreviewModel: ObservableObject {
     weak var surface: RecordPreviewSurface?
 
     func show(_ content: RecordPreviewContent, size: CGSize) {
+        surface?.releaseDetail()
         self.content = content
         self.size = size
         revision &+= 1
@@ -104,6 +117,7 @@ final class RecordPreviewModel: ObservableObject {
     }
 
     func clear() {
+        surface?.releaseContent()
         content = .none
         revision &+= 1
         zoomPercent = nil
@@ -147,7 +161,7 @@ struct RecordPreviewView: View {
                 .transition(.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.anchor.windowAlignment)
-        .animation(.easeOut(duration: 0.12), value: model.revision)
+        .animation(model.content.isNone ? nil : .easeOut(duration: 0.12), value: model.revision)
         .background { backdrop }
         .overlay(alignment: model.anchor.controlsAlignment(isImage: model.content.isImage)) { controls }
         .clipShape(shape)

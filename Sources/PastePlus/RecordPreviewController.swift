@@ -49,6 +49,8 @@ final class RecordPreviewController {
     /// 第一份内容到了，窗口已经亮出来。
     private var isPresented = false
     private var controlsTimer: Task<Void, Never>?
+    /// 关闭预览后若短时间内未再次打开，连同窗口与宿主视图树一并释放（即使历史面板保持打开或钉住）。
+    private var windowReleaseTask: Task<Void, Never>?
 
     struct Request: Equatable {
         var item: HistoryPanelItem
@@ -88,6 +90,8 @@ final class RecordPreviewController {
     func open(_ request: Request, from place: Place, closePanel: @escaping () -> Void) {
         guard let host = place == .panel ? panelHost : dropdownHost, host.isVisible, let stage = host.previewStage else { return }
         if isOpen, self.host !== host { close() }
+        windowReleaseTask?.cancel()
+        windowReleaseTask = nil
         self.host = host
         self.stage = stage
         self.closePanel = closePanel
@@ -116,7 +120,11 @@ final class RecordPreviewController {
         shown = nil
         closePanel = {}
         hideControls()
-        guard let window, let stage, isPresented else { return model.clear() }
+        guard let window, let stage, isPresented else {
+            clearPresentedContent()
+            scheduleWindowRelease()
+            return
+        }
         isPresented = false
         window.ignoresMouseEvents = true
         let current = PanelScreenFrame(rect: window.frame)
@@ -129,20 +137,67 @@ final class RecordPreviewController {
             MainActor.assumeIsolated {
                 guard let self, self.generation == mine else { return }
                 self.window?.orderOut(nil)
-                self.model.clear()
+                self.clearPresentedContent()
+                self.scheduleWindowRelease()
             }
         }
     }
 
-    /// 面板收起一段时间后连窗口一起销毁，释放界面和图层。
+    /// 面板收起一段时间后（或预览关闭静置后）连窗口一起销毁，释放界面和图层。
     func releaseWindow() {
         guard !isOpen else { return }
+        windowReleaseTask?.cancel()
+        windowReleaseTask = nil
+        controlsTimer?.cancel()
+        controlsTimer = nil
+        loading?.cancel()
+        loading = nil
+        shown = nil
+        closePanel = {}
+        host = nil
+        stage = nil
+        isPresented = false
+        isYielding = false
         generation += 1
-        model.clear()
+        clearPresentedContent()
+        if let container {
+            for area in container.trackingAreas {
+                container.removeTrackingArea(area)
+            }
+        }
         container = nil
+        window?.onPress = {}
+        window?.onPointer = { _ in }
         window?.contentView = nil
         window?.close()
         window = nil
+        CATransaction.flush()
+        RecordPreviewSurfaceReclaimer.reclaimSoon()
+    }
+
+    private func clearPresentedContent() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            model.clear()
+        }
+        if let window, !window.isVisible {
+            window.contentView?.needsLayout = true
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        CATransaction.flush()
+        RecordPreviewSurfaceReclaimer.reclaimSoon()
+    }
+
+    private func scheduleWindowRelease() {
+        windowReleaseTask?.cancel()
+        guard window != nil else { return }
+        windowReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled, !self.isOpen else { return }
+            self.releaseWindow()
+            ProcessMemory.scheduleFreedMemoryRelief(after: 0.35)
+        }
     }
 
     /// 拎着卡片往别处拖时预览让开，露出下面的应用。
@@ -256,7 +311,8 @@ final class RecordPreviewController {
 
     /// 用户放大、缩小图片时窗口立刻跟上。
     func resize(for image: RecordPreviewImage, zoom: Double) {
-        guard isOpen, isPresented, let window, let stage else { return }
+        guard isOpen, isPresented, let window, let stage,
+              case .image(let current) = model.content, current.path == image.path else { return }
         let size = Self.imageSize(image, zoom: zoom, in: stage.region)
         let frame = NSRect(stage.frame(width: size.width, height: size.height))
         guard window.frame != frame else { return }

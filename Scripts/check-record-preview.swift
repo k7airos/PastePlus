@@ -790,16 +790,71 @@ enum RecordPreviewCheck {
 
     // MARK: 内存
 
+    private static func writeLargePNG(_ url: URL, width: Int, height: Int, hue: CGFloat) {
+        let bytes = PagedBytes(zeroedCount: width * height * 4)
+        bytes.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let context = CGContext(
+                      data: base, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: PagedBitmap.bitmapInfo.rawValue
+                  ) else { return }
+            context.setFillColor(NSColor(hue: hue, saturation: 0.3, brightness: 0.92, alpha: 1).cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let step = max(width, height) / 48
+            for index in 0..<450 {
+                context.setFillColor(NSColor(hue: CGFloat((index * 53) % 100) / 100, saturation: 0.55, brightness: 0.85, alpha: 0.5).cgColor)
+                context.fillEllipse(in: CGRect(x: (index * 7919) % width, y: (index * 104_729) % height, width: step, height: step))
+            }
+        }
+        let bitmap = PagedBitmap(bytes: bytes, width: width, height: height, bytesPerRow: width * 4, colorSpaceName: CGColorSpace.sRGB)
+        let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, bitmap.makeCGImage()!, nil)
+        precondition(CGImageDestinationFinalize(destination))
+    }
+
     fileprivate static func checkMemory(_ session: Session) async {
-        print("50 photos")
+        print("50 photos + full-res zoomed PNG/JPEG reclaim")
         await session.show(.cards, .bottom)
         // 先走一遍，让卡片缩略图和界面缓存都到位，之后的变化才是预览带来的。
         for _ in 0..<60 { session.key(124); await wait(0.12) }
         for _ in 0..<60 { session.key(123); await wait(0.01) }
         await wait(1)
         for _ in 0..<2 { session.key(16, .command); await wait(0.6); session.key(53); await wait(0.4) }
+        // 准备 3 张 4K 大分辨率 PNG + 1 张 2400 万像素 JPEG + 1 张 1600x16000 长图，专门覆盖全分辨率解码与放大瓦片渲染路径。
+        let largeSamples: [(record: ClipboardRecord, width: Int, height: Int)] = (0..<3).map { index in
+            let width = 4096 - index * 4, height = 2304
+            let url = AppPaths.imagesDirectory.appendingPathComponent("memory-large-\(index).png")
+            writeLargePNG(url, width: width, height: height, hue: CGFloat(index) / 3)
+            let now = Date()
+            let record = ClipboardRecord(
+                kind: .image, preview: "memory-large-\(index)", text: nil, imagePath: url.path,
+                sourceApplicationName: "Finder", sourceApplicationBundleIdentifier: "com.apple.finder",
+                contentHash: "memory-large-\(index)", createdAt: now, lastUsedAt: now
+            )
+            return (record, width, height)
+        } + [
+            (
+                ClipboardRecord(
+                    kind: .image, preview: "memory-jpeg-0", text: nil,
+                    imagePath: AppPaths.imagesDirectory.appendingPathComponent("big-0.jpg").path,
+                    sourceApplicationName: "Finder", sourceApplicationBundleIdentifier: "com.apple.finder",
+                    contentHash: "memory-jpeg-0", createdAt: Date(), lastUsedAt: Date()
+                ), 6000, 4000
+            ),
+            (
+                ClipboardRecord(
+                    kind: .image, preview: "memory-tall", text: nil,
+                    imagePath: AppPaths.imagesDirectory.appendingPathComponent("tall.jpg").path,
+                    sourceApplicationName: "Finder", sourceApplicationBundleIdentifier: "com.apple.finder",
+                    contentHash: "memory-tall", createdAt: Date(), lastUsedAt: Date()
+                ), 1600, 16_000
+            )
+        ]
         _ = malloc_zone_pressure_relief(nil, 0)
+        await wait(0.3)
         let before = memoryMB()
+
+        // 1. 连续快切 50 张 2400 万像素大图，检查流畅度与峰值。
         session.key(16, .command)
         for _ in 0..<5 { session.key(124); await wait(0.05) }
         var peak = 0.0, slowest = 0.0, seen = 0
@@ -816,11 +871,48 @@ enum RecordPreviewCheck {
         }
         check(seen >= 45, "\(seen) photos were read clearly")
         session.key(53)
-        await wait(0.8)
+        await wait(0.5)
+
+        // 2. 两轮全分辨率放大压测（大 PNG + 大 JPEG + 超长截图），每轮关闭后等静置销毁并测量是否持续累积。
+        func runZoomRound(_ label: String) async -> Double {
+            for sample in largeSamples {
+                let sizeToken = "image \(sample.width)x\(sample.height)"
+                let expectedPixels = "pixels=\(sample.width)x\(sample.height)"
+                session.preview.open(.init(item: .record(sample.record), query: ""), from: .panel) {}
+                await until { session.preview.debugState.contains(sizeToken) && !session.preview.debugState.contains("decoded=0.000") }
+                await wait(0.25)
+                for _ in 0..<8 { session.key(24, .command) }
+                await wait(0.6)
+                await until { session.preview.debugState.contains(expectedPixels) }
+                check(session.preview.debugState.contains(expectedPixels), "\(label) full detail \(sample.record.contentHash): \(session.preview.debugState)")
+                peak = max(peak, memoryMB())
+            }
+            session.key(53)
+            // 等待 3 秒静置销毁窗口 + 表面回收 + malloc 压力释放。
+            await wait(3.8)
+            _ = malloc_zone_pressure_relief(nil, 0)
+            await wait(0.3)
+            return memoryMB()
+        }
+
+        let afterRound1 = await runZoomRound("round1")
+        check(session.previewWindow == nil, "idle preview window is torn down even while panel stays visible")
+        let afterRound2 = await runZoomRound("round2")
+        check(session.previewWindow == nil, "idle preview window is torn down after round2")
+
+        session.panel.hide(animated: false)
+        ImagePreviewCache.clear()
+        await wait(0.5)
         _ = malloc_zone_pressure_relief(nil, 0)
         await wait(0.3)
-        let after = memoryMB()
-        print(String(format: "  before %.0f MB, peak %.0f MB, after %.0f MB, longest main-thread stall %.0f ms", before, peak, after, slowest * 1000))
-        check(after - before < 30, "memory returns to where it was")
+        let afterHide = memoryMB()
+
+        print(String(
+            format: "  before %.0f MB, peak %.0f MB, round1 %.0f MB, round2 %.0f MB, hidden %.0f MB, longest main-thread stall %.0f ms",
+            before, peak, afterRound1, afterRound2, afterHide, slowest * 1000
+        ))
+        check(afterRound1 - before < 30, "memory returns to where it was after round1")
+        check(afterRound2 - afterRound1 < 15, "repeated full-res PNG/JPEG zoom does not accumulate memory")
+        check(afterHide - before < 30, "hidden panel memory stays near baseline")
     }
 }

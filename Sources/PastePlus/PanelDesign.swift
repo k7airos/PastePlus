@@ -2841,6 +2841,7 @@ final class PanelVibrancyContainerView: NSView {
             // 底层玻璃减淡染色以让左侧液态玻璃导航栏更通透灵动。
             let effectiveGlassOpacity = nativeGlassOnly ? opacity * 0.68 : opacity
             vibrancyView.isHidden = true
+            vibrancyView.clearMaskIfHidden()
             glassView.isHidden = false
             glassView.appearance = nsAppearance
             glassView.cornerRadius = cornerOverride ?? PanelDesign.trayRadius
@@ -2859,12 +2860,16 @@ final class PanelVibrancyContainerView: NSView {
             && PanelTheme.isTranslucent
             && !reduceTransparency
         vibrancyView.isHidden = !shouldShowVibrancy
-        guard shouldShowVibrancy else { return }
+        guard shouldShowVibrancy else {
+            vibrancyView.clearMaskIfHidden()
+            return
+        }
         let isDark = PanelDesign.isDark
         vibrancyView.material = isDark ? .hudWindow : .popover
         vibrancyView.appearance = nsAppearance
         vibrancyView.shapeStyle = PanelDesign.recipe.shape
         vibrancyView.cornerRadius = cornerOverride ?? PanelDesign.trayRadius
+        vibrancyView.refreshMaskIfNeeded()
     }
 
     @available(macOS 26.0, *)
@@ -2903,7 +2908,12 @@ final class PanelVibrancyNSView: NSVisualEffectView {
         }
     }
 
-    private var lastMaskedSize: CGSize = .zero
+    private struct MaskKey: Equatable {
+        let shape: ThemeShapeStyle
+        let edgeTenths: Int
+    }
+
+    private var lastMaskKey: MaskKey?
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
@@ -2914,32 +2924,53 @@ final class PanelVibrancyNSView: NSVisualEffectView {
         updateMaskIfNeeded(force: false)
     }
 
+    func clearMaskIfHidden() {
+        guard isHidden else { return }
+        if maskImage != nil {
+            maskImage = nil
+        }
+        lastMaskKey = nil
+    }
+
+    func refreshMaskIfNeeded() {
+        updateMaskIfNeeded(force: false)
+    }
+
+    /// 用九宫格 `capInsets` 遮罩替代整窗尺寸位图：无论窗口多大或连续缩放，遮罩始终只有几十 KB，
+    /// 不会为隐藏面板或大图预览窗分配数 MB 的 `CG Image` 后备存储。
     private func updateMaskIfNeeded(force: Bool) {
+        guard !isHidden else {
+            clearMaskIfHidden()
+            return
+        }
         let size = bounds.size
         guard size.width > 1, size.height > 1 else { return }
-        guard force
-            || abs(size.width - lastMaskedSize.width) > 0.5
-            || abs(size.height - lastMaskedSize.height) > 0.5
-        else { return }
-        lastMaskedSize = size
 
         if shapeStyle == .square {
-            maskImage = nil
+            if maskImage != nil { maskImage = nil }
+            lastMaskKey = nil
             return
         }
 
-        let rect = CGRect(origin: .zero, size: size)
+        let maxEdge = min(size.width, size.height) * 0.5
+        let rawEdge = shapeStyle == .chamfered ? max(1, cornerRadius) : max(0, cornerRadius)
+        let edge = min(rawEdge, maxEdge)
+        let key = MaskKey(shape: shapeStyle, edgeTenths: Int((edge * 10).rounded()))
+        guard force || key != lastMaskKey || maskImage == nil else { return }
+        lastMaskKey = key
+
+        let side = max(3, ceil(edge * 2) + 2)
+        let maskSize = NSSize(width: side, height: side)
+        let rect = CGRect(origin: .zero, size: maskSize)
         let style = shapeStyle
-        let corner = cornerRadius
-        maskImage = NSImage(size: size, flipped: false) { _ in
+        let image = NSImage(size: maskSize, flipped: false) { _ in
             NSColor.black.setFill()
             let cgPath: CGPath
             switch style {
             case .rounded:
-                let radius = min(corner, min(size.width, size.height) * 0.5)
-                cgPath = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                cgPath = CGPath(roundedRect: rect, cornerWidth: edge, cornerHeight: edge, transform: nil)
             case .chamfered:
-                let cut = min(max(1, corner), min(size.width, size.height) * 0.5)
+                let cut = edge
                 let path = CGMutablePath()
                 path.move(to: CGPoint(x: rect.minX + cut, y: rect.minY))
                 path.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.minY))
@@ -2960,6 +2991,10 @@ final class PanelVibrancyNSView: NSVisualEffectView {
             }
             return true
         }
+        let inset = ceil(edge)
+        image.capInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        image.resizingMode = .stretch
+        maskImage = image
     }
 }
 
