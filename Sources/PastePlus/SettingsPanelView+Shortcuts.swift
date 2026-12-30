@@ -127,6 +127,8 @@ extension SettingsPanelView {
             ) {
                 inPanelShortcutsGroup
 
+                pinShortcutsGroup
+
                 screenshotPanelShortcutsGroup
 
                 quickActionsSection
@@ -144,6 +146,11 @@ extension SettingsPanelView {
                             return cleared
                         }
                         applyDraftHotKeys(reset)
+                        if appState.settings.pinDoubleClickAction != AppSettings().pinDoubleClickAction {
+                            appState.updateSettings {
+                                $0.pinDoubleClickAction = AppSettings().pinDoubleClickAction
+                            }
+                        }
                     } label: {
                         Label(L("恢复默认快捷键", "Reset All Shortcuts"), appSymbol: "arrow.counterclockwise")
                     }
@@ -174,6 +181,36 @@ extension SettingsPanelView {
             SettingsRow(title: L("收藏／取消收藏", "Toggle Favorite")) {
                 ShortcutRecorderView(hotKey: assignmentBinding(for: .favorite))
                     .frame(width: PanelDesign.slotStandardWidth, height: PanelDesign.controlHeightStandard)
+            }
+        }
+    }
+
+    private var pinShortcutsGroup: some View {
+        SettingsGroup(title: L("钉图", "Pins")) {
+            SettingsRow(
+                title: L("双击", "Double-Click"),
+                detail: L("左键双击钉图时执行的动作，右键菜单会同步标注", "Action on double-clicking a pin; shown in its context menu"),
+                isHighlighted: highlightedTargetID == "shortcuts_pin_double_click"
+            ) {
+                PanelSelectionMenuPicker(
+                    selection: pinDoubleClickActionBinding,
+                    options: PinDoubleClickAction.allCases.map {
+                        .init(value: $0, title: $0.title)
+                    },
+                    slotWidth: .standard,
+                    accessibilityLabel: L("钉图双击动作", "Pin Double-Click Action")
+                )
+            }
+            .id("shortcuts_pin_double_click")
+        }
+    }
+
+    private var pinDoubleClickActionBinding: Binding<PinDoubleClickAction> {
+        Binding {
+            appState.settings.pinDoubleClickAction
+        } set: { value in
+            appState.updateSettings {
+                $0.pinDoubleClickAction = value
             }
         }
     }
@@ -452,6 +489,7 @@ extension SettingsPanelView {
         var count = 0
         if s.pinHotKey != defaults.pinHotKey { count += 1 }
         if s.favoriteHotKey != defaults.favoriteHotKey { count += 1 }
+        if s.pinDoubleClickAction != defaults.pinDoubleClickAction { count += 1 }
         if s.copyHotKey != defaults.copyHotKey { count += 1 }
         if s.screenshotSaveHotKey != defaults.screenshotSaveHotKey { count += 1 }
         if s.screenshotLongCaptureHotKey != defaults.screenshotLongCaptureHotKey { count += 1 }

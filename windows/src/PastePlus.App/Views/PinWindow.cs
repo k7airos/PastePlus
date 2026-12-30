@@ -443,19 +443,24 @@ internal sealed class PinWindow : Window
         _contentBox.DoubleTapped += (_, args) =>
         {
             if (IsPointerBlocked) return;
-            // 可编辑图片贴图保留双击进入标注再编辑（对齐 macOS）；
-            // 非可编辑贴图在 Windows 上无独立双指轻点 smartMagnify 事件，由双击切换 100% ↔ 150% 智能缩放，
-            // 所有贴图仍可通过 Ctrl+0 或右键菜单「恢复原始尺寸 (100%)」还原。
-            if (IsEditableImage && _services.RequestEdit is { } requestEdit)
-            {
-                _ = requestEdit(this);
-            }
-            else
-            {
-                var (cursorX, cursorY) = WindowHelper.CursorPosition();
-                var nextScale = PinZoomPolicy.ScaleAfterSmartMagnify(_zoom);
-                AnimateZoomToScale(nextScale, cursorX, cursorY, showHud: true);
-            }
+            var hasModifiers = IsDown(VirtualKey.Control)
+                || IsDown(VirtualKey.Menu)
+                || IsDown(VirtualKey.LeftWindows)
+                || IsDown(VirtualKey.RightWindows);
+            var resolution = PinDoubleClickPolicy.Resolve(
+                configuredAction: _services.Settings.Current.PinDoubleClickAction,
+                isClickThrough: _isClickThrough,
+                hasModifierKeys: hasModifiers,
+                isModalOrMenuOpen: _activeMenu is not null || _groupEditor is not null || _isPinchManipulating,
+                isEditableImage: IsEditableImage && _services.RequestEdit is not null,
+                isImageContent: _isImage,
+                isOcrSupported: true,
+                nonEditableEditFallbackToSmartMagnify: true);
+            if (resolution == PinDoubleClickResolution.Ignored) return;
+
+            EndDrag();
+            _contentBox.ReleasePointerCaptures();
+            HandleDoubleClickResolution(resolution);
             args.Handled = true;
         };
         // 动态右键菜单：按需查询历史实时状态，并设 ShouldConstrainToRootBounds = false 避免被 SetWindowRgn 裁切。
@@ -1195,20 +1200,70 @@ internal sealed class PinWindow : Window
         }
     }
 
+    private void HandleDoubleClickResolution(PinDoubleClickResolution resolution)
+    {
+        switch (resolution)
+        {
+            case PinDoubleClickResolution.EditAnnotations:
+                if (IsEditableImage && _services.RequestEdit is { } requestEdit)
+                {
+                    _ = requestEdit(this);
+                }
+                break;
+            case PinDoubleClickResolution.ClosePin:
+                Close();
+                break;
+            case PinDoubleClickResolution.ActualSize:
+                ResetZoomToActualSize();
+                break;
+            case PinDoubleClickResolution.SmartMagnifyFallback:
+            {
+                var (cursorX, cursorY) = WindowHelper.CursorPosition();
+                var nextScale = PinZoomPolicy.ScaleAfterSmartMagnify(_zoom);
+                AnimateZoomToScale(nextScale, cursorX, cursorY, showHud: true);
+                break;
+            }
+            case PinDoubleClickResolution.Copy:
+                _ = RunDoubleClickAsync(CopyAsync, "复制");
+                break;
+            case PinDoubleClickResolution.Download:
+                _ = RunDoubleClickAsync(DownloadAsync, "下载");
+                break;
+            case PinDoubleClickResolution.SaveAs:
+                _ = RunDoubleClickAsync(SaveAsAsync, "另存为");
+                break;
+            case PinDoubleClickResolution.RecognizeText:
+                _ = RunDoubleClickAsync(RecognizeTextAsync, "识别文字");
+                break;
+            case PinDoubleClickResolution.ToggleClickThrough:
+                SetClickThrough(!_isClickThrough);
+                break;
+        }
+    }
+
+    private async Task RunDoubleClickAsync(Func<Task> action, string label)
+    {
+        try { await action(); }
+        catch (Exception error) { Log.Error($"执行钉图双击动作「{label}」失败", error); }
+    }
+
     private void PopulateContextMenu(MenuFlyout menu)
     {
         var liveRecord = FindLiveRecord();
+        var doubleClickAction = _services.Settings.Current.PinDoubleClickAction;
+        string MenuLabel(string baseTitle, string? shortcutHint, PinDoubleClickAction itemAction) =>
+            PinDoubleClickPolicy.FormatMenuTitle(baseTitle, shortcutHint, itemAction, doubleClickAction);
 
         // Group 1 — 内容操作
         var formatLabel = ImageExport.DisplayName(_services.Settings.Current.ImageExportFormat);
-        menu.Items.Add(MenuItem(L("复制（Ctrl+C）", "Copy (Ctrl+C)"), Icons.Copy, CopyAsync));
-        menu.Items.Add(MenuItem(L("下载", "Download"), Icons.Download, DownloadAsync));
-        menu.Items.Add(MenuItem(L($"另存为 {formatLabel}…（Ctrl+S）", $"Save As {formatLabel}… (Ctrl+S)"), Icons.Save, SaveAsAsync));
+        menu.Items.Add(MenuItem(MenuLabel(L("复制", "Copy"), "Ctrl+C", PinDoubleClickAction.Copy), Icons.Copy, CopyAsync));
+        menu.Items.Add(MenuItem(MenuLabel(L("下载", "Download"), null, PinDoubleClickAction.Download), Icons.Download, DownloadAsync));
+        menu.Items.Add(MenuItem(MenuLabel(L($"另存为 {formatLabel}…", $"Save As {formatLabel}…"), "Ctrl+S", PinDoubleClickAction.SaveAs), Icons.Save, SaveAsAsync));
         if (_isImage)
         {
             if (IsEditableImage && _services.RequestEdit is { } requestEdit)
-                menu.Items.Add(MenuItem(L("编辑标注（Ctrl+E）", "Edit Annotations (Ctrl+E)"), Icons.Edit, () => requestEdit(this)));
-            menu.Items.Add(MenuItem(L("识别文字", "Recognize Text (OCR)"), Icons.Ocr, RecognizeTextAsync));
+                menu.Items.Add(MenuItem(MenuLabel(L("编辑标注", "Edit Annotations"), "Ctrl+E", PinDoubleClickAction.EditAnnotations), Icons.Edit, () => requestEdit(this)));
+            menu.Items.Add(MenuItem(MenuLabel(L("识别文字", "Recognize Text (OCR)"), null, PinDoubleClickAction.RecognizeText), Icons.Ocr, RecognizeTextAsync));
             menu.Items.Add(MenuItem(L("加入拼图", "Add to Collage"), Icons.Image, AddToCollageAsync));
         }
         if (liveRecord is { Kind: ClipboardKind.Link }
@@ -1257,7 +1312,7 @@ internal sealed class PinWindow : Window
 
         // Group 3 — 视图控制
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(MenuItem(L("恢复原始尺寸 (100%)（Ctrl+0）", "Actual Size (100%) (Ctrl+0)"), Icons.Image, ResetZoomToActualSize));
+        menu.Items.Add(MenuItem(MenuLabel(L("恢复原始尺寸 (100%)", "Actual Size (100%)"), "Ctrl+0", PinDoubleClickAction.ActualSize), Icons.Image, ResetZoomToActualSize));
         var opacitySub = new MenuFlyoutSubItem { Text = L("不透明度", "Opacity"), Icon = new FontIcon { Glyph = Icons.Palette } };
         foreach (var preset in PinLayout.OpacityPresets)
         {
@@ -1267,7 +1322,10 @@ internal sealed class PinWindow : Window
         }
         menu.Items.Add(opacitySub);
         menu.Items.Add(MenuItem(
-            _isClickThrough ? L("取消点击穿透（Ctrl+T）", "Disable Click-Through (Ctrl+T)") : L("点击穿透（Ctrl+T）", "Click-Through (Ctrl+T)"),
+            MenuLabel(
+                _isClickThrough ? L("取消点击穿透", "Disable Click-Through") : L("点击穿透", "Click-Through"),
+                "Ctrl+T",
+                PinDoubleClickAction.ToggleClickThrough),
             _isClickThrough ? Icons.Check : Icons.Select,
             () => SetClickThrough(!_isClickThrough)));
         if (_services.CanReopenClosedPin?.Invoke() == true && _services.ReopenClosedPin is { } reopen)
@@ -1285,7 +1343,7 @@ internal sealed class PinWindow : Window
             _activeDeleteMenuItem = delete;
             menu.Items.Add(delete);
         }
-        menu.Items.Add(MenuItem(L("关闭钉图（Esc）", "Close Pin (Esc)"), Icons.Close, Close));
+        menu.Items.Add(MenuItem(MenuLabel(L("关闭钉图", "Close Pin"), "Esc", PinDoubleClickAction.ClosePin), Icons.Close, Close));
     }
 
     private async void OnPreviewKeyDown(object sender, KeyRoutedEventArgs args)

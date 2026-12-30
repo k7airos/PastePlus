@@ -89,6 +89,7 @@ public static class SettingsCodec
             TakeOverWinV = ReadBool(root, "windowsTakeOverWinV") ?? defaults.TakeOverWinV,
             RestorePinsOnLaunch = ReadBool(root, "restorePinsOnLaunch") ?? defaults.RestorePinsOnLaunch,
             PinClickThroughToggleHotKey = DecodeHotKey(root["pinClickThroughToggleHotKey"] as JsonObject) ?? defaults.PinClickThroughToggleHotKey,
+            PinDoubleClickAction = PinDoubleClickPolicy.Parse(ReadString(root, "pinDoubleClickAction")),
             HistoryHotKey = DecodeHotKey(root["historyHotKey"] as JsonObject) ?? defaults.HistoryHotKey,
             ScreenshotHotKey = DecodeHotKey(root["screenshotHotKey"] as JsonObject) ?? defaults.ScreenshotHotKey,
             ScreenshotNumberedAnnotations = screenshot is not null && ReadBool(screenshot, "numberedTextEnabled") == true,
@@ -223,6 +224,7 @@ public static class SettingsCodec
         root["windowsTakeOverWinV"] = settings.TakeOverWinV;
         root["restorePinsOnLaunch"] = settings.RestorePinsOnLaunch;
         root["pinClickThroughToggleHotKey"] = EncodeHotKey(settings.PinClickThroughToggleHotKey);
+        root["pinDoubleClickAction"] = settings.PinDoubleClickAction.RawValue();
         root["historyHotKey"] = EncodeHotKey(settings.HistoryHotKey);
         root["screenshotHotKey"] = EncodeHotKey(settings.ScreenshotHotKey);
         var screenshot = root["screenshotStyle"] as JsonObject ?? new JsonObject();

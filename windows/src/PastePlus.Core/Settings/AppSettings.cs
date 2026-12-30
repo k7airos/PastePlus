@@ -458,6 +458,8 @@ public sealed record AppSettings
     public bool TakeOverWinV { get; init; }
     public bool RestorePinsOnLaunch { get; init; } = true;
     public HotKey PinClickThroughToggleHotKey { get; init; } = HotKey.PinClickThroughToggleDefault;
+    /// <summary>左键双击钉图时执行的预置动作（默认重新编辑，兼容旧版配置）。</summary>
+    public PinDoubleClickAction PinDoubleClickAction { get; init; } = PinDoubleClickPolicy.Default;
     public HotKey HistoryHotKey { get; init; } = HotKey.HistoryDefault;
     public HotKey ScreenshotHotKey { get; init; } = HotKey.ScreenshotDefault;
     public bool ScreenshotNumberedAnnotations { get; init; }

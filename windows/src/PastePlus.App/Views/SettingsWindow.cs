@@ -1439,6 +1439,7 @@ public sealed partial class SettingsWindow : Window
         var shortcutsCustomizedCount =
             (current.PinHotKey != defaults.PinHotKey ? 1 : 0)
             + (current.FavoriteHotKey != defaults.FavoriteHotKey ? 1 : 0)
+            + (current.PinDoubleClickAction != defaults.PinDoubleClickAction ? 1 : 0)
             + (current.CopyHotKey != defaults.CopyHotKey ? 1 : 0)
             + (current.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey ? 1 : 0)
             + (current.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey ? 1 : 0)
@@ -1450,29 +1451,30 @@ public sealed partial class SettingsWindow : Window
             + (current.NextRegionHotKey != defaults.NextRegionHotKey ? 1 : 0)
             + current.QuickActions.Count;
 
-        var hasAnyCustomHotKey =
-            current.HistoryHotKey != defaults.HistoryHotKey
-            || current.ScreenshotHotKey != defaults.ScreenshotHotKey
-            || current.OcrHotKey != defaults.OcrHotKey
-            || current.TranslateHotKey != defaults.TranslateHotKey
-            || current.RecordHotKey != defaults.RecordHotKey
-            || current.TodoHotKey != defaults.TodoHotKey
-            || current.CollageHotKey != defaults.CollageHotKey
-            || current.PinClickThroughToggleHotKey != defaults.PinClickThroughToggleHotKey
-            || current.PasteQueueNextHotKey != defaults.PasteQueueNextHotKey
-            || current.PastePlainTextHotKey != defaults.PastePlainTextHotKey
-            || current.OpenSettingsHotKey != defaults.OpenSettingsHotKey
-            || current.PinHotKey != defaults.PinHotKey
-            || current.FavoriteHotKey != defaults.FavoriteHotKey
-            || current.CopyHotKey != defaults.CopyHotKey
-            || current.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey
-            || current.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey
-            || current.ScreenshotOcrHotKey != defaults.ScreenshotOcrHotKey
-            || current.ScreenshotTranslateHotKey != defaults.ScreenshotTranslateHotKey
-            || current.ScreenshotRecordHotKey != defaults.ScreenshotRecordHotKey
-            || current.ScreenshotColorPickerHotKey != defaults.ScreenshotColorPickerHotKey
-            || current.PreviousRegionHotKey != defaults.PreviousRegionHotKey
-            || current.NextRegionHotKey != defaults.NextRegionHotKey;
+        bool HasAnyCustomShortcutSetting(AppSettings s) =>
+            s.HistoryHotKey != defaults.HistoryHotKey
+            || s.ScreenshotHotKey != defaults.ScreenshotHotKey
+            || s.OcrHotKey != defaults.OcrHotKey
+            || s.TranslateHotKey != defaults.TranslateHotKey
+            || s.RecordHotKey != defaults.RecordHotKey
+            || s.TodoHotKey != defaults.TodoHotKey
+            || s.CollageHotKey != defaults.CollageHotKey
+            || s.PinClickThroughToggleHotKey != defaults.PinClickThroughToggleHotKey
+            || s.PasteQueueNextHotKey != defaults.PasteQueueNextHotKey
+            || s.PastePlainTextHotKey != defaults.PastePlainTextHotKey
+            || s.OpenSettingsHotKey != defaults.OpenSettingsHotKey
+            || s.PinHotKey != defaults.PinHotKey
+            || s.FavoriteHotKey != defaults.FavoriteHotKey
+            || s.PinDoubleClickAction != defaults.PinDoubleClickAction
+            || s.CopyHotKey != defaults.CopyHotKey
+            || s.ScreenshotSaveHotKey != defaults.ScreenshotSaveHotKey
+            || s.ScreenshotLongCaptureHotKey != defaults.ScreenshotLongCaptureHotKey
+            || s.ScreenshotOcrHotKey != defaults.ScreenshotOcrHotKey
+            || s.ScreenshotTranslateHotKey != defaults.ScreenshotTranslateHotKey
+            || s.ScreenshotRecordHotKey != defaults.ScreenshotRecordHotKey
+            || s.ScreenshotColorPickerHotKey != defaults.ScreenshotColorPickerHotKey
+            || s.PreviousRegionHotKey != defaults.PreviousRegionHotKey
+            || s.NextRegionHotKey != defaults.NextRegionHotKey;
 
         page.Children.Add(BuildAdvancedDrawer(
             "hotkeys",
@@ -1480,6 +1482,7 @@ public sealed partial class SettingsWindow : Window
             shortcutsCustomizedCount,
             () =>
             {
+                var latest = _settings.Current;
                 var advanced = new StackPanel { Spacing = 20 };
 
                 var inPanelGroup = GroupWithHelp(
@@ -1490,6 +1493,31 @@ public sealed partial class SettingsWindow : Window
                     Row(L("收藏／取消收藏", "Star / Unstar"), null, Box(HotKeySlot.Favorite)));
                 RegisterSearchTarget("in_panel_shortcuts", inPanelGroup);
                 advanced.Children.Add(inPanelGroup);
+
+                Button? resetDefaultsButton = null;
+                var pinDoubleClickActions = PinDoubleClickPolicy.All;
+                var pinDoubleClickIndex = Math.Max(0, Array.IndexOf(pinDoubleClickActions, latest.PinDoubleClickAction));
+                var pinDoubleClickChoice = Choice(
+                    pinDoubleClickActions.Select(action => action.DisplayTitle()).ToArray(),
+                    pinDoubleClickIndex,
+                    index =>
+                    {
+                        _settings.Update(s => s with { PinDoubleClickAction = pinDoubleClickActions[index] });
+                        if (resetDefaultsButton is not null)
+                        {
+                            resetDefaultsButton.Visibility = HasAnyCustomShortcutSetting(_settings.Current)
+                                ? Visibility.Visible
+                                : Visibility.Collapsed;
+                        }
+                    });
+                AutomationProperties.SetName(pinDoubleClickChoice, L("钉图双击动作", "Pin Double-Click Action"));
+                var pinDoubleClickRow = Row(
+                    L("双击", "Double-Click"),
+                    L("左键双击钉图时执行的动作，右键菜单会同步标注", "Action on double-clicking a pin; shown in its context menu"),
+                    pinDoubleClickChoice);
+                var pinGroup = Group(L("钉图", "Pins"), null, pinDoubleClickRow);
+                RegisterSearchTarget("shortcuts_pin_double_click", pinDoubleClickRow);
+                advanced.Children.Add(pinGroup);
 
                 var annotationConflictBanner = BuildInlineHintBanner("", warning: true);
                 annotationConflictBanner.Margin = new Thickness(16, 10, 16, 10);
@@ -1568,40 +1596,42 @@ public sealed partial class SettingsWindow : Window
                 RegisterSearchTarget("builtin_shortcuts", builtinGroup);
                 advanced.Children.Add(builtinGroup);
 
-                if (hasAnyCustomHotKey)
+                resetDefaultsButton = ActionButton(L("恢复默认快捷键", "Reset to Defaults"), accent: false, () =>
                 {
-                    advanced.Children.Add(ActionButton(L("恢复默认快捷键", "Reset to Defaults"), accent: false, () =>
+                    _settings.Update(s => s with
                     {
-                        _settings.Update(s => s with
-                        {
-                            HistoryHotKey = defaults.HistoryHotKey,
-                            ScreenshotHotKey = defaults.ScreenshotHotKey,
-                            OcrHotKey = defaults.OcrHotKey,
-                            TranslateHotKey = defaults.TranslateHotKey,
-                            RecordHotKey = defaults.RecordHotKey,
-                            TodoHotKey = defaults.TodoHotKey,
-                            CollageHotKey = defaults.CollageHotKey,
-                            PinClickThroughToggleHotKey = defaults.PinClickThroughToggleHotKey,
-                            PasteQueueNextHotKey = defaults.PasteQueueNextHotKey,
-                            PastePlainTextHotKey = defaults.PastePlainTextHotKey,
-                            OpenSettingsHotKey = defaults.OpenSettingsHotKey,
-                            PinHotKey = defaults.PinHotKey,
-                            FavoriteHotKey = defaults.FavoriteHotKey,
-                            CopyHotKey = defaults.CopyHotKey,
-                            ScreenshotSaveHotKey = defaults.ScreenshotSaveHotKey,
-                            ScreenshotLongCaptureHotKey = defaults.ScreenshotLongCaptureHotKey,
-                            ScreenshotOcrHotKey = defaults.ScreenshotOcrHotKey,
-                            ScreenshotTranslateHotKey = defaults.ScreenshotTranslateHotKey,
-                            ScreenshotRecordHotKey = defaults.ScreenshotRecordHotKey,
-                            ScreenshotColorPickerHotKey = defaults.ScreenshotColorPickerHotKey,
-                            PreviousRegionHotKey = defaults.PreviousRegionHotKey,
-                            NextRegionHotKey = defaults.NextRegionHotKey,
-                        });
-                        _hotKeyStatus = L("已恢复默认快捷键。", "Shortcuts reset to defaults.");
-                        _hotKeyStatusColor = _palette.Success;
-                        ShowSection(_section, focusAdvanced: true);
-                    }));
-                }
+                        HistoryHotKey = defaults.HistoryHotKey,
+                        ScreenshotHotKey = defaults.ScreenshotHotKey,
+                        OcrHotKey = defaults.OcrHotKey,
+                        TranslateHotKey = defaults.TranslateHotKey,
+                        RecordHotKey = defaults.RecordHotKey,
+                        TodoHotKey = defaults.TodoHotKey,
+                        CollageHotKey = defaults.CollageHotKey,
+                        PinClickThroughToggleHotKey = defaults.PinClickThroughToggleHotKey,
+                        PasteQueueNextHotKey = defaults.PasteQueueNextHotKey,
+                        PastePlainTextHotKey = defaults.PastePlainTextHotKey,
+                        OpenSettingsHotKey = defaults.OpenSettingsHotKey,
+                        PinHotKey = defaults.PinHotKey,
+                        FavoriteHotKey = defaults.FavoriteHotKey,
+                        PinDoubleClickAction = defaults.PinDoubleClickAction,
+                        CopyHotKey = defaults.CopyHotKey,
+                        ScreenshotSaveHotKey = defaults.ScreenshotSaveHotKey,
+                        ScreenshotLongCaptureHotKey = defaults.ScreenshotLongCaptureHotKey,
+                        ScreenshotOcrHotKey = defaults.ScreenshotOcrHotKey,
+                        ScreenshotTranslateHotKey = defaults.ScreenshotTranslateHotKey,
+                        ScreenshotRecordHotKey = defaults.ScreenshotRecordHotKey,
+                        ScreenshotColorPickerHotKey = defaults.ScreenshotColorPickerHotKey,
+                        PreviousRegionHotKey = defaults.PreviousRegionHotKey,
+                        NextRegionHotKey = defaults.NextRegionHotKey,
+                    });
+                    _hotKeyStatus = L("已恢复默认快捷键。", "Shortcuts reset to defaults.");
+                    _hotKeyStatusColor = _palette.Success;
+                    ShowSection(_section, focusAdvanced: true);
+                });
+                resetDefaultsButton.Visibility = HasAnyCustomShortcutSetting(latest)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+                advanced.Children.Add(resetDefaultsButton);
 
                 return advanced;
             },

@@ -607,6 +607,8 @@ public struct AppSettings: Equatable, Sendable {
     public var restorePinsOnLaunch: Bool
     /// 全局切换全部贴图鼠标穿透状态的快捷键（默认 ⇧⌥⌘P）。
     public var pinClickThroughToggleHotKey: HotKey
+    /// 左键双击钉图时执行的预置动作（默认重新编辑，兼容历史版本）。
+    public var pinDoubleClickAction: PinDoubleClickAction
     /// Default directory for exported images and downloads (empty = system Downloads).
     public var exportDirectoryPath: String
     /// Preferred file format for saved/downloaded images (does not affect clipboard writes).
@@ -853,6 +855,7 @@ public struct AppSettings: Equatable, Sendable {
         screenshotQuickPresets: [ScreenshotQuickPreset] = [],
         restorePinsOnLaunch: Bool = true,
         pinClickThroughToggleHotKey: HotKey = .pinClickThroughToggleDefault,
+        pinDoubleClickAction: PinDoubleClickAction = .default,
         exportDirectoryPath: String = "",
         imageExportFormat: ImageExportFormat = .png,
         markdownExportDirectoryPath: String = "",
@@ -930,6 +933,7 @@ public struct AppSettings: Equatable, Sendable {
         self.screenshotQuickPresets = screenshotQuickPresets
         self.restorePinsOnLaunch = restorePinsOnLaunch
         self.pinClickThroughToggleHotKey = pinClickThroughToggleHotKey
+        self.pinDoubleClickAction = pinDoubleClickAction
         self.exportDirectoryPath = exportDirectoryPath
         self.imageExportFormat = imageExportFormat
         self.markdownExportDirectoryPath = markdownExportDirectoryPath

@@ -286,6 +286,7 @@ struct PastePlusCoreBehaviorTests {
         multiDisplayGeometryPlansSingleAndCrossDisplaySlicesAndClampsPins()
         try pinPersistenceModelsRoundTripCorruptFallbackAndClosedPruning()
         try m3m4ConfigCompatibilityAndUnboundClickThroughHotKey()
+        try pinDoubleClickActionPersistenceMenuAndDispatch()
         testUpdateChannelPolicy()
         pickedColorSamplingHandles24BitRGBAndOutOfBoundsLoupe()
         try occludedWindowSettingAndSpatialIndexZOrderOcclusion()
@@ -11804,6 +11805,258 @@ extension PastePlusCoreBehaviorTests {
         let sanitizedCustom = HotKeyAssignmentPolicy.sanitizeLoaded(HotKeyAssignmentSet.from(settings: customExisting))
         expectEqual(sanitizedCustom.set.collage, .pinClickThroughToggleDefault)
         expectEqual(sanitizedCustom.set.pinClickThroughToggle, .unset)
+    }
+
+    private static func pinDoubleClickActionPersistenceMenuAndDispatch() throws {
+        defer { AppLocalization.setPreference(.zhHans) }
+
+        // 1. Default & legacy JSON missing or unknown values fall back to .editAnnotations.
+        expectEqual(AppSettings().pinDoubleClickAction, .editAnnotations)
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "records": [],
+          "todos": [],
+          "qrCodes": [],
+          "settings": { "schemaVersion": 1 }
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(PersistentDatabase.self, from: Data(legacyJSON.utf8))
+        expectEqual(legacyDecoded.settings.domainSettings.pinDoubleClickAction, .editAnnotations)
+
+        let unknownJSON = """
+        {
+          "schemaVersion": 1,
+          "records": [],
+          "todos": [],
+          "qrCodes": [],
+          "settings": {
+            "schemaVersion": 1,
+            "pinDoubleClickAction": "unsupportedFutureAction"
+          }
+        }
+        """
+        let unknownDecoded = try JSONDecoder().decode(PersistentDatabase.self, from: Data(unknownJSON.utf8))
+        expectEqual(unknownDecoded.settings.domainSettings.pinDoubleClickAction, .editAnnotations)
+
+        let wrongTypeJSON = """
+        {
+          "schemaVersion": 1,
+          "records": [],
+          "todos": [],
+          "qrCodes": [],
+          "settings": {
+            "schemaVersion": 1,
+            "pinDoubleClickAction": 42
+          }
+        }
+        """
+        let wrongTypeDecoded = try JSONDecoder().decode(PersistentDatabase.self, from: Data(wrongTypeJSON.utf8))
+        expectEqual(wrongTypeDecoded.settings.domainSettings.pinDoubleClickAction, .editAnnotations)
+
+        // 2. Every action round-trips cleanly through PersistentSettings JSON.
+        for action in PinDoubleClickAction.allCases {
+            var custom = AppSettings()
+            custom.pinDoubleClickAction = action
+            let encoded = try JSONEncoder().encode(PersistentDatabase(settings: PersistentSettings(settings: custom)))
+            let decoded = try JSONDecoder().decode(PersistentDatabase.self, from: encoded).settings.domainSettings
+            expectEqual(decoded.pinDoubleClickAction, action)
+        }
+        expectEqual(PinDoubleClickAction(rawValueOrDefault: "CLOSEPIN"), .closePin)
+        expectEqual(PinDoubleClickAction(rawValueOrDefault: "  actualSize "), .actualSize)
+        expectEqual(PinDoubleClickAction(rawValueOrDefault: nil), .editAnnotations)
+
+        // 3. Dynamic context menu title annotation (zh-Hans, zh-Hant, en; shortcut merge without double parens; .none produces zero annotations).
+        AppLocalization.setPreference(.zhHans)
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("关闭图钉", itemAction: .closePin, configuredAction: .closePin),
+            "关闭图钉（双击）"
+        )
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("编辑标注", itemAction: .editAnnotations, configuredAction: .closePin),
+            "编辑标注"
+        )
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("关闭钉图", shortcutHint: "Esc", itemAction: .closePin, configuredAction: .closePin),
+            "关闭钉图（Esc / 双击）"
+        )
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("关闭钉图", shortcutHint: "Esc", itemAction: .closePin, configuredAction: .editAnnotations),
+            "关闭钉图（Esc）"
+        )
+        for action in PinDoubleClickAction.allCases where action != .none {
+            let label = PinDoubleClickPolicy.menuTitle("操作", itemAction: action, configuredAction: .none)
+            expectEqual(label, "操作")
+        }
+
+        AppLocalization.setPreference(.zhHant)
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("關閉圖釘", itemAction: .closePin, configuredAction: .closePin),
+            "關閉圖釘（雙擊）"
+        )
+
+        AppLocalization.setPreference(.en)
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("Close Pin", itemAction: .closePin, configuredAction: .closePin),
+            "Close Pin (Double-click)"
+        )
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("Close Pin", shortcutHint: "Esc", itemAction: .closePin, configuredAction: .closePin),
+            "Close Pin (Esc / Double-click)"
+        )
+        expectEqual(
+            PinDoubleClickPolicy.menuTitle("Close Pin", shortcutHint: "Esc", itemAction: .closePin, configuredAction: .none),
+            "Close Pin (Esc)"
+        )
+
+        // 4. Double-click resolution and interaction boundary guards.
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .editAnnotations,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .editAnnotations
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .editAnnotations,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: false,
+                isImageContent: false,
+                nonEditableEditFallbackToSmartMagnify: false
+            ),
+            .actualSize
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .editAnnotations,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: false,
+                isImageContent: false,
+                nonEditableEditFallbackToSmartMagnify: true
+            ),
+            .smartMagnifyFallback
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .closePin,
+                isClickThrough: true,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .ignored
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .closePin,
+                isClickThrough: false,
+                hasModifierKeys: true,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .ignored
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .closePin,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: true,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .ignored
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .recognizeText,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: false,
+                isImageContent: false,
+                isOCRSupported: true
+            ),
+            .ignored
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .recognizeText,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true,
+                isOCRSupported: true
+            ),
+            .recognizeText
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .none,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .ignored
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .copy,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .copy
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .download,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .download
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .saveAs,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .saveAs
+        )
+        expectEqual(
+            PinDoubleClickPolicy.resolve(
+                configuredAction: .toggleClickThrough,
+                isClickThrough: false,
+                hasModifierKeys: false,
+                isModalOrMenuOpen: false,
+                isEditableImage: true,
+                isImageContent: true
+            ),
+            .toggleClickThrough
+        )
     }
 
     private static func testUpdateChannelPolicy() {
