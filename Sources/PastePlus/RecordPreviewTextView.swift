@@ -21,6 +21,8 @@ struct RecordPreviewTextHost: NSViewRepresentable {
 final class RecordPreviewTextView: NSScrollView, RecordPreviewSurface, NSTextViewDelegate, @preconcurrency NSTextLayoutManagerDelegate {
     private let textView = RecordPreviewTextContent(usingTextLayoutManager: true)
     private var pendingMatch: NSRange?
+    /// 还没滚动过。排版完成前高度是估的，会把开头顶出去，这时要拉回来。
+    private var isAtStart = true
 
     init(content: RecordPreviewBody) {
         pendingMatch = content.firstMatch
@@ -55,19 +57,49 @@ final class RecordPreviewTextView: NSScrollView, RecordPreviewSurface, NSTextVie
         textView.textStorage?.setAttributedString(NSAttributedString())
     }
 
+    override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        guard isAtStart, clip.bounds.minY != 0, NSEvent.pressedMouseButtons == 0 else { return }
+        clip.scroll(to: .zero)
+    }
+
     override func layout() {
         super.layout()
         guard bounds.width > 1 else { return }
         // 栏宽固定，窗口更宽时两边留白。
-        let side = max(24, ((bounds.width - RecordPreviewLayout.textColumnWidth) / 2).rounded(.down))
-        if textView.textContainerInset.width != side { textView.textContainerInset = NSSize(width: side, height: 24) }
-        guard let match = pendingMatch, window != nil else { return }
+        let inset = RecordPreviewLayout.textInset
+        let side = max(inset, ((bounds.width - RecordPreviewLayout.textColumnWidth) / 2).rounded(.down))
+        if textView.textContainerInset.width != side { textView.textContainerInset = NSSize(width: side, height: inset) }
+        guard let match = pendingMatch, window != nil else {
+            if isAtStart, contentView.bounds.minY != 0 { contentView.scroll(to: .zero) }
+            return
+        }
+        isAtStart = false
         pendingMatch = nil
         // 排版完成后才知道第一处在哪里。
         Task { [weak self] in
             await Task.yield()
             self?.reveal(match)
         }
+    }
+
+    /// 刚好装下这些字的窗口：几句话就是一张小卡片，长文才用满高度。
+    static func fittingSize(of body: RecordPreviewBody, maxWidth: Double, maxHeight: Double) -> (width: Double, height: Double) {
+        // 这么长一定超出屏幕，不用真的排一遍。
+        guard body.text.length <= 6000 else { return (maxWidth, maxHeight) }
+        let view = RecordPreviewTextView(content: body)
+        view.frame = NSRect(x: 0, y: 0, width: maxWidth, height: maxHeight)
+        view.layoutSubtreeIfNeeded()
+        guard let manager = view.textView.textLayoutManager else { return (maxWidth, maxHeight) }
+        manager.ensureLayout(for: manager.documentRange)
+        let used = manager.usageBoundsForTextContainer
+        let margin = RecordPreviewLayout.textInset * 2
+        let height = min(maxHeight, (used.height + margin).rounded(.up))
+        // 排了版的有表格和代码底色，保持整栏宽。
+        guard !body.isFormatted else { return (maxWidth, height) }
+        // 只有几行字时右边给关闭按钮留个位置，浮出来不压字。
+        let button = height < RecordPreviewLayout.compactHeight ? RecordPreviewLayout.textInset : 0
+        return (min(maxWidth, max(RecordPreviewLayout.minimumWidth, (used.maxX + 12 + margin + button).rounded(.up))), height)
     }
 
     /// 滚到第一处匹配，放在窗口上方三分之一处。
@@ -96,7 +128,16 @@ final class RecordPreviewTextView: NSScrollView, RecordPreviewSurface, NSTextVie
 
     var hasSelection: Bool { textView.selectedRange().length > 0 }
     func zoom(_: RecordPreviewZoomChange) {}
-    func scroll(_ step: RecordPreviewKeys.Scroll) { scrollPreview(step) }
+    func scroll(_ step: RecordPreviewKeys.Scroll) {
+        isAtStart = false
+        scrollPreview(step)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        isAtStart = false
+        super.scrollWheel(with: event)
+    }
+
     func copySelection() { textView.copy(nil) }
 
     #if PASTEPLUS_DEBUG_TOOLS

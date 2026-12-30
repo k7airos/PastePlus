@@ -13737,22 +13737,38 @@ extension PastePlusCoreBehaviorTests {
     private static func recordPreviewPlacement() {
         let screen = PanelScreenFrame(x: 0, y: 0, width: 1470, height: 920)
         let bottomPanel = PanelScreenFrame(x: 0, y: 0, width: 1470, height: 300)
-        let above = RecordPreviewLayout.frame(panel: bottomPanel, edge: .bottom, screen: screen)
-        expectEqual(above, PanelScreenFrame(x: 255, y: 312, width: 960, height: 596))
+        let above = RecordPreviewStage(panel: bottomPanel, edge: .bottom, screen: screen)
+        expectEqual(above.region, PanelScreenFrame(x: 24, y: 312, width: 1422, height: 596))
+        // 窗口不管多大都靠着面板那条边。
+        expectEqual(above.frame(width: 400, height: 200), PanelScreenFrame(x: 535, y: 312, width: 400, height: 200))
         let topPanel = PanelScreenFrame(x: 0, y: 626, width: 1470, height: 294)
-        let below = RecordPreviewLayout.frame(panel: topPanel, edge: .top, screen: screen)
-        expectEqual(below, PanelScreenFrame(x: 255, y: 12, width: 960, height: 602))
-        expectTrue(!above.intersects(bottomPanel) && !below.intersects(topPanel), "the preview should not cover the panel")
-        // 往面板那边退：面板在下就往下，在上就往上。
-        expectEqual(RecordPreviewLayout.hiddenFrame(above, edge: .bottom).y, above.y - 16)
-        expectEqual(RecordPreviewLayout.hiddenFrame(below, edge: .top).y, below.y + 16)
+        let below = RecordPreviewStage(panel: topPanel, edge: .top, screen: screen)
+        expectEqual(below.frame(width: 400, height: 200), PanelScreenFrame(x: 535, y: 414, width: 400, height: 200))
+        expectEqual(below.frame(width: 9000, height: 9000), below.region)
+
+        // 跟随光标：放在宽的一侧，和面板顶边对齐，太高时往上移，不出屏幕。
+        let left = PanelScreenFrame(x: 100, y: 400, width: 360, height: 440)
+        let right = RecordPreviewStage(panel: left, edge: nil, screen: screen)
+        expectEqual(right.side, .right)
+        expectEqual(right.frame(width: 300, height: 200), PanelScreenFrame(x: 472, y: 640, width: 300, height: 200))
+        expectEqual(right.frame(width: 300, height: 9000).y, 12)
+        let beside = RecordPreviewStage(panel: PanelScreenFrame(x: 1000, y: 400, width: 360, height: 440), edge: nil, screen: screen)
+        expectEqual(beside.side, .left)
+        expectEqual(beside.frame(width: 300, height: 200).maxX, 988)
+
+        // 往面板那边退。
+        for (stage, dx, dy) in [(above, 0.0, -16.0), (below, 0, 16), (right, -16, 0), (beside, 16, 0)] {
+            let frame = stage.frame(width: 300, height: 200)
+            expectEqual(stage.hidden(frame), frame.offsetBy(dx: dx, dy: dy))
+        }
 
         // 小屏和副屏：始终留在屏幕里。
         for (panelHeight, height) in [(300.0, 420.0), (300, 600), (500, 700)] {
             let small = PanelScreenFrame(x: -800, y: 100, width: 800, height: height)
-            for edge in [PanelEdge.top, .bottom] {
+            for edge in [PanelEdge.top, .bottom, nil] {
                 let y = edge == .top ? small.maxY - panelHeight : small.y
-                let frame = RecordPreviewLayout.frame(panel: PanelScreenFrame(x: -800, y: y, width: 800, height: panelHeight), edge: edge, screen: small)
+                let panel = edge == nil ? PanelScreenFrame(x: -600, y: y, width: 360, height: panelHeight) : PanelScreenFrame(x: -800, y: y, width: 800, height: panelHeight)
+                let frame = RecordPreviewStage(panel: panel, edge: edge, screen: small).region
                 expectTrue(frame.x >= small.x && frame.maxX <= small.maxX && frame.y >= small.y && frame.maxY <= small.maxY, "the preview should stay on screen")
                 expectTrue(frame.height >= RecordPreviewLayout.minimumHeight, "the preview should stay readable")
             }
@@ -13797,16 +13813,32 @@ extension PastePlusCoreBehaviorTests {
 
     private static func recordPreviewImageSizes() {
         typealias Policy = RecordPreviewImagePolicy
+        func size(_ width: Double, _ height: Double) -> [Double] {
+            let zoom = Policy.zoom(width: width, height: height, maxWidth: 936, maxHeight: 540, scale: 2)
+            let size = Policy.windowSize(width: width, height: height, zoom: zoom.initial, maxWidth: 936, maxHeight: 540)
+            return [size.width, size.height]
+        }
         // 大照片：先完整显示，双击到 100%，再双击回来。
-        let photo = Policy.zoom(width: 6000, height: 4000, viewWidth: 936, viewHeight: 540, scale: 2)
+        let photo = Policy.zoom(width: 6000, height: 4000, maxWidth: 936, maxHeight: 540, scale: 2)
         expectTrue(!photo.isTall && photo.initial == photo.fit && abs(photo.fit - 0.135) < 0.0001, "photo should fit")
         expectEqual(Policy.doubleClickZoom(current: photo.fit, zoom: photo), 0.5)
         expectEqual(Policy.doubleClickZoom(current: 0.5, zoom: photo), photo.fit)
-        // 小图不放大。
-        expectEqual(Policy.zoom(width: 200, height: 100, viewWidth: 936, viewHeight: 540, scale: 2).initial, 1)
-        // 长截图按宽度铺满。
-        let long = Policy.zoom(width: 1600, height: 20_000, viewWidth: 936, viewHeight: 540, scale: 2)
-        expectTrue(long.isTall && abs(long.initial - 0.585) < 0.0001, "long screenshot should fill the width")
+        // 窗口贴着图片，没有留白；很小的图放大一些；细长条才垫一点边。
+        expectEqual(size(6000, 4000), [810, 540])
+        expectEqual(size(500, 300), [500, 300])
+        expectEqual(size(200, 100), [320, 160])
+        expectEqual(size(32, 32), [128, 128])
+        expectEqual(size(900, 20), [900, 64])
+        // 放大时窗口跟着变大，到边界为止。
+        let grown = Policy.windowSize(width: 500, height: 300, zoom: 1.5, maxWidth: 936, maxHeight: 540)
+        expectTrue(grown == (750, 450), "the window should grow with the image")
+        expectTrue(Policy.windowSize(width: 500, height: 300, zoom: 8, maxWidth: 936, maxHeight: 540) == (936, 540), "the window should stop at the edges")
+        // 长截图按清楚的宽度铺满；放得下的窄图整张显示。
+        let long = Policy.zoom(width: 1600, height: 20_000, maxWidth: 936, maxHeight: 540, scale: 2)
+        expectTrue(long.isTall && abs(long.initial - 0.5) < 0.0001, "long screenshot should be readable")
+        expectEqual(size(1600, 20_000), [800, 540])
+        expectEqual(size(400, 4000), [400, 540])
+        expectEqual(size(100, 400), [120, 400])
 
         // 先读窗口大小，放大才读细的，最多四千万像素。
         let first = Policy.decodeScale(width: 6000, height: 4000, zoom: photo.initial, scale: 2)

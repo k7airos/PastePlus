@@ -5,37 +5,87 @@ import Foundation
 
 // MARK: - 位置
 
+/// 预览窗在面板的哪一侧。
+public enum RecordPreviewSide: Equatable, Sendable { case above, below, left, right }
+
 public enum RecordPreviewLayout {
-    public static let maximumWidth: Double = 960
     /// 预览窗和历史面板之间、和屏幕边缘之间的留白。
     public static let gap: Double = 12
     public static let sideMargin: Double = 24
-    /// 矮屏幕上也要留出能看的高度，此时允许盖住面板一点。
+    /// 矮屏幕上也要留出能看的地方，此时允许盖住面板一点。
     public static let minimumHeight: Double = 220
-    public static let headerHeight: Double = 44
+    public static let minimumWidth: Double = 280
     /// 打开、收起时朝面板方向滑动的距离。
     public static let slideDistance: Double = 16
     /// 文字栏宽：一行太长不好读。
     public static let textColumnWidth: Double = 680
+    public static let textInset: Double = 24
+    public static let textWidth: Double = textColumnWidth + textInset * 2
+    /// 文字窗口比这矮时，浮条只留关闭按钮。
+    public static let compactHeight: Double = 120
+    /// 图片再小，窗口也要放得下关闭按钮。
+    public static let minimumImageWidth: Double = 120
+    public static let minimumImageHeight: Double = 64
+}
 
-    /// 预览窗在面板让出来的那一侧居中，高度用满剩余空间。
-    /// 面板贴在屏幕底部时在它上方，贴在顶部时在它下方；切换记录时位置不变。
-    public static func frame(panel: PanelScreenFrame, edge: PanelEdge, screen: PanelScreenFrame) -> PanelScreenFrame {
-        let width = min(maximumWidth, max(0, screen.width - sideMargin * 2)).rounded(.down)
-        let x = (screen.x + (screen.width - width) / 2).rounded()
-        if edge == .top {
-            let top = panel.y - gap
-            let height = min(max(minimumHeight, top - screen.y - gap), screen.height).rounded(.down)
-            return PanelScreenFrame(x: x, y: max(screen.y, top - height), width: width, height: height)
+/// 面板让出来的那块地方。窗口大小跟着内容走，但始终靠着面板的那条边。
+public struct RecordPreviewStage: Equatable, Sendable {
+    public let side: RecordPreviewSide
+    /// 窗口最大能用到的范围。
+    public let region: PanelScreenFrame
+    private let panel: PanelScreenFrame
+    private let screen: PanelScreenFrame
+
+    /// - Parameter edge: 面板贴着屏幕的哪条边。为空表示面板浮在屏幕中间（跟随光标、菜单栏下拉），预览放在左右较宽的一侧。
+    public init(panel: PanelScreenFrame, edge: PanelEdge?, screen: PanelScreenFrame) {
+        typealias Layout = RecordPreviewLayout
+        self.panel = panel
+        self.screen = screen
+        if let edge {
+            let width = max(0, screen.width - Layout.sideMargin * 2).rounded(.down)
+            let x = (screen.x + (screen.width - width) / 2).rounded()
+            if edge == .top {
+                side = .below
+                let top = panel.y - Layout.gap
+                let height = min(max(Layout.minimumHeight, top - screen.y - Layout.gap), screen.height).rounded(.down)
+                region = PanelScreenFrame(x: x, y: max(screen.y, top - height), width: width, height: height)
+            } else {
+                side = .above
+                let bottom = panel.maxY + Layout.gap
+                let height = min(max(Layout.minimumHeight, screen.maxY - Layout.gap - bottom), screen.height).rounded(.down)
+                region = PanelScreenFrame(x: x, y: min(bottom, screen.maxY - height), width: width, height: height)
+            }
+            return
         }
-        let bottom = panel.maxY + gap
-        let height = min(max(minimumHeight, screen.maxY - gap - bottom), screen.height).rounded(.down)
-        return PanelScreenFrame(x: x, y: min(bottom, screen.maxY - height), width: width, height: height)
+        let (left, right) = (panel.x - screen.x, screen.maxX - panel.maxX)
+        side = right >= left ? .right : .left
+        let width = min(max(Layout.minimumWidth, max(left, right) - Layout.gap * 2), screen.width).rounded(.down)
+        let x = side == .right ? min(panel.maxX + Layout.gap, screen.maxX - width) : max(panel.x - Layout.gap - width, screen.x)
+        region = PanelScreenFrame(x: x, y: screen.y + Layout.gap, width: width, height: max(0, screen.height - Layout.gap * 2))
+    }
+
+    /// 这么大的窗口放在哪里。上下放时左右居中；左右放时和面板顶边对齐，放不下再往上移。
+    public func frame(width: Double, height: Double) -> PanelScreenFrame {
+        let (width, height) = (min(width, region.width).rounded(), min(height, region.height).rounded())
+        let centered = (region.x + (region.width - width) / 2).rounded()
+        switch side {
+        case .above: return PanelScreenFrame(x: centered, y: region.y, width: width, height: height)
+        case .below: return PanelScreenFrame(x: centered, y: region.maxY - height, width: width, height: height)
+        case .left, .right:
+            let top = min(panel.maxY, region.maxY)
+            return PanelScreenFrame(x: side == .right ? region.x : region.maxX - width, y: max(region.y, top - height), width: width, height: height)
+        }
     }
 
     /// 打开前、收起后的位置：往面板那边退一点。
-    public static func hiddenFrame(_ frame: PanelScreenFrame, edge: PanelEdge) -> PanelScreenFrame {
-        frame.offsetBy(dx: 0, dy: edge == .top ? slideDistance : -slideDistance)
+    public func hidden(_ frame: PanelScreenFrame) -> PanelScreenFrame {
+        let distance = RecordPreviewLayout.slideDistance
+        return switch side {
+        case .above: frame.offsetBy(dx: 0, dy: -distance)
+        case .below: frame.offsetBy(dx: 0, dy: distance)
+        case .left: frame.offsetBy(dx: distance, dy: 0)
+        case .right: frame.offsetBy(dx: -distance, dy: 0)
+        }
     }
 }
 
@@ -125,15 +175,39 @@ public enum RecordPreviewImagePolicy {
         public var actual: Double
         public var isTall: Bool
         public var minimum: Double { min(fit, actual) }
+
+        public init(fit: Double, initial: Double, actual: Double, isTall: Bool) {
+            self.fit = fit
+            self.initial = initial
+            self.actual = actual
+            self.isTall = isTall
+        }
     }
 
+    /// 小图放大到多大为止：长边到这个长度，且不超过四倍。
+    public static let comfortableSide: Double = 320
+    /// 长截图至少按这个宽度显示，字才看得清。
+    public static let tallWidth: ClosedRange<Double> = 480...960
+
+    /// 图片在这块地方里怎么摆。窗口就按打开时的大小贴着图片，所以小图会适当放大，不会只有邮票大。
     /// 长截图整张放下会细得看不清，改成按宽度铺满、从顶部看起。
-    public static func zoom(width: Double, height: Double, viewWidth: Double, viewHeight: Double, scale: Double) -> Zoom {
+    public static func zoom(width: Double, height: Double, maxWidth: Double, maxHeight: Double, scale: Double) -> Zoom {
         let actual = 1 / max(1, scale)
-        guard width > 0, height > 0, viewWidth > 0, viewHeight > 0 else { return Zoom(fit: 1, initial: 1, actual: actual, isTall: false) }
-        let fit = min(viewWidth / width, viewHeight / height, 1)
-        let isTall = height / width >= 2.5 && width * fit < viewWidth * 0.45
-        return Zoom(fit: fit, initial: isTall ? min(viewWidth / width, 1) : fit, actual: actual, isTall: isTall)
+        guard width > 0, height > 0, maxWidth > 0, maxHeight > 0 else { return Zoom(fit: 1, initial: 1, actual: actual, isTall: false) }
+        let natural = max(1, min(4, comfortableSide / max(width, height)))
+        let fit = min(maxWidth / width, maxHeight / height, natural)
+        let isTall = height / width >= 2.5 && fit < natural && width * fit < 360
+        guard isTall else { return Zoom(fit: fit, initial: fit, actual: actual, isTall: false) }
+        let readable = min(maxWidth, tallWidth.upperBound, max(width * actual, min(width, tallWidth.lowerBound)))
+        return Zoom(fit: fit, initial: max(fit, readable / width), actual: actual, isTall: true)
+    }
+
+    /// 放到这个倍数时窗口多大：贴着图片，到了边界就不再变大，改在窗口里移动。
+    public static func windowSize(width: Double, height: Double, zoom: Double, maxWidth: Double, maxHeight: Double) -> (width: Double, height: Double) {
+        (
+            min(maxWidth, max(RecordPreviewLayout.minimumImageWidth, width * zoom)).rounded(),
+            min(maxHeight, max(RecordPreviewLayout.minimumImageHeight, height * zoom)).rounded()
+        )
     }
 
     /// 双击：在打开时的大小和 100% 之间换。两者差不多大时放到 200%，免得双击没有反应。

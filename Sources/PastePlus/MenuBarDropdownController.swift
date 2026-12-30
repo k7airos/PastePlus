@@ -62,6 +62,8 @@ final class MenuBarDropdownController: NSObject {
     private var appliedThemeRevision: UInt = .max
     /// 下拉面板底层的原生毛玻璃容器（位于 NSHostingView 之下）。
     private weak var vibrancyContainer: PanelVibrancyContainerView?
+    var companionFrame: (() -> NSRect?)?
+    var onWillHide: (() -> Void)?
 
     var isVisible: Bool {
         panel.isVisible && !isAnimatingHide
@@ -225,6 +227,7 @@ final class MenuBarDropdownController: NSObject {
     }
 
     func hide(animated: Bool = true) {
+        onWillHide?()
         guard panel.isVisible else {
             contentVisibility.isVisible = false
             return
@@ -341,6 +344,7 @@ final class MenuBarDropdownController: NSObject {
         if panel.frame.contains(clickPoint) || statusButtonFrame.contains(clickPoint) {
             return
         }
+        if companionFrame?()?.contains(clickPoint) == true { return }
         // 点在面板弹出的收藏夹网格气泡里，不算点到外面。
         if ownedPopoverWindows.contains(where: { $0.frame.contains(clickPoint) }) {
             return
@@ -369,11 +373,27 @@ final class MenuBarDropdownController: NSObject {
     }
 }
 
+extension MenuBarDropdownController: RecordPreviewHost {
+    var previewStage: RecordPreviewStage? {
+        guard let screen = panel.screen ?? NSScreen.main else { return nil }
+        return RecordPreviewStage(panel: PanelScreenFrame(rect: panel.frame), edge: nil, screen: PanelScreenFrame(rect: screen.visibleFrame))
+    }
+
+    var previewLevel: NSWindow.Level { panel.level }
+    var previewScale: CGFloat { panel.backingScaleFactor }
+
+    func takeKeyIfVisible() {
+        guard isVisible, !panel.isKeyWindow, NSApp.isActive else { return }
+        panel.makeKey()
+    }
+}
+
 extension MenuBarDropdownController: NSWindowDelegate {
     nonisolated func windowWillClose(_ notification: Notification) {
         Task { @MainActor [weak self] in
             // 重新打开后到达的旧关闭回调不能暂停新一轮预览。
             guard let self, !self.panel.isVisible else { return }
+            self.onWillHide?()
             self.transitionID = UUID()
             self.isAnimatingHide = false
             self.contentVisibility.isVisible = false
@@ -410,7 +430,7 @@ extension MenuBarDropdownController: NSWindowDelegate {
             }
             if PanelScreenFrame(rect: self.panel.frame).contains(
                 PanelPoint(x: NSEvent.mouseLocation.x, y: NSEvent.mouseLocation.y)
-            ) {
+            ) || self.companionFrame?()?.contains(NSEvent.mouseLocation) == true {
                 return
             }
             DiagnosticLogger.info(

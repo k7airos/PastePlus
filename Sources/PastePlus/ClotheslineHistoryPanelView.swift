@@ -197,7 +197,7 @@ struct ClotheslineHistoryPanelView: View {
             .onChange(of: model.openFolderID) { updateAutoHideSuspension() }
             .onChange(of: dragState.isDragging || dragState.isPasting) {
                 updateAutoHideSuspension()
-                RecordPreviewController.shared.setYielding(dragState.isDragging || dragState.isPasting)
+                RecordPreviewController.shared.setYielding(dragState.isDragging || dragState.isPasting, from: .panel)
             }
             .onChange(of: isPanelVisible) {
                 if isPanelVisible {

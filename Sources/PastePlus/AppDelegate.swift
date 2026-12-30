@@ -253,9 +253,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             size: NSSize(width: 720, height: 520),
             presentation: historyPanelPresentation
         )
-        historyPanel.map(RecordPreviewController.shared.attach)
+        historyPanel.map { RecordPreviewController.shared.attach(to: $0, as: .panel) }
         // 待办、设置与拼图窗口改为首次打开时懒创建，避免冷启动即分配数十 MB 离屏窗口缓冲与 SwiftUI 视图树。
         menuBarDropdown = MenuBarDropdownController()
+        menuBarDropdown.map { RecordPreviewController.shared.attach(to: $0, as: .dropdown) }
         applyAutoHideSetting()
 
         configureHistoryPanelContent()

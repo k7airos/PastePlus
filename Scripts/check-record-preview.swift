@@ -76,6 +76,26 @@ private func writeImage(_ url: URL, width: Int, height: Int, hue: CGFloat) {
     precondition(CGImageDestinationFinalize(destination))
 }
 
+/// 界面截图那样的小图：四周一圈细边，窗口有没有切掉或留白一眼就能看出来。
+private func writeSmallImage(_ url: URL, width: Int, height: Int, isTransparent: Bool) {
+    let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    let area = CGRect(x: 0, y: 0, width: width, height: height)
+    if !isTransparent {
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(area)
+        context.setStrokeColor(NSColor.systemRed.cgColor)
+        context.stroke(area.insetBy(dx: 1, dy: 1), width: 2)
+    }
+    context.setFillColor(NSColor.systemBlue.cgColor)
+    context.fillEllipse(in: area.insetBy(dx: Double(width) * 0.25, dy: Double(height) * 0.25))
+    let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+    precondition(CGImageDestinationFinalize(destination))
+}
+
 private let markdown = """
 ---
 title: 更新说明
@@ -94,8 +114,8 @@ title: 更新说明
 1. 先完整显示
 2. 再放大看细节
 
-- [ ] 菜单栏下拉窗口
-- [x] 卡片栏和晾衣架
+- [ ] 收藏夹网格
+- [x] 卡片栏、晾衣架和跟随光标
 
 > 引用一段话，看左边的竖线。
 > 第二行引用。
@@ -121,24 +141,42 @@ preview.open(request, edge: .bottom)
 private final class Session {
     let state: AppState
     let panel: FloatingPanelController
+    let dropdown = MenuBarDropdownController()
     let preview = RecordPreviewController.shared
     var pasted: [ClipboardRecord] = []
+    private(set) var style = HistoryPanelStyle.cards
     private(set) var host: NSView!
 
     init(state: AppState) {
         self.state = state
         panel = FloatingPanelController(title: "check", size: NSSize(width: 720, height: 520), presentation: .historyDefault)
         panel.setAutoHide(false)
-        preview.attach(to: panel)
+        preview.attach(to: panel, as: .panel)
+        preview.attach(to: dropdown, as: .dropdown)
+        dropdown.setAutoHideSuspended(true)
+        dropdown.setContent(MenuBarDropdownView(
+            appState: state, session: dropdown.session,
+            onPaste: { [weak self] in self?.pasted.append($0); self?.dropdown.hide() }, onOpenSettings: {}, onClose: { [weak self] in self?.dropdown.hide() }
+        ))
     }
 
-    var window: NSWindow { panel.debugWindow }
+    var window: NSWindow { style == .cursor ? dropdown.debugWindow : panel.debugWindow }
+    var isPanelVisible: Bool { style == .cursor ? dropdown.isVisible : panel.isVisible }
     var previewWindow: NSWindow? { preview.debugWindow }
 
     func show(_ style: HistoryPanelStyle, _ placement: HistoryPanelPlacement) async {
         panel.hide(animated: false)
+        dropdown.hide(animated: false)
         preview.releaseWindow()
+        self.style = style
         state.updateSettings { $0.historyPanelStyle = style; $0.historyPanelPlacement = placement; $0.autoHidePanels = false }
+        if style == .cursor {
+            // 指针在屏幕左边时预览在右侧，在右边时在左侧。
+            let screen = NSScreen.screens[0].visibleFrame
+            dropdown.show(atCursor: NSPoint(x: placement == .top ? screen.maxX - 100 : screen.minX + 100, y: screen.maxY - 100), targetTab: .all)
+            await wait(0.8)
+            return
+        }
         panel.setPresentation((style == .clothesline ? PanelPresentation.historyClothesline : .historyDefault).placed(at: placement.edge))
         let onPaste: (ClipboardRecord) -> Void = { [weak self] in self?.pasted.append($0); self?.panel.hide(reason: "paste") }
         let onClose: () -> Void = { [weak self] in self?.panel.hide(reason: "close") }
@@ -235,6 +273,13 @@ enum RecordPreviewCheck {
         let noteURL = files.appendingPathComponent("note.md")
         try Data(markdown.utf8).write(to: noteURL)
         let longText = (0..<12_000).map { "第 \($0) 行，这是一段用来检查长文滚动的文字。" }.joined(separator: "\n") + "\n关键词在最后"
+        let smallURL = AppPaths.imagesDirectory.appendingPathComponent("small.png")
+        writeSmallImage(smallURL, width: 420, height: 260, isTransparent: false)
+        let iconURL = AppPaths.imagesDirectory.appendingPathComponent("icon.png")
+        writeSmallImage(iconURL, width: 64, height: 64, isTransparent: true)
+        let icon = await insert(.image, nil, image: iconURL.path, name: "icon")
+        let small = await insert(.image, nil, image: smallURL.path, name: "small")
+        let short = await insert(.text, "周五下午三点开会，记得带上电脑。", name: "short")
         let wide = await insert(.image, nil, image: wideURL.path, name: "wide")
         let file = await insert(.file, noteURL.path, name: "file")
         let long = await insert(.text, longText, name: "long")
@@ -247,13 +292,14 @@ enum RecordPreviewCheck {
         let session = Session(state: state)
         let part = ProcessInfo.processInfo.environment["PREVIEW_PART"]
         if part == nil || part == "keys" { try await checkKeys(session) }
+        if part == nil || part == "sizes" { await checkSizes(session, [photo, tall, wide, small, icon], short: short) }
         if part == nil || part == "typing" { await checkSpaceInSearch(session) }
         if part == nil || part == "mouse" {
             await checkEyeButton(session)
             await checkSearch(session, long)
         }
         if part == nil || part == "folder" { await checkFolderGrid(session, state) }
-        if part == nil || part == "themes" { await checkThemes(session, state) }
+        if part == nil || part == "themes" { await checkThemes(session, state, [("photo", photo), ("small", small), ("markdown", note), ("short", short)]) }
         if part == nil || part == "memory" { await checkMemory(session) }
     }
 
@@ -261,40 +307,51 @@ enum RecordPreviewCheck {
 
     fileprivate static func checkKeys(_ session: Session) async throws {
         let preview = session.preview
-        for (style, placement) in [(HistoryPanelStyle.clothesline, HistoryPanelPlacement.top), (.cards, .bottom), (.clothesline, .bottom), (.cards, .top)] {
+        for (style, placement) in [(HistoryPanelStyle.clothesline, HistoryPanelPlacement.top), (.cards, .bottom), (.clothesline, .bottom), (.cards, .top), (.cursor, .bottom), (.cursor, .top)] {
+            if let only = ProcessInfo.processInfo.environment["PREVIEW_STYLE"], only != "\(style)" { continue }
+            let next: UInt16 = style == .cursor ? 125 : 124
             print("\(style) \(placement)")
             await session.show(style, placement)
             // 收藏夹排在记录前面时，先移到第一张大图。
             var steps = 0
-            while !preview.debugState.contains("6000"), steps < 6 {
+            while !preview.debugState.contains("6000x4000"), steps < 6 {
                 if !preview.isOpen { session.key(16, .command) }
-                await wait(0.1)
-                if !preview.debugState.contains("6000") { session.key(124) }
-                await wait(0.1)
+                await wait(0.3)
+                if !preview.debugState.contains("6000x4000") { session.key(next) }
+                await wait(0.3)
                 steps += 1
             }
             session.key(53)
-            check(!preview.isOpen && session.panel.isVisible, "Esc closes the preview only")
+            check(!preview.isOpen && session.isPanelVisible, "Esc closes the preview only")
             check(session.key(49, [], " "), "space is taken")
             await wait(0.7)
             check(preview.isOpen && session.previewWindow?.isVisible == true, "space opens the preview")
             check(preview.debugState.contains("image 6000x4000"), "photo: \(preview.debugState)")
             let frame = session.previewWindow?.frame ?? .zero
             check(!frame.intersects(session.window.frame), "the preview sits beside the panel")
-            check((placement == .top) == (frame.midY < session.window.frame.midY), "the preview is on the free side")
+            if style == .cursor {
+                check((placement == .top) == (frame.midX < session.window.frame.midX), "the preview is on the wider side")
+            } else {
+                check((placement == .top) == (frame.midY < session.window.frame.midY), "the preview is on the free side")
+            }
+            func edge() -> CGFloat {
+                let frame = session.previewWindow?.frame ?? .zero
+                if style == .cursor { return placement == .top ? frame.maxX : frame.minX }
+                return placement == .top ? frame.maxY : frame.minY
+            }
+            let anchor = edge()
             session.capture("\(style)-\(placement)-photo")
 
-            session.key(24, .command)
-            session.key(24, .command)
-            await wait(0.8)
+            for _ in 0..<8 { session.key(24, .command) }
+            await wait(1)
             check(preview.debugState.contains("pixels=6000x4000"), "zooming in reads the full image: \(preview.debugState)")
             session.key(29, .command)
-            session.key(124)
+            session.key(next)
             await wait(0.6)
-            check(preview.debugState.contains("formatted=true"), "Markdown: \(preview.debugState)")
-            check(session.previewWindow?.frame == frame, "the window stays put")
+            check(preview.debugState.contains("formatted=true") && preview.debugState.contains("offset=0 "), "Markdown from the start: \(preview.debugState)")
+            check(edge() == anchor, "the side next to the panel stays put")
             session.capture("\(style)-\(placement)-markdown")
-            session.key(124)
+            session.key(next)
             await wait(0.8)
             check(preview.debugState.contains("image 1600x16000"), "long screenshot: \(preview.debugState)")
             session.capture("\(style)-\(placement)-tall")
@@ -302,11 +359,11 @@ enum RecordPreviewCheck {
             session.key(121)
             await wait(0.2)
             check(preview.debugState != before, "Page Down scrolls")
-            session.key(124)
+            session.key(next)
             await wait(0.8)
             check(preview.debugState.contains("text ") && preview.debugState.contains("textkit2=true"), "long text: \(preview.debugState)")
             session.capture("\(style)-\(placement)-long")
-            session.key(124)
+            session.key(next)
             await wait(0.5)
             check(preview.debugState.contains("note.md") && preview.debugState.contains("formatted=true"), "Markdown file: \(preview.debugState)")
             session.key(36)
@@ -315,9 +372,59 @@ enum RecordPreviewCheck {
         }
     }
 
+    /// 图片窗口贴着图片，没有大块留白；放大时窗口跟着变大，点住的地方不跑。
+    fileprivate static func checkSizes(_ session: Session, _ images: [ClipboardRecord], short: ClipboardRecord) async {
+        for style in [HistoryPanelStyle.clothesline, .cursor] {
+            print("window size, \(style)")
+            await session.show(style, .bottom)
+            for record in images {
+                session.preview.open(.init(item: .record(record), query: ""), from: style == .cursor ? .dropdown : .panel) {}
+                await wait(0.6)
+                guard let window = session.previewWindow, let view = descendants(RecordPreviewImageView.self, of: window.contentView!).last else {
+                    check(false, "\(record.contentHash) is shown")
+                    continue
+                }
+                let shown = view.documentVisibleRect.intersection(view.documentView!.frame)
+                let filled = shown.width * shown.height * view.magnification * view.magnification / (window.frame.width * window.frame.height)
+                check(filled > 0.97, "\(record.contentHash): \(Int(window.frame.width))x\(Int(window.frame.height)), image covers \(Int(filled * 100))%")
+                session.preview.showControls(for: nil)
+                await wait(0.3)
+                session.capture("size-\(style)-\(record.contentHash)")
+                let before = window.frame
+                session.key(24, .command)
+                session.key(24, .command)
+                await wait(0.4)
+                let zoomed = view.documentVisibleRect
+                let isInside = view.documentView!.frame.insetBy(dx: -1, dy: -1).contains(zoomed)
+                check(window.frame.width >= before.width && window.frame.height >= before.height && isInside, "zoomed to \(Int(window.frame.width))x\(Int(window.frame.height)), no gaps")
+                session.capture("size-\(style)-\(record.contentHash)-zoomed")
+                // 看清原图后缩回去：一步一帧，不能卡。
+                for _ in 0..<6 { session.key(24, .command) }
+                await wait(0.8)
+                session.key(29, .command)
+                var slowest = 0.0
+                for _ in 0..<25 {
+                    let tick = ProcessInfo.processInfo.systemUptime
+                    await wait(0.01)
+                    slowest = max(slowest, ProcessInfo.processInfo.systemUptime - tick - 0.01)
+                }
+                print(String(format: "  zooming out: longest main-thread stall %.0f ms", slowest * 1000))
+                check(slowest < 0.1, "zooming stays smooth")
+            }
+            session.preview.open(.init(item: .record(short), query: ""), from: style == .cursor ? .dropdown : .panel) {}
+            await wait(0.5)
+            let size = session.previewWindow?.frame.size ?? .zero
+            check(size.height < 100 && size.width < 400, "a short sentence gets a small window: \(size)")
+            session.capture("size-\(style)-short")
+            session.preview.close()
+            await wait(0.3)
+        }
+    }
+
     /// 光标真的在搜索框里时按空格。面板打开时光标默认就在那里。
     fileprivate static func checkSpaceInSearch(_ session: Session) async {
-        for style in [HistoryPanelStyle.clothesline, .cards] {
+        for style in [HistoryPanelStyle.clothesline, .cards, .cursor] {
+            let next: UInt16 = style == .cursor ? 125 : 124
             print("space with the cursor in the search field, \(style)")
             await session.show(style, .top)
             let window = session.window
@@ -328,33 +435,34 @@ enum RecordPreviewCheck {
             }
             guard let editor = window.firstResponder as? NSTextView else { return check(false, "the cursor is in the search field") }
             // 面板没接的按键照常交给输入框，和系统一样。
-            func press(_ code: UInt16, _ text: String) {
+            func press(_ code: UInt16, _ text: String) async {
                 if !session.key(code, [], text) { editor.insertText(text, replacementRange: editor.selectedRange()) }
+                await wait(0.05)
             }
-            press(49, " ")
+            await press(49, " ")
             await wait(0.4)
             check(session.preview.isOpen && editor.string.isEmpty, "empty search: space previews, nothing typed")
-            press(49, " ")
+            await press(49, " ")
             check(!session.preview.isOpen && editor.string.isEmpty, "space closes it again")
-            session.key(124)
-            press(49, " ")
+            session.key(next)
+            await press(49, " ")
             await wait(0.4)
             check(session.preview.isOpen && editor.string.isEmpty, "arrow, then space previews")
             session.key(53)
 
-            press(35, "P")
-            press(0, "a")
-            press(49, " ")
+            await press(35, "P")
+            await press(0, "a")
+            await press(49, " ")
             check(!session.preview.isOpen && editor.string == "Pa ", "typing a query: space is typed (\"\(editor.string)\")")
             editor.insertText("Pa", replacementRange: NSRange(location: 0, length: 3))
             await wait(1)
-            session.key(124)
-            press(49, " ")
+            session.key(next)
+            await press(49, " ")
             await wait(0.4)
             check(session.preview.isOpen && editor.string == "Pa", "query, arrow, then space previews: \(session.preview.debugState.prefix(60))")
             session.key(53)
-            press(0, "s")
-            press(49, " ")
+            await press(0, "s")
+            await press(49, " ")
             check(!session.preview.isOpen && editor.string == "Pas ", "typing again: space is typed (\"\(editor.string)\")")
             session.key(53)
             await wait(0.3)
@@ -363,14 +471,26 @@ enum RecordPreviewCheck {
 
     /// 鼠标停在卡片上点小眼睛：打开预览，不当作点卡片；再点一次关掉。
     fileprivate static func checkEyeButton(_ session: Session) async {
-        for style in [HistoryPanelStyle.clothesline, .cards] {
+        for style in [HistoryPanelStyle.clothesline, .cards, .cursor] {
             print("eye button, \(style)")
             await session.show(style, .bottom)
             let cards = descendants(DragSourceNSView.self, of: session.window.contentView!).filter { $0.onPreview != nil }
-                .sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
+                .sorted { style == .cursor ? $0.convert(NSPoint.zero, to: nil).y > $1.convert(NSPoint.zero, to: nil).y : $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
             guard cards.count > 2 else { return check(false, "cards are on screen") }
             let card = cards[1]
             card.onHoverChange(true)
+            if style == .cursor {
+                // 小面板的悬停由 SwiftUI 判断，照实给它一次鼠标移动。
+                let event = NSEvent.mouseEvent(
+                    with: .mouseMoved, location: card.convert(NSPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: session.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+                )!
+                for view in descendants(NSView.self, of: session.window.contentView!) where String(describing: type(of: view)).contains("HostingView") {
+                    for area in view.trackingAreas { (area.owner as? NSResponder)?.mouseEntered(with: event) }
+                    view.mouseMoved(with: event)
+                }
+                await wait(0.4)
+            }
             await wait(0.4)
             session.capture("eye-\(style)")
             // 晾衣架的卡片比视图矮，从下往上找到能点的地方。
@@ -393,6 +513,18 @@ enum RecordPreviewCheck {
             click()
             await wait(0.5)
             check(session.preview.isOpen, "the eye opens the preview: \(session.preview.debugState)")
+            let companion = style == .cursor ? session.dropdown.companionFrame?() : session.panel.companionFrame?()
+            check(companion != nil && companion == session.previewWindow?.frame, "a click in the preview counts as inside the panel")
+            if let window = session.previewWindow {
+                let move = NSEvent.mouseEvent(
+                    with: .mouseMoved, location: NSPoint(x: 40, y: window.frame.height / 2), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+                )!
+                window.mouseMoved(with: move)
+                check(session.preview.model.showsControls, "moving the pointer shows the buttons")
+                await wait(1.9)
+                check(!session.preview.model.showsControls, "they go away when it rests")
+            }
             click()
             await wait(0.3)
             check(!session.preview.isOpen, "the eye closes it again")
@@ -403,7 +535,7 @@ enum RecordPreviewCheck {
     fileprivate static func checkSearch(_ session: Session, _ long: ClipboardRecord) async {
         print("search")
         await session.show(.cards, .bottom)
-        session.preview.open(.init(item: .record(long), query: "关键词"), edge: .bottom) {}
+        session.preview.open(.init(item: .record(long), query: "关键词"), from: .panel) {}
         await wait(1)
         session.capture("search")
         let state = session.preview.debugState
@@ -447,22 +579,23 @@ enum RecordPreviewCheck {
 
     // MARK: 主题
 
-    fileprivate static func checkThemes(_ session: Session, _ state: AppState) async {
+    /// PREVIEW_STYLE=cards|clothesline|cursor 只画一种形态，可以同时跑几份。按键检查也认它。
+    fileprivate static func checkThemes(_ session: Session, _ state: AppState, _ records: [(String, ClipboardRecord)]) async {
         guard ProcessInfo.processInfo.environment["PREVIEW_SHOTS"] != nil else { return }
-        for style in ThemeStyle.allCases {
-            state.updateSettings { $0.themeStyle = style }
-            await session.show(.cards, .bottom)
-            for _ in 0..<6 where !session.preview.debugState.contains("formatted") {
-                if !session.preview.isOpen { session.key(16, .command) }
-                await wait(0.15)
-                if !session.preview.debugState.contains("formatted") { session.key(124) }
-                await wait(0.15)
+        let only = ProcessInfo.processInfo.environment["PREVIEW_STYLE"]
+        for style in [HistoryPanelStyle.cards, .clothesline, .cursor] where only == nil || only == "\(style)" {
+            for theme in ThemeStyle.allCases {
+                state.updateSettings { $0.themeStyle = theme }
+                await session.show(style, .bottom)
+                for (name, record) in records {
+                    session.preview.open(.init(item: .record(record), query: ""), from: style == .cursor ? .dropdown : .panel) {}
+                    await wait(0.6)
+                    session.preview.showControls(for: nil)
+                    await wait(0.25)
+                    session.capture("theme-\(theme)-\(style)-\(name)")
+                }
+                session.preview.close()
             }
-            await wait(0.4)
-            session.capture("theme-\(style)")
-            session.key(121)
-            await wait(0.2)
-            session.capture("theme-\(style)-end")
         }
         state.updateSettings { $0.themeStyle = .standard }
     }

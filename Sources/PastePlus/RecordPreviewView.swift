@@ -21,6 +21,8 @@ struct RecordPreviewImage: Equatable, Sendable {
     var path: String
     var width: Int
     var height: Int
+    /// 按窗口能用的地方算出来的缩放倍数。
+    var zoom = RecordPreviewImagePolicy.Zoom(fit: 1, initial: 1, actual: 1, isTall: false)
 }
 
 /// 排好版的文字。生成以后不再改动，可以跨线程传。
@@ -42,6 +44,10 @@ enum RecordPreviewContent: Sendable {
     case files([String], FileRecordSummary)
     case message(symbol: String, text: String)
 
+    var isImage: Bool {
+        if case .image = self { true } else { false }
+    }
+
     #if PASTEPLUS_DEBUG_TOOLS
     var debugName: String {
         switch self {
@@ -56,31 +62,21 @@ enum RecordPreviewContent: Sendable {
 }
 
 struct RecordPreviewHeader {
-    var symbol = "doc"
-    var tint: Color = .clear
-    var title = ""
+    var fileName = ""
     var detail = ""
 
     init() {}
 
     @MainActor
     init(item: HistoryPanelItem) {
-        tint = item.panelTint
         switch item {
         case .record(let record), .member(_, let record):
-            symbol = record.kind.panelFooterIcon
-            if record.kind == .file, record.filePaths.count == 1 {
-                title = (record.filePaths[0] as NSString).lastPathComponent
-            } else {
-                title = record.kind.panelTitle
-            }
+            if record.kind == .file, record.filePaths.count == 1 { fileName = (record.filePaths[0] as NSString).lastPathComponent }
             detail = record.panelRelativeAge
-        case .todo(let todo): (symbol, title, detail) = ("checklist", L("待办", "Todo"), todo.createdAt.panelRelativeAge)
-        case .qrCode(let code): (symbol, title, detail) = ("qrcode", L("二维码", "QR Code"), code.createdAt.panelRelativeAge)
-        case .group(let summary):
-            (symbol, title) = ("folder", summary.group.name)
-            detail = L("\(summary.memberCount) 条", summary.memberCount == 1 ? "1 item" : "\(summary.memberCount) items")
-        case .incoming(let item): (symbol, title) = ("hourglass", item.title)
+        case .todo(let todo): detail = todo.createdAt.panelRelativeAge
+        case .qrCode(let code): detail = code.createdAt.panelRelativeAge
+        case .group(let summary): fileName = summary.group.name
+        case .incoming(let item): fileName = item.title
         }
     }
 }
@@ -92,12 +88,17 @@ final class RecordPreviewModel: ObservableObject {
     /// 每换一次内容加一，画面据此淡入淡出。
     @Published private(set) var revision = 0
     @Published var zoomPercent: Int?
+    /// 这份内容要的窗口大小。窗口变形途中内容按它排版，不会跟着反复折行。
+    @Published private(set) var size = CGSize.zero
+    @Published var anchor = RecordPreviewSide.above
+    @Published var showsControls = false
     var prefersSource = false
     weak var controller: RecordPreviewController?
     weak var surface: RecordPreviewSurface?
 
-    func show(_ content: RecordPreviewContent) {
+    func show(_ content: RecordPreviewContent, size: CGSize) {
         self.content = content
+        self.size = size
         revision &+= 1
         if case .image = content {} else { zoomPercent = nil }
     }
@@ -126,91 +127,114 @@ final class RecordPreviewModel: ObservableObject {
 
 // MARK: - 界面
 
+/// 图片铺满整个窗口，没有标题栏和底板；文字类用面板同款的底。
+/// 说明和按钮是一枚浮在上面的小条，鼠标动了才出现。
 struct RecordPreviewView: View {
     @ObservedObject var model: RecordPreviewModel
 
     @ObservedObject private var theme = PanelThemeController.shared
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    /// 和面板里的卡片同一个圆角，看起来像卡片放大了。
+    static var corner: CGFloat { PanelDesign.cardCorner }
+
     var body: some View {
         let _ = theme.revision
-        VStack(spacing: 0) {
-            header
-                .frame(height: RecordPreviewLayout.headerHeight)
-            Rectangle().fill(PanelDesign.hairline).frame(height: 1)
-            ZStack {
-                content
-                    .id(model.revision)
-                    .transition(.opacity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 有的主题底板带网格线，垫一层实色，读长文时不受干扰。
-            .background(PanelTheme.style == .glass ? NativeLiquidGlass.contentCanvasFill(for: PanelDesign.bgBase, reduceTransparency: reduceTransparency) : PanelDesign.bgBase)
-            .animation(.easeOut(duration: 0.1), value: model.revision)
+        let shape = PanelChromeShape(role: .card, corner: Self.corner)
+        ZStack(alignment: model.anchor.windowAlignment) {
+            content
+                .id(model.revision)
+                .transition(.opacity)
         }
-        .clipShape(PanelChromeShape(role: .panel))
-        .premiumPanelBackground()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.anchor.windowAlignment)
+        .animation(.easeOut(duration: 0.12), value: model.revision)
+        .background { backdrop }
+        .overlay(alignment: model.anchor.controlsAlignment(isImage: model.content.isImage)) { controls }
+        .clipShape(shape)
+        .overlay {
+            if model.content.isImage || !(PanelTheme.usesNativeLiquidGlass && !reduceTransparency) {
+                PanelChromeBorder(role: .card, color: PanelDesign.borderSubtle, calibrationColor: PanelDesign.accent, corner: Self.corner)
+                    .allowsHitTesting(false)
+            }
+        }
         .appColorScheme()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("预览", "Preview"))
     }
 
-    private dynamic var header: ViewPart<some View> { ViewPart {
-        HStack(spacing: PanelDesign.spacingS) {
-            Image(appSymbol: model.header.symbol, pointSize: 13)
-                .foregroundStyle(model.header.tint)
-            Text(model.header.title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(PanelDesign.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text([model.detail, model.header.detail].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.system(size: 11, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(PanelDesign.textMuted)
-                .lineLimit(1)
-                .layoutPriority(1)
-            Spacer(minLength: PanelDesign.spacingM)
-            hint
-            controls
+    /// 图片后面只垫一层纯色，给透明的图和细长条用；文字用面板自己的底。
+    @ViewBuilder
+    private var backdrop: some View {
+        if model.content.isImage {
+            ViewportBackdropColor.solid(PanelDesign.bgElevated)
+        } else {
+            PanelBackdrop(level: .elevated)
+        }
+    }
+
+    // MARK: 浮条
+
+    private var controls: some View {
+        // 旁白用户没有鼠标悬停，一直留着。
+        let isShown = model.showsControls || NSWorkspace.shared.isVoiceOverEnabled
+        // 窗口很小时先去掉说明，再去掉缩放，关闭按钮总在。
+        let isCompact = !model.content.isImage && model.size.height < RecordPreviewLayout.compactHeight
+        return Group {
+            if isCompact {
+                controlBar { EmptyView() }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    controlBar { info; actions }
+                    controlBar { actions }
+                    controlBar { EmptyView() }
+                }
+            }
+        }
+        .padding(PanelDesign.spacingS)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
+        .animation(.easeOut(duration: 0.12), value: isShown)
+    }
+
+    private func controlBar(@ViewBuilder _ items: () -> some View) -> some View {
+        HStack(spacing: PanelDesign.spacingXS) {
+            items()
             PanelToolbarIconButton(systemName: "xmark", helpText: L("关闭预览（空格）", "Close Preview (Space)"), isGhost: true) {
                 model.controller?.close()
             }
         }
-        .padding(.leading, PanelDesign.spacingL)
-        .padding(.trailing, PanelDesign.spacingS)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.panelCompactToolbar, true)
-    } }
-
-    /// 窄的时候先让出位置，不挤标题。
-    private var hint: some View {
-        ViewThatFits(in: .horizontal) {
-            Text(L("方向键切换 · 回车粘贴 · 空格关闭", "Arrows to switch · Return to paste · Space to close"))
-                .font(.system(size: 11))
-                .foregroundStyle(PanelDesign.textMuted)
-                .lineLimit(1)
-                .fixedSize()
-            Color.clear.frame(width: 0, height: 0)
+        .padding(PanelDesign.spacingXS)
+        .fixedSize()
+        .background {
+            PanelSurfaceFill(role: .capsule, color: PanelDesign.bgElevated, glassLayer: .control, nativeLayer: .toolbar)
         }
-        .padding(.trailing, PanelDesign.spacingXS)
+        .overlay { PanelChromeBorder(role: .capsule, color: PanelDesign.borderSubtle, calibrationColor: PanelDesign.accent) }
+        .environment(\.panelCompactToolbar, true)
+    }
+
+    private var info: some View {
+        Text([model.header.fileName, model.detail, model.header.detail].filter { !$0.isEmpty }.joined(separator: " · "))
+            .font(.system(size: 11, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(PanelDesign.textSecondary)
+            .lineLimit(1)
+            .padding(.leading, PanelDesign.spacingS)
+            .padding(.trailing, PanelDesign.spacingXS)
     }
 
     @ViewBuilder
-    private var controls: some View {
+    private var actions: some View {
         switch model.content {
         case .image:
-            if let percent = model.zoomPercent {
-                PanelToolbarIconButton(systemName: "minus", helpText: L("缩小（⌘−）", "Zoom Out (⌘−)"), isGhost: true) { model.surface?.zoom(.smaller) }
-                Text("\(percent)%")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(PanelDesign.textSecondary)
-                    .frame(width: 44)
-                PanelToolbarIconButton(systemName: "plus", helpText: L("放大（⌘+）", "Zoom In (⌘+)"), isGhost: true) { model.surface?.zoom(.larger) }
-                PanelToolbarIconButton(
-                    systemName: "arrow.up.left.and.arrow.down.right", helpText: L("适应窗口（⌘0）", "Fit to Window (⌘0)"), isGhost: true
-                ) { model.surface?.zoom(.fit) }
-            }
+            PanelToolbarIconButton(systemName: "minus", helpText: L("缩小（⌘−）", "Zoom Out (⌘−)"), isGhost: true) { model.surface?.zoom(.smaller) }
+            Text("\(model.zoomPercent ?? 100)%")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(PanelDesign.textPrimary)
+                .frame(width: 40)
+            PanelToolbarIconButton(systemName: "plus", helpText: L("放大（⌘+）", "Zoom In (⌘+)"), isGhost: true) { model.surface?.zoom(.larger) }
+            PanelToolbarIconButton(
+                systemName: "arrow.up.left.and.arrow.down.right", helpText: L("完整显示（⌘0）", "Show Whole Image (⌘0)"), isGhost: true
+            ) { model.surface?.zoom(.fit) }
         case .text(let body) where body.canFormat:
             Button(body.isFormatted ? L("看原文", "Show Source") : L("看排版", "Show Formatted")) {
                 model.controller?.showSource(body.isFormatted)
@@ -231,6 +255,7 @@ struct RecordPreviewView: View {
                 .accessibilityLabel(L("图片预览", "Image Preview"))
         case .text(let body):
             RecordPreviewTextHost(content: body, model: model)
+                .frame(width: model.size.width, height: model.size.height)
         case .files(let paths, let summary):
             RecordPreviewFiles(paths: paths, summary: summary, controller: model.controller)
         case .message(let symbol, let text):
@@ -242,8 +267,30 @@ struct RecordPreviewView: View {
     }
 }
 
+private extension RecordPreviewSide {
+    /// 窗口靠着面板的那条边不动，内容也从那边排起。
+    var windowAlignment: Alignment {
+        switch self {
+        case .above: .bottom
+        case .below: .top
+        case .left: .topTrailing
+        case .right: .topLeading
+        }
+    }
+
+    /// 浮条放在不会随窗口变形移动的位置，连点放大时按钮不跑。文字靠右，少挡一点正文。
+    func controlsAlignment(isImage: Bool) -> Alignment {
+        switch self {
+        case .above: isImage ? .bottom : .bottomTrailing
+        case .below: isImage ? .top : .topTrailing
+        case .left: .topTrailing
+        case .right: isImage ? .topLeading : .topTrailing
+        }
+    }
+}
+
 /// 不能直接显示内容的文件：缩略图、名称和位置，可以用默认应用打开。
-private struct RecordPreviewFiles: View {
+struct RecordPreviewFiles: View {
     var paths: [String]
     var summary: FileRecordSummary
     weak var controller: RecordPreviewController?
@@ -252,11 +299,15 @@ private struct RecordPreviewFiles: View {
 
     var body: some View {
         VStack(spacing: PanelDesign.spacingL) {
-            if let thumbnail {
-                Image(nsImage: thumbnail).resizable().scaledToFit().frame(maxWidth: 320, maxHeight: 320)
-            } else {
-                Image(appSymbol: "doc", pointSize: 24).foregroundStyle(PanelDesign.textMuted).frame(width: 160, height: 160)
+            // 位置先占好，缩略图晚到时窗口不用再变。
+            ZStack {
+                if let thumbnail {
+                    Image(nsImage: thumbnail).resizable().scaledToFit()
+                } else {
+                    Image(appSymbol: "doc", pointSize: 24).foregroundStyle(PanelDesign.textMuted)
+                }
             }
+            .frame(width: 240, height: 200)
             VStack(spacing: PanelDesign.spacingXS) {
                 ForEach(Array(paths.prefix(12).enumerated()), id: \.offset) { _, path in
                     Text(path)
@@ -269,7 +320,7 @@ private struct RecordPreviewFiles: View {
                     Text(L("还有 \(paths.count - 12) 个", "\(paths.count - 12) more")).font(.system(size: 11)).foregroundStyle(PanelDesign.textMuted)
                 }
             }
-            .frame(maxWidth: RecordPreviewLayout.textColumnWidth)
+            .frame(width: 400)
             if summary.firstExists, let path = paths.first {
                 let url = URL(fileURLWithPath: path)
                 HStack(spacing: PanelDesign.spacingS) {

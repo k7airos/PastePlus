@@ -101,7 +101,7 @@ struct HistoryPanelView: View {
             .onChange(of: model.openFolderID) { updateAutoHideSuspension() }
             .onChange(of: dragState.isDragging) {
                 updateAutoHideSuspension()
-                RecordPreviewController.shared.setYielding(dragState.isDragging)
+                RecordPreviewController.shared.setYielding(dragState.isDragging, from: .panel)
             }
             .onChange(of: isPanelVisible) {
                 // 面板收起时网格气泡跟着关掉，不留在屏幕上；打开时立即同步延迟的更新。

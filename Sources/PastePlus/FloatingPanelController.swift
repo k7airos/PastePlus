@@ -78,7 +78,7 @@ final class FloatingPanelController: NSObject {
     /// 开始收起时通知，不等动画结束：跟着面板的窗口要一起走。
     var onWillHide: (() -> Void)?
     /// 抽屉滑到位以后的位置和所在屏幕的可用区域。滑动途中 `panel.frame` 还不准。
-    private(set) var restingPlace: (frame: NSRect, screen: NSRect)?
+    private var restingPlace: (frame: NSRect, screen: NSRect)?
     private nonisolated(unsafe) var menuBeginObserver: NSObjectProtocol?
     private nonisolated(unsafe) var menuEndObserver: NSObjectProtocol?
 
@@ -1072,4 +1072,14 @@ final class PanelShowProbe {
             longStalls: longStalls
         ))
     }
+}
+
+extension FloatingPanelController: RecordPreviewHost {
+    var previewStage: RecordPreviewStage? {
+        guard let presentation, let restingPlace else { return nil }
+        return RecordPreviewStage(panel: PanelScreenFrame(rect: restingPlace.frame), edge: presentation.edge, screen: PanelScreenFrame(rect: restingPlace.screen))
+    }
+
+    var previewLevel: NSWindow.Level { .floating }
+    var previewScale: CGFloat { panel.backingScaleFactor }
 }

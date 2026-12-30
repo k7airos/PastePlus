@@ -1,7 +1,17 @@
 import AppKit
 import PastePlusCore
 
-/// 历史面板怎样打开和带着预览窗走。菜单栏下拉窗口暂时没有预览。
+extension RecordPreviewKeys.Modifiers {
+    init(_ flags: NSEvent.ModifierFlags) {
+        self = []
+        if flags.contains(.command) { insert(.command) }
+        if flags.contains(.shift) { insert(.shift) }
+        if flags.contains(.option) { insert(.option) }
+        if flags.contains(.control) { insert(.control) }
+    }
+}
+
+/// 卡片栏和晾衣架怎样打开和带着预览窗走。跟随光标的小面板不用这个模型，见 `MenuBarDropdownView`。
 extension HistoryPanelViewModel {
     var supportsPreview: Bool { deviceBarHost != .dropdown }
 
@@ -10,8 +20,7 @@ extension HistoryPanelViewModel {
         guard supportsPreview, openFolderID == nil else { return }
         if selectedItemID != item.id { selectedItemID = item.id }
         RecordPreviewController.shared.open(
-            .init(item: item, query: debouncedSearchText),
-            edge: appState.settings.historyPanelPlacement.edge
+            .init(item: item, query: debouncedSearchText), from: .panel
         ) { [weak self] in self?.onClose() }
     }
 
@@ -19,27 +28,23 @@ extension HistoryPanelViewModel {
         guard supportsPreview else { return }
         let preview = RecordPreviewController.shared
         // 正在看这一条时关掉；点的是别的卡片就换过去。
-        if preview.isOpen, item == nil || item?.id == selectedItemID { return preview.close() }
+        if preview.isOpen(from: .panel), item == nil || item?.id == selectedItemID { return preview.close() }
         if let item = item ?? selectedItem { openPreview(item) }
     }
 
     func syncPreview() {
         let preview = RecordPreviewController.shared
-        guard preview.isOpen else { return }
+        guard preview.isOpen(from: .panel) else { return }
         guard openFolderID == nil, let selectedItem else { return preview.close() }
-        preview.update(.init(item: selectedItem, query: debouncedSearchText))
+        preview.update(.init(item: selectedItem, query: debouncedSearchText), from: .panel)
     }
 
     /// 预览用到的按键。空格先看收藏夹和多选，它们原来的用法不变。
     func handlePreviewKey(_ event: NSEvent, isEscapeBlocked: Bool) -> Bool {
-        var modifiers = RecordPreviewKeys.Modifiers()
-        if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
-        if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-        if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
-        if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
+        let modifiers = RecordPreviewKeys.Modifiers(event.modifierFlags)
         let preview = RecordPreviewController.shared
         let context = RecordPreviewKeys.Context(
-            isOpen: supportsPreview && preview.isOpen, isEditingText: event.isEditingText,
+            isOpen: supportsPreview && preview.isOpen(from: .panel), isEditingText: event.isEditingText,
             isSearchFocused: isSearchFocused, hasSelectedText: preview.hasSelectedText
         )
         if event.keyCode == 49 {

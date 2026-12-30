@@ -248,8 +248,11 @@ struct RecordDragSourceModifier: ViewModifier {
     let onClick: (NSEvent.ModifierFlags) -> Void
     var onDoubleClick: (NSEvent.ModifierFlags) -> Void = { _ in }
     var onPreview: (() -> Void)?
+    /// 小眼睛放在哪里：一行的右边，或者一格的右下角。
+    var previewAlignment = Alignment.bottomTrailing
 
     @State private var isPressed = false
+    @State private var isHovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -257,6 +260,11 @@ struct RecordDragSourceModifier: ViewModifier {
             .overlay(alignment: isCompact ? .trailing : .bottomTrailing) {
                 if let record = item.record { OutgoingBadge(recordID: record.id, isCompact: isCompact).padding(isCompact ? 8 : 6) }
             }
+            // 卡片栏和晾衣架的眼睛画在卡片底栏里，小面板的行和格子没有底栏，浮在上面。
+            .overlay(alignment: previewAlignment) {
+                if isCompact, isHovering, !isLifted, onPreview != nil { CompactPreviewButton().padding(PanelDesign.spacingXS) }
+            }
+            .onHover { if isCompact { isHovering = $0 } }
             // 按下时微微沉一点，拎走以后原处留一个淡影：松手没发出去，卡片会回到这里。
             .scaleEffect(isPressed && !reduceMotion ? 0.985 : 1)
             .opacity(isLifted ? 0.35 : 1)

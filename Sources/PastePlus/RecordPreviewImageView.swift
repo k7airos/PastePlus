@@ -44,6 +44,8 @@ struct RecordPreviewImageHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> RecordPreviewImageView {
         let view = RecordPreviewImageView(image: image)
+        view.onResize = { [weak model] in model?.controller?.resize(for: image, zoom: $0) }
+        view.targetSize = model.size
         view.onZoomChange = { [weak model] percent in
             if model?.zoomPercent != percent { model?.zoomPercent = percent }
         }
@@ -62,14 +64,20 @@ struct RecordPreviewImageHost: NSViewRepresentable {
 /// 一万多像素高的长截图也不会一次全部送进显存。
 final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
     var onZoomChange: (Int) -> Void = { _ in }
+    /// 缩放时先让窗口变成合适的大小。
+    var onResize: (Double) -> Void = { _ in }
+    /// 打开时窗口要变成的大小。变形途中图片跟着放大缩小，始终铺满。
+    var targetSize = CGSize.zero
 
     private let image: RecordPreviewImage
     private let canvas: RecordPreviewCanvas
-    private var zoomLevels: RecordPreviewImagePolicy.Zoom?
+    private var isLaidOut = false
     private var isApplyingZoom = false
+    private var zoomAnimation: (link: CADisplayLink, start: CFTimeInterval, from: Double, to: Double, point: NSPoint?)?
     /// 用户还没动过缩放时，窗口大小变了要跟着重新铺满。
     private var isZoomUntouched = true
     private var decodedScale = 0.0
+    private var baseScale = 0.0
     private var decoding: Task<Void, Never>?
     private var requestedScale = 0.0
 
@@ -87,13 +95,15 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
         autohidesScrollers = true
         scrollerStyle = .overlay
         allowsMagnification = true
+        minMagnification = 0.0001
+        maxMagnification = 1000
         documentView = canvas
         clip.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: clip)
         canvas.onDoubleClick = { [weak self] point in self?.toggleZoom(at: point) }
         if let cached = [320, 220, 160].lazy.compactMap({ ImagePreviewCache.cachedPreview(at: image.path, maxPixelSize: $0) }).first,
            let picture = cached.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            canvas.show(picture)
+            canvas.showBase(picture)
         }
     }
 
@@ -102,10 +112,11 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
 
     /// 切走了：图片和图层马上放掉，不等淡出和系统回收。
     func release() {
+        stopZoomAnimation()
         decoding?.cancel()
         decoding = nil
         NotificationCenter.default.removeObserver(self)
-        canvas.show(nil)
+        canvas.showBase(nil)
     }
 
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
@@ -116,81 +127,124 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
 
     override func layout() {
         super.layout()
-        guard bounds.width > 1, bounds.height > 1, window != nil else { return }
-        let inset = 12.0
-        let levels = RecordPreviewImagePolicy.zoom(
-            width: Double(image.width), height: Double(image.height),
-            viewWidth: bounds.width - inset * 2, viewHeight: bounds.height - inset * 2, scale: backingScale
-        )
-        guard levels != zoomLevels else { return }
-        zoomLevels = levels
-        minMagnification = levels.minimum
-        maxMagnification = max(RecordPreviewImagePolicy.maximumZoom, levels.actual * 4)
-        guard isZoomUntouched else { return }
-        apply(levels.initial)
-        // 长图从最上面看起。
-        contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: 0))
-        reflectScrolledClipView(contentView)
-        viewportChanged()
-    }
-
-    private func apply(_ zoom: Double, at point: NSPoint? = nil) {
+        guard bounds.width > 1, bounds.height > 1, targetSize.width > 1, window != nil, isZoomUntouched else { return }
+        isLaidOut = true
+        let zoom = image.zoom.initial * max(bounds.width / targetSize.width, bounds.height / targetSize.height)
         isApplyingZoom = true
-        let zoom = min(max(zoom, minMagnification), maxMagnification)
-        if let point { setMagnification(zoom, centeredAt: point) } else { magnification = zoom }
+        if abs(magnification - zoom) > zoom * 0.0001 { magnification = zoom }
+        // 长图从最上面看起，别的图居中。
+        let clip = contentView.bounds.size
+        let origin = NSPoint(x: (CGFloat(image.width) - clip.width) / 2, y: image.zoom.isTall ? 0 : (CGFloat(image.height) - clip.height) / 2)
+        contentView.scroll(to: contentView.constrainBoundsRect(NSRect(origin: origin, size: clip)).origin)
+        reflectScrolledClipView(contentView)
         isApplyingZoom = false
         viewportChanged()
     }
 
-    private func userZoom(_ zoom: Double, at point: NSPoint? = nil) {
+    /// 放到指定倍数，窗口跟着变大变小。给了位置时那一点留在原处不动，否则画面中心不动。
+    private func apply(_ zoom: Double, at point: NSPoint?) {
+        guard let window else { return }
+        let zoom = min(max(zoom, zoomRange.lowerBound), zoomRange.upperBound)
+        let center = NSPoint(x: documentVisibleRect.midX, y: documentVisibleRect.midY)
+        let place = point.map { window.convertPoint(toScreen: canvas.convert($0, to: nil)) }
+        isApplyingZoom = true
+        onResize(zoom)
+        magnification = zoom
+        let visible = contentView.bounds
+        let kept = point ?? center
+        let now = place.map { canvas.convert(window.convertPoint(fromScreen: $0), from: nil) } ?? NSPoint(x: visible.midX, y: visible.midY)
+        let moved = visible.offsetBy(dx: kept.x - now.x, dy: kept.y - now.y)
+        contentView.scroll(to: contentView.constrainBoundsRect(moved).origin)
+        reflectScrolledClipView(contentView)
+        isApplyingZoom = false
+        viewportChanged()
+    }
+
+    private var zoomRange: ClosedRange<Double> {
+        image.zoom.minimum...max(RecordPreviewImagePolicy.maximumZoom, image.zoom.actual * 4)
+    }
+
+    /// 捏合和滚轮直接跟手；按键、按钮和双击走一小段动画。
+    private func userZoom(_ zoom: Double, at point: NSPoint? = nil, animated: Bool) {
         isZoomUntouched = false
-        let visible = documentVisibleRect
-        apply(zoom, at: point ?? NSPoint(x: visible.midX, y: visible.midY))
+        stopZoomAnimation()
+        let zoom = min(max(zoom, zoomRange.lowerBound), zoomRange.upperBound)
+        guard animated, !RecordPreviewController.reduceMotion, abs(zoom - magnification) > 0.0001 else { return apply(zoom, at: point) }
+        let link = displayLink(target: self, selector: #selector(stepZoom))
+        zoomAnimation = (link, CACurrentMediaTime(), magnification, zoom, point)
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func stepZoom() {
+        guard let animation = zoomAnimation else { return }
+        let progress = min(1, (CACurrentMediaTime() - animation.start) / 0.16)
+        let eased = 1 - pow(1 - progress, 3)
+        if progress >= 1 { stopZoomAnimation() }
+        apply(animation.from * pow(animation.to / animation.from, eased), at: animation.point)
+    }
+
+    private func stopZoomAnimation() {
+        zoomAnimation?.link.invalidate()
+        zoomAnimation = nil
     }
 
     func zoom(_ change: RecordPreviewZoomChange) {
+        // 连着按时从上一次要到的倍数接着算。
+        let current = zoomAnimation?.to ?? magnification
         switch change {
-        case .larger: userZoom(magnification * 1.25)
-        case .smaller: userZoom(magnification / 1.25)
-        case .fit:
-            guard let zoomLevels else { return }
-            userZoom(zoomLevels.fit)
+        case .larger: userZoom(current * 1.25, animated: true)
+        case .smaller: userZoom(current / 1.25, animated: true)
+        case .fit: userZoom(image.zoom.fit, animated: true)
         }
     }
 
     private func toggleZoom(at point: NSPoint) {
-        guard let zoomLevels else { return }
-        userZoom(RecordPreviewImagePolicy.doubleClickZoom(current: magnification, zoom: zoomLevels), at: point)
+        userZoom(RecordPreviewImagePolicy.doubleClickZoom(current: magnification, zoom: image.zoom), at: point, animated: true)
     }
 
     override func scrollWheel(with event: NSEvent) {
         guard event.modifierFlags.contains(.command) else { return super.scrollWheel(with: event) }
         let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.01 : event.scrollingDeltaY * 0.1
         guard abs(delta) > 0.0001 else { return }
-        userZoom(magnification * exp(delta), at: canvas.convert(event.locationInWindow, from: nil))
+        userZoom(magnification * exp(delta), at: canvas.convert(event.locationInWindow, from: nil), animated: false)
     }
 
     override func magnify(with event: NSEvent) {
-        isZoomUntouched = false
-        super.magnify(with: event)
+        guard event.magnification != 0 else { return }
+        userZoom(magnification * (1 + event.magnification), at: canvas.convert(event.locationInWindow, from: nil), animated: false)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        toggleZoom(at: canvas.convert(event.locationInWindow, from: nil))
     }
 
     /// 滚动、缩放、窗口变大都会走到这里。
     @objc private func viewportChanged() {
-        guard !isApplyingZoom, zoomLevels != nil else { return }
-        canvas.updateVisible(documentVisibleRect)
-        onZoomChange(Int((magnification * backingScale * 100).rounded()))
+        guard !isApplyingZoom, isLaidOut else { return }
+        updateCanvas()
+        onZoomChange(Int((settledZoom * backingScale * 100).rounded()))
         requestDetail()
     }
 
+    /// 动画走完以后的倍数。清晰度和百分比都按它算，途中不反复读图。
+    private var settledZoom: Double { isZoomUntouched ? image.zoom.initial : zoomAnimation?.to ?? magnification }
+
     // MARK: 清晰度
+
+    private func updateCanvas() {
+        // 正在缩小时按要到的倍数算，不为途中的几帧铺细图。
+        let zoom = isZoomUntouched ? image.zoom.initial : min(magnification, settledZoom)
+        canvas.updateVisible(documentVisibleRect, needsDetail: decodedScale > baseScale && RecordPreviewImagePolicy.needsMoreDetail(
+            decoded: baseScale, width: Double(image.width), height: Double(image.height), zoom: zoom, scale: backingScale
+        ))
+    }
 
     private func requestDetail() {
         let (width, height) = (Double(image.width), Double(image.height))
-        guard RecordPreviewImagePolicy.needsMoreDetail(decoded: max(decodedScale, requestedScale), width: width, height: height, zoom: magnification, scale: backingScale) else { return }
+        guard RecordPreviewImagePolicy.needsMoreDetail(decoded: max(decodedScale, requestedScale), width: width, height: height, zoom: settledZoom, scale: backingScale) else { return }
         // 第一次按窗口大小读。再放大说明要看细节，一次读到最细，免得放大一点读一次。
         let isDetail = decodedScale > 0
-        let scale = RecordPreviewImagePolicy.decodeScale(width: width, height: height, zoom: isDetail ? .infinity : magnification, scale: backingScale)
+        let scale = RecordPreviewImagePolicy.decodeScale(width: width, height: height, zoom: isDetail ? .infinity : settledZoom, scale: backingScale)
         requestedScale = scale
         decoding?.cancel()
         let image = image
@@ -202,8 +256,11 @@ final class RecordPreviewImageView: NSScrollView, RecordPreviewSurface {
             guard !Task.isCancelled, let self else { return }
             guard let picture else { return }
             decodedScale = scale
-            canvas.show(picture.image)
-            canvas.updateVisible(documentVisibleRect)
+            if isDetail { canvas.showDetail(picture.image) } else {
+                baseScale = scale
+                canvas.showBase(picture.image)
+            }
+            updateCanvas()
             requestDetail()
         }
     }
@@ -255,44 +312,70 @@ private final class RecordPreviewClipView: NSClipView {
 private final class RecordPreviewCanvas: NSView {
     var onDoubleClick: (NSPoint) -> Void = { _ in }
 
-    private var picture: CGImage?
-    private var tiles: [(source: CGRect, view: RecordPreviewTile?)] = []
+    /// 一张解好的图，按需切成小块。
+    private struct Sheet {
+        var picture: CGImage
+        var tiles: [(source: CGRect, view: RecordPreviewTile?)] = []
+
+        init(_ picture: CGImage) {
+            self.picture = picture
+            let isWhole = max(picture.width, picture.height) <= RecordPreviewImagePolicy.wholeImageSide
+            let columns = RecordPreviewImagePolicy.tiles(length: picture.width, isWhole: isWhole)
+            for row in RecordPreviewImagePolicy.tiles(length: picture.height, isWhole: isWhole) {
+                for column in columns {
+                    tiles.append((CGRect(x: column.lowerBound, y: row.lowerBound, width: column.count, height: row.count), nil))
+                }
+            }
+        }
+    }
+
+    /// 和窗口一样清楚的底图，一直垫着。
+    private var base: Sheet?
+    /// 放大后才读的细图，盖在底图上。缩回去时只用底图，不用把整张原图送进显存。
+    private var detail: Sheet?
     private var dragStart: (mouse: NSPoint, origin: NSPoint)?
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
 
-    func show(_ picture: CGImage?) {
-        tiles.forEach { $0.view?.removeFromSuperview() }
-        tiles = []
-        self.picture = picture
-        guard let picture else { return }
-        let isWhole = max(picture.width, picture.height) <= RecordPreviewImagePolicy.wholeImageSide
-        let columns = RecordPreviewImagePolicy.tiles(length: picture.width, isWhole: isWhole)
-        for row in RecordPreviewImagePolicy.tiles(length: picture.height, isWhole: isWhole) {
-            for column in columns {
-                tiles.append((CGRect(x: column.lowerBound, y: row.lowerBound, width: column.count, height: row.count), nil))
-            }
-        }
-        if isWhole { updateVisible(bounds) }
+    func showBase(_ picture: CGImage?) {
+        remove(&base)
+        remove(&detail)
+        base = picture.map(Sheet.init)
     }
 
-    func updateVisible(_ visible: NSRect) {
-        guard let picture, bounds.width > 0 else { return }
-        let (scaleX, scaleY) = (bounds.width / CGFloat(picture.width), bounds.height / CGFloat(picture.height))
+    func showDetail(_ picture: CGImage) {
+        remove(&detail)
+        detail = Sheet(picture)
+    }
+
+    private func remove(_ sheet: inout Sheet?) {
+        sheet?.tiles.forEach { $0.view?.removeFromSuperview() }
+        sheet = nil
+    }
+
+    func updateVisible(_ visible: NSRect, needsDetail: Bool) {
         // 前后多备半屏，滚动时不会露白。
         let area = visible.insetBy(dx: -visible.width * 0.25, dy: -visible.height * 0.5)
-        for index in tiles.indices {
-            let source = tiles[index].source
+        update(&base, area: area, isBelow: true)
+        update(&detail, area: needsDetail ? area : nil, isBelow: false)
+    }
+
+    private func update(_ sheet: inout Sheet?, area: NSRect?, isBelow: Bool) {
+        guard let picture = sheet?.picture, let count = sheet?.tiles.count, bounds.width > 0 else { return }
+        let (scaleX, scaleY) = (bounds.width / CGFloat(picture.width), bounds.height / CGFloat(picture.height))
+        for index in 0..<count {
+            guard let tile = sheet?.tiles[index] else { continue }
+            let source = tile.source
             let frame = NSRect(x: source.minX * scaleX, y: source.minY * scaleY, width: source.width * scaleX, height: source.height * scaleY)
-            if frame.intersects(area) {
-                guard tiles[index].view == nil, let piece = tiles.count == 1 ? picture : picture.cropping(to: source) else { continue }
+            if let area, frame.intersects(area) {
+                guard tile.view == nil, let piece = count == 1 ? picture : picture.cropping(to: source) else { continue }
                 let view = RecordPreviewTile(frame: frame, piece: piece)
-                addSubview(view)
-                tiles[index].view = view
-            } else if let view = tiles[index].view {
+                addSubview(view, positioned: isBelow ? .below : .above, relativeTo: nil)
+                sheet?.tiles[index].view = view
+            } else if let view = tile.view {
                 view.removeFromSuperview()
-                tiles[index].view = nil
+                sheet?.tiles[index].view = nil
             }
         }
     }
@@ -327,8 +410,11 @@ private final class RecordPreviewCanvas: NSView {
     }
 
     #if PASTEPLUS_DEBUG_TOOLS
-    var debugSize: String { picture.map { "\($0.width)x\($0.height)" } ?? "-" }
-    var debugTiles: String { "\(tiles.filter { $0.view != nil }.count)/\(tiles.count)" }
+    var debugSize: String { (detail ?? base).map { "\($0.picture.width)x\($0.picture.height)" } ?? "-" }
+    var debugTiles: String {
+        let tiles = (base?.tiles ?? []) + (detail?.tiles ?? [])
+        return "\(tiles.filter { $0.view != nil }.count)/\(tiles.count)"
+    }
     #endif
 }
 

@@ -3,11 +3,26 @@ import PastePlusCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 能带着预览窗的面板。
+@MainActor
+protocol RecordPreviewHost: AnyObject {
+    var isVisible: Bool { get }
+    /// 跟着面板一起出现的窗口（记录预览）现在的位置。点在它上面不算点到了外面。
+    var companionFrame: (() -> NSRect?)? { get set }
+    /// 开始收起时通知，不等动画结束：跟着面板的窗口要一起走。
+    var onWillHide: (() -> Void)? { get set }
+    var previewStage: RecordPreviewStage? { get }
+    var previewLevel: NSWindow.Level { get }
+    var previewScale: CGFloat { get }
+    /// 预览窗里点一下以后，按键仍然要送到面板。
+    func takeKeyIfVisible()
+}
+
 /// 历史面板的预览窗：在面板让出来的那一侧，把选中的大图、长文、Markdown 放大看。
 ///
-/// 全应用只有一个，切换记录时窗口不动、只换内容。它从不拿键盘焦点，按键都由历史面板转过来，
-/// 所以面板原有的操作不受影响。内容只留当前这一条：切走就放掉，收起时立刻清空，
-/// 面板收起一会儿以后连窗口也销毁。
+/// 全应用只有一个，切换记录时换内容，窗口跟着内容变大小，靠面板的那条边不动。
+/// 它从不拿键盘焦点，按键都由历史面板转过来，所以面板原有的操作不受影响。
+/// 内容只留当前这一条：切走就放掉，收起时立刻清空，面板收起一会儿以后连窗口也销毁。
 @MainActor
 final class RecordPreviewController {
     static let shared = RecordPreviewController()
@@ -15,10 +30,15 @@ final class RecordPreviewController {
     let model = RecordPreviewModel()
     private(set) var isOpen = false
 
-    private weak var host: FloatingPanelController?
+    /// 从哪种面板打开的：贴边的历史面板，或者跟随光标和菜单栏下拉共用的小面板。
+    enum Place { case panel, dropdown }
+
+    private weak var panelHost: (any RecordPreviewHost)?
+    private weak var dropdownHost: (any RecordPreviewHost)?
+    private weak var host: (any RecordPreviewHost)?
     private var window: RecordPreviewWindow?
     private var container: PanelVibrancyContainerView?
-    private var edge = PanelEdge.bottom
+    private var stage: RecordPreviewStage?
     private var closePanel: () -> Void = {}
     /// 正在看的内容。相同就不重新读。
     private var shown: Request?
@@ -26,6 +46,9 @@ final class RecordPreviewController {
     /// 每次打开或收起都加一，晚到的收尾动作据此作废。
     private var generation = 0
     private var isYielding = false
+    /// 第一份内容到了，窗口已经亮出来。
+    private var isPresented = false
+    private var controlsTimer: Task<Void, Never>?
 
     struct Request: Equatable {
         var item: HistoryPanelItem
@@ -36,53 +59,50 @@ final class RecordPreviewController {
         model.controller = self
     }
 
-    func attach(to host: FloatingPanelController) {
-        self.host = host
-        host.companionFrame = { [weak self] in self?.visibleFrame }
-        host.onWillHide = { [weak self] in self?.close() }
+    func attach(to host: any RecordPreviewHost, as place: Place) {
+        if place == .panel { panelHost = host } else { dropdownHost = host }
+        host.companionFrame = { [weak self, weak host] in
+            guard let self, let host, self.host === host else { return nil }
+            return visibleFrame
+        }
+        host.onWillHide = { [weak self, weak host] in
+            guard let self, let host, self.host === host else { return }
+            close()
+        }
+    }
+
+    /// 预览是不是从这种面板打开的。收起来的另一种面板还会跟着历史记录刷新，不能动别人的预览。
+    func isOpen(from place: Place) -> Bool {
+        isOpen && host != nil && host === (place == .panel ? panelHost : dropdownHost)
     }
 
     /// 预览窗占着的地方。拎着卡片往外拖时它让开了，不算。
     var visibleFrame: NSRect? {
-        guard isOpen, !isYielding, let window else { return nil }
+        guard isOpen, isPresented, !isYielding, let window else { return nil }
         return window.frame
     }
 
     // MARK: - 打开、切换、收起
 
     /// - Parameter closePanel: 从预览里打开文件以后，连同面板一起收起。
-    func open(_ request: Request, edge: PanelEdge, closePanel: @escaping () -> Void) {
-        guard let host, host.isVisible, let place = host.restingPlace else { return }
-        self.edge = edge
+    func open(_ request: Request, from place: Place, closePanel: @escaping () -> Void) {
+        guard let host = place == .panel ? panelHost : dropdownHost, host.isVisible, let stage = host.previewStage else { return }
+        if isOpen, self.host !== host { close() }
+        self.host = host
+        self.stage = stage
         self.closePanel = closePanel
-        let isFirst = !isOpen
-        isOpen = true
-        show(request)
-        guard isFirst else { return }
-
-        generation += 1
-        isYielding = false
-        let window = window ?? makeWindow()
-        self.window = window
-        applyTheme()
-        let target = RecordPreviewLayout.frame(panel: PanelScreenFrame(rect: place.frame), edge: edge, screen: PanelScreenFrame(rect: place.screen))
-        let start = Self.reduceMotion ? target : RecordPreviewLayout.hiddenFrame(target, edge: edge)
-        window.ignoresMouseEvents = false
-        window.alphaValue = 0
-        window.setFrame(NSRect(target), display: true)
-        window.setFrameOrigin(NSRect(start).origin)
-        window.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Self.reduceMotion ? 0.08 : 0.16
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
-            window.animator().alphaValue = 1
-            window.animator().setFrame(NSRect(target), display: false)
+        if !isOpen {
+            isOpen = true
+            isPresented = false
+            isYielding = false
+            generation += 1
         }
+        show(request)
     }
 
     /// 选中了另一条，或者搜索词变了。
-    func update(_ request: Request) {
-        guard isOpen else { return }
+    func update(_ request: Request, from place: Place) {
+        guard isOpen(from: place) else { return }
         show(request)
     }
 
@@ -95,14 +115,16 @@ final class RecordPreviewController {
         loading = nil
         shown = nil
         closePanel = {}
-        guard let window else { return model.clear() }
+        hideControls()
+        guard let window, let stage, isPresented else { return model.clear() }
+        isPresented = false
         window.ignoresMouseEvents = true
-        let frame = NSRect(Self.reduceMotion ? PanelScreenFrame(rect: window.frame) : RecordPreviewLayout.hiddenFrame(PanelScreenFrame(rect: window.frame), edge: edge))
+        let current = PanelScreenFrame(rect: window.frame)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.reduceMotion ? 0.08 : 0.125
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 1, 1)
             window.animator().alphaValue = 0
-            window.animator().setFrame(frame, display: false)
+            window.animator().setFrame(NSRect(Self.reduceMotion ? current : stage.hidden(current)), display: false)
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.generation == mine else { return }
@@ -124,8 +146,8 @@ final class RecordPreviewController {
     }
 
     /// 拎着卡片往别处拖时预览让开，露出下面的应用。
-    func setYielding(_ yielding: Bool) {
-        guard isOpen, isYielding != yielding, let window else { return }
+    func setYielding(_ yielding: Bool, from place: Place) {
+        guard isOpen(from: place), isYielding != yielding, let window else { return }
         isYielding = yielding
         window.ignoresMouseEvents = yielding
         NSAnimationContext.runAnimationGroup { context in
@@ -138,22 +160,142 @@ final class RecordPreviewController {
     func applyTheme() {
         guard let window else { return }
         window.appearance = PanelTheme.nsAppearance
-        container?.applyTheme()
+        updateBacking()
         window.invalidateShadow()
         if isOpen, case .text = model.content { reload() }
     }
 
-    private static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private func makeWindow() -> RecordPreviewWindow {
         let window = RecordPreviewWindow()
         window.onPress = { [weak self] in self?.host?.takeKeyIfVisible() }
+        window.onPointer = { [weak self] in self?.pointerMoved($0) }
         let hosting = NSHostingView(rootView: RecordPreviewView(model: model))
         hosting.sizingOptions = []
-        let container = PanelVibrancyContainerView(hostingView: hosting)
+        let container = PanelVibrancyContainerView(hostingView: hosting, cornerRadiusOverride: RecordPreviewView.corner)
+        container.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: window, userInfo: nil
+        ))
         self.container = container
         window.contentView = container
         return window
+    }
+
+    /// 图片自己就是画面，后面不垫玻璃，免得四周露出一圈。
+    private func updateBacking() {
+        container?.cornerOverride = RecordPreviewView.corner
+        container?.applyTheme(isSuppressed: model.content.isImage)
+    }
+
+    // MARK: - 窗口大小
+
+    /// 内容读好了：窗口变成它要的大小，再换上去。
+    private func present(_ content: RecordPreviewContent) {
+        guard let host, let stage = host.previewStage ?? stage else { return }
+        self.stage = stage
+        let window = window ?? makeWindow()
+        self.window = window
+        var content = content
+        let size = Self.fit(&content, in: stage.region, scale: host.previewScale)
+        let target = stage.frame(width: size.width, height: size.height)
+        model.anchor = stage.side
+        model.show(content, size: CGSize(width: target.width, height: target.height))
+        updateBacking()
+        guard !isPresented else {
+            guard window.frame != NSRect(target) else { return }
+            return move(window, to: target, duration: 0.18)
+        }
+        isPresented = true
+        window.appearance = PanelTheme.nsAppearance
+        window.level = host.previewLevel
+        window.ignoresMouseEvents = false
+        window.alphaValue = 0
+        window.setFrame(NSRect(target), display: true)
+        if !Self.reduceMotion { window.setFrameOrigin(NSRect(stage.hidden(target)).origin) }
+        window.orderFrontRegardless()
+        move(window, to: target, duration: 0.16)
+    }
+
+    private func move(_ window: NSWindow, to frame: PanelScreenFrame, duration: Double) {
+        let mine = generation
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.reduceMotion ? 0.08 : duration
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+            if !isYielding { window.animator().alphaValue = 1 }
+            if Self.reduceMotion { window.setFrame(NSRect(frame), display: true) } else { window.animator().setFrame(NSRect(frame), display: true) }
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == mine else { return }
+                self.window?.invalidateShadow()
+            }
+        }
+    }
+
+    private static func fit(_ content: inout RecordPreviewContent, in region: PanelScreenFrame, scale: CGFloat) -> (width: Double, height: Double) {
+        switch content {
+        case .image(var image):
+            let zoom = RecordPreviewImagePolicy.zoom(
+                width: Double(image.width), height: Double(image.height), maxWidth: region.width, maxHeight: region.height, scale: scale
+            )
+            image.zoom = zoom
+            content = .image(image)
+            return imageSize(image, zoom: zoom.initial, in: region)
+        case .text(let body):
+            return RecordPreviewTextView.fittingSize(of: body, maxWidth: min(region.width, RecordPreviewLayout.textWidth), maxHeight: region.height)
+        case .files(let paths, let summary):
+            let size = NSHostingView(rootView: RecordPreviewFiles(paths: paths, summary: summary, controller: nil)).fittingSize
+            return (size.width, size.height)
+        case .none, .message: return (320, 160)
+        }
+    }
+
+    private static func imageSize(_ image: RecordPreviewImage, zoom: Double, in region: PanelScreenFrame) -> (width: Double, height: Double) {
+        RecordPreviewImagePolicy.windowSize(width: Double(image.width), height: Double(image.height), zoom: zoom, maxWidth: region.width, maxHeight: region.height)
+    }
+
+    /// 用户放大、缩小图片时窗口立刻跟上。
+    func resize(for image: RecordPreviewImage, zoom: Double) {
+        guard isOpen, isPresented, let window, let stage else { return }
+        let size = Self.imageSize(image, zoom: zoom, in: stage.region)
+        let frame = NSRect(stage.frame(width: size.width, height: size.height))
+        guard window.frame != frame else { return }
+        // 打开的动画还没走完时，先让它停下。
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            window.animator().setFrame(frame, display: false)
+        }
+        window.setFrame(frame, display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    // MARK: - 浮在内容上的按钮
+
+    /// 鼠标动了才出现，停下一会儿就收起，不挡着看。
+    private func pointerMoved(_ location: NSPoint?) {
+        guard isOpen, let window, let location else { return hideControls() }
+        let strip = 56.0
+        let isOnControls = model.anchor == .above ? location.y < strip : location.y > window.frame.height - strip
+        showControls(for: isOnControls ? nil : 1.6)
+    }
+
+    /// - Parameter seconds: 为空表示一直显示，直到鼠标移开。
+    func showControls(for seconds: Double?) {
+        controlsTimer?.cancel()
+        controlsTimer = nil
+        if !model.showsControls { model.showsControls = true }
+        guard let seconds else { return }
+        controlsTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.hideControls()
+        }
+    }
+
+    private func hideControls() {
+        controlsTimer?.cancel()
+        controlsTimer = nil
+        if model.showsControls { model.showsControls = false }
     }
 
     // MARK: - 按键
@@ -164,12 +306,19 @@ final class RecordPreviewController {
         switch action {
         case .toggle: break
         case .close: close()
-        case .zoomIn: model.surface?.zoom(.larger)
-        case .zoomOut: model.surface?.zoom(.smaller)
-        case .zoomToFit: model.surface?.zoom(.fit)
+        case .zoomIn: zoom(.larger)
+        case .zoomOut: zoom(.smaller)
+        case .zoomToFit: zoom(.fit)
         case .copySelection: model.surface?.copySelection()
         case .scroll(let step): model.surface?.scroll(step)
         }
+    }
+
+    /// 用按键缩放时鼠标不在窗口上，把倍数亮出来看一眼。
+    private func zoom(_ change: RecordPreviewZoomChange) {
+        guard model.content.isImage else { return }
+        model.surface?.zoom(change)
+        if controlsTimer != nil || !model.showsControls { showControls(for: 1.2) }
     }
 
     // MARK: - 内容
@@ -208,7 +357,7 @@ final class RecordPreviewController {
         loading = Task { [weak self] in
             let content = await RecordPreviewLoader.load(job)
             guard !Task.isCancelled, let self, self.isOpen, self.shown?.item.id == shown.item.id else { return }
-            self.model.show(content)
+            self.present(content)
         }
     }
 
@@ -230,7 +379,7 @@ final class RecordPreviewController {
     var debugWindow: NSWindow? { window }
     var debugState: String {
         guard isOpen else { return "closed" }
-        return "open \(model.header.title) | \(model.header.detail) \(model.detail) | \(model.content.debugName) | \(model.surface?.debugState ?? "-")"
+        return "open \(model.header.fileName) | \(model.header.detail) \(model.detail) | \(model.content.debugName) | \(model.surface?.debugState ?? "-")"
     }
     #endif
 }
@@ -244,6 +393,8 @@ extension NSRect {
 /// 预览窗不拿焦点：搜索框的光标、方向键和回车都留在历史面板里。
 final class RecordPreviewWindow: NSPanel {
     var onPress: () -> Void = {}
+    /// 鼠标在窗口里动了；移出去时为空。
+    var onPointer: (NSPoint?) -> Void = { _ in }
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -260,6 +411,9 @@ final class RecordPreviewWindow: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func mouseMoved(with event: NSEvent) { onPointer(event.locationInWindow) }
+    override func mouseExited(with _: NSEvent) { onPointer(nil) }
 
     override func sendEvent(_ event: NSEvent) {
         super.sendEvent(event)

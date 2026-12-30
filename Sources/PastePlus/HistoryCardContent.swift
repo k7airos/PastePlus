@@ -256,3 +256,15 @@ struct HistoryCardPreviewButton: View {
             .help(L("预览（空格）", "Preview (Space)"))
     }
 }
+
+/// 小面板里的眼睛。压在文字或图片上面，所以带实色底。
+struct CompactPreviewButton: View {
+    var body: some View {
+        Image(appSymbol: "eye", pointSize: 13)
+            .foregroundStyle(PanelDesign.textPrimary)
+            .frame(width: PanelDesign.hitTargetMicro, height: PanelDesign.hitTargetMicro)
+            .background(ViewportBackdropColor.solid(PanelDesign.bgElevated), in: PanelChromeShape(role: .control, corner: PanelDesign.tileCorner))
+            .overlay(PanelChromeBorder(role: .control, color: PanelDesign.borderSubtle, calibrationColor: PanelDesign.accent, corner: PanelDesign.tileCorner))
+            .help(L("预览（空格）", "Preview (Space)"))
+    }
+}
