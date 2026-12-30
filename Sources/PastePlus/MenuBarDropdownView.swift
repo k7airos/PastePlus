@@ -397,6 +397,7 @@ struct MenuBarDropdownView: View {
             folderEditor = nil
             return true
         }
+        if handleDeviceBarKey(event) { return true }
         if handlePreviewKey(event) { return true }
         let modifiers = event.modifierFlags
             .intersection(.deviceIndependentFlagsMask)
@@ -552,6 +553,7 @@ struct MenuBarDropdownView: View {
         DropdownPreviewFollower(
             itemID: selectedItemID, query: appliedQuery, isLoaded: isSelectedPageLoaded, isBlocked: isPreviewBlocked, isDragging: dragState.lifted != nil
         ) {
+            DeviceBar.shared.selectionChanged(on: .dropdown) { [selectedItem?.record].compactMap(\.self) }
             let preview = RecordPreviewController.shared
             guard preview.isOpen(from: .dropdown), isPanelVisible else { return }
             if !isPreviewBlocked, let item = selectedItem { return preview.update(.init(item: item, query: appliedQuery), from: .dropdown) }
@@ -559,6 +561,17 @@ struct MenuBarDropdownView: View {
             if !isPreviewBlocked, !isSelectedPageLoaded { return }
             preview.close()
         }
+    }
+
+    /// ⌘↑ 打开设备栏。上键在这里要用来选上一条。
+    private func handleDeviceBarKey(_ event: NSEvent) -> Bool {
+        let bar = DeviceBar.shared
+        guard bar.isChoosing(from: .dropdown) || !isPreviewBlocked && (!event.isEditingText || focusedField == .search) else { return false }
+        return bar.handleKey(event, from: .dropdown, takesPlainUp: false, records: {
+            // 还没有高亮时，先亮出要发的是哪一条。
+            if !showsKeyboardSelection { showsKeyboardSelection = true }
+            return [selectedItem?.record].compactMap(\.self)
+        })
     }
 
     private func handlePreviewKey(_ event: NSEvent) -> Bool {

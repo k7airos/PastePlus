@@ -172,6 +172,7 @@ struct PastePlusCoreBehaviorTests {
         clotheslineDropPolicyDecidesOutcome()
         deviceBarFitsItsPanel()
         deviceBarFindsTheDeviceUnderThePointer()
+        deviceBarKeys()
         clotheslineDragSessionTrackerValidatesActiveSession()
         clotheslineDoubleClickIgnoresMissingClickCount()
         clotheslineRodAnchorsAlignWithCells()
@@ -3740,6 +3741,44 @@ struct PastePlusCoreBehaviorTests {
         expectEqual(layout.chip(at: PanelPoint(x: first.x + 4, y: first.maxY + DeviceBarLayout.reach - 1)), 0, "稍微偏出一点也算")
         expectEqual(layout.chip(at: PanelPoint(x: first.x + 4, y: first.maxY + DeviceBarLayout.reach + 1)), nil)
         expectEqual(DeviceBarLayout.shared(count: 0, width: 320, height: 74).chip(at: PanelPoint(x: 0, y: 0)), nil)
+    }
+
+    private static func deviceBarKeys() {
+        typealias Keys = DeviceBarKeys
+        // 横排的面板认 ↑ 和 ⌘↑，竖排的列表只认 ⌘↑；⌥↑ 是滚动预览。
+        expectTrue(Keys.opens(keyCode: 126, modifiers: [], takesPlainUp: true))
+        expectFalse(Keys.opens(keyCode: 126, modifiers: [], takesPlainUp: false), "小面板的上键要用来选上一条")
+        for plain in [true, false] {
+            expectTrue(Keys.opens(keyCode: 126, modifiers: .command, takesPlainUp: plain))
+            expectFalse(Keys.opens(keyCode: 126, modifiers: .option, takesPlainUp: plain))
+            expectFalse(Keys.opens(keyCode: 125, modifiers: .command, takesPlainUp: plain))
+        }
+
+        func action(_ code: UInt16, _ text: String? = nil, _ modifiers: RecordPreviewKeys.Modifiers = []) -> Keys.Action {
+            Keys.action(keyCode: code, modifiers: modifiers, characters: text, count: 3)
+        }
+        expectEqual(action(123), .previous)
+        expectEqual(action(124), .next)
+        expectEqual(action(36), .send)
+        expectEqual(action(125), .close)
+        expectEqual(action(53), .close)
+        expectEqual(action(126), .ignore, "按住上键不放时设备栏留着")
+        expectEqual(action(126, nil, .command), .ignore)
+        expectEqual(action(18, "1"), .sendTo(0))
+        expectEqual(action(85, "3"), .sendTo(2))
+        expectEqual(action(19, "é"), .sendTo(1), "法语键盘")
+        // 没有第四台，数字和字母照常打进搜索框；带修饰键的仍归面板。
+        for (code, text) in [(UInt16(21), "4"), (29, "0"), (0, "a"), (49, " "), (48, "\t")] { expectEqual(action(code, text), .leave) }
+        expectEqual(action(18, "1", .command), .leave)
+        expectEqual(action(36, nil, .shift), .leave)
+
+        expectEqual(Keys.initial(ready: [true, true, false], last: 1), 1)
+        expectEqual(Keys.initial(ready: [false, true, true], last: 0), 1, "上次那台离线就换一台")
+        expectEqual(Keys.initial(ready: [false, false], last: 0), nil)
+        expectEqual(Keys.step(from: 0, by: 1, ready: [true, false, true]), 2, "跳过收不到的")
+        expectEqual(Keys.step(from: 2, by: 1, ready: [true, false, true]), 2)
+        expectEqual(Keys.step(from: 0, by: 1, ready: [true, false]), 0)
+        expectEqual(Keys.step(from: nil, by: 1, ready: [false, true]), 1)
     }
 
     private static func clotheslineDragSessionTrackerValidatesActiveSession() {

@@ -56,6 +56,26 @@ extension HistoryPanelViewModel {
     }
 }
 
+extension HistoryPanelViewModel {
+    /// 键盘发送的内容：勾选了就是勾选的那些，否则是选中的这一条。
+    private var deviceBarRecords: [ClipboardRecord] {
+        isMultiSelecting ? multiSelectedInOrder : [selectedRecord].compactMap(\.self)
+    }
+
+    /// ↑ 或 ⌘↑ 打开设备栏。卡片横着排，上键原来和左键一样，让给它不影响选卡片。
+    func handleDeviceBarKey(_ event: NSEvent) -> Bool {
+        let isBusy = event.isEditingText && !isSearchFocused || inspectorMode != nil || openFolderID != nil
+        guard !isBusy || DeviceBar.shared.isChoosing(from: deviceBarHost) else { return false }
+        return DeviceBar.shared.handleKey(event, from: deviceBarHost, takesPlainUp: true, records: { deviceBarRecords }) { [weak self] in
+            if self?.isMultiSelecting == true { self?.exitMultiSelect() }
+        }
+    }
+
+    func syncDeviceBar() {
+        DeviceBar.shared.selectionChanged(on: deviceBarHost) { deviceBarRecords }
+    }
+}
+
 /// 多选操作条上的按钮，加入同步以后才有。
 struct MultiSelectDeviceButton: View {
     @ObservedObject var model: HistoryPanelViewModel
@@ -72,7 +92,7 @@ struct MultiSelectDeviceButton: View {
             }
             .buttonStyle(CapsuleActionButtonStyle())
             .disabled(model.multiSelection.isEmpty || !targets.contains(where: \.takesDeliveries))
-            .help(targets.contains(where: \.takesDeliveries) ? L("也可以直接把勾选的卡片拖到设备上", "You can also drag the selected cards onto a device") : targets[0].deliveryObstacle ?? "")
+            .help(targets.contains(where: \.takesDeliveries) ? L("也可以按 ↑，或者把勾选的卡片拖到设备上", "You can also press ↑, or drag the selected cards onto a device") : targets[0].deliveryObstacle ?? "")
         }
     }
 }

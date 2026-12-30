@@ -40,6 +40,13 @@ final class DeviceBar {
     /// 每次出现或收起都加一，晚到的收尾动作据此作废。
     private var generation = 0
     private var statusObservation: AnyCancellable?
+    /// 正在用键盘挑设备。为空时设备栏归拖拽和右键发送用。
+    private var choice: Choice?
+
+    private struct Choice {
+        var records: [ClipboardRecord]
+        var onSent: () -> Void
+    }
 
     private struct Weak<Value: AnyObject> { weak var value: Value? }
 
@@ -122,6 +129,7 @@ final class DeviceBar {
     fileprivate func release(at point: PanelPoint) -> CGRect? {
         guard let lift, let chip = chip(at: point), chip.obstacle == nil else { return nil }
         drop = .sent
+        remember(chip.id)
         follow(SyncController.shared.send(lift.records, to: chip.id))
         return DeviceBarModel.icon(in: chip.frame, style: model.layout.style)
     }
@@ -139,6 +147,7 @@ final class DeviceBar {
             return
         }
         handOver()
+        remember(device)
         let delivery = sync.send(records, to: device)
         guard let host, let window = window(of: host) else { return sync.hud.follow(delivery) }
         self.host = host
@@ -146,14 +155,22 @@ final class DeviceBar {
         let card = records.lazy.compactMap { DragSourceNSView.card($0.id, in: window) }.first
         present([target], on: host, count: records.count, acceptsDrops: false, hasBackdrop: host == .clothesline)
         follow(delivery)
-        guard let panel, let chip = model.chips.first, let card, let picture = card.view.snapshot(),
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        if let chip = model.chips.first { fly(card, to: chip, count: records.count) }
+    }
+
+    /// 卡片从原处飞进设备的图标。
+    private func fly(_ card: (frame: NSRect, view: DragSourceNSView)?, to chip: DeviceBarModel.Chip, count: Int) {
+        guard let panel, let card, let picture = card.view.snapshot(), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let icon = DeviceBarModel.icon(in: chip.frame, style: model.layout.style)
         CardFlight.fly(
-            RecordDragImage.lifted(picture.image, corner: card.view.corner, count: records.count), from: card.frame,
+            RecordDragImage.lifted(picture.image, corner: card.view.corner, count: count), from: card.frame,
             to: NSRect(x: panel.frame.minX + icon.minX, y: panel.frame.maxY - icon.maxY, width: icon.width, height: icon.height), above: panel
         )
     }
+
+    private static let lastDeviceKey = "deviceBarLastDevice"
+
+    private func remember(_ device: String) { UserDefaults.standard.set(device, forKey: Self.lastDeviceKey) }
 
     /// 用快捷键发送。没有指定设备时发给排在最前面的那台。
     func sendFromShortcut(_ record: ClipboardRecord, to device: String?) {
@@ -167,6 +184,100 @@ final class DeviceBar {
             )
         }
         send([record], to: target.id, from: anchors.keys.first { window(of: $0) != nil })
+    }
+
+    // MARK: - 键盘
+
+    func isChoosing(from host: Host) -> Bool { choice != nil && self.host == host }
+
+    /// 面板先把按键交过来。
+    /// - Parameters:
+    ///   - takesPlainUp: 上键在这个面板里没有别的用处。
+    ///   - records: 要发的内容。没有可发的时为空，按键照常归面板。
+    ///   - onSent: 发出以后，例如退出多选。
+    /// - Returns: 这个键已经用掉了。
+    func handleKey(
+        _ event: NSEvent, from host: Host, takesPlainUp: Bool, records: () -> [ClipboardRecord], onSent: @escaping () -> Void = {}
+    ) -> Bool {
+        let modifiers = RecordPreviewKeys.Modifiers(event.modifierFlags)
+        guard isChoosing(from: host) else {
+            guard !event.isARepeat, isAvailable, window(of: host) != nil, DeviceBarKeys.opens(keyCode: event.keyCode, modifiers: modifiers, takesPlainUp: takesPlainUp) else { return false }
+            let records = records()
+            guard !records.isEmpty else { return false }
+            choose(records, on: host, onSent: onSent)
+            return true
+        }
+        let action = DeviceBarKeys.action(
+            keyCode: event.keyCode, modifiers: modifiers, characters: event.characters, count: model.numbered
+        )
+        switch action {
+        case .previous: step(by: -1)
+        case .next: step(by: 1)
+        case .send where !event.isARepeat: sendChoice(to: model.chips.firstIndex { $0.id == model.hovered } ?? 0)
+        case .sendTo(let index) where !event.isARepeat: sendChoice(to: index)
+        case .close: close()
+        case .send, .sendTo, .ignore: break
+        case .leave:
+            close()
+            return false
+        }
+        return true
+    }
+
+    private func choose(_ records: [ClipboardRecord], on host: Host, onSent: @escaping () -> Void) {
+        handOver()
+        (self.host, lift, drop) = (host, nil, .elsewhere)
+        present(SyncController.shared.deliveryTargets, on: host, count: records.count, acceptsDrops: true, hasBackdrop: host == .clothesline, isKeyboard: true)
+        choice = Choice(records: records, onSent: onSent)
+        focusInitial()
+    }
+
+    private func focusInitial() {
+        let last = UserDefaults.standard.string(forKey: Self.lastDeviceKey)
+        focus(DeviceBarKeys.initial(ready: model.ready, last: model.chips.firstIndex { $0.id == last }))
+    }
+
+    private func step(by offset: Int) {
+        focus(DeviceBarKeys.step(from: model.chips.firstIndex { $0.id == model.hovered }, by: offset, ready: model.ready))
+    }
+
+    private func focus(_ index: Int?) {
+        model.refused = nil
+        guard let index, model.chips.indices.contains(index), model.hovered != model.chips[index].id else { return }
+        let chip = model.chips[index]
+        model.hovered = chip.id
+        announce(L("发送到\(chip.name)，按回车发送", "Send to \(chip.name). Press Return to send"))
+    }
+
+    private func sendChoice(to index: Int) {
+        guard let choice, let host, model.chips.indices.contains(index) else { return }
+        let chip = model.chips[index]
+        guard chip.obstacle == nil else {
+            model.refused = chip.id
+            model.refusals += 1
+            return announce("\(chip.name)\(L("，", ", "))\(chip.obstacle ?? "")")
+        }
+        self.choice = nil
+        panel?.ignoresMouseEvents = true
+        let window = window(of: host)
+        let card = window.flatMap { window in choice.records.lazy.compactMap { DragSourceNSView.card($0.id, in: window) }.first }
+        remember(chip.id)
+        follow(SyncController.shared.send(choice.records, to: chip.id))
+        fly(card, to: chip, count: choice.records.count)
+        choice.onSent()
+    }
+
+    /// 用键盘打开以后，鼠标直接点一台也行。
+    fileprivate func click(at point: PanelPoint) {
+        guard choice != nil, let index = model.layout.chip(at: point) else { return }
+        focus(model.ready.indices.contains(index) && model.ready[index] ? index : nil)
+        sendChoice(to: index)
+    }
+
+    /// 选中的内容变了，再发就不是刚才那条了。
+    func selectionChanged(on host: Host, records: () -> [ClipboardRecord]) {
+        guard isChoosing(from: host), let choice, records().map(\.id) != choice.records.map(\.id) else { return }
+        close()
     }
 
     // MARK: - 发送以后
@@ -225,7 +336,10 @@ final class DeviceBar {
         case let .failed(reason): L("没有送到\(name)，\(reason)", "Not delivered to \(name). \(reason)")
         default: nil
         }
-        guard let text else { return }
+        text.map(announce)
+    }
+
+    private func announce(_ text: String) {
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
             .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue
         ])
@@ -233,6 +347,7 @@ final class DeviceBar {
 
     /// 还没送完就要把工具栏还回去：进度转到原来的卡片上。
     private func handOver() {
+        choice = nil
         guard let delivery = current else { return }
         current = nil
         if !delivery.phase.isFinished { delivery.showsOnCards = true }
@@ -240,16 +355,16 @@ final class DeviceBar {
 
     // MARK: - 出现和收起
 
-    private func present(_ devices: [SyncDeviceStatus], on host: Host, count: Int, acceptsDrops: Bool, hasBackdrop: Bool) {
+    private func present(_ devices: [SyncDeviceStatus], on host: Host, count: Int, acceptsDrops: Bool, hasBackdrop: Bool, isKeyboard: Bool = false) {
         guard let anchor = anchors[host]?.value, let window = anchor.window else { return }
         let area = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let layout = host == .dropdown
             ? DeviceBarLayout.shared(count: devices.count, width: area.width, height: area.height)
-            : DeviceBarLayout.strip(ideals: devices.map { DeviceBarModel.idealWidth($0, count: count) }, available: area.width, chipHeight: 36)
+            : DeviceBarLayout.strip(ideals: devices.map { DeviceBarModel.idealWidth($0, count: count, isKeyboard: isKeyboard) }, available: area.width, chipHeight: 36)
         generation += 1
         model.reset(to: devices.prefix(layout.chips.count).enumerated().map { index, device in
             DeviceBarModel.Chip(device, frame: layout.chips[index])
-        }, layout: layout, count: count, hasBackdrop: hasBackdrop)
+        }, layout: layout, count: count, hasBackdrop: hasBackdrop, isKeyboard: isKeyboard)
 
         let panel = panel ?? DeviceBarPanel(DeviceBarView(model: model))
         self.panel = panel
@@ -269,7 +384,10 @@ final class DeviceBar {
         }
         // 拖着的时候设备上线或离线，马上跟着变。
         statusObservation = SyncController.shared.$status.sink { [weak self] status in
-            self?.model.refresh(status.devices)
+            guard let self else { return }
+            model.refresh(status.devices)
+            // 打开时一台都收不到，后来有了就亮起它。已经选好的不替人换。
+            if choice != nil, model.hovered == nil { focusInitial() }
         }
     }
 
@@ -286,6 +404,7 @@ final class DeviceBar {
 
     private func close() {
         generation += 1
+        choice = nil
         let mine = generation
         statusObservation = nil
         if cover.host != nil { cover.host = nil }
@@ -313,7 +432,7 @@ final class DeviceBar {
     #if PASTEPLUS_DEBUG_TOOLS
     var debugPanel: NSPanel? { panel }
     var debugState: String {
-        "shown=\(model.isShown) chips=\(model.chips.map(\.name)) hovered=\(model.hovered ?? "-") result=\(model.result.map { "\($0)" } ?? "-") "
+        "shown=\(model.isShown) choosing=\(choice != nil) refused=\(model.refused ?? "-") chips=\(model.chips.map(\.name)) hovered=\(model.hovered ?? "-") result=\(model.result.map { "\($0)" } ?? "-") "
             + "fraction=\(model.delivery?.fraction ?? -1)"
     }
 
@@ -413,10 +532,17 @@ private final class DeviceBarDropView: NSView {
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
 
-    private func point(_ sender: NSDraggingInfo) -> PanelPoint {
-        let location = convert(sender.draggingLocation, from: nil)
+    private func point(_ location: NSPoint) -> PanelPoint {
+        let location = convert(location, from: nil)
         return PanelPoint(x: location.x, y: location.y)
     }
+
+    private func point(_ sender: NSDraggingInfo) -> PanelPoint { point(sender.draggingLocation) }
+
+    /// 设备都画在上面的视图里，点击一律由这里接。
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { DeviceBar.shared.click(at: point(event.locationInWindow)) }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
