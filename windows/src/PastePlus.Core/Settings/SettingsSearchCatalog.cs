@@ -202,6 +202,16 @@ public static class SettingsSearchCatalog
             ExpandAdvanced: true,
             TargetId: "in_panel_shortcuts"),
         new(
+            Id: "key.pin_double_click",
+            SectionId: "hotkeys",
+            SectionTitle: SectionTitle("hotkeys"),
+            GroupTitle: L("高级设置 · 钉图", "Advanced · Pins"),
+            Title: L("钉图双击行为", "Pin Double-Click Action"),
+            Summary: L("自定义左键双击钉图时执行的动作，右键菜单同步标注", "Customize what happens when double-clicking a pin; annotated in its context menu"),
+            Keywords: "shortcuts hotkeys 快捷键 pin double click action reedit close actual size copy download save ocr click through none 钉图 贴图 图钉 双击 重新编辑 编辑标注 关闭 原始尺寸 100% 复制 下载 另存 识别文字 穿透 无操作",
+            ExpandAdvanced: true,
+            TargetId: "shortcuts_pin_double_click"),
+        new(
             Id: "key.quick_actions",
             SectionId: "hotkeys",
             SectionTitle: SectionTitle("hotkeys"),

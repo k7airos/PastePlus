@@ -318,6 +318,7 @@ internal sealed class DebugControlRouter
             ["historyPanelStyle"] = settings.HistoryPanelStyle.ToString(),
             ["openTodoInHistoryPanel"] = settings.OpenTodoInHistoryPanel,
             ["autoHidePanels"] = settings.AutoHidePanels,
+            ["pinDoubleClickAction"] = settings.PinDoubleClickAction.RawValue(),
             ["counts"] = new JsonObject
             {
                 ["records"] = usage.RecordCount,
@@ -367,6 +368,11 @@ internal sealed class DebugControlRouter
             if (UiTreeOptions.ReadBool(parameters, "autoHideEnabled") is { } autoHide)
             {
                 next = next with { AutoHidePanels = autoHide };
+            }
+            if (UiTreeOptions.ReadString(parameters, "pinDoubleClickAction") is { } pinDoubleClickRaw
+                && PinDoubleClickPolicy.TryParse(pinDoubleClickRaw, out var pinDoubleClickAction))
+            {
+                next = next with { PinDoubleClickAction = pinDoubleClickAction };
             }
             if (parameters.ContainsKey("surfaceOpacity"))
             {

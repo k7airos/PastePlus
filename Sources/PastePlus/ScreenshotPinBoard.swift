@@ -1579,14 +1579,23 @@ final class PinnedScreenshotWindow: NSPanel {
         orderFrontRegardless()
         makeKey()
 
-        // 可编辑图片贴图双击打开标注编辑器；其余贴图双击恢复原始尺寸。
+        // 按用户配置的钉图双击行为动态派发；处于鼠标穿透、按住修饰键或模态/菜单打开时不误触。
         if event.clickCount == 2 {
-            if let payload = editablePayload, isImageContent {
-                onEditRequested?(payload)
-            } else {
-                resetZoomToActualSize()
+            let configuredAction = appState?.settings.pinDoubleClickAction ?? .default
+            let relevantModifiers = event.modifierFlags.intersection([.command, .option, .control])
+            let resolution = PinDoubleClickPolicy.resolve(
+                configuredAction: configuredAction,
+                isClickThrough: isClickThrough,
+                hasModifierKeys: !relevantModifiers.isEmpty,
+                isModalOrMenuOpen: isContextMenuOpen || activeSavePanel != nil,
+                isEditableImage: editablePayload != nil && isImageContent,
+                isImageContent: isImageContent,
+                isOCRSupported: ScreenshotOCRService.isSupported,
+                nonEditableEditFallbackToSmartMagnify: false
+            )
+            if handleDoubleClickResolution(resolution) {
+                return
             }
-            return
         }
 
         isDragging = true
@@ -1716,22 +1725,59 @@ final class PinnedScreenshotWindow: NSPanel {
         NSMenu.popUpContextMenu(menu, with: event, for: contentView ?? imageView)
     }
 
+    private func handleDoubleClickResolution(_ resolution: PinDoubleClickResolution) -> Bool {
+        switch resolution {
+        case .editAnnotations:
+            guard let payload = editablePayload, isImageContent else { return false }
+            onEditRequested?(payload)
+            return true
+        case .closePin:
+            closeClicked()
+            return true
+        case .actualSize, .smartMagnifyFallback:
+            resetZoomToActualSize()
+            return true
+        case .copy:
+            performCopy(liveRecord: resolveLiveRecord())
+            return true
+        case .download:
+            performDirectDownload(liveRecord: resolveLiveRecord())
+            return true
+        case .saveAs:
+            performSaveAs(liveRecord: resolveLiveRecord())
+            return true
+        case .recognizeText:
+            performOCR(liveRecord: resolveLiveRecord())
+            return true
+        case .toggleClickThrough:
+            setClickThrough(!isClickThrough, showFeedback: true)
+            return true
+        case .ignored:
+            return false
+        }
+    }
+
     private func buildMenuEntries(liveRecord: ClipboardRecord?) -> [HistoryMenuEntry] {
+        let doubleClickAction = appState?.settings.pinDoubleClickAction ?? .default
+        func menuTitle(_ base: String, for action: PinDoubleClickAction) -> String {
+            PinDoubleClickPolicy.menuTitle(base, itemAction: action, configuredAction: doubleClickAction)
+        }
+
         // Group 1 — Content actions
         var entries: [HistoryMenuEntry] = [
-            .action(L("复制", "Copy"), symbol: "doc.on.doc") { [weak self] in
+            .action(menuTitle(L("复制", "Copy"), for: .copy), symbol: "doc.on.doc") { [weak self] in
                 self?.performCopy(liveRecord: liveRecord)
             },
-            .action(L("下载", "Download"), symbol: "arrow.down.circle") { [weak self] in
+            .action(menuTitle(L("下载", "Download"), for: .download), symbol: "arrow.down.circle") { [weak self] in
                 self?.performDirectDownload(liveRecord: liveRecord)
             },
-            .action(L("另存为…", "Save As…"), symbol: "square.and.arrow.down") { [weak self] in
+            .action(menuTitle(L("另存为…", "Save As…"), for: .saveAs), symbol: "square.and.arrow.down") { [weak self] in
                 self?.performSaveAs(liveRecord: liveRecord)
             }
         ]
 
         if isImageContent && ScreenshotOCRService.isSupported {
-            entries.append(.action(L("识别文字", "Recognize Text (OCR)"), symbol: "text.viewfinder") { [weak self] in
+            entries.append(.action(menuTitle(L("识别文字", "Recognize Text (OCR)"), for: .recognizeText), symbol: "text.viewfinder") { [weak self] in
                 self?.performOCR(liveRecord: liveRecord)
             })
         }
@@ -1782,7 +1828,7 @@ final class PinnedScreenshotWindow: NSPanel {
         // Group 3 — Pin view controls (Edit, Opacity, Click-Through, Zoom, Reopen Closed)
         entries.append(.separator)
         if let payload = editablePayload, isImageContent {
-            entries.append(.action(L("编辑标注", "Edit Annotations"), symbol: "square.and.pencil") { [weak self] in
+            entries.append(.action(menuTitle(L("编辑标注", "Edit Annotations"), for: .editAnnotations), symbol: "square.and.pencil") { [weak self] in
                 self?.onEditRequested?(payload)
             })
         }
@@ -1800,15 +1846,15 @@ final class PinnedScreenshotWindow: NSPanel {
             }
         ))
         entries.append(.action(
-            L("鼠标穿透", "Click-Through"),
+            menuTitle(L("鼠标穿透", "Click-Through"), for: .toggleClickThrough),
             symbol: isClickThrough ? "hand.raised.slash.fill" : "hand.raised.slash",
             isChecked: isClickThrough
         ) { [weak self] in
             guard let self else { return }
             self.setClickThrough(!self.isClickThrough, showFeedback: true)
         })
-        if abs(zoomScale - 1) > 0.01 {
-            entries.append(.action(L("恢复原始尺寸 (100%)", "Actual Size (100%)"), symbol: "1.magnifyingglass") { [weak self] in
+        if abs(zoomScale - 1) > 0.01 || doubleClickAction == .actualSize {
+            entries.append(.action(menuTitle(L("恢复原始尺寸 (100%)", "Actual Size (100%)"), for: .actualSize), symbol: "1.magnifyingglass") { [weak self] in
                 self?.resetZoomToActualSize()
             })
         }
@@ -1833,7 +1879,7 @@ final class PinnedScreenshotWindow: NSPanel {
                 self?.performDeleteFromHistoryAndClose(record)
             })
         }
-        entries.append(.action(L("关闭图钉", "Close Pin"), symbol: "xmark") { [weak self] in
+        entries.append(.action(menuTitle(L("关闭图钉", "Close Pin"), for: .closePin), symbol: "xmark") { [weak self] in
             self?.closeClicked()
         })
 
