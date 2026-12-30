@@ -310,6 +310,10 @@
     - **双击派发与交互边界**：`PinWindow` 按最新配置动态派发左键双击，在点击穿透态、按住修饰键（Ctrl/Alt/Win）、右键菜单/新建收藏夹浮层打开或触控捏合中安全拦截不误触，触发前释放拖拽与指针捕获；默认「重新编辑」在不可编辑钉图上保持原有 100%↔150% 智能缩放回落，非图片钉图配置 OCR 时安全忽略。
     - **右键菜单动态标注**：`PinDoubleClickPolicy.FormatMenuTitle` 按菜单项原文本与快捷键提示动态拼接（带快捷键项合并至同一对括号，如 `关闭钉图（Esc / 双击）` / `Close Pin (Esc / Double-click)`；无快捷键项直接追加 `下载（双击）` / `Download (Double-click)`，无重复括号；设为「无操作」时不标注），切换设置后已打开的钉图下次右键立即生效。
     - **验证状态**：macOS 上 `PastePlusCoreBehaviorTests`、`swift build --product PastePlus` 与 `bash windows/scripts/check-on-mac.sh`（`PastePlus.Tests` **1434/1434**，Debug/Release/DebugCli/MediaChecks 0 警告 0 错误）全绿通过；Windows 11 x64 真机跑通 `PastePlus.Tests` **1434/1434** 与隔离调试桌面端实机验证（中英文设置页排版与下拉切换、已打开钉图切换设置后右键菜单即时更新 `关闭钉图（Esc / 双击）` / `Download (Double-click)` / 无操作去标注，以及双击 `none` 保持打开、`closePin` 立即关闭）。
+45. **双端大图预览内存回收修复（`windows-v0.26.2` / build `68`，提交 `ecce556`）**：
+    - **`RecordPreviewWindow` 显式释放原生位图**：跟踪高清大图解码与文件缩略图创建的 `SoftwareBitmapSource`，在 `ClearContent()`、`Present()` 切图、`Destroy()` 及异步解码/缩略图取消与过时分支中先将 `Image.Source = null` 解绑再显式调用 `Dispose()`，避免最高 40MP 原生表面依赖 Gen2 GC/Finalizer 滞留；并接入 `LiveObjects.Track("预览")` 与完整事件/引用清理。
+    - **`RecordPreviewController` 3 秒静置销毁与内存修剪**：新增 `RecordPreviewIdleReleaseState` 状态机，关闭预览且退场完成后 3 秒内未重开时自动销毁预览窗并触发 `MemoryTrim.Schedule()`（即使历史面板/托盘保持打开或钉住）；3 秒内重开立即取消计时器无缝复用窗口，宿主面板隐藏满 2 秒提前释放时自动作废旧令牌。
+    - **验证状态**：macOS 上 `bash windows/scripts/check-on-mac.sh` 全绿通过（`PastePlus.Tests` **1435/1435**，新增 `IdleWindowReleaseStateSchedulesCancelsAndPreventsDoubleDestroy`，Debug/Release/DebugCli/MediaChecks 0 警告 0 错误）；Windows 11 x64 真机跑通 `PastePlus.Tests` **1435/1435**、Native AOT Release 正式版编译（`scripts\build.ps1`）及隔离调试桌面端大图预览实机回归（3 张 4800×3200 PNG 放大/切图峰值 Private 407.0 MB，3 秒内秒重开正常，仅关预览保留历史面板 3 秒静置后预览窗自动销毁且触发 `MemoryTrim` 回落至 105.9 MB、托管堆 62.8 MB → 1.2 MB、`LiveObjects` 0 泄漏、日志 0 `[ERROR]`）。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
