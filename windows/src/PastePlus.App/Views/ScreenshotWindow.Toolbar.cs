@@ -103,8 +103,8 @@ internal sealed partial class ScreenshotWindow
         }
 
         var history = Group();
-        _undoButton = _chrome.ToolButton(LineIcons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText()) { _document.Undo(); Redraw(); } });
-        _redoButton = _chrome.ToolButton(LineIcons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText()) { _document.Redo(); Redraw(); } });
+        _undoButton = _chrome.ToolButton(LineIcons.Undo, L("撤销：撤回上一步标注（Ctrl+Z）", "Undo: revert last annotation (Ctrl+Z)"), () => { if (CommitText(focus: true)) { _document.Undo(); Redraw(); } });
+        _redoButton = _chrome.ToolButton(LineIcons.Redo, L("重做：恢复已撤销的标注（Ctrl+Y / Ctrl+Shift+Z）", "Redo: restore undone annotation (Ctrl+Y / Ctrl+Shift+Z)"), () => { if (CommitText(focus: true)) { _document.Redo(); Redraw(); } });
         history.Children.Add(_undoButton.Element);
         history.Children.Add(_redoButton.Element);
 
@@ -679,7 +679,7 @@ internal sealed partial class ScreenshotWindow
 
     private Border NumberChip() => _chrome.ToggleChip(_chrome.Text("①", 12, _numbered ? _palette.Accent : _chrome.LabelColor), L("序号", "Number"), _numbered, value =>
     {
-        if (!CommitText()) return;
+        if (!CommitText(focus: true)) return;
         _numbered = value;
         SaveAnnotationPreferences();
         BuildOptions();
@@ -729,7 +729,7 @@ internal sealed partial class ScreenshotWindow
 
     private void TogglePicker()
     {
-        if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText()) return;
+        if (_closing || _saving || _modalDialogOpen || !_locked || !CommitText(focus: true)) return;
         ExitOcrMode();
         CloseRecordSettings();
         CloseAppearance();
