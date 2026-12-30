@@ -1228,7 +1228,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         var button = ItemButton(content, padding: 10);
         var idx = _items.Count;
         var previewItem = RecordPreviewItem.FromTodo(todo, DateTimeOffset.Now);
-        if (_preview is not null) button.BodyHost.Children[0] = WithCompactPreviewEye(button, content, () => idx, bottomRight: false);
+        if (_preview is not null) AttachCompactPreviewEye(button, () => idx, bottomRight: false);
         AutomationProperties.SetName(button, todo.Title);
         button.Click += async (_, _) => await Toggle();
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items =>
@@ -1298,7 +1298,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         var button = ItemButton(content, padding: 0, fullSelectionBorder: true);
         var idx = _items.Count;
         var previewItem = RecordPreviewItem.FromQr(qr, path, DateTimeOffset.Now);
-        if (_preview is not null) button.BodyHost.Children[0] = WithCompactPreviewEye(button, content, () => idx, bottomRight: true);
+        if (_preview is not null) AttachCompactPreviewEye(button, () => idx, bottomRight: true);
         button.Height = TrayPanelLayout.TileSide;
         button.SetTooltip(qr.Content.Length > 200 ? qr.Content[..200] : qr.Content, syncAutomationName: false);
         AutomationProperties.SetName(button, L("复制二维码，", "Copy QR code, ") + qr.Content);
@@ -1330,7 +1330,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
         var idx = _items.Count;
         var button = ItemButton(content, padding, stateHook, fullSelectionBorder);
         var bottomRight = _tab is HistoryTab.Image or HistoryTab.Favorites;
-        if (_preview is not null) button.BodyHost.Children[0] = WithCompactPreviewEye(button, content, () => idx, bottomRight);
+        if (_preview is not null) AttachCompactPreviewEye(button, () => idx, bottomRight);
         AutomationProperties.SetName(button, record.Preview.Length > 120 ? record.Preview[..120] : record.Preview);
         button.Click += async (_, _) => await PasteAsync(record, stripFormatting: IsDown(VirtualKey.Shift));
         button.ContextRequested += (_, args) => ShowContextMenu(button, args, items => PopulateRecordMenuItems(items, record, button, idx));

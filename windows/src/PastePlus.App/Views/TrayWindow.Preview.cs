@@ -197,6 +197,14 @@ internal sealed partial class TrayWindow : IRecordPreviewHost
     }
 
     /// <summary>小面板行和格子没有底栏，悬停时在右边（或图片/收藏格右下角）浮出一枚带实色底的小眼睛。</summary>
+    private void AttachCompactPreviewEye(SurfaceButton owner, Func<int> indexProvider, bool bottomRight)
+    {
+        if (_preview is null || owner.BodyHost.Children.Count == 0) return;
+        var content = owner.BodyHost.Children[0];
+        owner.BodyHost.Children.Clear();
+        owner.BodyHost.Children.Add(WithCompactPreviewEye(owner, content, indexProvider, bottomRight));
+    }
+
     private UIElement WithCompactPreviewEye(SurfaceButton owner, UIElement content, Func<int> indexProvider, bool bottomRight)
     {
         if (_preview is null) return content;

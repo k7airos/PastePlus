@@ -102,7 +102,7 @@ internal sealed class RecordPreviewWindow : Window
         Content = _root;
 
         var presenter = OverlappedPresenter.Create();
-        presenter.SetBorderAndTitleBar(false, false);
+        presenter.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
         presenter.IsResizable = false;
         presenter.IsMaximizable = false;
         presenter.IsMinimizable = false;
@@ -111,6 +111,7 @@ internal sealed class RecordPreviewWindow : Window
         WindowChrome.HideFromSwitchers(this);
         WindowHelper.PreventActivation(Hwnd);
         WindowHelper.SetCornerPreference(Hwnd, _palette.PanelCorner > 0);
+        WindowHelper.UseDarkTitleBar(Hwnd, _palette.IsDark);
 
         _slide = new WindowSlide(AppWindow, DispatcherQueue);
         _controlsTimer = new UiTimer(DispatcherQueue, ControlsAutoHideDelay, HideControls);
@@ -312,6 +313,7 @@ internal sealed class RecordPreviewWindow : Window
         _root.RequestedTheme = palette.ElementTheme;
         ApplySystemControlTheme(_root, palette);
         WindowHelper.SetCornerPreference(Hwnd, palette.PanelCorner > 0);
+        WindowHelper.UseDarkTitleBar(Hwnd, palette.IsDark);
 
         // 图片铺满整窗不垫亚克力（透明图后面垫 BgElevated 纯色，免得四周露出一圈）；
         // 文本/文件类复用面板同款主题底板（含 5 套形态与不透明度）。
@@ -330,8 +332,10 @@ internal sealed class RecordPreviewWindow : Window
                 : Palette.Brush(palette.BgElevated);
         }
 
-        _frameBorder.CornerRadius = new CornerRadius(palette.WindowOuterCorner);
-        _frameBorder.BorderBrush = Palette.Brush(palette.BorderSubtle);
+        // 圆角形态由 Windows 11 DWM 提供 1px 细框与阴影，不再叠加内框；直角像素/粗野主题保留外框线。
+        _frameBorder.CornerRadius = new CornerRadius(palette.PanelCorner > 0 ? 0 : palette.WindowOuterCorner);
+        _frameBorder.BorderThickness = new Thickness(palette.PanelCorner > 0 ? 0 : (isImage ? 1 : 2));
+        _frameBorder.BorderBrush = Palette.Brush(palette.Border);
     }
 
     // ───────────── 浮条（元信息 + 缩放/看原文 + 关闭） ─────────────
@@ -701,7 +705,7 @@ internal sealed class RecordPreviewWindow : Window
         {
             var probe = BuildMarkdownStack(txt.Blocks, txt.Query, maxWidth - margin, forMeasure: true);
             probe.Measure(new Size(Math.Max(120, maxWidth - margin), double.PositiveInfinity));
-            var h = Math.Clamp(Math.Ceiling(probe.DesiredSize.Height + margin), 84, maxHeight);
+            var h = Math.Clamp(Math.Ceiling(probe.DesiredSize.Height + margin + 28), 84, maxHeight);
             return (maxWidth, h);
         }
 
@@ -715,7 +719,9 @@ internal sealed class RecordPreviewWindow : Window
             MaxWidth = Math.Max(120, maxWidth - margin),
         };
         probeBlock.Measure(new Size(Math.Max(120, maxWidth - margin), double.PositiveInfinity));
-        var height = Math.Clamp(Math.Ceiling(probeBlock.DesiredSize.Height + margin), 64, maxHeight);
+        var rawHeight = Math.Ceiling(probeBlock.DesiredSize.Height + margin);
+        var extraBottom = rawHeight >= RecordPreviewLayout.CompactHeight ? 28 : 0;
+        var height = Math.Clamp(rawHeight + extraBottom, 64, maxHeight);
         var extraRight = height < RecordPreviewLayout.CompactHeight ? RecordPreviewLayout.TextInset : 0;
         var width = Math.Clamp(Math.Ceiling(probeBlock.DesiredSize.Width + 16 + margin + extraRight), RecordPreviewLayout.MinimumWidth, maxWidth);
         return (width, height);
@@ -738,9 +744,14 @@ internal sealed class RecordPreviewWindow : Window
             content = rtb;
         }
 
+        var extraBottom = (txt.IsFormatted || dipHeight >= RecordPreviewLayout.CompactHeight) ? 28 : 0;
         var container = new Border
         {
-            Padding = new Thickness(RecordPreviewLayout.TextInset),
+            Padding = new Thickness(
+                RecordPreviewLayout.TextInset,
+                RecordPreviewLayout.TextInset,
+                RecordPreviewLayout.TextInset,
+                RecordPreviewLayout.TextInset + extraBottom),
             HorizontalAlignment = HorizontalAlignment.Center,
             Width = dipWidth,
             Child = content,
