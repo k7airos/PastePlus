@@ -474,6 +474,10 @@ private struct HistoryMultiSelectingKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct HistoryPreviewButtonKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// 收藏夹卡片的网格是否打开，卡片底部据此显示「点击查看 / 已打开」。
     var historyGroupExpanded: Bool {
@@ -485,5 +489,11 @@ extension EnvironmentValues {
     var isHistoryMultiSelecting: Bool {
         get { self[HistoryMultiSelectingKey.self] }
         set { self[HistoryMultiSelectingKey.self] = newValue }
+    }
+
+    /// 鼠标停在卡片上时，右下角的字数换成预览按钮。
+    var showsHistoryPreviewButton: Bool {
+        get { self[HistoryPreviewButtonKey.self] }
+        set { self[HistoryPreviewButtonKey.self] = newValue }
     }
 }

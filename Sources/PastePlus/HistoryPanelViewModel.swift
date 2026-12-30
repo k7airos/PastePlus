@@ -49,6 +49,7 @@ final class HistoryPanelViewModel: ObservableObject {
     /// 收藏夹网格气泡的状态，三种历史形态共用同一套实现。
     let folderGrid: FolderGridState
     private var folderGridObservation: AnyCancellable?
+    private var previewObservation: AnyCancellable?
     /// 不在卡片流里的选中项（收藏夹网格里的记录）。
     var detachedSelection: HistoryPanelItem?
     /// 当前列表里每条记录的收藏夹颜色，成员卡片的色带用。
@@ -120,6 +121,10 @@ final class HistoryPanelViewModel: ObservableObject {
         // 网格状态变化时面板也要重绘（卡片上的「已打开」、气泡挂在哪张卡片上）。
         folderGridObservation = folderGrid.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        if supportsPreview {
+            // 选中项、列表、搜索词变了以后预览跟着换。没打开时只是一次布尔判断。
+            previewObservation = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.syncPreview() }
         }
         folderGrid.onPaste = { [weak self] folderID, record, stripFormatting in
             self?.activate(.member(groupID: folderID, record: record), stripFormatting: stripFormatting)
@@ -850,6 +855,8 @@ final class HistoryPanelViewModel: ObservableObject {
             return true
         }
 
+        if handlePreviewKey(event, isEscapeBlocked: isEscapeBlocked) { return true }
+
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers.contains(.command) {
             switch event.keyCode {
@@ -931,15 +938,6 @@ final class HistoryPanelViewModel: ObservableObject {
             guard modifiers.intersection([.command, .option, .control]).isEmpty else { return false }
             pasteSelectedRecord(stripFormatting: modifiers.contains(.shift))
             return selectedItem != nil
-        case 49:
-            guard let item = selectedItem else { return false }
-            if isMultiSelecting, let record = item.record {
-                toggleChecked(record, itemID: item.id)
-                return true
-            }
-            guard let summary = item.groupSummary else { return false }
-            toggleFolder(summary.id)
-            return true
         default:
             return false
         }

@@ -79,6 +79,7 @@ enum AppSymbols {
         "trash": "trash",
         "trash.fill": "trash",
         "tray": "inbox",
+        "eye": "eye",
         "eyedropper": "pipette",
         "xmark": "x",
         "xmark.circle.fill": "circle-x",

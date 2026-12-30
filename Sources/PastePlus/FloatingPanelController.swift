@@ -65,8 +65,20 @@ final class FloatingPanelController: NSObject {
     private weak var vibrancyContainer: PanelVibrancyContainerView?
     /// 自定义面板背景图启用时暂停系统毛玻璃，减少不必要的离屏混合开销。
     private var isVibrancySuppressed = false
+    /// 预览窗里点一下以后，按键仍然要送到面板。
+    func takeKeyIfVisible() {
+        guard isVisible, !panel.isKeyWindow, NSApp.isActive else { return }
+        panel.makeKey()
+    }
+
     /// 面板可见状态变化回调（包含代码隐藏与用户点击关闭按钮 / ⌘W），供宿主安排闲置销毁。
     var onVisibilityChanged: ((Bool) -> Void)?
+    /// 跟着面板一起出现的窗口（记录预览）现在的位置。点在它上面不算点到了外面。
+    var companionFrame: (() -> NSRect?)?
+    /// 开始收起时通知，不等动画结束：跟着面板的窗口要一起走。
+    var onWillHide: (() -> Void)?
+    /// 抽屉滑到位以后的位置和所在屏幕的可用区域。滑动途中 `panel.frame` 还不准。
+    private(set) var restingPlace: (frame: NSRect, screen: NSRect)?
     private nonisolated(unsafe) var menuBeginObserver: NSObjectProtocol?
     private nonisolated(unsafe) var menuEndObserver: NSObjectProtocol?
 
@@ -193,6 +205,8 @@ final class FloatingPanelController: NSObject {
     /// 彻底销毁低频副窗口（设置、拼图、未钉住待办）：断开所有监听与 SwiftUI 宿主视图，立即释放 ViewGraph 与 CoreAnimation 缓冲。
     func tearDown() {
         onVisibilityChanged = nil
+        companionFrame = nil
+        onWillHide = nil
         showProbe?.cancel()
         showProbe = nil
         transitionID = UUID()
@@ -305,7 +319,9 @@ final class FloatingPanelController: NSObject {
         guard let presentation, panel.isVisible, let screenFrame = targetScreenVisibleFrame(preferredScreen: nil) else {
             return
         }
-        panel.setFrame(drawerFrame(for: presentation, screenFrame: screenFrame), display: true)
+        let frame = drawerFrame(for: presentation, screenFrame: screenFrame)
+        restingPlace = (frame, screenFrame)
+        panel.setFrame(frame, display: true)
     }
 
     func setVibrancySuppressed(_ suppressed: Bool) {
@@ -514,6 +530,7 @@ final class FloatingPanelController: NSObject {
         // 留着会让窗口永久失去鼠标响应。
         resetDragState()
         removeMouseMoveMonitors()
+        onWillHide?()
         guard panel.isVisible else {
             setContentVisible(false)
             return
@@ -597,6 +614,7 @@ final class FloatingPanelController: NSObject {
         }
 
         let targetFrame = drawerFrame(for: presentation, screenFrame: screenFrame)
+        restingPlace = (targetFrame, screenFrame)
         guard animated else {
             panel.setFrame(targetFrame, display: true)
             panel.makeKeyAndOrderFront(nil)
@@ -805,7 +823,7 @@ final class FloatingPanelController: NSObject {
               ) else {
             return
         }
-        guard !panel.frame.contains(clickPoint) else {
+        guard !panel.frame.contains(clickPoint), companionFrame?()?.contains(clickPoint) != true else {
             return
         }
         hide(animated: true, reason: "outsideClick")
@@ -870,7 +888,8 @@ extension FloatingPanelController: NSWindowDelegate {
                       isSuspended: self.isAutoHideSuspended,
                       mouseLocation: PanelPoint(point: NSEvent.mouseLocation),
                       panelFrame: PanelScreenFrame(rect: self.panel.frame)
-                  ) else {
+                  ),
+                  self.companionFrame?()?.contains(NSEvent.mouseLocation) != true else {
                 return
             }
             self.hide(animated: true, reason: "resignKey")
@@ -995,7 +1014,7 @@ private extension PanelPoint {
     }
 }
 
-private extension PanelScreenFrame {
+extension PanelScreenFrame {
     init(rect: NSRect) {
         self.init(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
     }

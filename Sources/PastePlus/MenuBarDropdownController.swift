@@ -421,15 +421,3 @@ extension MenuBarDropdownController: NSWindowDelegate {
         }
     }
 }
-
-private extension PanelScreenFrame {
-    init(rect: NSRect) {
-        self.init(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
-    }
-}
-
-private extension NSRect {
-    init(_ frame: PanelScreenFrame) {
-        self.init(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
-    }
-}

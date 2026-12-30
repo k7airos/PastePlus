@@ -60,6 +60,10 @@ struct PastePlusCoreBehaviorTests {
         try await SyncBehaviorTests.runAll()
         if CommandLine.arguments.contains("--sync") { return }
         captureInteractionPolicies()
+        recordPreviewPlacement()
+        recordPreviewKeys()
+        recordPreviewImageSizes()
+        recordPreviewText()
         try urlTextIsClassifiedAsLink()
         try plainTextIsClassifiedAsText()
         try filePathsAreStoredAsFileRecords()
@@ -13726,5 +13730,124 @@ extension PastePlusCoreBehaviorTests {
         let counts = ["b": 2, "a": 2, "c": 5]
         let ranked = counts.stableSorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
         expectEqual(ranked.map(\.key), ["c", "a", "b"], "字典条目应按给定规则排序")
+    }
+}
+
+extension PastePlusCoreBehaviorTests {
+    private static func recordPreviewPlacement() {
+        let screen = PanelScreenFrame(x: 0, y: 0, width: 1470, height: 920)
+        let bottomPanel = PanelScreenFrame(x: 0, y: 0, width: 1470, height: 300)
+        let above = RecordPreviewLayout.frame(panel: bottomPanel, edge: .bottom, screen: screen)
+        expectEqual(above, PanelScreenFrame(x: 255, y: 312, width: 960, height: 596))
+        let topPanel = PanelScreenFrame(x: 0, y: 626, width: 1470, height: 294)
+        let below = RecordPreviewLayout.frame(panel: topPanel, edge: .top, screen: screen)
+        expectEqual(below, PanelScreenFrame(x: 255, y: 12, width: 960, height: 602))
+        expectTrue(!above.intersects(bottomPanel) && !below.intersects(topPanel), "the preview should not cover the panel")
+        // 往面板那边退：面板在下就往下，在上就往上。
+        expectEqual(RecordPreviewLayout.hiddenFrame(above, edge: .bottom).y, above.y - 16)
+        expectEqual(RecordPreviewLayout.hiddenFrame(below, edge: .top).y, below.y + 16)
+
+        // 小屏和副屏：始终留在屏幕里。
+        for (panelHeight, height) in [(300.0, 420.0), (300, 600), (500, 700)] {
+            let small = PanelScreenFrame(x: -800, y: 100, width: 800, height: height)
+            for edge in [PanelEdge.top, .bottom] {
+                let y = edge == .top ? small.maxY - panelHeight : small.y
+                let frame = RecordPreviewLayout.frame(panel: PanelScreenFrame(x: -800, y: y, width: 800, height: panelHeight), edge: edge, screen: small)
+                expectTrue(frame.x >= small.x && frame.maxX <= small.maxX && frame.y >= small.y && frame.maxY <= small.maxY, "the preview should stay on screen")
+                expectTrue(frame.height >= RecordPreviewLayout.minimumHeight, "the preview should stay readable")
+            }
+        }
+    }
+
+    private static func recordPreviewKeys() {
+        typealias Keys = RecordPreviewKeys
+        let search = Keys.Context(isOpen: false, isEditingText: true, isSearchFocused: true)
+        // 空格：搜索框空着时归卡片，有字、在别的输入框里、带修饰键时不抢。
+        expectTrue(Keys.takesSpace(modifiers: [], context: search, isSearchEmpty: true), "space with an empty search")
+        expectTrue(!Keys.takesSpace(modifiers: [], context: search, isSearchEmpty: false), "space while searching")
+        expectTrue(!Keys.takesSpace(modifiers: .shift, context: search, isSearchEmpty: true), "shift space")
+        let form = Keys.Context(isOpen: true, isEditingText: true)
+        expectTrue(!Keys.takesSpace(modifiers: [], context: form, isSearchEmpty: true), "space in a form")
+        expectTrue(Keys.takesSpace(modifiers: [], context: Keys.Context(isOpen: true), isSearchEmpty: false), "space on a card")
+
+        // ⌘Y 随时能用；没打开预览时其他按键都不归它。
+        expectEqual(Keys.action(keyCode: 16, modifiers: .command, context: search), .toggle)
+        expectEqual(Keys.action(keyCode: 16, modifiers: .command, context: form), nil)
+        for key in [UInt16(53), 24, 27, 29, 8, 116, 121] {
+            expectEqual(Keys.action(keyCode: key, modifiers: key == 53 || key > 100 ? [] : .command, context: search), nil)
+        }
+
+        var open = search
+        open.isOpen = true
+        expectEqual(Keys.action(keyCode: 53, modifiers: [], context: open), .close)
+        expectEqual(Keys.action(keyCode: 24, modifiers: [.command, .shift], context: open), .zoomIn)
+        expectEqual(Keys.action(keyCode: 27, modifiers: .command, context: open), .zoomOut)
+        expectEqual(Keys.action(keyCode: 29, modifiers: .command, context: open), .zoomToFit)
+        expectEqual(Keys.action(keyCode: 121, modifiers: [], context: open), .scroll(.pageDown))
+        expectEqual(Keys.action(keyCode: 126, modifiers: .option, context: open), .scroll(.lineUp))
+        // 面板原有的按键：方向键、回车、⌘1、⌘P、⌘D。
+        for (key, modifiers) in [(UInt16(123), Keys.Modifiers()), (124, []), (125, []), (126, []), (36, []), (36, .shift), (18, .command), (35, .command), (2, .command)] {
+            expectEqual(Keys.action(keyCode: key, modifiers: modifiers, context: open), nil)
+        }
+        // ⌘C 只在预览里选了字时接管。
+        expectEqual(Keys.action(keyCode: 8, modifiers: .command, context: open), nil)
+        open.hasSelectedText = true
+        expectEqual(Keys.action(keyCode: 8, modifiers: .command, context: open), .copySelection)
+    }
+
+    private static func recordPreviewImageSizes() {
+        typealias Policy = RecordPreviewImagePolicy
+        // 大照片：先完整显示，双击到 100%，再双击回来。
+        let photo = Policy.zoom(width: 6000, height: 4000, viewWidth: 936, viewHeight: 540, scale: 2)
+        expectTrue(!photo.isTall && photo.initial == photo.fit && abs(photo.fit - 0.135) < 0.0001, "photo should fit")
+        expectEqual(Policy.doubleClickZoom(current: photo.fit, zoom: photo), 0.5)
+        expectEqual(Policy.doubleClickZoom(current: 0.5, zoom: photo), photo.fit)
+        // 小图不放大。
+        expectEqual(Policy.zoom(width: 200, height: 100, viewWidth: 936, viewHeight: 540, scale: 2).initial, 1)
+        // 长截图按宽度铺满。
+        let long = Policy.zoom(width: 1600, height: 20_000, viewWidth: 936, viewHeight: 540, scale: 2)
+        expectTrue(long.isTall && abs(long.initial - 0.585) < 0.0001, "long screenshot should fill the width")
+
+        // 先读窗口大小，放大才读细的，最多四千万像素。
+        let first = Policy.decodeScale(width: 6000, height: 4000, zoom: photo.initial, scale: 2)
+        expectTrue(abs(first - 0.27) < 0.0001, "first read should match the window")
+        expectTrue(!Policy.needsMoreDetail(decoded: first, width: 6000, height: 4000, zoom: photo.initial, scale: 2), "no second read")
+        expectTrue(Policy.needsMoreDetail(decoded: first, width: 6000, height: 4000, zoom: 0.5, scale: 2), "zooming in needs detail")
+        let huge = Policy.decodeScale(width: 20_000, height: 10_000, zoom: .infinity, scale: 2)
+        expectTrue(20_000 * huge * 10_000 * huge <= Policy.maximumPixels * 1.001, "pixel limit")
+        expectTrue(!Policy.needsMoreDetail(decoded: huge, width: 20_000, height: 10_000, zoom: 8, scale: 2), "no endless rereads")
+
+        let tiles = Policy.tiles(length: 2500, isWhole: false)
+        expectEqual(tiles, [0..<1024, 1024..<2048, 2048..<2500])
+        expectEqual(Policy.tiles(length: 2500, isWhole: true), [0..<2500])
+        expectEqual(Policy.tiles(length: 0, isWhole: false), [])
+    }
+
+    private static func recordPreviewText() {
+        typealias Text = RecordPreviewText
+        for markdown in [
+            "# 标题\n\n一段话，有 **重点**。", "## 更新内容\n- 新增\n- 修复", "| 名称 | 价格 |\n| --- | --- |\n| A | 1 |",
+            "看这个 [链接](https://example.com)", "```swift\nlet a = 1\n```", "- [ ] 买菜\n- [x] 写代码"
+        ] { expectTrue(Text.looksLikeMarkdown(markdown), "should be Markdown: \(markdown)") }
+        for plain in [
+            "今天天气不错", "#!/bin/bash\n# 安装依赖\nnpm install\n# 启动\nnpm start", "- 一条横线开头的话", "#话题 今天",
+            "func a() {\n    let b = 1;\n    // note\n    return b;\n}", "a * b * c", "{\n  \"a\": \"[x](http://a)\",\n  \"b\": 2,\n  \"c\": 3\n}"
+        ] { expectTrue(!Text.looksLikeMarkdown(plain), "should be plain: \(plain)") }
+        expectTrue(Text.isMarkdownFile("/a/README.MD") && !Text.isMarkdownFile("/a/md"), "Markdown file names")
+
+        expectEqual(Text.matches(of: "ABC", in: "xabc abc").map(\.location), [1, 5])
+        expectEqual(Text.matches(of: "二 一", in: "一二").map(\.location), [0, 1])
+        expectEqual(Text.matches(of: " ", in: "a b"), [])
+        expectEqual(Text.matches(of: "a", in: String(repeating: "a", count: 2000)).count, Text.maximumMatches)
+
+        // 长行折开的位置不会切开一个表情。
+        let long = String(repeating: "a", count: Text.maximumLineLength - 1) + "😀" + String(repeating: "b", count: 10)
+        expectEqual(Text.foldPositions(in: long), [Text.maximumLineLength - 1])
+        expectEqual(Text.foldPositions(in: String(repeating: "短行\n", count: 3000)), [])
+        expectEqual(Text.foldPositions(in: String(repeating: "x", count: 9000)), [4000, 8000])
+
+        expectEqual(Text.decode(Data("你好".utf8).dropLast(), isTruncated: true), "你")
+        expectEqual(Text.decode(Data([0xC4, 0xE3, 0xBA, 0xC3]), isTruncated: false), "你好")
+        expectEqual(Text.decode(Data([0x50, 0x4B, 0, 0, 1]), isTruncated: false), nil)
     }
 }

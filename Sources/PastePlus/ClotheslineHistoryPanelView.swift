@@ -195,7 +195,10 @@ struct ClotheslineHistoryPanelView: View {
                 }
             }
             .onChange(of: model.openFolderID) { updateAutoHideSuspension() }
-            .onChange(of: dragState.isDragging || dragState.isPasting) { updateAutoHideSuspension() }
+            .onChange(of: dragState.isDragging || dragState.isPasting) {
+                updateAutoHideSuspension()
+                RecordPreviewController.shared.setYielding(dragState.isDragging || dragState.isPasting)
+            }
             .onChange(of: isPanelVisible) {
                 if isPanelVisible {
                     idleReclaimTask?.cancel()
@@ -352,6 +355,7 @@ struct ClotheslineHistoryPanelView: View {
             activate: { item, modifiers in
                 model.activate(item, stripFormatting: modifiers.contains(.shift))
             },
+            preview: { model.togglePreview($0) },
             folderPopover: {
                 guard let summary = model.openFolderSummary else { return AnyView(EmptyView()) }
                 return AnyView(FolderGridPopover(

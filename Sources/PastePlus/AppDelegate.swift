@@ -253,6 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             size: NSSize(width: 720, height: 520),
             presentation: historyPanelPresentation
         )
+        historyPanel.map(RecordPreviewController.shared.attach)
         // 待办、设置与拼图窗口改为首次打开时懒创建，避免冷启动即分配数十 MB 离屏窗口缓冲与 SwiftUI 视图树。
         menuBarDropdown = MenuBarDropdownController()
         applyAutoHideSetting()
@@ -978,6 +979,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 贴靠边缘变化时只重新定位窗口，面板内容保持不动。
     private func applyPanelPlacementSettings() {
+        RecordPreviewController.shared.close()
         historyPanel?.setPresentation(historyPanelPresentation)
         todoPanel?.setPresentation(todoPanelPresentation)
     }
@@ -986,6 +988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 形态切换只是换一份 contentView，窗口的层级、动画与自动隐藏逻辑保持不变。
     private func configureHistoryPanelContent() {
         let style = appState.settings.historyPanelStyle
+        RecordPreviewController.shared.close()
         historyPanel?.setPresentation(historyPanelPresentation)
         historyPanel?.setVibrancySuppressed(appState.settings.panelBackdrop.isActive)
 
@@ -1194,6 +1197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyThemeSetting() {
         historyPanel?.setVibrancySuppressed(appState.settings.panelBackdrop.isActive)
         historyPanel?.applyTheme()
+        RecordPreviewController.shared.applyTheme()
         todoPanel?.applyTheme()
         settingsPanel?.applyTheme()
         collagePanel?.applyTheme()
@@ -1206,6 +1210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || (collagePanel?.isVisible == true)
             || (menuBarDropdown?.isVisible == true)
         guard !hasVisiblePreviewPanel else { return }
+        RecordPreviewController.shared.releaseWindow()
         ImagePreviewCache.clear()
         FileRecordSupport.clearThumbnails()
         ClotheslineFastenerImageCache.clear()
@@ -1425,6 +1430,9 @@ extension AppDelegate {
             guard let panel else { continue }
             result.append(DebugWindowSnapshot(key: key, windowNumber: panel.windowNumber, isVisible: panel.isVisible, level: panel.windowLevel, frame: panel.windowFrame))
         }
+        if let preview = RecordPreviewController.shared.debugWindow {
+            result.append(DebugWindowSnapshot(key: "preview", windowNumber: preview.windowNumber, isVisible: preview.isVisible, level: preview.level.rawValue, frame: preview.frame))
+        }
         if let p = menuBarDropdown {
             result.append(DebugWindowSnapshot(key: "dropdown", windowNumber: p.windowNumber, isVisible: p.isVisible, level: p.windowLevel, frame: p.windowFrame))
         }
@@ -1466,6 +1474,9 @@ extension AppDelegate {
         }
         if let hud = SyncController.shared.hud.debugPanel {
             append("syncHUD", hud)
+        }
+        if let preview = RecordPreviewController.shared.debugWindow {
+            append("preview", preview)
         }
         if let bar = DeviceBar.shared.debugPanel {
             append("deviceBar", bar)

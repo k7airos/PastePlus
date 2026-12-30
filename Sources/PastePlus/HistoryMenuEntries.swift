@@ -102,6 +102,10 @@ extension HistoryPanelViewModel {
         var entries: [HistoryMenuEntry] = [
             .action(L("粘贴", "Paste"), symbol: "doc.on.clipboard") { [weak self] in self?.activate(item) }
         ]
+        // 收藏夹网格里先不放：网格占着预览窗的位置。
+        if supportsPreview, groupID == nil {
+            entries.append(.action(L("预览", "Preview"), symbol: "eye") { [weak self] in self?.openPreview(item) })
+        }
         if availableTransforms.contains(.stripFormatting) {
             entries.append(.action(
                 L("去除格式并粘贴", "Strip Formatting & Paste"),

@@ -32,6 +32,7 @@ This is a dual-platform native desktop repository for **PastePlus**:
 
 - `swift run PastePlusCoreBehaviorTests`: build and run the core behavior test suite.
 - `swift build --product PastePlus`: compile a debug build of the app executable.
+- `Scripts/check-record-preview.sh`: drive the real history panels, record preview, and collection grid in-process (keys, click areas, memory). Windows stay behind the desktop, so it can run while the Mac is in use.
 - `Scripts/build-app.sh --adhoc`: build an unsigned/ad-hoc `dist/PastePlus.app` for community development (disables official update feeds).
 - `Scripts/build-app.sh --self-signed <identity>`: sign `dist/PastePlus.app` with a local Keychain self-signed Code Signing certificate (preserves macOS TCC permissions across rebuilds; disables official update feeds).
 - `Scripts/build-app.sh --debug-tools`: build `dist/PastePlus Debug.app` (`local.pasteplus.debug`, isolated data dir, no Sparkle feed) plus `dist/pasteplus-cli` (can be combined with `--adhoc` or `--self-signed <identity>`).

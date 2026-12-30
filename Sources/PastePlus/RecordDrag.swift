@@ -226,11 +226,12 @@ extension View {
     func recordDragSource(
         _ item: HistoryPanelItem, corner: CGFloat, isLifted: Bool, selectsOnRelease: Bool = false,
         records: @escaping () -> [ClipboardRecord], handlers: RecordDragHandlers,
-        onClick: @escaping (NSEvent.ModifierFlags) -> Void, onDoubleClick: @escaping (NSEvent.ModifierFlags) -> Void = { _ in }
+        onClick: @escaping (NSEvent.ModifierFlags) -> Void, onDoubleClick: @escaping (NSEvent.ModifierFlags) -> Void = { _ in },
+        onPreview: (() -> Void)? = nil
     ) -> some View {
         modifier(RecordDragSourceModifier(
             item: item, corner: corner, isLifted: isLifted, selectsOnRelease: selectsOnRelease,
-            records: records, handlers: handlers, onClick: onClick, onDoubleClick: onDoubleClick
+            records: records, handlers: handlers, onClick: onClick, onDoubleClick: onDoubleClick, onPreview: onPreview
         ))
     }
 }
@@ -246,6 +247,7 @@ struct RecordDragSourceModifier: ViewModifier {
     let handlers: RecordDragHandlers
     let onClick: (NSEvent.ModifierFlags) -> Void
     var onDoubleClick: (NSEvent.ModifierFlags) -> Void = { _ in }
+    var onPreview: (() -> Void)?
 
     @State private var isPressed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -268,7 +270,8 @@ struct RecordDragSourceModifier: ViewModifier {
                     onDragBegan: { handlers.began(item, $0) },
                     onDragEnded: { handlers.ended(item, $0) },
                     onPressChange: { isPressed = $0 },
-                    onDragFailed: handlers.failed
+                    onDragFailed: handlers.failed,
+                    onPreview: onPreview
                 )
             }
     }

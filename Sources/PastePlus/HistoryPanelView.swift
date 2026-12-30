@@ -99,7 +99,10 @@ struct HistoryPanelView: View {
                 }
             }
             .onChange(of: model.openFolderID) { updateAutoHideSuspension() }
-            .onChange(of: dragState.isDragging) { updateAutoHideSuspension() }
+            .onChange(of: dragState.isDragging) {
+                updateAutoHideSuspension()
+                RecordPreviewController.shared.setYielding(dragState.isDragging)
+            }
             .onChange(of: isPanelVisible) {
                 // 面板收起时网格气泡跟着关掉，不留在屏幕上；打开时立即同步延迟的更新。
                 if isPanelVisible {
@@ -502,6 +505,7 @@ struct HistoryPanelView: View {
                 model.selectedItemID = item.id
                 model.activate(item, stripFormatting: strip)
             },
+            onPreview: { model.togglePreview($0) },
             onClick: { item, modifiers in
                 model.handleClick(item, modifiers: modifiers)
             },
@@ -701,6 +705,7 @@ private struct HistoryRailView: View, Equatable {
     let emptyDetail: String
     let folderArrowEdge: Edge
     let onActivate: (HistoryPanelItem) -> Void
+    let onPreview: (HistoryPanelItem) -> Void
     let onClick: (HistoryPanelItem, NSEvent.ModifierFlags) -> Void
     let menuEntries: (HistoryPanelItem) -> [HistoryMenuEntry]
     let folderPopover: () -> AnyView
@@ -793,9 +798,11 @@ private struct HistoryRailView: View, Equatable {
                                     pointerSelection.itemID = item.id
                                     onClick(item, modifiers)
                                 },
-                                onDoubleClick: { _ in onActivate(item) }
+                                onDoubleClick: { _ in onActivate(item) },
+                                onPreview: item.record == nil || isMultiSelecting ? nil : { onPreview(item) }
                             )
                             .accessibilityAction { onActivate(item) }
+                            .accessibilityAction(named: L("预览", "Preview")) { onPreview(item) }
                             .id(item.id)
                             .contextMenu {
                                 HistoryMenu { menuEntries(item) }
@@ -899,6 +906,7 @@ private struct HistoryCard: View, Equatable {
             HistoryItemCardContent(item: item, colorInfo: resolvedColorInfo)
                 .environment(\.historyGroupExpanded, isFolderOpen)
                 .environment(\.isHistoryMultiSelecting, checkState != nil)
+                .environment(\.showsHistoryPreviewButton, isHovering && checkState == nil)
         }
         .overlay(alignment: .top) {
             GroupMembershipStripe(colorIndexes: groupColors)
