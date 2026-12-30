@@ -37,10 +37,15 @@ internal sealed class DeviceBarWindow : Window
     private DeviceBarLayout _layout = DeviceBarLayout.Strip([], 0, 0);
     private RectInt32 _screen;
     private double _scale = 1;
+    private sealed record ScreenBoundsSnapshot(int Left, int Top, int Right, int Bottom);
+
     private bool _isHeld;
     private bool _highlightPlaced;
     private bool _isSending;
     private int _litIndex = -1;
+    private volatile bool _isShown;
+    private volatile int _chipCount;
+    private volatile ScreenBoundsSnapshot? _screenSnapshot;
 
     public DeviceBarWindow()
     {
@@ -74,6 +79,9 @@ internal sealed class DeviceBarWindow : Window
         };
         this.WhenClosed(() =>
         {
+            _isShown = false;
+            _chipCount = 0;
+            _screenSnapshot = null;
             _frames.Dispose();
             Content = null;
         });
@@ -93,12 +101,16 @@ internal sealed class DeviceBarWindow : Window
 
     public IReadOnlyList<DeviceChip> Chips => _chips;
 
-    public bool IsShown => AppWindow.IsVisible && _chips.Count > 0;
+    /// <summary>供非激活键盘/鼠标低级钩子线程安全读取，不访问 UI 线程专属的 AppWindow。</summary>
+    public bool IsShown => _isShown;
+
+    public int ChipCount => _chipCount;
 
     private nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
 
-    /// <summary>屏幕上的这一点（物理像素）落在设备栏上。</summary>
-    public bool Contains(int x, int y) => IsShown && x >= _screen.X && x < _screen.X + _screen.Width && y >= _screen.Y && y < _screen.Y + _screen.Height;
+    /// <summary>屏幕上的这一点（物理像素）落在设备栏上（线程安全）。</summary>
+    public bool Contains(int x, int y) =>
+        _isShown && _screenSnapshot is { } r && x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom;
 
     public int ChipAtScreen(int x, int y) => Contains(x, y) ? _layout.ChipAt((x - _screen.X) / _scale, (y - _screen.Y) / _scale) : -1;
 
@@ -138,6 +150,10 @@ internal sealed class DeviceBarWindow : Window
         Canvas.SetLeft(_bar, (_screen.X - area.X) / _scale);
         Canvas.SetTop(_bar, (_screen.Y - area.Y) / _scale);
         Build(palette, devices, count, hasBackdrop, isKeyboard);
+
+        _screenSnapshot = new ScreenBoundsSnapshot(_screen.X, _screen.Y, _screen.X + _screen.Width, _screen.Y + _screen.Height);
+        _chipCount = _chips.Count;
+        _isShown = _chips.Count > 0;
 
         TransparentWindow.SetMouseTransparent(Hwnd, !acceptsDrops);
         AppWindow.Show(activateWindow: false);
@@ -270,6 +286,9 @@ internal sealed class DeviceBarWindow : Window
 
     public void HideNow()
     {
+        _isShown = false;
+        _chipCount = 0;
+        _screenSnapshot = null;
         _frames.Stop();
         AppWindow.Hide();
         TransparentWindow.SetMouseTransparent(Hwnd, false);

@@ -520,6 +520,7 @@ public sealed partial class HistoryWindow : Window
     private void ActivateForInput(bool focusSearch = false, bool selectAllSearch = false)
     {
         if (_destroying || !AppWindow.IsVisible) return;
+        _deviceBar?.CloseIfChoosing(this);
         var wasNonActivating = _nonActivating;
         StopNonActivatingInput();
         if (wasNonActivating)

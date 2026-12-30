@@ -440,6 +440,7 @@ internal sealed partial class TrayWindow : Window, IDeviceBarHost
     private void ActivateForInput(TextBox? focusBox = null, bool selectAll = false)
     {
         if (_destroying || !AppWindow.IsVisible) return;
+        _deviceBar?.CloseIfChoosing(this);
         var wasNonActivating = _nonActivating;
         StopNonActivatingInput();
         if (wasNonActivating)

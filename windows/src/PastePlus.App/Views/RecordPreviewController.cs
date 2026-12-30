@@ -19,13 +19,13 @@ internal sealed class RecordPreviewController : IDisposable
 
     private IRecordPreviewHost? _panelHost;
     private IRecordPreviewHost? _dropdownHost;
-    private RecordPreviewPlace? _activePlace;
-    private IRecordPreviewHost? _activeHost;
-    private RecordPreviewWindow? _window;
+    private volatile int _activePlaceValue = -1;
+    private volatile IRecordPreviewHost? _activeHost;
+    private volatile RecordPreviewWindow? _window;
     private RecordPreviewRequest? _shown;
     private CancellationTokenSource? _loadCts;
     private bool _prefersSource;
-    private bool _isOpen;
+    private volatile bool _isOpen;
     private bool _disposed;
 
     public RecordPreviewController(Func<string, Task> copyText, Func<string, bool>? isReceivedFile = null)
@@ -48,9 +48,13 @@ internal sealed class RecordPreviewController : IDisposable
         else _dropdownHost = host;
     }
 
-    /// <summary>预览是不是从这种面板打开的。隐藏另一个面板时不能动当前面板打开的预览。</summary>
-    public bool IsOpenFrom(RecordPreviewPlace place) =>
-        _isOpen && _activePlace == place && _activeHost is not null && ReferenceEquals(_activeHost, HostOf(place));
+    /// <summary>预览是不是从这种面板打开的（线程安全，供非激活低级钩子调用）。隐藏另一个面板时不能动当前面板打开的预览。</summary>
+    public bool IsOpenFrom(RecordPreviewPlace place)
+    {
+        if (!_isOpen || _activePlaceValue != (int)place) return false;
+        var active = _activeHost;
+        return active is not null && ReferenceEquals(active, HostOf(place));
+    }
 
     /// <summary>屏幕上的点落在预览窗内时，面板的外部失焦/点击检测不算点到外面。</summary>
     public bool ContainsScreenPoint(int x, int y, RecordPreviewPlace place) =>
@@ -62,7 +66,7 @@ internal sealed class RecordPreviewController : IDisposable
         var host = HostOf(place);
         if (host is null || !host.IsPreviewHostVisible || host.PreviewStage is null) return;
         if (_isOpen && !ReferenceEquals(_activeHost, host)) Close();
-        _activePlace = place;
+        _activePlaceValue = (int)place;
         _activeHost = host;
         _isOpen = true;
         Show(request);
@@ -99,7 +103,7 @@ internal sealed class RecordPreviewController : IDisposable
     {
         if (!_isOpen) return;
         _isOpen = false;
-        _activePlace = null;
+        _activePlaceValue = -1;
         _activeHost = null;
         _shown = null;
         _prefersSource = false;

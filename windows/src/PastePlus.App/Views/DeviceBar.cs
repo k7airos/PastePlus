@@ -55,14 +55,14 @@ internal sealed class DeviceBar : IDisposable
 
     private readonly SyncController _sync;
     private readonly EventHandler _devicesChanged;
-    private DeviceBarWindow? _window;
+    private volatile DeviceBarWindow? _window;
 #if PASTEPLUS_DEBUG_TOOLS
     internal DeviceBarWindow? DebugWindow => _window;
 #endif
-    private IDeviceBarHost? _host;
+    private volatile IDeviceBarHost? _host;
     private IDeviceBarHost? _covered;
     private RecordLift? _lift;
-    private Choice? _choice;
+    private volatile Choice? _choice;
     private DeviceBarDrop _drop;
     private int _hovered = -1;
     private string? _lastDeviceId;
@@ -99,14 +99,21 @@ internal sealed class DeviceBar : IDisposable
 
     public SyncController Sync => _sync;
 
-    /// <summary>有没有可以发送的同步设备。</summary>
-    public bool IsAvailable => _sync.DeliveryTargets.Count > 0;
+    /// <summary>有没有可以发送的同步设备（线程安全、零分配，供非激活键盘钩子调用）。</summary>
+    public bool IsAvailable
+    {
+        get
+        {
+            var status = _sync.Status;
+            return status.IsRunning && status.Devices.Count > 0;
+        }
+    }
 
-    /// <summary>当前面板是否正在用键盘选设备。</summary>
+    /// <summary>当前面板是否正在用键盘选设备（线程安全）。</summary>
     public bool IsChoosing(IDeviceBarHost host) => _choice is not null && ReferenceEquals(_host, host);
 
-    /// <summary>当前设备栏可用数字键直选的台数（最多 9）。</summary>
-    public int NumberedCount => _window is { IsShown: true } w ? Math.Min(w.Chips.Count, 9) : 0;
+    /// <summary>当前设备栏可用数字键直选的台数（最多 9，线程安全）。</summary>
+    public int NumberedCount => _window is { IsShown: true } w ? Math.Min(w.ChipCount, 9) : 0;
 
     /// <summary>面板打开后先把窗口准备好，拎起第一张卡片或按上键时设备就能马上出现。</summary>
     public void Prepare()
@@ -557,6 +564,12 @@ internal sealed class DeviceBar : IDisposable
         _isLeaving = false;
         _hovered = -1;
         _window?.HideNow();
+    }
+
+    /// <summary>面板切换为输入/弹窗态时收起键盘设备栏。</summary>
+    public void CloseIfChoosing(IDeviceBarHost host)
+    {
+        if (IsChoosing(host)) Close();
     }
 
     public void HostDidHide(IDeviceBarHost host)

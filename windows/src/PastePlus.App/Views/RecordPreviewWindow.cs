@@ -45,14 +45,16 @@ internal sealed class RecordPreviewWindow : Window
     private readonly UiTimer _controlsTimer;
     private readonly UiTimer _detailTimer;
     private readonly WindowSlide _slide;
+    private readonly nint _hwnd;
 
     private Palette _palette = Palette.Paper;
     private RecordPreviewStageContext? _stage;
     private RecordPreviewContent? _content;
     private RecordPreviewItem? _item;
     private PreviewRect _currentDipFrame;
-    private bool _isPresented;
-    private bool _isYielding;
+    private volatile bool _isPresented;
+    private volatile bool _isVisible;
+    private volatile bool _isYielding;
     private bool _controlsVisible;
     private bool _destroying;
 
@@ -108,6 +110,7 @@ internal sealed class RecordPreviewWindow : Window
         presenter.IsMinimizable = false;
         presenter.IsAlwaysOnTop = true;
         AppWindow.SetPresenter(presenter);
+        _hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         WindowChrome.HideFromSwitchers(this);
         WindowHelper.PreventActivation(Hwnd);
         WindowHelper.SetCornerPreference(Hwnd, _palette.PanelCorner > 0);
@@ -127,9 +130,10 @@ internal sealed class RecordPreviewWindow : Window
         };
     }
 
-    internal nint Hwnd => Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+    internal nint Hwnd => _hwnd;
 
-    public bool IsPresented => _isPresented && AppWindow.IsVisible && !_isYielding;
+    /// <summary>线程安全，供非激活低级鼠标钩子判断点击是否落在预览窗内。</summary>
+    public bool IsPresented => _isPresented && _isVisible && !_isYielding;
 
     public bool HasSelectedText =>
         _selectableTexts.Any(rtb => !string.IsNullOrEmpty(rtb.SelectedText));
@@ -137,7 +141,7 @@ internal sealed class RecordPreviewWindow : Window
     public bool ContainsScreenPoint(int x, int y)
     {
         if (!IsPresented) return false;
-        return WindowHelper.WindowBounds(Hwnd) is { } r
+        return WindowHelper.WindowBounds(_hwnd) is { } r
             && x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom;
     }
 
@@ -196,9 +200,10 @@ internal sealed class RecordPreviewWindow : Window
         BuildBody(content, targetDip.Width, targetDip.Height, stage.Scale);
         RebuildControls(targetDip.Width, targetDip.Height);
 
-        if (!_isPresented || !AppWindow.IsVisible)
+        if (!_isPresented || !_isVisible)
         {
             _isPresented = true;
+            _isVisible = true;
             _isYielding = false;
             TransparentWindow.SetMouseTransparent(Hwnd, false);
             var startDip = Motion.AnimationsEnabled ? stage.Stage.Hidden(targetDip) : targetDip;
@@ -235,8 +240,10 @@ internal sealed class RecordPreviewWindow : Window
         HideControls();
         _slide.Stop();
         _selectableTexts.Clear();
-        if (!_isPresented || !AppWindow.IsVisible)
+        if (!_isPresented || !_isVisible)
         {
+            _isPresented = false;
+            _isVisible = false;
             ClearContent();
             return;
         }
@@ -251,6 +258,7 @@ internal sealed class RecordPreviewWindow : Window
             _slide.Run(start, new PointInt32(endRect.X, endRect.Y), TimeSpan.FromMilliseconds(Motion.PanelOutMs), () =>
             {
                 if (_isPresented || _destroying) return;
+                _isVisible = false;
                 AppWindow.Hide();
                 TransparentWindow.SetMouseTransparent(Hwnd, false);
                 ClearContent();
@@ -258,6 +266,7 @@ internal sealed class RecordPreviewWindow : Window
         }
         else
         {
+            _isVisible = false;
             AppWindow.Hide();
             TransparentWindow.SetMouseTransparent(Hwnd, false);
             ClearContent();
@@ -285,6 +294,8 @@ internal sealed class RecordPreviewWindow : Window
     public void Destroy()
     {
         _destroying = true;
+        _isPresented = false;
+        _isVisible = false;
         CancelDecode();
         _controlsTimer.Dispose();
         _detailTimer.Dispose();
