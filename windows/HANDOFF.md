@@ -304,6 +304,12 @@
     - **验证状态**：
       - macOS：`bash windows/scripts/check-on-mac.sh` 全部通过（`PastePlus.Tests` **1430/1430**，新增 `RecordPreviewTests`、`DeviceBarLayoutTests` 键盘规则与 `PanelKeyPolicyTests` 非激活路由回归测试；Debug / Release / DebugCli / MediaChecks 0 警告 0 错误）。
       - Windows 11 实机（x64，隔离调试数据目录 + Session-1 真实桌面）：`PastePlus.Tests` **1430/1430** 全过；卡片栏、晾衣架与托盘/跟随光标三种形态实测通过并逐张人工看图复核——图片全幅预览（640×400）与 `Ctrl++` 放大窗口扩展（1000×625）、短文本自动收缩（572×70）、Markdown 排版与「看原文」切换、搜索框聚焦方向键+`Space` 打开预览与搜索词高亮、`Esc` 关闭预览保留面板、隐藏历史面板不误关托盘预览、深色（Midnight）与浅色（Paper）主题视觉、卡片栏/晾衣架 `↑` 与托盘 `Ctrl+↑` 键盘简化设备栏及 `←`/`→`/`Esc` 全部通过，当前轮日志 0 `[ERROR]`。待人工在真机手测确认：真实鼠标悬停触发卡片/托盘小眼睛按钮、真实鼠标移入预览窗显隐悬浮浮条、图片 `Ctrl+滚轮` 缩放与鼠标拖拽平移。
+44. **双端统一「钉图双击自定义行为」与右键菜单动态双击标注（分支 `cindy/cheerful-feynman`）**：
+    - **共享设置键与枚举**：新增 `PinDoubleClickAction` / `PinDoubleClickPolicy`（JSON 键 `pinDoubleClickAction`，默认 `editAnnotations` 重新编辑，向后兼容旧配置缺省与非法值回落），覆盖 9 项双端对齐预置动作：`editAnnotations`（重新编辑）、`closePin`（关闭钉图）、`actualSize`（恢复原始尺寸 100%）、`copy`（复制）、`download`（下载）、`saveAs`（另存为…）、`recognizeText`（识别文字）、`toggleClickThrough`（鼠标穿透）、`none`（无操作）。
+    - **设置入口**：在 **设置 › 快捷键 › 高级设置** 新增「钉图」分组与「双击」下拉选择（接入高级设置已自定义计数、恢复默认快捷键复位与 `SettingsSearchCatalog` 跨语言搜索跳转）。
+    - **双击派发与交互边界**：`PinWindow` 按最新配置动态派发左键双击，在点击穿透态、按住修饰键（Ctrl/Alt/Win）、右键菜单/新建收藏夹浮层打开或触控捏合中安全拦截不误触，触发前释放拖拽与指针捕获；默认「重新编辑」在不可编辑钉图上保持原有 100%↔150% 智能缩放回落，非图片钉图配置 OCR 时安全忽略。
+    - **右键菜单动态标注**：`PinDoubleClickPolicy.FormatMenuTitle` 按菜单项原文本与快捷键提示动态拼接（带快捷键项合并至同一对括号，如 `关闭钉图（Esc / 双击）` / `Close Pin (Esc / Double-click)`；无快捷键项直接追加 `下载（双击）` / `Download (Double-click)`，无重复括号；设为「无操作」时不标注），切换设置后已打开的钉图下次右键立即生效。
+    - **验证状态**：macOS 上 `PastePlusCoreBehaviorTests`、`swift build --product PastePlus` 与 `bash windows/scripts/check-on-mac.sh`（`PastePlus.Tests` **1434/1434**，Debug/Release/DebugCli/MediaChecks 0 警告 0 错误）全绿通过；Windows 11 x64 真机跑通 `PastePlus.Tests` **1434/1434** 与隔离调试桌面端实机验证（中英文设置页排版与下拉切换、已打开钉图切换设置后右键菜单即时更新 `关闭钉图（Esc / 双击）` / `Download (Double-click)` / 无操作去标注，以及双击 `none` 保持打开、`closePin` 立即关闭）。
 
 界面规格（字号、间距、圆角、配色、动效、交互、文案和取舍原则）整理在 [DESIGN.md](DESIGN.md)，数值来自 mac Swift 源码；
 两者不一致时以 mac 源码为准并修正 DESIGN.md。文末有 Swift ↔ C# 文件对照。
