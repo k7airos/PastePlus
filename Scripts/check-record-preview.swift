@@ -49,6 +49,12 @@ private func memoryMB() -> Double {
 
 private func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
+/// 内容在后台读取和解码，电脑忙的时候要久一点：等到出来为止，最多 6 秒。
+@MainActor
+private func until(_ condition: () -> Bool) async {
+    for _ in 0..<120 where !condition() { await wait(0.05) }
+}
+
 @MainActor
 private func descendants<T: NSView>(_ type: T.Type, of view: NSView) -> [T] {
     view.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] + descendants(type, of: $0) }
@@ -349,6 +355,7 @@ enum RecordPreviewCheck {
             check(session.key(49, [], " "), "space is taken")
             await wait(0.7)
             check(preview.isOpen && session.previewWindow?.isVisible == true, "space opens the preview")
+            await until { preview.debugState.contains("image 6000x4000") }
             check(preview.debugState.contains("image 6000x4000"), "photo: \(preview.debugState)")
             let frame = session.previewWindow?.frame ?? .zero
             check(!frame.intersects(session.window.frame), "the preview sits beside the panel")
@@ -367,30 +374,36 @@ enum RecordPreviewCheck {
 
             for _ in 0..<8 { session.key(24, .command) }
             await wait(1)
+            await until { preview.debugState.contains("pixels=6000x4000") }
             check(preview.debugState.contains("pixels=6000x4000"), "zooming in reads the full image: \(preview.debugState)")
             session.key(29, .command)
             session.key(next)
             await wait(0.6)
+            await until { preview.debugState.contains("formatted=true") && preview.debugState.contains("offset=0 ") }
             check(preview.debugState.contains("formatted=true") && preview.debugState.contains("offset=0 "), "Markdown from the start: \(preview.debugState)")
             check(edge() == anchor, "the side next to the panel stays put")
             session.capture("\(style)-\(placement)-markdown")
             session.key(next)
             await wait(0.8)
+            await until { preview.debugState.contains("image 1600x16000") }
             check(preview.debugState.contains("image 1600x16000"), "long screenshot: \(preview.debugState)")
             session.capture("\(style)-\(placement)-tall")
             let before = preview.debugState
             session.key(121)
             await wait(0.2)
+            await until { preview.debugState != before }
             check(preview.debugState != before, "Page Down scrolls")
             session.key(next)
             await wait(0.8)
+            await until { preview.debugState.contains("text ") && preview.debugState.contains("textkit2=true") }
             check(preview.debugState.contains("text ") && preview.debugState.contains("textkit2=true"), "long text: \(preview.debugState)")
             session.capture("\(style)-\(placement)-long")
             session.key(next)
             await wait(0.5)
+            await until { preview.debugState.contains("note.md") && preview.debugState.contains("formatted=true") }
             check(preview.debugState.contains("note.md") && preview.debugState.contains("formatted=true"), "Markdown file: \(preview.debugState)")
             session.key(36)
-            await wait(0.4)
+            await until { session.previewWindow?.isVisible == false }
             check(session.pasted.last?.kind == .file && !preview.isOpen && session.previewWindow?.isVisible == false, "Return pastes and closes both")
         }
     }
@@ -689,7 +702,8 @@ enum RecordPreviewCheck {
             session.key(126, up)
             session.key(124)
             await wait(0.4)
-            check(session.key(36) && sent() == ["check-2"] && session.pasted.isEmpty, "return sends and does not paste: \(sent())")
+            let pasted = session.pasted.count
+            check(session.key(36) && sent() == ["check-2"] && session.pasted.count == pasted, "return sends and does not paste: \(sent())")
             await wait(0.7)
             report(0.4)
             await wait(0.3)
