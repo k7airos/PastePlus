@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Microsoft.UI.Dispatching;
+using PastePlus.App.Services;
 using PastePlus.Core.Diagnostics;
 using PastePlus.Core.Presentation;
 using PastePlus.Core.Services;
@@ -16,22 +18,28 @@ internal sealed class RecordPreviewController : IDisposable
 {
     private readonly Func<string, Task> _copyText;
     private readonly Func<string, bool>? _isReceivedFile;
+    private readonly DispatcherQueue? _dispatcher;
+    private readonly RecordPreviewIdleReleaseState _idleRelease = new();
 
     private IRecordPreviewHost? _panelHost;
     private IRecordPreviewHost? _dropdownHost;
     private volatile int _activePlaceValue = -1;
     private volatile IRecordPreviewHost? _activeHost;
     private volatile RecordPreviewWindow? _window;
+    private UiTimer? _idleReleaseTimer;
+    private long _pendingIdleReleaseToken;
+    private long _closeGeneration;
     private RecordPreviewRequest? _shown;
     private CancellationTokenSource? _loadCts;
     private bool _prefersSource;
     private volatile bool _isOpen;
     private bool _disposed;
 
-    public RecordPreviewController(Func<string, Task> copyText, Func<string, bool>? isReceivedFile = null)
+    public RecordPreviewController(Func<string, Task> copyText, Func<string, bool>? isReceivedFile = null, DispatcherQueue? dispatcher = null)
     {
         _copyText = copyText;
         _isReceivedFile = isReceivedFile;
+        _dispatcher = dispatcher;
     }
 
     public bool IsOpen => _isOpen;
@@ -66,6 +74,9 @@ internal sealed class RecordPreviewController : IDisposable
         var host = HostOf(place);
         if (host is null || !host.IsPreviewHostVisible || host.PreviewStage is null) return;
         if (_isOpen && !ReferenceEquals(_activeHost, host)) Close();
+        CancelIdleWindowRelease();
+        _closeGeneration++;
+        _idleRelease.OnOpened();
         _activePlaceValue = (int)place;
         _activeHost = host;
         _isOpen = true;
@@ -108,7 +119,19 @@ internal sealed class RecordPreviewController : IDisposable
         _shown = null;
         _prefersSource = false;
         CancelLoad();
-        _window?.HideAnimated();
+        var closeGen = ++_closeGeneration;
+        if (_window is { } win)
+        {
+            win.HideAnimated(() =>
+            {
+                if (_disposed || _isOpen || _closeGeneration != closeGen || !ReferenceEquals(_window, win)) return;
+                ScheduleIdleWindowRelease();
+            });
+        }
+        else
+        {
+            _idleRelease.OnClosedAndHidden();
+        }
     }
 
     public void Perform(RecordPreviewKeyAction action)
@@ -146,6 +169,8 @@ internal sealed class RecordPreviewController : IDisposable
     public void ReleaseWindow()
     {
         if (_isOpen) return;
+        CancelIdleWindowRelease();
+        if (!_idleRelease.TryReleaseImmediately()) return;
         CancelLoad();
         _window?.Destroy();
         _window = null;
@@ -156,12 +181,39 @@ internal sealed class RecordPreviewController : IDisposable
         if (_disposed) return;
         _disposed = true;
         _isOpen = false;
+        _closeGeneration++;
+        _idleReleaseTimer?.Dispose();
+        _idleReleaseTimer = null;
         CancelLoad();
         _window?.Destroy();
         _window = null;
     }
 
     // ───────────── 内部 ─────────────
+
+    private void ScheduleIdleWindowRelease()
+    {
+        if (_idleRelease.OnClosedAndHidden() is not { } token) return;
+        _pendingIdleReleaseToken = token;
+        if (_idleReleaseTimer is null)
+        {
+            var queue = _dispatcher ?? DispatcherQueue.GetForCurrentThread();
+            if (queue is null) return;
+            _idleReleaseTimer = new UiTimer(queue, RecordPreviewIdleReleaseState.IdleReleaseDelay, OnIdleWindowReleaseTick);
+        }
+        _idleReleaseTimer.Restart();
+    }
+
+    private void CancelIdleWindowRelease() => _idleReleaseTimer?.Stop();
+
+    private void OnIdleWindowReleaseTick()
+    {
+        if (_disposed || !_idleRelease.TryConsumeIdleRelease(_pendingIdleReleaseToken)) return;
+        CancelLoad();
+        _window?.Destroy();
+        _window = null;
+        MemoryTrim.Schedule();
+    }
 
     private IRecordPreviewHost? HostOf(RecordPreviewPlace place) =>
         place == RecordPreviewPlace.Panel ? _panelHost : _dropdownHost;
@@ -183,6 +235,7 @@ internal sealed class RecordPreviewController : IDisposable
             RevealFileRequested = RevealFile,
         };
         _window = win;
+        _idleRelease.OnWindowCreated();
         return win;
     }
 

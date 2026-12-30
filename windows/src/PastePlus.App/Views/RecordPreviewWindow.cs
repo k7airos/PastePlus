@@ -46,6 +46,7 @@ internal sealed class RecordPreviewWindow : Window
     private readonly UiTimer _detailTimer;
     private readonly WindowSlide _slide;
     private readonly nint _hwnd;
+    private readonly PastePlus.App.Services.LiveObjects.Token _live = PastePlus.App.Services.LiveObjects.Track("预览");
 
     private Palette _palette = Palette.Paper;
     private RecordPreviewStageContext? _stage;
@@ -62,6 +63,10 @@ internal sealed class RecordPreviewWindow : Window
     private ScrollViewer? _imageScroller;
     private Grid? _imageCanvas;
     private Image? _imageView;
+    private SoftwareBitmapSource? _ownedDetailSource;
+    private Image? _fileThumbView;
+    private SoftwareBitmapSource? _ownedFileThumbSource;
+    private int _contentGeneration;
     private RecordPreviewContent.ImageContent? _currentImage;
     private double _zoom = 1;
     private double _decodedScale;
@@ -121,7 +126,7 @@ internal sealed class RecordPreviewWindow : Window
         _detailTimer = new UiTimer(DispatcherQueue, DetailSettleDelay, () => _ = DecodeDetailAsync());
 
         _root.PointerMoved += OnRootPointerMoved;
-        _root.PointerExited += (_, _) => HideControls();
+        _root.PointerExited += OnRootPointerExited;
         AppWindow.Closing += (_, args) =>
         {
             if (_destroying) return;
@@ -151,16 +156,10 @@ internal sealed class RecordPreviewWindow : Window
     {
         if (_destroying) return;
         CancelDecode();
+        ClearContent();
         _item = item;
         _stage = stage;
         _palette = palette;
-        _selectableTexts.Clear();
-        _imageScroller = null;
-        _imageCanvas = null;
-        _imageView = null;
-        _textScroller = null;
-        _currentImage = null;
-        _zoomPercentText = null;
         _isPanning = false;
 
         var region = stage.Stage.Region;
@@ -202,6 +201,7 @@ internal sealed class RecordPreviewWindow : Window
 
         if (!_isPresented || !_isVisible)
         {
+            _slide.Stop();
             _isPresented = true;
             _isVisible = true;
             _isYielding = false;
@@ -234,7 +234,7 @@ internal sealed class RecordPreviewWindow : Window
         }
     }
 
-    public void HideAnimated()
+    public void HideAnimated(Action? onHidden = null)
     {
         CancelDecode();
         HideControls();
@@ -245,6 +245,7 @@ internal sealed class RecordPreviewWindow : Window
             _isPresented = false;
             _isVisible = false;
             ClearContent();
+            onHidden?.Invoke();
             return;
         }
         _isPresented = false;
@@ -262,6 +263,7 @@ internal sealed class RecordPreviewWindow : Window
                 AppWindow.Hide();
                 TransparentWindow.SetMouseTransparent(Hwnd, false);
                 ClearContent();
+                onHidden?.Invoke();
             });
         }
         else
@@ -270,6 +272,7 @@ internal sealed class RecordPreviewWindow : Window
             AppWindow.Hide();
             TransparentWindow.SetMouseTransparent(Hwnd, false);
             ClearContent();
+            onHidden?.Invoke();
         }
     }
 
@@ -293,6 +296,7 @@ internal sealed class RecordPreviewWindow : Window
 
     public void Destroy()
     {
+        if (_destroying) return;
         _destroying = true;
         _isPresented = false;
         _isVisible = false;
@@ -300,18 +304,43 @@ internal sealed class RecordPreviewWindow : Window
         _controlsTimer.Dispose();
         _detailTimer.Dispose();
         _slide.Dispose();
+        _root.PointerMoved -= OnRootPointerMoved;
+        _root.PointerExited -= OnRootPointerExited;
         ClearContent();
+        CloseRequested = null;
+        ShowSourceToggled = null;
+        CopyTextRequested = null;
+        OpenFileRequested = null;
+        RevealFileRequested = null;
+        _stage = null;
+        Content = null;
         Close();
+    }
+
+    private void ReleaseOwnedImageSources()
+    {
+        // 先从 Image.Source 解绑再显式释放 SoftwareBitmapSource，防止 WinUI 渲染线程访问已释放的原生表面。
+        if (_imageView is not null) _imageView.Source = null;
+        if (_fileThumbView is not null) _fileThumbView.Source = null;
+        var detail = _ownedDetailSource;
+        _ownedDetailSource = null;
+        detail?.Dispose();
+        var thumb = _ownedFileThumbSource;
+        _ownedFileThumbSource = null;
+        thumb?.Dispose();
     }
 
     private void ClearContent()
     {
+        _contentGeneration++;
+        ReleaseOwnedImageSources();
         _content = null;
         _item = null;
         _currentImage = null;
         _imageScroller = null;
         _imageCanvas = null;
         _imageView = null;
+        _fileThumbView = null;
         _textScroller = null;
         _zoomPercentText = null;
         _selectableTexts.Clear();
@@ -361,6 +390,8 @@ internal sealed class RecordPreviewWindow : Window
             : pos.Y < ControlStripZone;
         ShowControls(isOnStrip ? null : ControlsAutoHideDelay);
     }
+
+    private void OnRootPointerExited(object sender, PointerRoutedEventArgs e) => HideControls();
 
     public void ShowControls(TimeSpan? autoHideAfter)
     {
@@ -669,7 +700,7 @@ internal sealed class RecordPreviewWindow : Window
 
     private async Task DecodeDetailAsync()
     {
-        if (_destroying || _currentImage is not { } img || _stage is not { } stage || _imageView is null) return;
+        if (_destroying || _currentImage is not { } img || _stage is not { } stage || _imageView is not { } targetImageView) return;
         var scale = RecordPreviewImagePolicy.DecodeScale(img.Width, img.Height, double.PositiveInfinity, stage.Scale);
         if (scale <= Math.Max(_decodedScale, _requestedScale) * 1.05) return;
         _requestedScale = scale;
@@ -677,16 +708,24 @@ internal sealed class RecordPreviewWindow : Window
         _decodeCts?.Dispose();
         var cts = _decodeCts = new CancellationTokenSource();
         var path = img.Path;
+        var generation = _contentGeneration;
         var targetW = Math.Max(32, (int)Math.Ceiling(img.Width * scale));
         var targetH = Math.Max(32, (int)Math.Ceiling(img.Height * scale));
         try
         {
             var decoded = await ImageCodec.DecodeScaledBgraAsync(path, targetW, targetH, cts.Token);
-            if (_destroying || cts.IsCancellationRequested || decoded is not { } px || _currentImage?.Path != path || _imageView is null) return;
+            if (_destroying || cts.IsCancellationRequested || decoded is not { } px || _contentGeneration != generation || _currentImage?.Path != path || !ReferenceEquals(_imageView, targetImageView)) return;
             var source = await ImageRendering.FromPixelsAsync(px.Pixels, px.Width, px.Height, premultipliedAlpha: true);
-            if (_destroying || cts.IsCancellationRequested || _currentImage?.Path != path || _imageView is null) return;
+            if (_destroying || cts.IsCancellationRequested || _contentGeneration != generation || _currentImage?.Path != path || !ReferenceEquals(_imageView, targetImageView))
+            {
+                source.Dispose();
+                return;
+            }
             _decodedScale = scale;
-            _imageView.Source = source;
+            var previous = _ownedDetailSource;
+            _ownedDetailSource = source;
+            targetImageView.Source = source;
+            previous?.Dispose();
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
@@ -1186,12 +1225,13 @@ internal sealed class RecordPreviewWindow : Window
         placeholder.HorizontalAlignment = HorizontalAlignment.Center;
         placeholder.VerticalAlignment = VerticalAlignment.Center;
         var thumbImage = new Image { Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
+        _fileThumbView = thumbImage;
         var thumbBox = new Grid { Width = 240, Height = 180, HorizontalAlignment = HorizontalAlignment.Center, Children = { placeholder, thumbImage } };
 
         if (files.Paths.Length > 0 && files.Summary.FirstExists)
         {
             var firstPath = files.Paths[0];
-            _ = LoadFileThumbAsync(firstPath, (int)Math.Ceiling(240 * scale), thumbImage, placeholder);
+            _ = LoadFileThumbAsync(firstPath, (int)Math.Ceiling(240 * scale), thumbImage, placeholder, _contentGeneration);
         }
 
         var pathList = new StackPanel { Spacing = 4, Width = 380, HorizontalAlignment = HorizontalAlignment.Center };
@@ -1238,13 +1278,22 @@ internal sealed class RecordPreviewWindow : Window
         return stack;
     }
 
-    private async Task LoadFileThumbAsync(string path, int pixelSide, Image image, FrameworkElement placeholder)
+    private async Task LoadFileThumbAsync(string path, int pixelSide, Image image, FrameworkElement placeholder, int generation)
     {
         try
         {
             var thumb = await FileThumbnails.GetAsync(path, pixelSide);
-            if (_destroying || thumb is null || _content is not RecordPreviewContent.FilesContent files || files.Paths.FirstOrDefault() != path) return;
-            image.Source = await ImageRendering.FromPixelsAsync(thumb.Pixels, thumb.Width, thumb.Height, premultipliedAlpha: true);
+            if (_destroying || thumb is null || _contentGeneration != generation || _content is not RecordPreviewContent.FilesContent files || files.Paths.FirstOrDefault() != path || !ReferenceEquals(_fileThumbView, image)) return;
+            var source = await ImageRendering.FromPixelsAsync(thumb.Pixels, thumb.Width, thumb.Height, premultipliedAlpha: true);
+            if (_destroying || _contentGeneration != generation || _content is not RecordPreviewContent.FilesContent latest || latest.Paths.FirstOrDefault() != path || !ReferenceEquals(_fileThumbView, image))
+            {
+                source.Dispose();
+                return;
+            }
+            var previous = _ownedFileThumbSource;
+            _ownedFileThumbSource = source;
+            image.Source = source;
+            previous?.Dispose();
             image.Visibility = Visibility.Visible;
             placeholder.Visibility = Visibility.Collapsed;
         }

@@ -200,4 +200,56 @@ public sealed class RecordPreviewTests
         Assert.Contains(para.Inlines, i => i.Kind == MarkdownInlineKind.Link && i.Url == "https://example.com");
         Assert.Contains(para.Inlines, i => i.Kind == MarkdownInlineKind.ImagePlaceholder && i.Text == "pic");
     }
+
+    [Fact]
+    public void IdleWindowReleaseStateSchedulesCancelsAndPreventsDoubleDestroy()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(3), RecordPreviewIdleReleaseState.IdleReleaseDelay);
+
+        var state = new RecordPreviewIdleReleaseState();
+
+        // 从未创建预览窗时关闭，不安排销毁计时。
+        state.OnOpened();
+        Assert.Null(state.OnClosedAndHidden());
+        Assert.False(state.IsPendingRelease);
+        Assert.False(state.TryReleaseImmediately());
+
+        // 创建窗口并关闭后安排 3s 静置销毁；期间重开立即取消并复用既有窗口，旧令牌作废。
+        state.OnOpened();
+        state.OnWindowCreated();
+        Assert.True(state.HasWindow);
+        Assert.False(state.TryReleaseImmediately());
+
+        var token1 = state.OnClosedAndHidden();
+        Assert.NotNull(token1);
+        Assert.True(state.IsPendingRelease);
+        Assert.True(state.HasWindow);
+
+        state.OnOpened();
+        Assert.False(state.IsPendingRelease);
+        Assert.True(state.HasWindow);
+        Assert.False(state.TryConsumeIdleRelease(token1.Value));
+        Assert.True(state.HasWindow);
+
+        // 再次关闭且超过静置时间：旧令牌无效，新令牌消费一次后销毁窗口，不可重复消费。
+        var token2 = state.OnClosedAndHidden();
+        Assert.NotNull(token2);
+        Assert.NotEqual(token1, token2);
+        Assert.False(state.TryConsumeIdleRelease(token1.Value));
+        Assert.True(state.TryConsumeIdleRelease(token2.Value));
+        Assert.False(state.HasWindow);
+        Assert.False(state.IsPendingRelease);
+        Assert.False(state.TryConsumeIdleRelease(token2.Value));
+
+        // 销毁后重新打开创建新窗口；若宿主面板隐藏满 2 秒提前释放，静置计时令牌自动失效。
+        state.OnOpened();
+        state.OnWindowCreated();
+        var token3 = state.OnClosedAndHidden();
+        Assert.NotNull(token3);
+        Assert.True(state.TryReleaseImmediately());
+        Assert.False(state.HasWindow);
+        Assert.False(state.IsPendingRelease);
+        Assert.False(state.TryConsumeIdleRelease(token3.Value));
+        Assert.False(state.TryReleaseImmediately());
+    }
 }

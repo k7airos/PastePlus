@@ -282,6 +282,71 @@ public static class RecordPreviewImagePolicy
         DecodeScale(width, height, zoom, scale) > decoded * 1.1;
 }
 
+/// <summary>
+/// 预览窗静置销毁状态机（对齐 macOS RecordPreviewController.scheduleWindowRelease）：
+/// 关闭预览后约 3 秒内未再次打开，销毁预览窗并触发内存修剪；期间重开立即取消，无缝复用窗口。
+/// </summary>
+public sealed class RecordPreviewIdleReleaseState
+{
+    public const double IdleReleaseDelaySeconds = 3.0;
+    public static readonly TimeSpan IdleReleaseDelay = TimeSpan.FromSeconds(IdleReleaseDelaySeconds);
+
+    private long _generation;
+    private bool _isOpen;
+    private bool _hasWindow;
+    private bool _isPendingRelease;
+
+    public bool IsOpen => _isOpen;
+    public bool HasWindow => _hasWindow;
+    public bool IsPendingRelease => _isPendingRelease;
+
+    /// <summary>预览打开：取消待执行的静置销毁，若窗口仍存在则直接复用。</summary>
+    public void OnOpened()
+    {
+        _isOpen = true;
+        _isPendingRelease = false;
+        _generation++;
+    }
+
+    /// <summary>预览窗实例已创建。</summary>
+    public void OnWindowCreated() => _hasWindow = true;
+
+    /// <summary>预览已关闭且退场完成（或未展示直接关闭）：若窗口存在则返回需安排静置销毁的代次令牌，否则返回 null。</summary>
+    public long? OnClosedAndHidden()
+    {
+        _isOpen = false;
+        if (!_hasWindow)
+        {
+            _isPendingRelease = false;
+            return null;
+        }
+        _generation++;
+        _isPendingRelease = true;
+        return _generation;
+    }
+
+    /// <summary>静置计时到期：仅当代次匹配、预览仍关闭且窗口存在时返回 true 并标记窗口即将销毁。</summary>
+    public bool TryConsumeIdleRelease(long token)
+    {
+        if (!_isPendingRelease || token != _generation || _isOpen || !_hasWindow) return false;
+        _isPendingRelease = false;
+        _hasWindow = false;
+        _generation++;
+        return true;
+    }
+
+    /// <summary>宿主面板隐藏后主动释放窗口：若预览未打开且窗口存在则标记销毁并取消静置计时。</summary>
+    public bool TryReleaseImmediately()
+    {
+        if (_isOpen) return false;
+        _isPendingRelease = false;
+        _generation++;
+        if (!_hasWindow) return false;
+        _hasWindow = false;
+        return true;
+    }
+}
+
 // ───────────── 文字 ─────────────
 
 public readonly record struct TextMatchRange(int Start, int Length)

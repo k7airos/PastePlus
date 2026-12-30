@@ -234,7 +234,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         _tray = Track(new TrayIcon(messageWindow, AppInfo.IconPath, "PastePlus", visible: _settings.Current.ShowTrayIcon));
         _notifier = Track(new Notifier(_tray.ShowNotification, ExternalLinks.Open, path => FileExplorer.Reveal(path)));
         _collectionExport = new CollectionExportService(_history, _settings, _notifier, _dispatcher);
-        _recordPreview = Track(new RecordPreviewController(_history.CopyTextAsync, path => _sync.ReceivedFiles.Contains(path)));
+        _recordPreview = Track(new RecordPreviewController(_history.CopyTextAsync, path => _sync.ReceivedFiles.Contains(path), _dispatcher));
 
         CreateHistoryWindow();
 
