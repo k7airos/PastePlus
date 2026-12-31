@@ -36,4 +36,4 @@ If you or your organization would like to:
 - White-label or embed PastePlus capabilities into a commercial product or enterprise distribution, or
 - Commission **custom native macOS (Swift/AppKit/SwiftUI) or Windows (C#/WinUI 3 Native AOT)** desktop development,
 
-please contact: **ancient1@agent.qq.com**
+please contact: **paste@ak1.im**

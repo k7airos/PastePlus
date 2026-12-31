@@ -16,7 +16,7 @@ Security updates are provided for the latest minor release on each platform:
 Instead, please report them privately using either:
 
 1. **GitHub Private Vulnerability Reporting** (Security tab → *Report a vulnerability* on this repository), or
-2. **Email:** `ancient1@agent.qq.com` with subject prefix `[PastePlus Security]`.
+2. **Email:** `paste@ak1.im` with subject prefix `[PastePlus Security]`.
 
 Please include:
 - Affected platform (`macOS` or `Windows`) and version

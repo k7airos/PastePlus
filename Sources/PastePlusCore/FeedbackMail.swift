@@ -2,7 +2,7 @@ import Foundation
 
 /// 设置 › 关于与支持里的「发送反馈」：收件人、邮件模板和 mailto 链接。
 public enum FeedbackMailPolicy {
-    public static let recipient = "ancient1@agent.qq.com"
+    public static let recipient = "paste@ak1.im"
 
     public static func subject(snapshot: DiagnosticExportSnapshot) -> String {
         L("PastePlus 反馈 v\(snapshot.version) (\(snapshot.build))", "PastePlus Feedback v\(snapshot.version) (\(snapshot.build))")

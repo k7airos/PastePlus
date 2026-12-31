@@ -11,7 +11,7 @@ public class FeedbackMailTests
         var subject = FeedbackMail.Subject("v0.9.2 (8)");
         var uri = FeedbackMail.MailtoUri(subject, "a+b & c\n第二行");
         var text = uri.AbsoluteUri;
-        Assert.StartsWith("mailto:ancient1@agent.qq.com?subject=", text);
+        Assert.StartsWith("mailto:paste@ak1.im?subject=", text);
         Assert.Contains("a%2Bb%20%26%20c%0D%0A", text);
         Assert.DoesNotContain(" ", text);
         Assert.Equal("PastePlus 反馈 v0.9.2 (8)", subject);

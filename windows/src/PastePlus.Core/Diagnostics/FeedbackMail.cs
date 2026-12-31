@@ -3,7 +3,7 @@ namespace PastePlus.Core.Diagnostics;
 /// <summary>设置 › 关于与支持里的「发送反馈」：收件人、邮件模板和 mailto 链接，对齐 mac 版 FeedbackMailPolicy。</summary>
 public static class FeedbackMail
 {
-    public const string Recipient = "ancient1@agent.qq.com";
+    public const string Recipient = "paste@ak1.im";
 
     public static string Subject(string versionLabel) => L($"PastePlus 反馈 {versionLabel}", $"PastePlus Feedback {versionLabel}");
 

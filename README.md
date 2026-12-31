@@ -197,12 +197,12 @@ PastePlus is developed and maintained independently by **Kairos**. Source code a
 - **Community & Feedback**: Join [GitHub Discussions](https://github.com/k7airos/PastePlus/discussions) for ideas, workflows, and Q&A, or open an issue on [GitHub Issues](https://github.com/k7airos/PastePlus/issues) *(for the Chinese WeChat user group, see [简体中文 README](README.zh-CN.md))*.
 - **Support Development**: <a href="https://ko-fi.com/k0airos"><img src="https://img.shields.io/badge/Ko--fi-Support%20PastePlus-FF5E5B?logo=ko-fi&logoColor=white" alt="Support PastePlus on Ko-fi" /></a> <a href="https://ifdian.net/a/k7airos"><img src="https://img.shields.io/badge/Afdian-PayPal%20%2F%20Alipay%20%2F%20WeChat-946CE6" alt="Sponsor on Afdian (PayPal / Alipay / WeChat)" /></a>
 
-> **Commercial Dual Licensing & Custom Native Development:** Need a **commercial license** (to embed or redistribute PastePlus in a closed-source product without GPLv3 obligations) or looking for **custom native macOS (Swift) / Windows (C# WinUI 3)** desktop engineering? Email **`ancient1@agent.qq.com`**.
+> **Commercial Dual Licensing & Custom Native Development:** Need a **commercial license** (to embed or redistribute PastePlus in a closed-source product without GPLv3 obligations) or looking for **custom native macOS (Swift) / Windows (C# WinUI 3)** desktop engineering? Email **`paste@ak1.im`**.
 
 <p align="center">
   <a href="https://pasteplus.akang.store/en"><img src="https://img.shields.io/badge/Website-pasteplus.akang.store-750EE4" alt="PastePlus Website" /></a>
   <a href="https://akang.store"><img src="https://img.shields.io/badge/More%20Projects-akang.store-111827" alt="akang.store" /></a>
-  <a href="mailto:ancient1@agent.qq.com"><img src="https://img.shields.io/badge/Business-ancient1%40agent.qq.com-0078D4" alt="Business Email" /></a>
+  <a href="mailto:paste@ak1.im"><img src="https://img.shields.io/badge/Business-paste%40ak1.im-0078D4" alt="Business Email" /></a>
 </p>
 
 ---

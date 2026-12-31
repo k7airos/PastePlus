@@ -207,12 +207,12 @@ PastePlus 由独立开发者 **Kairos** 长期维护，源码与 GitHub Releases
   </table>
 </div>
 
-> **商业双授权 & 原生桌面定制**：如果你的团队需要 **商业闭源授权**（绕开 GPLv3 开源传染要求用于商业产品/商店分发），或有 **macOS（Swift）/ Windows（C# WinUI 3）原生桌面应用定制开发**需求，欢迎发邮件联系 **`ancient1@agent.qq.com`**。
+> **商业双授权 & 原生桌面定制**：如果你的团队需要 **商业闭源授权**（绕开 GPLv3 开源传染要求用于商业产品/商店分发），或有 **macOS（Swift）/ Windows（C# WinUI 3）原生桌面应用定制开发**需求，欢迎发邮件联系 **`paste@ak1.im`**。
 
 <p align="center">
   <a href="https://pasteplus.akang.store"><img src="https://img.shields.io/badge/%E4%BA%A4%E4%BA%92%E5%AE%98%E7%BD%91-pasteplus.akang.store-750EE4" alt="交互官网" /></a>
   <a href="https://akang.store"><img src="https://img.shields.io/badge/%E6%9B%B4%E5%A4%9A%E4%BD%9C%E5%93%81-akang.store-111827" alt="早早集市" /></a>
-  <a href="mailto:ancient1@agent.qq.com"><img src="https://img.shields.io/badge/%E5%95%86%E5%8A%A1%E5%90%88%E4%BD%9C-ancient1%40agent.qq.com-0078D4" alt="商务合作邮箱" /></a>
+  <a href="mailto:paste@ak1.im"><img src="https://img.shields.io/badge/%E5%95%86%E5%8A%A1%E5%90%88%E4%BD%9C-paste%40ak1.im-0078D4" alt="商务合作邮箱" /></a>
 </p>
 
 ---

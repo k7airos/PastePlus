@@ -8180,7 +8180,7 @@ struct PastePlusCoreBehaviorTests {
             fatalError("mailto 链接生成失败")
         }
         expectEqual(components.scheme, "mailto")
-        expectEqual(components.path, "ancient1@agent.qq.com")
+        expectEqual(components.path, "paste@ak1.im")
         expectFalse(url.absoluteString.contains("+"), "+ 必须编码，避免被邮件客户端当成空格")
         let items = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         expectEqual(items["subject"], subject)

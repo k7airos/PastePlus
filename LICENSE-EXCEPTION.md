@@ -34,7 +34,7 @@ but you are not obligated to do so.
 If you wish to distribute PastePlus in a closed-source product, repackage it
 for proprietary app stores, or integrate it into commercial software without
 complying with the copyleft obligations of GPLv3, a separate commercial license
-is available. Contact: ancient1@agent.qq.com
+is available. Contact: paste@ak1.im
 
 Trademark, brand name, official icon, Bundle ID, and official update feed
 restrictions apply pursuant to GNU GPLv3 Section 7(e). See [`TRADEMARK.md`](TRADEMARK.md).
