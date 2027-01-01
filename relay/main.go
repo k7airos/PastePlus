@@ -80,7 +80,7 @@ func serve(arguments []string) error {
 	text(flags, &c.host, "host", "", "public host name clients connect to, for example relay.example.com")
 	text(flags, &c.codesFile, "codes", "", "access list, one code per user (see: pasteplus-relay code)")
 	text(flags, &c.code, "code", "", "a single access code shared by all your devices")
-	text(flags, &c.adminKey, "admin-key", "", "lets a shop create codes and turn them off over HTTPS; at least 32 characters, empty for off")
+	text(flags, &c.adminKey, "admin-key", "", "lets a shop create codes, check whether they have been used and turn them off over HTTPS; at least 32 characters, empty for off")
 	text(flags, &adminFrom, "admin-from", "", "addresses that may use -admin-key, separated by commas, for example 203.0.113.7 or 203.0.113.0/24; everyone else gets 404, empty for anyone")
 	text(flags, &c.alertWebhook, "alert-webhook", "", "Feishu or Lark group bot address that gets a message when something looks wrong, empty for log only")
 	toggle(flags, &c.open, "open", "let anyone in without a code; quotas then apply per address")

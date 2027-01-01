@@ -147,6 +147,32 @@ func (a *accounts) unsaved(hash string) *plan {
 
 // 以上都要先拿到 accounts.mu。
 
+// usedOrNot 看每个准入码有没有用过：used 是用过，unused 是从没用过，unknown 是名单里没有，或者没有记录可看。
+//
+// 只看它自己那一条记录，不能用 known 和 term：那两个会重读名单、开始计时。也不能顺着 Next 找，续费前后的两个码各算各的。
+// 记录从第一次使用时才有，到期、续费、停用都留着；还在名单里的，forget 也不会清。所以 used 不会变回 unused。
+func (a *accounts) usedOrNot(codes []string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	results := make([]string, len(codes))
+	for index, code := range codes {
+		hash := hashCode(code)
+		entry, isListed := a.byHash[hash]
+		switch {
+		case !isListed:
+			results[index] = "unknown"
+		case a.plans[hash] != nil:
+			results[index] = "used"
+		case entry.Days > 0:
+			results[index] = "unused"
+		default:
+			// 不限天数的、写了固定到期日的，用了也不留记录。
+			results[index] = "unknown"
+		}
+	}
+	return results
+}
+
 // redeem 查一个准入码能不能用。第一次用的从现在开始计时。
 //
 // 原来用的是试用，没用完的天数接在后面：试用一定是自己领的。原来那个也是买的，要用户说了是续费（isRenewal）才接上：

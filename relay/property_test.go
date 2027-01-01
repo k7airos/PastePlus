@@ -83,8 +83,17 @@ func TestPlansBillingStatefulPBT(t *testing.T) {
 		knownCodes := append([]string{}, paidCodes...)
 		disabledIdx := map[int]bool{}
 		activatedPaid := map[int]bool{}
+		seenUsed := map[int]bool{}
 
 		checkInvariants := func(step int) {
+			// 0. 用过的一直是用过的，续费、退款、到期、清理和重启都不能变回去
+			for index, status := range acc.usedOrNot(paidCodes) {
+				if status != "used" && (status != "unused" || seenUsed[index] || activatedPaid[index]) {
+					t.Fatalf("trial %d step %d: card %d became %q after use", trial, step, index, status)
+				}
+				seenUsed[index] = status == "used"
+			}
+
 			acc.mu.Lock()
 			defer acc.mu.Unlock()
 

@@ -152,6 +152,7 @@ func (s *server) handler() http.Handler {
 	if s.config.adminKey != "" {
 		mux.HandleFunc("POST /v1/admin/codes", s.serveAdmin(s.createCodes))
 		mux.HandleFunc("POST /v1/admin/codes/disable", s.serveAdmin(s.disableCodes))
+		mux.HandleFunc("POST /v1/admin/codes/status", s.serveAdmin(s.codeStatuses))
 	}
 	return mux
 }

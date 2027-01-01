@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -393,11 +392,11 @@ func TestShopInterfaceStandsApart(t *testing.T) {
 	}
 }
 
-func must(prefixes []netip.Prefix, err error) []netip.Prefix {
+func must[T any](value T, err error) T {
 	if err != nil {
 		panic(err)
 	}
-	return prefixes
+	return value
 }
 
 // 硬盘写得慢的时候，已经开通的人照样马上登录；存不进去的试用不算数。

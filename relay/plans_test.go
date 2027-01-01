@@ -228,6 +228,97 @@ func TestRenewing(t *testing.T) {
 	s.expect(trial, now, 14, "")
 }
 
+// 查有没有用过：只看，不改。用过的无论后来怎样，都不会变回没用过。
+func TestUsedOrNot(t *testing.T) {
+	fresh, first, renewal, spare, returned, forever, dated := newCode(), newCode(), newCode(), newCode(), newCode(), newCode(), newCode()
+	s := openShop(t,
+		codeEntry{Name: "fresh", Hash: hashCode(fresh), Days: 30}, codeEntry{Name: "first", Hash: hashCode(first), Days: 30},
+		codeEntry{Name: "renewal", Hash: hashCode(renewal), Days: 30}, codeEntry{Name: "spare", Hash: hashCode(spare), Days: 30},
+		codeEntry{Name: "returned", Hash: hashCode(returned), Days: 30}, codeEntry{Name: "forever", Hash: hashCode(forever)},
+		codeEntry{Name: "dated", Hash: hashCode(dated), Expires: "2099-01-01"})
+	now := time.Now().Truncate(time.Second)
+	trial, _, _ := s.trial("203.0.113.7", now)
+	all := []string{fresh, first, renewal, spare, returned, forever, dated, trial, "AAAAA-AAAAA-AAAAA-AAAAA"}
+	// 每次都看两遍：查询前后要存盘的内容一样，硬盘上的两个文件也没有动过；重启以后答案不变。
+	expect := func(want string) {
+		t.Helper()
+		if err := s.save(nil); err != nil {
+			t.Fatal(err)
+		}
+		files := func() (text string) {
+			for _, path := range []string{s.config.codesFile, s.config.usageFile} {
+				data, err := os.ReadFile(path)
+				info, _ := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text += info.ModTime().String() + string(data)
+			}
+			return text
+		}
+		memory := func() string { return string(must(encode(s.snapshot()))) }
+		for range 2 {
+			disk, kept := files(), memory()
+			for range 2 {
+				if got := strings.Join(s.usedOrNot(all), " "); got != want {
+					t.Fatalf("got  %s\nwant %s", got, want)
+				}
+			}
+			if files() != disk || memory() != kept {
+				t.Fatal("asking changed something")
+			}
+			s.reopen()
+		}
+	}
+	expect("unused unused unused unused unused unknown unknown unknown unknown")
+
+	// 直接登录的、先查再登录的都算。没有期限的用了也没有记录。
+	s.expect(first, now, 30, "")
+	s.redeem(spare, "", false, now)
+	for _, code := range []string{forever, dated} {
+		if _, refusal := s.left(code, now); refusal != "" {
+			t.Fatal(refusal)
+		}
+	}
+	expect("unused used unused used unused unknown unknown unknown unknown")
+
+	// 续费：新的算用过，旧的也还是。没用过的码当作「原来那个」填进来，不算用过。
+	if _, refusal := s.redeem(renewal, first, true, now); refusal != "" {
+		t.Fatal(refusal)
+	}
+	s.redeem(spare, fresh, true, now)
+	expect("unused used used used unused unknown unknown unknown unknown")
+
+	// 没用过就停用，之后再来登录也不算。用过再停用，续费的前后两张都一样。
+	s.refund(returned, now)
+	s.expect(returned, now, -1, "access")
+	s.refund(renewal, after(now, 1))
+	expect("unused used used used unused unknown unknown unknown unknown")
+	s.refund(first, after(now, 1))
+	expect("unused used used used unused unknown unknown unknown unknown")
+
+	// 到期很久、清理过以后也一样。小写、不带横线的是同一个码。
+	s.settle(after(now, 800))
+	s.expect(spare, after(now, 800), -770, "expired")
+	if s.plans[hashCode(trial)] != nil {
+		t.Fatal("nothing was forgotten")
+	}
+	all[1] = strings.ToLower(strings.ReplaceAll(first, "-", ""))
+	expect("unused used used used unused unknown unknown unknown unknown")
+
+	// 查了这么多次，没用过的仍然从第一次使用才开始计时。
+	s.expect(fresh, after(now, 800), 30, "")
+
+	// 接在试用后面的，停用后手里的电脑回到试用，它自己仍然是用过的。
+	s = openShop(t, codeEntry{Name: "first", Hash: hashCode(first), Days: 30})
+	trial, _, _ = s.trial("203.0.113.7", now)
+	s.redeem(first, trial, false, now)
+	s.refund(first, now)
+	s.expect(first, now, 14, "")
+	all = []string{first, trial}
+	expect("used unknown")
+}
+
 func TestFixedDates(t *testing.T) {
 	code := newCode()
 	s := openShop(t, codeEntry{Name: "zhang", Hash: hashCode(code), Expires: "2027-03-01"})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -167,10 +168,86 @@ func TestShopInterface(t *testing.T) {
 	}
 }
 
+// 店铺查有没有用过：进门的规矩和停用一样，只回答三种状态，不打扰正在用的人，日志里没有码。
+func TestShopAsksWhetherCodesWereUsed(t *testing.T) {
+	key := strings.Repeat("k", minAdminKey)
+	used, fresh := newCode(), newCode()
+	entries := []codeEntry{{Name: "used", Hash: hashCode(used), Days: 365}, {Name: "fresh", Hash: hashCode(fresh), Days: 365}}
+	call := func(b *bench, key, body string) (int, string) {
+		t.Helper()
+		request, _ := http.NewRequest("POST", "http://"+b.host+"/v1/admin/codes/status", strings.NewReader(body))
+		if key != "" {
+			request.Header.Set("Authorization", "Bearer "+key)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		data, _ := io.ReadAll(response.Body)
+		return response.StatusCode, strings.TrimSpace(string(data))
+	}
+	ask := func(codes ...string) string {
+		data, _ := json.Marshal(map[string][]string{"codes": codes})
+		return string(data)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	b := listed(t, func(c *config) { c.adminKey = key }, entries...)
+	device := b.login(used, b.host, newTag(), newKey())
+	device.expect("ready")
+	question := ask(fresh, used, "AAAAA-AAAAA-AAAAA-AAAAA", used)
+	for range 3 {
+		if status, answer := call(b, key, question); status != 200 || answer != `{"results":["unused","used","unknown","used"]}` {
+			t.Fatal(status, answer)
+		}
+	}
+	device.ws.WriteJSON(message{Type: "ping"})
+	device.expect0("pong")
+
+	// 一次最多 500 个。
+	many := make([]string, maxAdminCodes)
+	for index := range many {
+		many[index] = fresh
+	}
+	if status, answer := call(b, key, ask(many...)); status != 200 || strings.Count(answer, `"unused"`) != maxAdminCodes {
+		t.Fatal(status, answer)
+	}
+	for name, body := range map[string]string{"none": ask(), "too many": ask(append(many, fresh)...), "not json": "x", "unknown field": `{"codes":["x"],"usage":true}`} {
+		if status, _ := call(b, key, body); status != 400 {
+			t.Fatal(name, status)
+		}
+	}
+
+	// 没有钥匙、钥匙不对的都进不来，和停用一起算猜错的次数。
+	for index := range maxFailures {
+		if status, answer := call(b, []string{"", "wrong"}[index%2], question); status != 401 || strings.Contains(answer, "used") {
+			t.Fatal(status, answer)
+		}
+	}
+	if status, _ := call(b, key, question); status != 429 {
+		t.Fatal(status)
+	}
+	// 来源不对的，有钥匙也当作没有这个地址。
+	elsewhere := listed(t, func(c *config) { c.adminKey, c.adminFrom = key, must(parsePrefixes("203.0.113.7")) }, entries...)
+	if status, answer := call(elsewhere, key, question); status != 404 || strings.Contains(answer, "used") {
+		t.Fatal(status, answer)
+	}
+	for _, secret := range []string{used, fresh, hashCode(used), hashCode(fresh)} {
+		if strings.Contains(logged.String(), secret) {
+			t.Fatal("a code was logged")
+		}
+	}
+}
+
 func TestShopInterfaceIsOffByDefault(t *testing.T) {
 	b := startRelay(t, nil)
-	response, err := http.Post("http://"+b.host+"/v1/admin/codes", "application/json", strings.NewReader(`{"name":"x","count":1}`))
-	if err != nil || response.StatusCode != 404 {
-		t.Fatal(response, err)
+	for path, body := range map[string]string{"": `{"name":"x","count":1}`, "/disable": `{"codes":["x"]}`, "/status": `{"codes":["x"]}`} {
+		response, err := http.Post("http://"+b.host+"/v1/admin/codes"+path, "application/json", strings.NewReader(body))
+		if err != nil || response.StatusCode != 404 {
+			t.Fatal(path, response, err)
+		}
 	}
 }

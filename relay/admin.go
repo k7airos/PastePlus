@@ -16,8 +16,9 @@ import (
 	"time"
 )
 
-// 给店铺用的接口：成批生成准入码，退款后停用。设了 -admin-key 才有，设了 -admin-from 就只有那几个地址看得到。
-// 这把钥匙只能做这两件事，查不到谁在用、用了多少，更看不到内容。
+// 给店铺用的接口：成批生成准入码，查有没有用过（没用过的才退款），退款后停用。
+// 设了 -admin-key 才有，设了 -admin-from 就只有那几个地址看得到。
+// 这把钥匙只能做这三件事。查到的只有用没用过，查不到谁在用、用了多少、用到哪天，更看不到内容。
 
 const (
 	maxAdminBody  = 64 << 10
@@ -30,13 +31,14 @@ type adminRequest struct {
 	Name  string `json:"name"`
 	Days  int    `json:"days"`
 	Count int    `json:"count"`
-	// 停用：哪些。
+	// 停用、查有没有用过：哪些。
 	Codes []string `json:"codes"`
 }
 
 type adminResult struct {
 	Codes []string `json:"codes,omitempty"`
-	// 和请求里的一一对应：off 是停用了（早就停用的也算），unknown 是名单里没有。
+	// 和请求里的一一对应。停用：off 是停用了（早就停用的也算），unknown 是名单里没有。
+	// 查有没有用过：used、unused、unknown，见 accounts.usedOrNot。
 	Results []string `json:"results,omitempty"`
 }
 
@@ -125,6 +127,15 @@ func (s *server) disableCodes(request adminRequest) (result adminResult, err err
 	// 正在用的马上断开，不等下一次定时检查。
 	s.expel()
 	log.Printf("turned off %d codes for the shop, %d unknown", off, len(request.Codes)-off)
+	return result, nil
+}
+
+// codeStatuses 查有没有用过。只看内存里的记录，什么都不改。
+func (s *server) codeStatuses(request adminRequest) (result adminResult, err error) {
+	if len(request.Codes) < 1 || len(request.Codes) > maxAdminCodes {
+		return result, fmt.Errorf("%w: 1-%d codes are required", errBadRequest, maxAdminCodes)
+	}
+	result.Results = s.accounts.usedOrNot(request.Codes)
 	return result, nil
 }
 

@@ -62,18 +62,25 @@ docker compose up -d
 
 试用不用选，没用完的天数直接接上。
 
-### 让自己的店铺生成和停用
+### 让自己的店铺生成、查询和停用
 
 在 `.env` 里填 `RELAY_ADMIN_KEY`（至少 32 个字符，可以用 `openssl rand -hex 32` 生成），店铺就能通过 HTTPS 操作名单，不用登录服务器：
 
 ```bash
 curl https://relay.example.com/v1/admin/codes -H "Authorization: Bearer $KEY" -d '{"name":"year","days":365,"count":50}'
 curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer $KEY" -d '{"codes":["XXXXX-XXXXX-XXXXX-XXXXX"]}'
+curl https://relay.example.com/v1/admin/codes/status -H "Authorization: Bearer $KEY" -d '{"codes":["XXXXX-XXXXX-XXXXX-XXXXX"]}'
 ```
 
 - 第一条返回 `{"codes":[…]}`，一次最多 500 个，名字后面自动编号。
 - 第二条返回 `{"results":["off"]}`，正在用的马上断开；名单里没有的是 `unknown`。重复停用不会出错，没连上时放心重试。
-- 这把钥匙只能做这两件事，看不到谁在用、用了多少。不填就没有这两个地址。
+- 第三条查有没有用过，一次最多 500 个，返回 `{"results":["unused"]}`，和请求里的一一对应。只是看一眼，不会开始计时，也不影响正在用的人：
+  - `used`：用过，拿来续费也算。以后到期、停用了也还是 `used`。
+  - `unused`：在名单里，从没用过。没用过就停用的也是。
+  - `unknown`：名单里没有，或者没有记录可看：不限天数的、写了固定到期日的，用了也不留记录。
+- 只给没用过的退款时，查到 `unused` 后先停用，再查一次，还是 `unused` 才退。这样查完到停用之间刚好有人用了，也看得出来。
+- 用没用过记在 `/data/usage.json` 里。这个文件丢了，或者换回了旧备份，用过的会变成 `unused`，要和名单一起备份。
+- 这把钥匙只能做这三件事，看不到谁在用、用了多少、用到哪天。不填就没有这三个地址。
 - 店铺的地址固定的话，再填上 `RELAY_ADMIN_FROM`，例如 `203.0.113.7`，也可以写一段，用逗号分开。其他地方来的一律看到 404，钥匙泄露了也用不了。
 - 停用时只拿走这个码没用完的天数：后面续的码往前挪；停用的是最后一个，就回到前一个还没用完的码。
 
@@ -163,7 +170,7 @@ curl https://relay.example.com/v1/admin/codes/disable -H "Authorization: Bearer 
 | `GET /healthz` | 活着就返回 `ok` |
 | `GET /v1/control` | WebSocket，登录、谁在线、请求接通 |
 | `GET /v1/session` | WebSocket，凭一次性口令进来，和对方接在一起 |
-| `POST /v1/admin/codes`、`…/disable` | 店铺生成、停用准入码，设了 `RELAY_ADMIN_KEY` 才有 |
+| `POST /v1/admin/codes`、`…/disable`、`…/status` | 店铺生成、停用准入码，查有没有用过，设了 `RELAY_ADMIN_KEY` 才有 |
 
 细节见[同步设计文档](../docs/superpowers/specs/2026-12-23-cross-device-sync-design.md)的「自有中继」一节。
 
@@ -190,7 +197,7 @@ docker compose up -d --build
 
 Then open PastePlus → Settings → Sync → More → Use Your Own Server on one computer, and enter the domain and access code. You can switch from Z-Market here too. Your other computers follow automatically. To add a computer on another network, click Add Device, then Get a Code, and paste the whole code on the new computer.
 
-To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes and turn them off over HTTPS, as in the `curl` examples above. Set `RELAY_ADMIN_FROM` to your shop's address as well, and everyone else gets 404. The tables above list all limits and measured capacity.
+To serve several people, leave `RELAY_CODE` empty, set `RELAY_CODES=/data/codes.json`, and create one code per person with `docker compose run --rm relay code -file /data/codes.json -name NAME`. `-days` counts from the first use, `-count` creates several at once and `-disable CODE` turns one off. Quotas, speed and device count can be set per code. Changes apply within 10 seconds. If you set `RELAY_ADMIN_KEY`, your own shop can create codes, turn them off and check whether they have been used over HTTPS, as in the `curl` examples above. The check changes nothing and answers `used`, `unused` or `unknown` (not listed, or a code without `-days`, whose first use is not recorded). To refund unused codes only, turn the code off and check again before paying back. Set `RELAY_ADMIN_FROM` to your shop's address as well, and everyone else gets 404. The tables above list all limits and measured capacity.
 
 If your provider limits monthly traffic, set `RELAY_SERVER_MONTHLY_GB` to about 90% of your plan. Traffic in and out is added together. At 95% only text gets through, at 100% everyone is disconnected until the billing day set by `RELAY_SERVER_MONTHLY_DAY`. `RELAY_MONTHLY_MB` limits each code per calendar month. Traffic is counted as bytes on the wire, pings included. Once a code's quota is used up, text may use another 10% (at least 16 MB). If you offer free trials with `RELAY_TRIAL_DAYS`, at most 100 are in use at the same time and 30 start per day; change that with `RELAY_TRIALS_MAX` and `RELAY_TRIALS_PER_DAY`. A trial that ends, turns into a paid code or sits unused for 3 days makes room for the next one.
 
