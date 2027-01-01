@@ -6,8 +6,8 @@ Security updates are provided for the latest minor release on each platform:
 
 | Platform | Supported Version |
 | --- | --- |
-| macOS (Apple Silicon, macOS 14+) | `v0.20.x` |
-| Windows (x64, Windows 10/11) | `v0.14.x` |
+| macOS (Apple Silicon, macOS 14+) | `v0.30.x` |
+| Windows (x64, Windows 10/11) | `v0.26.x` |
 
 ## Reporting a Vulnerability
 
